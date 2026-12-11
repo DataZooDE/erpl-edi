@@ -78,6 +78,12 @@ No public sample files found on GitHub (code and repo search) or web search. Onl
 | veraPDF | veraPDF-library v1.30.4; installer https://software.verapdf.org/rel/verapdf-installer.zip (HTTP 200) | dual GPL-3.0 / MPL-2.0 (LICENSE.GPL + LICENSE.MPL) | community images only (unverified) | use MPL option; oracle only, never bundle |
 | EU DSS | esig/dss 6.5.1 (GitHub) | LGPL-2.1 | demo webapp images exist (unverified) | for PAdES/signature checks only |
 
+## 9. SAP IDoc definitions (P6, INVOIC02)
+| Source | Pin | Licence | Content | Rec |
+|---|---|---|---|---|
+| INVOIC02 segment dictionary + segment tree (`invoic02.dict.csv`, `invoic02.structure.csv`) | **none yet** | — | Must be read from a real SAP system with erpl_idoc's `sap_idoc_dictionary` / `sap_idoc_structure` (`IDOCTYPE_READ_COMPLETE`). The a4h trial has no INVOIC basic or message type (no MM/FI), so nothing has been read (2026-12-11). Never authored by hand, from documentation or from memory: offsets and lengths must be SAP's own. | COMMIT under `test/data/committed/idoc/` once read, with system, release and date here |
+| erpl_idoc v2.0.1 extension | community-extensions, latest (v2026.12.09 on 2026-12-11), via `make idoc_extension` | BSL (erpl_idoc) | test dependency only; not linked, not shipped | FETCH (build/erpl_idoc_ext) |
+
 ## Gaps
 - VDA: nothing public.
 - EDIFACT DELJIT/ENGDAT/ODETTE-genuine: only unlicensed (moss) or synthetic (apiome); ENGDAT none. RECADV: smooks only. DELFOR: apiome (synthetic) + unlicensed.
