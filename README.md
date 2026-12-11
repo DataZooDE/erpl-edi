@@ -118,6 +118,14 @@ SELECT raw."rsm:CrossIndustryInvoice"."rsm:ExchangedDocumentContext"."ram:Guidel
 FROM read_document('test/data/committed/akretion/xml/factur-x-extended.xml');
 ```
 
+The scalars work on BLOBs from anywhere, for example `read_blob`, a table column or an HTTP response:
+
+```sql
+SELECT a.name, a.mime, a.relationship, a.size
+FROM (SELECT unnest(pdf_attachments(content)) AS a
+      FROM read_blob('test/data/committed/akretion/pdf/invoice_EN16931.pdf'));
+```
+
 Errors are rows when you ask for them:
 
 ```sql
@@ -155,6 +163,10 @@ results.
 |---|---|
 | `read_document(files, format := 'auto', ignore_errors := false, maximum_object_size := 16777216, include_raw := true)` | one row per business document. Columns: `filename`, `document_index`, `format`, `syntax`, `container`, `version`, `profile`, `class`, `specification_id`, `document` (VARIANT), `raw` (VARIANT), `warnings`, `error`. |
 | `read_invoice(files, …)` | the same arguments (`include_raw` defaults to false). One row per invoice: the detection columns plus every field of `edi_invoice`, then `raw`, `warnings` and `error`. |
+| `document_detect(content)` | what a BLOB or XML text is: STRUCT(format, syntax, container, version, profile, class, specification_id, error). Unknown or hostile input never fails it; it gives `format = 'unknown'` and the reason. |
+| `document_parse(content)` | the canonical document of a BLOB or XML text as VARIANT; fails with the rule |
+| `pdf_attachments(content)` | the embedded files of a PDF BLOB: LIST(STRUCT(name, mime, relationship, description, size, content)) |
+| `erpl_edi_model()` | one row per field of the class models: class, path (`[]` marks a list), SQL type |
 | `erpl_edi_version()` | the extension version |
 
 **Arguments**

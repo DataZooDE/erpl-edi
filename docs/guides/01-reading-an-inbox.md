@@ -115,7 +115,36 @@ The tree follows these rules:
 - Attributes are `@name`, and the text of an element with attributes is `#text`.
 - An element that occurs more than once becomes a list.
 
-## 7. Remote files
+## 7. Documents that are not files: the scalars
+
+When the bytes come from a table, for example a mail archive with attachments as BLOBs, use the
+scalars. They take a BLOB or XML text:
+
+```sql
+SELECT filename, d.format, d.profile, d.error
+FROM (SELECT filename, document_detect(content) AS d
+      FROM read_blob('test/data/committed/akretion/xml/*.xml'))
+ORDER BY filename;
+```
+
+`document_detect` never fails on content: unknown or hostile input gives `format = 'unknown'` and the
+reason in `error`. `document_parse` returns the canonical document as VARIANT. `pdf_attachments` lists
+what a PDF carries:
+
+```sql
+SELECT a.name, a.relationship, document_parse(a.content).number AS number
+FROM (SELECT unnest(pdf_attachments(content)) AS a
+      FROM read_blob('test/data/committed/akretion/pdf/invoice_EN16931.pdf'))
+WHERE a.name = 'factur-x.xml';
+```
+
+Every field of the model, with its type:
+
+```sql
+SELECT path, type FROM erpl_edi_model() WHERE "class" = 'invoice' AND path LIKE 'totals.%';
+```
+
+## 8. Remote files
 
 Any file system DuckDB can read works. With `httpfs` loaded:
 

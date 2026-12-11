@@ -23,6 +23,8 @@ LOAD erpl_edi;
 |---|---|
 | Invoices as typed rows: number, dates, parties, totals, lines | `read_invoice(files)` |
 | Any document, with what was detected, the canonical document and the raw tree as VARIANT | `read_document(files)` |
+| Bytes that are not files (BLOB columns, mail attachments) | `document_detect(content)`, `document_parse(content)`, `pdf_attachments(content)` |
+| Which fields exist and their types | `erpl_edi_model()` |
 
 `files` takes a path, a glob (`'inbox/**/*.{pdf,xml}'`) or a list of paths. Local files, `s3://` and
 `https://` all work. The format is detected from the content, never from the file name.
