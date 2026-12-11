@@ -1,0 +1,281 @@
+# name: test/sql/invoic02_fields.test
+# description: P6 slice (D15, FR-I1): edi_invoice -> INVOIC02, the dictionary-free half. The fields
+#   relation (invoice_to_invoic02_fields) holds every value the mapping will hand to
+#   sap_idoc_encode_segment, one row per segment field, before any encoding. Expected values come from
+#   the lxml oracle (codegen/golden_xpath.py --detail -> test/data/golden/invoic02_detail.csv) for a CII,
+#   a UBL and a ZUGFeRD PDF invoice. Qualifiers come from the mapping table, never from the macro; the
+#   default table is asserted literally. Needs no erpl_idoc; invoice_to_invoic02 without it fails with
+#   a clear message (lazy binding).
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+CREATE TABLE golden AS SELECT * FROM read_csv('test/data/golden/invoic02_detail.csv', all_varchar := true);
+
+statement ok
+SET VARIABLE files = (SELECT list(DISTINCT path ORDER BY path) FROM golden);
+
+statement ok
+CREATE TABLE inv AS SELECT * FROM read_invoice(getvariable('files'));
+
+# --- the default mapping table: every qualifier and code conversion is a row ------------------
+# (kind, source) -> target. '*' as source is the fallback for any value; '*' as target passes the
+# source through; an empty target means "do not write". Qualifiers we could not verify on a real
+# INVOIC02 definition are marked in the note column (see docs/adr/0003-invoic02-mapping-macros.md).
+query TTT
+SELECT kind, source, target FROM invoic02_default_mapping() ORDER BY kind, source;
+----
+country	*	*
+currency	*	*
+date_qualifier	issue_date	012
+document_type	380	INVO
+document_type	381	CRME
+item_id_qualifier	buyer_id	001
+item_id_qualifier	seller_id	002
+item_reference_qualifier	order_reference	001
+line_amount_qualifier	net_amount	003
+partner_number	*	(empty)
+partner_role	buyer	RE
+partner_role	seller	RS
+reference_qualifier	invoice_number	009
+reference_qualifier	order_reference	001
+summary_qualifier	tax	005
+summary_qualifier	tax_exclusive	010
+summary_qualifier	tax_inclusive	011
+tax_code	*	(empty)
+unit	*	*
+
+# every default row says whether it is verified
+query I
+SELECT count(*) FROM invoic02_default_mapping() WHERE note IS NULL OR note = '';
+----
+0
+
+# --- the fields relation over the default mapping ---------------------------------------------
+statement ok
+CREATE TABLE f AS SELECT * FROM invoice_to_invoic02_fields('inv');
+
+# all three invoices map without a rejection
+query II
+SELECT count(DISTINCT filename), count(rejection) FROM f;
+----
+3	0
+
+# segments per invoice: header, two partners, references, date, one E1EDK04 per VAT row, one
+# E1EDP01 per line with its children, three totals
+query TTI
+SELECT replace(filename, 'test/data/committed/', ''), segnam, count(DISTINCT (qualifier, seg_index))
+FROM f GROUP BY ALL ORDER BY ALL;
+----
+akretion/pdf/invoice_EN16931.pdf	E1EDK01	1
+akretion/pdf/invoice_EN16931.pdf	E1EDK02	2
+akretion/pdf/invoice_EN16931.pdf	E1EDK03	1
+akretion/pdf/invoice_EN16931.pdf	E1EDK04	4
+akretion/pdf/invoice_EN16931.pdf	E1EDKA1	2
+akretion/pdf/invoice_EN16931.pdf	E1EDP01	3
+akretion/pdf/invoice_EN16931.pdf	E1EDP02	3
+akretion/pdf/invoice_EN16931.pdf	E1EDP04	3
+akretion/pdf/invoice_EN16931.pdf	E1EDP19	5
+akretion/pdf/invoice_EN16931.pdf	E1EDP26	3
+akretion/pdf/invoice_EN16931.pdf	E1EDS01	3
+kosit/standard/01.01a-INVOICE_uncefact.xml	E1EDK01	1
+kosit/standard/01.01a-INVOICE_uncefact.xml	E1EDK02	1
+kosit/standard/01.01a-INVOICE_uncefact.xml	E1EDK03	1
+kosit/standard/01.01a-INVOICE_uncefact.xml	E1EDK04	1
+kosit/standard/01.01a-INVOICE_uncefact.xml	E1EDKA1	2
+kosit/standard/01.01a-INVOICE_uncefact.xml	E1EDP01	2
+kosit/standard/01.01a-INVOICE_uncefact.xml	E1EDP02	1
+kosit/standard/01.01a-INVOICE_uncefact.xml	E1EDP04	2
+kosit/standard/01.01a-INVOICE_uncefact.xml	E1EDP19	2
+kosit/standard/01.01a-INVOICE_uncefact.xml	E1EDP26	2
+kosit/standard/01.01a-INVOICE_uncefact.xml	E1EDS01	3
+kosit/standard/01.02a-INVOICE_ubl.xml	E1EDK01	1
+kosit/standard/01.02a-INVOICE_ubl.xml	E1EDK02	2
+kosit/standard/01.02a-INVOICE_ubl.xml	E1EDK03	1
+kosit/standard/01.02a-INVOICE_ubl.xml	E1EDK04	1
+kosit/standard/01.02a-INVOICE_ubl.xml	E1EDKA1	2
+kosit/standard/01.02a-INVOICE_ubl.xml	E1EDP01	1
+kosit/standard/01.02a-INVOICE_ubl.xml	E1EDP02	1
+kosit/standard/01.02a-INVOICE_ubl.xml	E1EDP04	1
+kosit/standard/01.02a-INVOICE_ubl.xml	E1EDP19	1
+kosit/standard/01.02a-INVOICE_ubl.xml	E1EDP26	1
+kosit/standard/01.02a-INVOICE_ubl.xml	E1EDS01	3
+
+# the qualifier fields carry the default mapping's targets
+query TTT
+SELECT DISTINCT segnam, field_name, value FROM f
+WHERE field_name IN ('BSART', 'PARVW', 'QUALF', 'IDDAT', 'SUMID') ORDER BY ALL;
+----
+E1EDK01	BSART	INVO
+E1EDK02	QUALF	001
+E1EDK02	QUALF	009
+E1EDK03	IDDAT	012
+E1EDKA1	PARVW	RE
+E1EDKA1	PARVW	RS
+E1EDP02	QUALF	001
+E1EDP19	QUALF	001
+E1EDP19	QUALF	002
+E1EDP26	QUALF	003
+E1EDS01	SUMID	005
+E1EDS01	SUMID	010
+E1EDS01	SUMID	011
+
+# field by field against the oracle: every expected value is there and equal (numbers compared as
+# numbers, everything else as text, so a postcode keeps its leading zero)
+statement ok
+CREATE TABLE expected AS
+WITH o AS (SELECT path, grp, idx::BIGINT AS idx, field, value FROM golden),
+spec(grp, field, segnam, qualifier, field_name, numeric) AS (VALUES
+    ('header', 'number', 'E1EDK01', '', 'BELNR', false),
+    ('header', 'currency', 'E1EDK01', '', 'CURCY', false),
+    ('header', 'number', 'E1EDK02', '009', 'BELNR', false),
+    ('header', 'issue_date', 'E1EDK02', '009', 'DATUM', false),
+    ('header', 'order_reference', 'E1EDK02', '001', 'BELNR', false),
+    ('header', 'issue_date', 'E1EDK03', '012', 'DATUM', false),
+    ('seller', 'name', 'E1EDKA1', 'RS', 'NAME1', false),
+    ('seller', 'street', 'E1EDKA1', 'RS', 'STRAS', false),
+    ('seller', 'city', 'E1EDKA1', 'RS', 'ORT01', false),
+    ('seller', 'postcode', 'E1EDKA1', 'RS', 'PSTLZ', false),
+    ('seller', 'country', 'E1EDKA1', 'RS', 'LAND1', false),
+    ('buyer', 'name', 'E1EDKA1', 'RE', 'NAME1', false),
+    ('buyer', 'street', 'E1EDKA1', 'RE', 'STRAS', false),
+    ('buyer', 'city', 'E1EDKA1', 'RE', 'ORT01', false),
+    ('buyer', 'postcode', 'E1EDKA1', 'RE', 'PSTLZ', false),
+    ('buyer', 'country', 'E1EDKA1', 'RE', 'LAND1', false),
+    ('vat', 'rate', 'E1EDK04', '', 'MSATZ', true),
+    ('vat', 'tax', 'E1EDK04', '', 'MWSBT', true),
+    ('totals', 'tax', 'E1EDS01', '005', 'SUMME', true),
+    ('totals', 'tax_exclusive', 'E1EDS01', '010', 'SUMME', true),
+    ('totals', 'tax_inclusive', 'E1EDS01', '011', 'SUMME', true),
+    ('line', 'quantity', 'E1EDP01', '', 'MENGE', true),
+    ('line', 'unit', 'E1EDP01', '', 'MENEE', false),
+    ('line', 'net', 'E1EDP01', '', 'NETWR', true),
+    ('line', 'price', 'E1EDP01', '', 'VPREI', true),
+    ('line', 'order_line_reference', 'E1EDP02', '001', 'ZEILE', false),
+    ('line', 'vat_rate', 'E1EDP04', '', 'MSATZ', true),
+    ('line', 'seller_id', 'E1EDP19', '002', 'IDTNR', false),
+    ('line', 'name', 'E1EDP19', '002', 'KTEXT', false),
+    ('line', 'buyer_id', 'E1EDP19', '001', 'IDTNR', false),
+    ('line', 'net', 'E1EDP26', '003', 'BETRG', true))
+SELECT o.path, s.segnam, s.qualifier, greatest(o.idx, 1) AS seg_index, s.field_name, o.value, s.numeric
+FROM o JOIN spec s USING (grp, field)
+UNION ALL
+-- the position of a line, and the header's order number repeated on every line's E1EDP02
+SELECT DISTINCT path, 'E1EDP01', '', idx, 'POSEX', idx::VARCHAR, false FROM o WHERE grp = 'line'
+UNION ALL
+SELECT l.path, 'E1EDP02', '001', l.idx, 'BELNR', h.value, false
+FROM (SELECT DISTINCT path, idx FROM o WHERE grp = 'line') l
+JOIN o h ON h.path = l.path AND h.grp = 'header' AND h.field = 'order_reference';
+
+query TTTITTT
+SELECT e.path, e.segnam, e.qualifier, e.seg_index, e.field_name, e.value, a.value
+FROM expected e LEFT JOIN f a
+  ON a.filename = e.path AND a.segnam = e.segnam AND a.qualifier = e.qualifier
+ AND a.seg_index = e.seg_index AND a.field_name = e.field_name
+WHERE CASE WHEN e.numeric THEN TRY_CAST(a.value AS DECIMAL(19,6)) IS DISTINCT FROM e.value::DECIMAL(19,6)
+           ELSE a.value IS DISTINCT FROM e.value END
+ORDER BY ALL;
+----
+
+# the comparison covered every oracle value the slice maps
+query I
+SELECT count(*) FROM expected;
+----
+130
+
+# lines without a buyer item id get no E1EDP19 001; a line with neither seller id nor name gets no 002
+query TI
+SELECT replace(filename, 'test/data/committed/', ''), count(*) FROM f
+WHERE segnam = 'E1EDP19' AND field_name = 'QUALF' GROUP BY ALL ORDER BY ALL;
+----
+akretion/pdf/invoice_EN16931.pdf	5
+kosit/standard/01.01a-INVOICE_uncefact.xml	2
+kosit/standard/01.02a-INVOICE_ubl.xml	1
+
+# --- a customer mapping: other roles, a partner number, a unit conversion ---------------------
+statement ok
+CREATE TABLE my_map AS FROM invoic02_default_mapping();
+
+statement ok
+UPDATE my_map SET target = 'AG' WHERE kind = 'partner_role' AND source = 'buyer';
+
+statement ok
+INSERT INTO my_map VALUES ('partner_number', 'FR11123456782', '0000100042', 'vendor master, by VAT id'),
+                          ('unit', 'C62', 'PCE', 'SAP ISO code for piece');
+
+query TT
+SELECT DISTINCT field_name, value FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
+WHERE filename LIKE '%invoice_EN16931.pdf' AND field_name IN ('PARVW', 'PARTN', 'MENEE') AND value <> ''
+ORDER BY ALL;
+----
+MENEE	PCE
+PARTN	0000100042
+PARVW	AG
+PARVW	RS
+
+# the mapping can be a CSV file too
+statement ok
+COPY my_map TO '__TEST_DIR__/my_map.csv' (HEADER);
+
+query I
+SELECT count(*) FROM invoice_to_invoic02_fields('inv', mapping := '__TEST_DIR__/my_map.csv')
+WHERE field_name = 'PARVW' AND value = 'AG';
+----
+3
+
+# --- a missing mapping is a rejection with its reason, never a guessed code --------------------
+statement ok
+DELETE FROM my_map WHERE kind = 'document_type' AND source = '380';
+
+statement ok
+DELETE FROM my_map WHERE kind = 'unit' AND source = '*';
+
+query TT
+SELECT DISTINCT replace(filename, 'test/data/committed/', ''), rejection
+FROM invoice_to_invoic02_fields('inv', mapping := 'my_map') WHERE rejection IS NOT NULL ORDER BY ALL;
+----
+akretion/pdf/invoice_EN16931.pdf	mapping my_map has no document_type for '380'
+kosit/standard/01.01a-INVOICE_uncefact.xml	mapping my_map has no document_type for '380'
+kosit/standard/01.01a-INVOICE_uncefact.xml	mapping my_map has no unit for 'XPP'
+kosit/standard/01.02a-INVOICE_ubl.xml	mapping my_map has no document_type for '380'
+kosit/standard/01.02a-INVOICE_ubl.xml	mapping my_map has no unit for 'XPP'
+
+# a mapping with two targets for one (kind, source) is refused, not resolved by row order
+statement ok
+INSERT INTO my_map VALUES ('partner_role', 'seller', 'LF', 'duplicate');
+
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := 'my_map');
+----
+partner_role 'seller' has 2 targets
+
+# a row of read_invoice that is not an invoice is a rejection, not a silent gap
+statement ok
+CREATE TABLE inbox AS SELECT * FROM read_invoice(['test/data/hostile/pdf/plain.pdf',
+    'test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml']);
+
+query TT
+SELECT DISTINCT replace(filename, 'test/data/', ''), rejection FROM invoice_to_invoic02_fields('inbox')
+WHERE rejection IS NOT NULL;
+----
+hostile/pdf/plain.pdf	not an invoice (read.not_an_invoice)
+
+# --- lazy binding: the IDoc macros exist without erpl_idoc and say what is missing -------------
+query I
+SELECT count(*) FROM duckdb_functions()
+WHERE function_name IN ('invoice_to_invoic02', 'invoice_to_invoic02_rejections');
+----
+2
+
+statement error
+SELECT * FROM invoice_to_invoic02('inv', 'invoic02.dict.csv', 'invoic02.structure.csv');
+----
+invoice_to_invoic02 needs the erpl_idoc extension
+
+statement error
+SELECT * FROM invoice_to_invoic02_rejections('inv', 'invoic02.dict.csv');
+----
+invoice_to_invoic02_rejections needs the erpl_idoc extension

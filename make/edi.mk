@@ -36,6 +36,19 @@ UNITTEST=build/release/test/unittest
 ifneq ($(wildcard test/data/external/*),)
 export ERPL_EDI_REQUIRE_FIXTURES ?= 1
 endif
+# erpl_idoc for DuckDB v2.0.1, for the INVOIC02 tests (test/sql/invoic02_records.test). `make idoc_extension`
+# installs the community build (signed; LOAD needs its .info file, so it is INSTALLed, not downloaded) into
+# its own extension directory. Without it, or without a real INVOIC02 dictionary in ERPL_EDI_INVOIC02_DIR,
+# those tests are skipped.
+IDOC_EXT_DIR ?= $(abspath build/erpl_idoc_ext)
+.PHONY: idoc_extension
+idoc_extension:
+	@mkdir -p $(IDOC_EXT_DIR)
+	build/release/duckdb -no-agent :memory: -c "INSTALL httpfs; LOAD httpfs; SET extension_directory = '$(IDOC_EXT_DIR)'; INSTALL erpl_idoc FROM community; LOAD erpl_idoc; SELECT extension_name, extension_version FROM duckdb_extensions() WHERE extension_name = 'erpl_idoc';"
+ifneq ($(wildcard $(IDOC_EXT_DIR)/*/*/erpl_idoc.duckdb_extension),)
+export ERPL_EDI_IDOC_EXT_DIR ?= $(IDOC_EXT_DIR)
+endif
+
 .PHONY: sql_tests process_tests
 # The sqllogictests: offline, no ports.
 sql_tests:
@@ -97,3 +110,6 @@ goldens:
 	uv run --script codegen/golden_xpath.py --out test/data/golden/corpus_fields.csv \
 	    test/data/committed/kosit/standard/*.xml test/data/committed/corpus/CII/*.xml \
 	    test/data/committed/corpus/UBL/*.xml test/data/committed/corpus/FX/*.pdf
+	uv run --script codegen/golden_xpath.py --detail --out test/data/golden/invoic02_detail.csv \
+	    test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml \
+	    test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml test/data/committed/akretion/pdf/invoice_EN16931.pdf
