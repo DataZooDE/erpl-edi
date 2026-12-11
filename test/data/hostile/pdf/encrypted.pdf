@@ -1,0 +1,51 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [] /Count 0 >>
+endobj
+3 0 obj
+<< /Names [(f0000.xml) 10 0 R ] >>
+endobj
+10 0 obj
+<< /Type /Filespec /F (f0000.xml) /UF (f0000.xml) /EF << /F 11 0 R >> /AFRelationship /Data >>
+endobj
+11 0 obj
+<< /Length 121 /Type /EmbeddedFile /Subtype /text#2Fxml >>
+stream
+<?xml version="1.0"?><rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"/>
+endstream
+endobj
+20 0 obj
+<< /Filter /Standard /V 1 /R 2 /O (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) /U (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) /P -4 >>
+endobj
+xref
+0 21
+0000000000 65535 f 
+0000000015 00000 n 
+0000000098 00000 n 
+0000000150 00000 n 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000200 00000 n 
+0000000311 00000 n 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000525 00000 n 
+trailer
+<< /Size 21 /Root 1 0 R /Encrypt 20 0 R >>
+startxref
+657
+%%EOF
