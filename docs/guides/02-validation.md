@@ -87,13 +87,25 @@ for input that cannot be read, and for a document outside the schema set.
 | `xsd.too_many_violations` | more than `max_violations` (1000) findings; the rest are not listed |
 | `xsd.no_schema` | no schema in scope: ZUGFeRD 1.0, Order-X, other classes, a PDF without an e-invoice |
 
-A file that cannot be read is a row as well, not a failed query. Its `kind` is `syntax`, `limit` or
-`pdf`, and its rule comes from the reader (`xml.doctype`, `limit.nodes`, `pdf.encrypted`, …; see
-guide 01).
+A file that cannot be read is a row as well, not a failed query:
+- a path that does not exist or cannot be opened gives `kind = 'io'` and the rule `read.io`;
+- a file that does not parse gives `kind` `syntax`, `limit` or `pdf`, with the reader's rule
+  (`xml.doctype`, `limit.nodes`, `pdf.encrypted`, …; see guide 01).
+
+## Details worth knowing
+
+- **UBL extensions** (`ext:UBLExtensions`) accept content from other namespaces. As in libxml2, an
+  element there that the UBL schemas declare (a `cbc:` date, for example) is still checked; unknown
+  elements are not, but known elements inside them are. XML signature and XAdES elements are not
+  checked.
+- **`xsi:` attributes.** `xsi:schemaLocation` is ignored. `xsi:nil` and `xsi:type` are findings: no
+  element of these schemas may be nil, and type substitution is not supported.
+- **Whitespace** follows the XSD types: amounts and codes may carry surrounding spaces, and line
+  breaks inside a normalizedString (such as `currencyID`) count as spaces.
 
 ## How it works
 
 The schemas are compiled into compact rule tables when the extension is built: the Factur-X/ZUGFeRD 2.x
 profile XSDs and UBL 2.1, as published with the Mustang project. There is no XSD engine at runtime and
-nothing is downloaded. Every corpus file is checked against every schema with libxml2 (`make xsd_diff`),
-and the two agree on all of them.
+nothing is downloaded. Every corpus file and every test mutant is checked against every schema with
+libxml2 (`make xsd_diff`), and the two agree on all of them.

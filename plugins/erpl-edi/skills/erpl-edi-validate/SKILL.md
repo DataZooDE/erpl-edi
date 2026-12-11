@@ -71,5 +71,10 @@ FROM validate_document('test/data/committed/akretion/xml/factur-x-basicwl.xml', 
 | `xsd.attribute_missing` | amount without `currencyID` | add the currency |
 | `xsd.no_schema` | ZUGFeRD 1.0, Order-X, or a PDF without an e-invoice | not in scope; read it with the read-inbox skill |
 
-A file that does not parse is a row too (`kind` syntax, limit or pdf), with the reader's rule
-(`xml.doctype`, `pdf.encrypted`, ...), not a failed query.
+A file that cannot be opened is a row with `kind = 'io'` and `read.io`. A file that does not parse is a row
+too (`kind` syntax, limit or pdf) with the reader's rule (`xml.doctype`, `pdf.encrypted`, ...). Neither
+fails the query.
+
+`xsd.attribute_unexpected` on `@xsi:nil` or `@xsi:type` means the sender used XML Schema instance
+attributes that these schemas do not allow. Content inside UBL extensions is checked only where the
+UBL schemas declare it; signatures (xmldsig, XAdES) are not checked.
