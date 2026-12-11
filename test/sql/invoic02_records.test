@@ -33,25 +33,35 @@ statement ok
 CREATE TABLE inv AS SELECT * FROM read_invoice(list_append(getvariable('files'),
     'test/data/committed/kosit/standard/01.02a-INVOICE_uncefact.xml'));
 
-# KoSIT 01.01a refers to purchase-order line '6171175.1' (BT-132): E1EDP02-ZEILE holds 6 characters.
-# That invoice is rejected with the encoder's reason, never cut to '617117'.
-query TTTT
-SELECT number, segnam, field_name, rejection LIKE '%''6171175.1'' is 9 characters, the field holds 6%'
-FROM invoice_to_invoic02_rejections('inv', 'test/data/committed/idoc/invoic02.dict.csv');
-----
-123456XX	E1EDP02	ZEILE	true
+# the customer's mapping of invoic02_fields.test: vendors, company code, XPP, and KoSIT's <PO>.<item> lines
+statement ok
+CREATE TABLE test_map AS FROM invoic02_default_mapping();
 
-# by default a rejected invoice stops invoice_to_invoic02, naming the rejections macro
+statement ok
+INSERT INTO test_map VALUES
+  ('vendor', 'VAT:DE 123456789', '0000100001', 'KoSIT 01.01a seller'),
+  ('vendor', 'VAT:DE123456789', '0000100002', 'KoSIT 01.02a seller'),
+  ('vendor', '0088:587451236587', '0000100042', 'akretion seller, by GLN'),
+  ('buyer_partner', '*', '1000', 'one company code receives every invoice'),
+  ('unit', 'XPP', 'PCE', 'this customer books XPP (piece, package code) as PCE'),
+  ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'this vendor writes <PO>.<item>');
+
+# all four encode, KoSIT 01.01a's '6171175.1' included (PO 6171175, item 1)
+query I
+SELECT count(*) FROM invoice_to_invoic02_rejections('inv', 'test/data/committed/idoc/invoic02.dict.csv', mapping := 'test_map');
+----
+0
+
+# with the default mapping nothing is sent: no partner is known
 statement error
 SELECT * FROM invoice_to_invoic02('inv', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv');
 ----
 invoice_to_invoic02_rejections
 
 statement ok
-CREATE TABLE recs AS SELECT * FROM invoice_to_invoic02('inv', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv',
+CREATE TABLE recs AS SELECT * FROM invoice_to_invoic02('inv', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv', mapping := 'test_map',
     control := {mandt: '001', sndpor: 'SAPEDI', sndprt: 'LS', sndprn: 'EINVOICE',
-                rcvpor: 'SAPA4H', rcvprt: 'LS', rcvprn: 'A4HCLNT001', credat: DATE '2026-12-11'},
-    skip_rejected := true);
+                rcvpor: 'SAPA4H', rcvprt: 'LS', rcvprn: 'A4HCLNT001', credat: DATE '2026-12-11'});
 
 # one control record per invoice, INVOIC02 / INVOIC, the invoice number as archive key
 query TTT
@@ -61,6 +71,7 @@ ORDER BY c.arckey;
 ----
 INVOIC02	INVOIC	123456
 INVOIC02	INVOIC	123456
+INVOIC02	INVOIC	123456XX
 INVOIC02	INVOIC	F20260023
 
 # the control record carries what control set, inbound direction and the creation date
@@ -79,7 +90,7 @@ SELECT count(*) FROM sap_idoc_validate('recs', 'test/data/committed/idoc/invoic0
 # every value of the fields relation is in the encoded segments of the invoices that were written
 query TTTT
 SELECT f.number, f.segnam, f.field_name, f.value
-FROM invoice_to_invoic02_fields('inv') f
+FROM invoice_to_invoic02_fields('inv', mapping := 'test_map') f
 LEFT JOIN sap_idoc_decode_fields('recs', 'test/data/committed/idoc/invoic02.dict.csv') e
   ON e.document_key = f.document_key AND e.segnam = f.segnam AND e.field_name = f.field_name
  AND (trim(e.value) = trim(f.value)
@@ -108,7 +119,28 @@ WHERE s.parvw = 'RS' ORDER BY c.arckey, c.document_key;
 ----
 123456	[Seller name]	[Seller city]	12345
 123456	[Seller name]	[Seller city]	12345
+123456XX	[Seller name]	[Seller city]	12345
 F20260023	LE FOURNISSEUR	PARIS	75018
+
+# the vendor number and KoSIT 01.01a's PO and item, read back from the file
+query TTT
+SELECT c.arckey, s.belnr, s.zeile
+FROM sap_idoc_read_control('{TEST_DIR}/invoic02.idoc') c
+JOIN sap_idoc_read_segment('{TEST_DIR}/invoic02.idoc', 'E1EDP02', 'test/data/committed/idoc/invoic02.dict.csv') s USING (document_key)
+WHERE c.arckey = '123456XX';
+----
+123456XX	6171175	1
+
+query TT
+SELECT c.arckey, s.partn
+FROM sap_idoc_read_control('{TEST_DIR}/invoic02.idoc') c
+JOIN sap_idoc_read_segment('{TEST_DIR}/invoic02.idoc', 'E1EDKA1', 'test/data/committed/idoc/invoic02.dict.csv') s USING (document_key)
+WHERE s.parvw = 'RS' ORDER BY c.arckey, s.partn;
+----
+123456	0000100002
+123456	0000100002
+123456XX	0000100001
+F20260023	0000100042
 
 # the oracle's totals (4.90 tax, 100.00 net, 104.90 gross), read back from the file
 query TTT
@@ -127,18 +159,18 @@ CREATE TABLE long_name AS SELECT * REPLACE (struct_update(seller, name := repeat
 FROM inv WHERE number = '123456' AND syntax = 'ubl';
 
 query TTT
-SELECT segnam, field_name, rejection LIKE '%is 120 characters, the field holds 35%' FROM invoice_to_invoic02_rejections('long_name', 'test/data/committed/idoc/invoic02.dict.csv');
+SELECT segnam, field_name, rejection LIKE '%is 120 characters, the field holds 35%' FROM invoice_to_invoic02_rejections('long_name', 'test/data/committed/idoc/invoic02.dict.csv', mapping := 'test_map');
 ----
 E1EDKA1	NAME1	true
 
 # the long name stops the default call too
 statement error
-SELECT * FROM invoice_to_invoic02('long_name', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv');
+SELECT * FROM invoice_to_invoic02('long_name', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv', mapping := 'test_map');
 ----
 invoice_to_invoic02_rejections
 
 # skip_rejected := true leaves the rejected invoice out, and only it
 query I
-SELECT count(*) FROM invoice_to_invoic02('long_name', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv', skip_rejected := true);
+SELECT count(*) FROM invoice_to_invoic02('long_name', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv', mapping := 'test_map', skip_rejected := true);
 ----
 0

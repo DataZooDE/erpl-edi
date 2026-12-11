@@ -37,16 +37,17 @@ item_id_qualifier	buyer_id	001
 item_id_qualifier	seller_id	002
 item_reference_qualifier	order_reference	001
 line_amount_qualifier	net_amount	003
-partner_number	*	(empty)
 partner_role	buyer	RE
 partner_role	seller	RS
+po_item_rule	*	as_is
 reference_qualifier	invoice_number	009
 reference_qualifier	order_reference	001
 summary_qualifier	tax	005
 summary_qualifier	tax_exclusive	010
 summary_qualifier	tax_inclusive	011
 tax_code	*	(empty)
-unit	*	*
+unit	C62	PCE
+unit	H87	PCE
 
 # every default row says whether it is verified
 query I
@@ -54,9 +55,71 @@ SELECT count(*) FROM invoic02_default_mapping() WHERE note IS NULL OR note = '';
 ----
 0
 
-# --- the fields relation over the default mapping ---------------------------------------------
+# --- the default mapping knows no partners: every invoice is rejected, each with its reasons ----
+# The seller needs a vendor row and the buyer a buyer_partner row (sources are the party's ids as
+# <scheme>:<id>, tried in order); KoSIT's XPP has no default unit; '6171175.1' is not an item by as_is.
+query TT
+SELECT DISTINCT replace(filename, 'test/data/committed/', ''), rejection
+FROM invoice_to_invoic02_fields('inv') WHERE rejection IS NOT NULL ORDER BY ALL;
+----
+akretion/pdf/invoice_EN16931.pdf	mapping invoic02_default_mapping() has no buyer_partner for the buyer (VAT:FR 05 987 654 321, 0002:987654321, 0088:3654789851)
+akretion/pdf/invoice_EN16931.pdf	mapping invoic02_default_mapping() has no vendor for the seller (VAT:FR11123456782, 0002:123456782, ID:123, 0088:587451236587, 0009:12345678200077, 0060:DUNS1235487, 0177:ODETTE254879)
+kosit/standard/01.01a-INVOICE_uncefact.xml	mapping invoic02_default_mapping() has no buyer_partner for the buyer (ID:[Buyer identifier])
+kosit/standard/01.01a-INVOICE_uncefact.xml	mapping invoic02_default_mapping() has no unit for 'XPP'
+kosit/standard/01.01a-INVOICE_uncefact.xml	mapping invoic02_default_mapping() has no vendor for the seller (VAT:DE 123456789, LEGAL:[HRA-Eintrag])
+kosit/standard/01.01a-INVOICE_uncefact.xml	order line reference '6171175.1' gives no PO item by the po_item_rule 'as_is' of mapping invoic02_default_mapping(); it needs matching against the purchase order's items (material, quantity), which reads SAP and is not done by erpl_edi
+kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no buyer_partner for the buyer (ID:BI12345678)
+kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no unit for 'XPP'
+kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no vendor for the seller (VAT:DE123456789, LEGAL:[HRB-Eintrag])
+
+# --- a customer's mapping: its vendors, its company code, its reading of XPP and of KoSIT's PO lines -
+# The akretion seller is found by its GLN (0088), the second of its ids with a row; VAT comes first but has none.
+# KoSIT 01.01a's seller writes order lines as <PO>.<item> ('6171175.1'): po_dot_item for that vendor only.
 statement ok
-CREATE TABLE f AS SELECT * FROM invoice_to_invoic02_fields('inv');
+CREATE TABLE test_map AS FROM invoic02_default_mapping();
+
+statement ok
+INSERT INTO test_map VALUES
+  ('vendor', 'VAT:DE 123456789', '0000100001', 'KoSIT 01.01a seller'),
+  ('vendor', 'VAT:DE123456789', '0000100002', 'KoSIT 01.02a seller'),
+  ('vendor', '0088:587451236587', '0000100042', 'akretion seller, by GLN'),
+  ('buyer_partner', '*', '1000', 'one company code receives every invoice'),
+  ('unit', 'XPP', 'PCE', 'this customer books XPP (piece, package code) as PCE'),
+  ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'this vendor writes <PO>.<item>');
+
+statement ok
+CREATE TABLE f AS SELECT * FROM invoice_to_invoic02_fields('inv', mapping := 'test_map');
+
+# the vendor and company-code partners come from the mapping, never the raw seller id
+query TTT
+SELECT replace(filename, 'test/data/committed/', ''), qualifier, value FROM f
+WHERE segnam = 'E1EDKA1' AND field_name = 'PARTN' ORDER BY ALL;
+----
+akretion/pdf/invoice_EN16931.pdf	RE	1000
+akretion/pdf/invoice_EN16931.pdf	RS	0000100042
+kosit/standard/01.01a-INVOICE_uncefact.xml	RE	1000
+kosit/standard/01.01a-INVOICE_uncefact.xml	RS	0000100001
+kosit/standard/01.02a-INVOICE_ubl.xml	RE	1000
+kosit/standard/01.02a-INVOICE_ubl.xml	RS	0000100002
+
+# units: C62 by the default row, XPP by the customer's
+query TT
+SELECT DISTINCT replace(filename, 'test/data/committed/', ''), value FROM f
+WHERE field_name = 'MENEE' ORDER BY ALL;
+----
+akretion/pdf/invoice_EN16931.pdf	PCE
+kosit/standard/01.01a-INVOICE_uncefact.xml	PCE
+kosit/standard/01.02a-INVOICE_ubl.xml	PCE
+
+# KoSIT 01.01a line 1 refers to '6171175.1' (oracle) and the header has no PO: po_dot_item gives
+# PO 6171175, item 1
+query TTT
+SELECT field_name, value, rejection FROM f
+WHERE filename LIKE '%01.01a-INVOICE_uncefact.xml' AND segnam = 'E1EDP02' AND seg_index = 1 ORDER BY ALL;
+----
+BELNR	6171175	NULL
+QUALF	001	NULL
+ZEILE	1	NULL
 
 # all three invoices map without a rejection
 query II
@@ -151,7 +214,6 @@ spec(grp, field, segnam, qualifier, field_name, numeric) AS (VALUES
     ('totals', 'tax_exclusive', 'E1EDS01', '010', 'SUMME', true),
     ('totals', 'tax_inclusive', 'E1EDS01', '011', 'SUMME', true),
     ('line', 'quantity', 'E1EDP01', '', 'MENGE', true),
-    ('line', 'unit', 'E1EDP01', '', 'MENEE', false),
     ('line', 'net', 'E1EDP01', '', 'NETWR', true),
     ('line', 'price', 'E1EDP01', '', 'VPREI', true),
     ('line', 'order_line_reference', 'E1EDP02', '001', 'ZEILE', false),
@@ -162,6 +224,8 @@ spec(grp, field, segnam, qualifier, field_name, numeric) AS (VALUES
     ('line', 'net', 'E1EDP26', '003', 'BETRG', true))
 SELECT o.path, s.segnam, s.qualifier, greatest(o.idx, 1) AS seg_index, s.field_name, o.value, s.numeric
 FROM o JOIN spec s USING (grp, field)
+-- 01.01a's '6171175.1' is converted by the vendor's PO item rule (asserted above), not copied
+WHERE NOT (o.path LIKE '%01.01a-INVOICE_uncefact.xml' AND o.field = 'order_line_reference')
 UNION ALL
 -- the position of a line, and the header's order number repeated on every line's E1EDP02
 SELECT DISTINCT path, 'E1EDP01', '', idx, 'POSEX', idx::VARCHAR, false FROM o WHERE grp = 'line'
@@ -184,7 +248,7 @@ ORDER BY ALL;
 query I
 SELECT count(*) FROM expected;
 ----
-130
+123
 
 # lines without a buyer item id get no E1EDP19 001; a line with neither seller id nor name gets no 002
 query TI
@@ -195,16 +259,12 @@ akretion/pdf/invoice_EN16931.pdf	5
 kosit/standard/01.01a-INVOICE_uncefact.xml	2
 kosit/standard/01.02a-INVOICE_ubl.xml	1
 
-# --- a customer mapping: other roles, a partner number, a unit conversion ---------------------
+# --- changing the customer's mapping: the buyer as sold-to party ----------------------------------
 statement ok
-CREATE TABLE my_map AS FROM invoic02_default_mapping();
+CREATE TABLE my_map AS FROM test_map;
 
 statement ok
 UPDATE my_map SET target = 'AG' WHERE kind = 'partner_role' AND source = 'buyer';
-
-statement ok
-INSERT INTO my_map VALUES ('partner_number', 'FR11123456782', '0000100042', 'vendor master, by VAT id'),
-                          ('unit', 'C62', 'PCE', 'SAP ISO code for piece');
 
 query TT
 SELECT DISTINCT field_name, value FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
@@ -213,6 +273,7 @@ ORDER BY ALL;
 ----
 MENEE	PCE
 PARTN	0000100042
+PARTN	1000
 PARVW	AG
 PARVW	RS
 
@@ -231,7 +292,7 @@ statement ok
 DELETE FROM my_map WHERE kind = 'document_type' AND source = '380';
 
 statement ok
-DELETE FROM my_map WHERE kind = 'unit' AND source = '*';
+DELETE FROM my_map WHERE kind = 'unit' AND source = 'XPP';
 
 query TT
 SELECT DISTINCT replace(filename, 'test/data/committed/', ''), rejection
@@ -258,10 +319,36 @@ CREATE TABLE inbox AS SELECT * FROM read_invoice(['test/data/hostile/pdf/plain.p
     'test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml']);
 
 query TT
-SELECT DISTINCT replace(filename, 'test/data/', ''), rejection FROM invoice_to_invoic02_fields('inbox')
+SELECT DISTINCT replace(filename, 'test/data/', ''), rejection FROM invoice_to_invoic02_fields('inbox', mapping := 'test_map')
 WHERE rejection IS NOT NULL;
 ----
 hostile/pdf/plain.pdf	not an invoice (read.not_an_invoice)
+
+# --- PO item rules: an unknown rule name is a rejection, not a silent fallback -------------------
+statement ok
+CREATE TABLE rule_map AS FROM test_map;
+
+statement ok
+UPDATE rule_map SET target = 'as_is,last_digits' WHERE kind = 'po_item_rule' AND source = '0000100001';
+
+query T
+SELECT DISTINCT rejection FROM invoice_to_invoic02_fields('inv', mapping := 'rule_map') WHERE rejection IS NOT NULL;
+----
+mapping rule_map has an unknown po_item_rule 'as_is,last_digits' (rules: as_is, po_dot_item, lookup)
+
+# lookup: a direct row per reference wins where the rule list asks for it
+statement ok
+UPDATE rule_map SET target = 'lookup' WHERE kind = 'po_item_rule' AND source = '0000100001';
+
+statement ok
+INSERT INTO rule_map VALUES ('po_item', '6171175.1', '10', 'item 10 of PO 6171175');
+
+query TT
+SELECT field_name, value FROM invoice_to_invoic02_fields('inv', mapping := 'rule_map')
+WHERE filename LIKE '%01.01a-INVOICE_uncefact.xml' AND segnam = 'E1EDP02' AND field_name IN ('BELNR', 'ZEILE')
+ORDER BY ALL;
+----
+ZEILE	10
 
 # --- lazy binding: the IDoc macros exist without erpl_idoc and say what is missing -------------
 query I
