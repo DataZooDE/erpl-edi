@@ -107,3 +107,26 @@ statement error
 SELECT * FROM validate_document('test/data/xsd_mutants/cii_twice.xml', schema := 'cii-full');
 ----
 unknown schema 'cii-full' (known: cii-minimum, cii-basic-wl, cii-basic, cii-en16931, cii-extended, ubl-invoice, ubl-creditnote) [validate.schema]
+
+# the hostile battery never fails validate_document; every file read_document rejects is a row with
+# the same rule (kind syntax/limit/pdf), and no hostile file is reported valid by accident
+statement ok
+CREATE TABLE hostile_read AS
+SELECT filename, regexp_extract(error, '\[([a-z_.]+)\]', 1) AS rule
+FROM read_document('test/data/hostile/**/*.{pdf,xml}', ignore_errors := true, include_raw := false)
+WHERE error IS NOT NULL;
+
+statement ok
+CREATE TABLE hostile_val AS SELECT * FROM validate_document('test/data/hostile/**/*.{pdf,xml}');
+
+query TTT
+SELECT r.filename, r.rule, v.rule
+FROM hostile_read r LEFT JOIN hostile_val v ON v.filename = r.filename AND v.kind <> 'xsd'
+WHERE v.rule IS DISTINCT FROM r.rule
+ORDER BY 1;
+----
+
+query I
+SELECT count(*) FROM hostile_val WHERE kind <> 'xsd' AND filename NOT IN (SELECT filename FROM hostile_read);
+----
+0

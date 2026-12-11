@@ -44,6 +44,9 @@ It is part of the [erpl](https://erpl.io) family, next to
   - check for cancellation while they parse.
   
   With `ignore_errors := true`, a broken file becomes an error row instead of a failed query.
+- **Structural validation with an XPath.** `validate_document` checks each file against the XSD of its
+  detected profile (Factur-X/ZUGFeRD MINIMUM … EXTENDED, XRechnung, UBL 2.1) and returns one row per
+  violation. `document_valid(content)` is the boolean form. The rules are compiled in; nothing is downloaded.
 
 ### Status
 
@@ -51,7 +54,7 @@ It is part of the [erpl](https://erpl.io) family, next to
 |---|---|
 | Read ZUGFeRD/Factur-X (PDF, XML), XRechnung CII/UBL, Peppol BIS invoices and credit notes | ✅ |
 | Detect Order-X, ZUGFeRD 1.0 | ✅ (detected, `raw` only) |
-| Structural validation (`validate_document`) | planned (P1b) |
+| Structural (XSD) validation: CII profiles, XRechnung, UBL 2.1 (`validate_document`, `document_valid`) | ✅ |
 | Write XRechnung / Peppol / ZUGFeRD PDF/A-3, KSeF, XAdES | planned (P2) |
 | EDIFACT / X12 / VDA, other document classes | planned (P3/P4) |
 | LLM extraction from plain PDFs | planned (P5) |
@@ -140,6 +143,7 @@ WHERE error IS NOT NULL;
 | Guide | What it covers |
 |---|---|
 | [01 Reading an AP inbox](docs/guides/01-reading-an-inbox.md) | `read_invoice` / `read_document`, formats, profiles, PDFs, globs, errors, `raw` |
+| [02 Structural validation](docs/guides/02-validation.md) | `validate_document` / `document_valid`, schema per profile, XPath findings, rules |
 | [Contracts (developers)](docs/dev/CONTRACTS.md) | layers, limits, the raw view, errors, network policy |
 | [Fixture sources](docs/dev/FIXTURE-SOURCES.md) | where every test file comes from, and its licence |
 
@@ -151,6 +155,7 @@ results.
 `plugins/erpl-edi` is a Claude Code plugin. Its skills are organised by task, not by function.
 - `erpl-edi-read-inbox` reads a folder of e-invoices, explains formats and profiles, finds what is
   wrong with a file, and reaches fields outside the model.
+- `erpl-edi-validate` checks e-invoices against their XSD and explains each finding.
 
 ```text
 /plugin marketplace add DataZooDE/erpl-edi
@@ -166,6 +171,8 @@ results.
 | `document_detect(content)` | what a BLOB or XML text is: STRUCT(format, syntax, container, version, profile, class, specification_id, error). Unknown or hostile input never fails it; it gives `format = 'unknown'` and the reason in `error` (`[detect.unknown]` and others). |
 | `document_parse(content)` | the canonical document of a BLOB or XML text as VARIANT. Fails with the rule: `[detect.unknown]` for input that is not a supported document, `[document.unmapped]` for a document without a model yet. |
 | `pdf_attachments(content)` | the embedded files of a PDF BLOB: LIST(STRUCT(name, mime, relationship, description, size, content)). An attachment that cannot be decoded has NULL size and content; input that is not a PDF gives NULL. |
+| `validate_document(files, schema := NULL, maximum_object_size := 16777216, max_violations := 1000)` | one row per structural (XSD) violation, none for a valid document: `filename`, `document_index`, `schema`, `kind` (`xsd`, or `syntax`/`limit`/`pdf` for unreadable input), `severity`, `location` (XPath), `rule`, `message`, `scope` (`structural`). The schema follows the detected profile; `schema :=` names one (`cii-minimum`, `cii-basic-wl`, `cii-basic`, `cii-en16931`, `cii-extended`, `ubl-invoice`, `ubl-creditnote`). |
+| `document_valid(content)` | true if a BLOB or XML text passes structural validation under its profile's schema; false for any violation, unreadable input or a document without a schema |
 | `erpl_edi_model()` | one row per field of the class models: class, path (`[]` marks a list), SQL type |
 | `erpl_edi_version()` | the extension version |
 
@@ -181,9 +188,10 @@ description and example.
 
 ## 🎯 Scope and limits
 
-- **No Schematron business rules run.** erpl_edi reads documents; it does not certify them. A
-  syntactically valid file with wrong VAT arithmetic reads fine (the quick start shows the check in SQL).
-  For legal validation use the KoSIT validator or Mustang.
+- **Validation is structural only.** `validate_document` checks the XSD (element order, cardinality,
+  data types, lengths, attributes). EN 16931, XRechnung and Peppol business rules (Schematron) are not
+  executed: a schema-valid file with wrong VAT arithmetic passes (the quick start shows that check in
+  SQL). For legal validation use the KoSIT validator or Mustang.
 - **One embedded invoice per PDF.** The reader looks for `factur-x.xml`, `zugferd-invoice.xml`,
   `xrechnung.xml` or `order-x.xml`, and otherwise for an XML attached as `Alternative` or `Data`.
 - **Encrypted PDFs are refused**, with an error row.
