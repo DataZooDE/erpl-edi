@@ -8,3 +8,4 @@ rust/target/
 __pycache__/
 .venv/
 oracle/cache/
+.cache/
