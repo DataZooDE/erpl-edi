@@ -111,7 +111,7 @@ WHERE totals.line_net <> list_sum([l.net_amount FOR l IN lines IF l.parent_line_
 ```
 
 Anything outside the model is in `raw`, the source tree. Elements keep their canonical prefix
-(`rsm:`, `ram:`, `cac:`, `cbc:`). An element that repeats becomes a list:
+(`rsm:`, `ram:`, `ubl:`, `cac:`, `cbc:`). An element that repeats becomes a list:
 
 ```sql
 SELECT raw."rsm:CrossIndustryInvoice"."rsm:ExchangedDocumentContext"."ram:GuidelineSpecifiedDocumentContextParameter"."ram:ID" AS guideline

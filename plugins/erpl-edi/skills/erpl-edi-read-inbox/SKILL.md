@@ -73,14 +73,14 @@ FROM read_document(['test/data/committed/kosit/LICENSE', 'test/data/committed/ak
 ## Fields outside the model: `raw`
 
 `raw` is the source tree as VARIANT:
-- keys are `prefix:Name`, with the canonical prefixes `rsm`, `ram`, `udt`, `qdt` for CII and `cac`, `cbc`
+- keys are `prefix:Name`, with the canonical prefixes `rsm`, `ram`, `udt`, `qdt` for CII and `ubl` (the document root), `cac`, `cbc`
   for UBL;
 - an attribute becomes `@name`;
 - an element with attributes keeps its text as `#text`;
 - an element that repeats becomes a list.
 
 ```sql
-SELECT raw."Invoice"."cbc:CustomizationID"::VARCHAR AS customization
+SELECT raw."ubl:Invoice"."cbc:CustomizationID"::VARCHAR AS customization
 FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
 ```
 

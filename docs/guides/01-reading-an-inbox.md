@@ -111,7 +111,7 @@ FROM read_document('test/data/committed/akretion/xml/factur-x-extended.xml');
 The tree follows these rules:
 - Keys use the canonical prefixes `rsm:`/`ram:`/`udt:`/`qdt:` (CII) and `cac:`/`cbc:` (UBL), whatever
   prefixes the file used.
-- The default UBL namespace has no prefix (`Invoice`).
+- UBL document roots (Invoice, CreditNote, Order, ...) get the prefix `ubl:`, also when the file uses a default namespace (`ubl:Invoice`).
 - Attributes are `@name`, and the text of an element with attributes is `#text`.
 - An element that occurs more than once becomes a list.
 
