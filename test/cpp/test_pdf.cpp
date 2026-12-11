@@ -109,7 +109,9 @@ TEST_CASE("akretion invoice_EN16931.pdf: attachments, relationships and XMP", "[
 	CHECK(fx->relationship == "Source");
 	CHECK(fx->mime == "text/xml");
 	CHECK(fx->description == "Factur-X XML file");
-	CHECK(fx->content.compare(0, 5, "<?xml") == 0);
+	// pdfdetach -save 2: the file starts with a UTF-8 BOM (ef bb bf) before "<?xml"; content is returned raw.
+	CHECK(fx->content.compare(0, 3, "\xEF\xBB\xBF") == 0);
+	CHECK(fx->content.compare(3, 5, "<?xml") == 0);
 	CHECK(fx->content.find("CrossIndustryInvoice") != std::string::npos);
 	auto bon = Find(info, "Bon_de_livraison.pdf");
 	REQUIRE(bon);
