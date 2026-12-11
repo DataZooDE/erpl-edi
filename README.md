@@ -216,9 +216,10 @@ Read [CLAUDE.md](CLAUDE.md) for the working rules:
 
 ## 📊 Telemetry
 
-`erpl_edi` sends one anonymous event when it loads: extension name and version, platform, DuckDB
-version. It sends no SQL, paths, file contents or error texts. Turn it off with
-`SET erpl_telemetry_enabled = false;` or `DATAZOO_DISABLE_TELEMETRY=1`.
+`erpl_edi` sends one anonymous event when it loads. The event carries the extension version, the
+platform, the DuckDB version and a pseudonymous per-machine id. It never carries SQL, paths, file
+contents or error texts. Turn it off with `SET erpl_telemetry_enabled = false;` or
+`DATAZOO_DISABLE_TELEMETRY=1`. Details: [TELEMETRY.md](TELEMETRY.md).
 
 ## 📄 License
 
