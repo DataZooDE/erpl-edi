@@ -79,10 +79,46 @@ No public sample files found on GitHub (code and repo search) or web search. Onl
 | EU DSS | esig/dss 6.5.1 (GitHub) | LGPL-2.1 | demo webapp images exist (unverified) | for PAdES/signature checks only |
 
 ## 9. SAP IDoc definitions (P6, INVOIC02)
-| Source | Pin | Licence | Content | Rec |
-|---|---|---|---|---|
-| INVOIC02 segment dictionary + segment tree (`invoic02.dict.csv`, `invoic02.structure.csv`) | **none yet** | — | Must be read from a real SAP system with erpl_idoc's `sap_idoc_dictionary` / `sap_idoc_structure` (`IDOCTYPE_READ_COMPLETE`). The a4h trial has no INVOIC basic or message type (no MM/FI), so nothing has been read (2026-12-11). Never authored by hand, from documentation or from memory: offsets and lengths must be SAP's own. | COMMIT under `test/data/committed/idoc/` once read, with system, release and date here |
+
+`test/data/committed/idoc/invoic02.dict.csv` (442 fields), `invoic02.structure.csv` (29 segments) and
+`invoic02.qualifiers.csv` (domain fixed values with source URLs).
+
+**Status: docs-derived, release 750, unconfirmed against a live S/4.** Not read from an SAP system (the
+a4h trial has no INVOIC basic or message type) and not written from memory: two independent
+transcriptions of third-party copies of SAP documentation agreed on all 432 ECC fields; the definition was
+then extended to release 750 (E2EDP01011, E2EDP02002, E2EDP19003, E1IDOCENHANCEMENT), with segment lengths
+matching a real release-750 sample IDoc. Both erpl-idoc validators return no rows for it. Copied 2026-12-11.
+
+Baseline (ECC 6.0 era, 432 fields):
+
+| id | Source | Used for |
+|---|---|---|
+| SOURCE-1 | kupdf.net re-host of a WE60 export "SAP Structure of Basic IDOC Type INVOIC02": https://kupdf.net/download/sap-structure-of-basic-idoc-type-invoic02_5af4870ae2b6f5bf7b7e68e8_pdf (third party) | segments, order, occurrences; per field name, type, offset, length, description |
+| SOURCE-2 | sapdatasheet.org DDIC pages, `https://www.sapdatasheet.org/abap/tabl/<segment>.html` and `/abap/doma/<domain>.html` (third party, CRM snapshot) | data elements; domain fixed values (qualifiers.csv) |
+| SOURCE-3 | beyondse16.com, https://beyondse16.com/2020/04/16/complete-segment-list-of-sap-idoc-invoic02-invoice-billing-document/ (third party) | hierarchy cross-check |
+| SOURCE-4 | SAP Help, Logistics Invoice Verification, "Inbound Processing of IDocs Received", https://help.sap.com/saphelp_sfin100/helpdata/en/30/6fb6531de6b64ce10000000a174cb4/content.htm (SAP) | qualifier usage for inbound invoices: BSART INVO/CRME; PARVW LF/RS/RE; E1EDK02 009; IDDAT 012/024; E1EDK18 001-004; E1EDP02 001/016; E1EDP19 003/002; E1EDP26 003/005; SUMID 011/010 |
+| SOURCE-5 | ecosio, https://ecosio.com/en/blog/composition-and-structure-of-a-invoic-idoc-in-sap-erp/ and https://ecosio.com/en/blog/idocs-in-s4hana/ (third party) | cross-check; list of S/4 additions |
+
+Release-750 additions:
+
+| id | Source | Used for |
+|---|---|---|
+| X1 | https://github.com/Saumasis-Official/Sales-Portal/blob/HEAD/sales-portal-mt-ecom/src/utils/PO_ORDERS05_VEN.xsd (SAP-generated ORDERS05 schema) | names, order, lengths, descriptions of the added E1EDP01/02/19 fields |
+| X2 | https://github.com/espoon-voltti/evaka/blob/HEAD/service/src/main/idoc-schema/ORDERS05.xsd | cross-check; E1IDOCENHANCEMENT placement in ORDERS05 |
+| X3 | https://github.com/golden-on/hybris_tp/blob/HEAD/hybris/hybris/bin/modules/sap-asynchronous-order-management/saporderexchange/resources/schema/orders05/ORDERS05.XSD | intermediate segment versions |
+| X4 | https://github.com/greltel/IDoctor/tree/HEAD/transpiler/ddic (`e1edp01.tabl.xml`, `e1edp19.tabl.xml`) | cross-check of names, order, lengths, CHAR type |
+| X5 | https://github.com/blueseerERP/blueseer/blob/master/sf/edi/sampledata/ACME_IDOC_INVOIC02out.txt (sample flat INVOIC02, DOCREL 750) | segment definition names and SDATA lengths 625/186/282: the consistency check |
+| X6 | erpl-idoc `test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.dict.csv` / `.structure.csv` (a real SAP export) | E1IDOCENHANCEMENT fields and placement |
+| X7 | https://ecosio.com/en/blog/idocs-in-s4hana/ | candidate list of S/4 additions |
+
+Known gaps (from the transcription notes): 132 baseline fields and the 8 added fields have no data
+element; `mandatory` is false for every field by convention; E1IDOCENHANCEMENT's position and occmax in
+INVOIC02 are unsourced; E1EDP01 REQ_SEG_LONG, STK_SEG_LONG, EXPECTED_VALUE and LIMIT_AMOUNT (later
+versions) are left out; qualifiers.csv comes from a CRM snapshot, so a given ERP release may have more or
+fewer fixed values.
+
 | erpl_idoc v2.0.1 extension | community-extensions, latest (v2026.12.09 on 2026-12-11), via `make idoc_extension` | BSL (erpl_idoc) | test dependency only; not linked, not shipped | FETCH (build/erpl_idoc_ext) |
+|---|---|---|---|---|
 
 ## Gaps
 - VDA: nothing public.

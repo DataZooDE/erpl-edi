@@ -5,9 +5,9 @@
 #   encoder's reason. Needs:
 #   - erpl_idoc for DuckDB v2.0.1, installed by `make idoc_extension` into build/erpl_idoc_ext
 #     (ERPL_EDI_IDOC_EXT_DIR, set by the Makefile when it is there);
-#   - a real INVOIC02 dictionary and segment tree (ERPL_EDI_INVOIC02_DIR, a directory holding
-#     invoic02.dict.csv and invoic02.structure.csv). Neither is committed yet: no INVOIC02 definition
-#     has been read from an SAP system (docs/dev/FIXTURE-SOURCES.md). Without both the file is skipped.
+#   - the INVOIC02 dictionary and segment tree in test/data/committed/idoc (docs-derived, release 750,
+#     unconfirmed against a live S/4; docs/dev/FIXTURE-SOURCES.md section 9).
+#   Without the extension the file is skipped, so CI does not need it.
 # group: [erpl_edi]
 
 require erpl_edi
@@ -16,19 +16,11 @@ require json
 
 require-env ERPL_EDI_IDOC_EXT_DIR
 
-require-env ERPL_EDI_INVOIC02_DIR
-
 statement ok
-SET extension_directory = '${ERPL_EDI_IDOC_EXT_DIR}';
+SET extension_directory = '{ERPL_EDI_IDOC_EXT_DIR}';
 
 statement ok
 LOAD erpl_idoc;
-
-statement ok
-SET VARIABLE dict = '${ERPL_EDI_INVOIC02_DIR}/invoic02.dict.csv';
-
-statement ok
-SET VARIABLE structure = '${ERPL_EDI_INVOIC02_DIR}/invoic02.structure.csv';
 
 statement ok
 CREATE TABLE golden AS SELECT * FROM read_csv('test/data/golden/invoic02_detail.csv', all_varchar := true);
@@ -36,19 +28,30 @@ CREATE TABLE golden AS SELECT * FROM read_csv('test/data/golden/invoic02_detail.
 statement ok
 SET VARIABLE files = (SELECT list(DISTINCT path ORDER BY path) FROM golden);
 
+# the oracle's three files plus the CII twin of the UBL 01.02a, so a plain CII XML encodes too
 statement ok
-CREATE TABLE inv AS SELECT * FROM read_invoice(getvariable('files'));
+CREATE TABLE inv AS SELECT * FROM read_invoice(list_append(getvariable('files'),
+    'test/data/committed/kosit/standard/01.02a-INVOICE_uncefact.xml'));
 
-# the three sample invoices encode
-query I
-SELECT count(*) FROM invoice_to_invoic02_rejections('inv', getvariable('dict'));
+# KoSIT 01.01a refers to purchase-order line '6171175.1' (BT-132): E1EDP02-ZEILE holds 6 characters.
+# That invoice is rejected with the encoder's reason, never cut to '617117'.
+query TTTT
+SELECT number, segnam, field_name, rejection LIKE '%''6171175.1'' is 9 characters, the field holds 6%'
+FROM invoice_to_invoic02_rejections('inv', 'test/data/committed/idoc/invoic02.dict.csv');
 ----
-0
+123456XX	E1EDP02	ZEILE	true
+
+# by default a rejected invoice stops invoice_to_invoic02, naming the rejections macro
+statement error
+SELECT * FROM invoice_to_invoic02('inv', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv');
+----
+invoice_to_invoic02_rejections
 
 statement ok
-CREATE TABLE recs AS SELECT * FROM invoice_to_invoic02('inv', getvariable('dict'), getvariable('structure'),
+CREATE TABLE recs AS SELECT * FROM invoice_to_invoic02('inv', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv',
     control := {mandt: '001', sndpor: 'SAPEDI', sndprt: 'LS', sndprn: 'EINVOICE',
-                rcvpor: 'SAPA4H', rcvprt: 'LS', rcvprn: 'A4HCLNT001'});
+                rcvpor: 'SAPA4H', rcvprt: 'LS', rcvprn: 'A4HCLNT001', credat: DATE '2026-12-11'},
+    skip_rejected := true);
 
 # one control record per invoice, INVOIC02 / INVOIC, the invoice number as archive key
 query TTT
@@ -57,68 +60,85 @@ FROM recs r, LATERAL (SELECT sap_idoc_control_fields(r.raw_record) AS c) WHERE r
 ORDER BY c.arckey;
 ----
 INVOIC02	INVOIC	123456
-INVOIC02	INVOIC	123456XX
+INVOIC02	INVOIC	123456
 INVOIC02	INVOIC	F20260023
+
+# the control record carries what control set, inbound direction and the creation date
+query TTTTT
+SELECT DISTINCT c.direct, c.mandt, c.sndprn, c.rcvprn, c.credat
+FROM recs r, LATERAL (SELECT sap_idoc_control_fields(r.raw_record) AS c) WHERE r.record_type = 'C';
+----
+2	001	EINVOICE	A4HCLNT001	20261211
 
 # sound against the type's syntax and the dictionary
 query I
-SELECT count(*) FROM sap_idoc_validate('recs', getvariable('structure'), getvariable('dict'));
+SELECT count(*) FROM sap_idoc_validate('recs', 'test/data/committed/idoc/invoic02.structure.csv', 'test/data/committed/idoc/invoic02.dict.csv');
 ----
 0
 
-# every value of the fields relation is in the encoded segments, field for field
+# every value of the fields relation is in the encoded segments of the invoices that were written
 query TTTT
 SELECT f.number, f.segnam, f.field_name, f.value
 FROM invoice_to_invoic02_fields('inv') f
-LEFT JOIN (SELECT r.document_key, d.segnam, d.field_name, d.value
-           FROM sap_idoc_decode_fields('recs', getvariable('dict')) d
-           JOIN (SELECT DISTINCT document_key FROM recs) r USING (document_key)) e
+LEFT JOIN sap_idoc_decode_fields('recs', 'test/data/committed/idoc/invoic02.dict.csv') e
   ON e.document_key = f.document_key AND e.segnam = f.segnam AND e.field_name = f.field_name
  AND (trim(e.value) = trim(f.value)
       OR TRY_CAST(trim(e.value) AS DECIMAL(19,6)) = TRY_CAST(f.value AS DECIMAL(19,6))
       OR strftime(TRY_CAST(f.value AS DATE), '%Y%m%d') = trim(e.value))
 WHERE f.value IS NOT NULL AND f.value <> '' AND e.value IS NULL
+  AND f.document_key IN (SELECT document_key FROM recs)
 ORDER BY ALL;
 ----
 
 # a COPY round trip: the file a Unicode file port reads, read back
 statement ok
 COPY (SELECT raw_record FROM recs ORDER BY document_key, record_index)
-  TO '__TEST_DIR__/invoic02.idoc' (FORMAT sap_idoc, framing 'lf', dict getvariable('dict'));
+  TO '{TEST_DIR}/invoic02.idoc' (FORMAT sap_idoc, framing 'lf', dict 'test/data/committed/idoc/invoic02.dict.csv');
 
 query I
-SELECT count(*) FROM sap_idoc_validate('__TEST_DIR__/invoic02.idoc', getvariable('structure'), getvariable('dict'));
+SELECT count(*) FROM sap_idoc_validate('{TEST_DIR}/invoic02.idoc', 'test/data/committed/idoc/invoic02.structure.csv', 'test/data/committed/idoc/invoic02.dict.csv');
 ----
 0
 
-query TT
-SELECT c.arckey, s.name1
-FROM sap_idoc_read_control('__TEST_DIR__/invoic02.idoc') c
-JOIN sap_idoc_read_segment('__TEST_DIR__/invoic02.idoc', 'E1EDKA1', getvariable('dict')) s USING (document_key)
-WHERE s.parvw = 'RS' ORDER BY c.arckey;
+query TTTT
+SELECT c.arckey, s.name1, s.ort01, s.pstlz
+FROM sap_idoc_read_control('{TEST_DIR}/invoic02.idoc') c
+JOIN sap_idoc_read_segment('{TEST_DIR}/invoic02.idoc', 'E1EDKA1', 'test/data/committed/idoc/invoic02.dict.csv') s USING (document_key)
+WHERE s.parvw = 'RS' ORDER BY c.arckey, c.document_key;
 ----
-123456	[Seller name]
-123456XX	[Seller name]
-F20260023	LE FOURNISSEUR
+123456	[Seller name]	[Seller city]	12345
+123456	[Seller name]	[Seller city]	12345
+F20260023	LE FOURNISSEUR	PARIS	75018
+
+# the oracle's totals (4.90 tax, 100.00 net, 104.90 gross), read back from the file
+query TTT
+SELECT c.arckey, s.sumid, CAST(trim(s.summe) AS DECIMAL(19,2))
+FROM sap_idoc_read_control('{TEST_DIR}/invoic02.idoc') c
+JOIN sap_idoc_read_segment('{TEST_DIR}/invoic02.idoc', 'E1EDS01', 'test/data/committed/idoc/invoic02.dict.csv') s USING (document_key)
+WHERE c.arckey = 'F20260023' ORDER BY s.sumid;
+----
+F20260023	005	4.90
+F20260023	010	100.00
+F20260023	011	104.90
 
 # --- rejections: a value the segment cannot hold is a row with the encoder's reason -------------
 statement ok
-CREATE TABLE long_name AS SELECT * REPLACE (struct_insert(seller, name := repeat('X', 120)) AS seller)
-FROM inv WHERE number = '123456';
+CREATE TABLE long_name AS SELECT * REPLACE (struct_update(seller, name := repeat('X', 120)) AS seller)
+FROM inv WHERE number = '123456' AND syntax = 'ubl';
 
-query TT
-SELECT segnam, rejection LIKE '%characters, the field holds%' FROM invoice_to_invoic02_rejections('long_name', getvariable('dict'));
+query TTT
+SELECT segnam, field_name, rejection LIKE '%is 120 characters, the field holds 35%' FROM invoice_to_invoic02_rejections('long_name', 'test/data/committed/idoc/invoic02.dict.csv');
 ----
-E1EDKA1	true
+E1EDKA1	NAME1	true
 
-# by default a rejected invoice stops invoice_to_invoic02, naming the rejections macro
+# the long name stops the default call too
 statement error
-SELECT * FROM invoice_to_invoic02('long_name', getvariable('dict'), getvariable('structure'));
+SELECT * FROM invoice_to_invoic02('long_name', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv');
 ----
 invoice_to_invoic02_rejections
 
 # skip_rejected := true leaves the rejected invoice out, and only it
 query I
-SELECT count(*) FROM invoice_to_invoic02('long_name', getvariable('dict'), getvariable('structure'), skip_rejected := true);
+SELECT count(*) FROM invoice_to_invoic02('long_name', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv', skip_rejected := true);
 ----
 0
