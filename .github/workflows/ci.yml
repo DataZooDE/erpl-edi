@@ -25,6 +25,8 @@ jobs:
     name: Core unit tests (no DuckDB)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      ERPL_EDI_REQUIRE_FIXTURES: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +35,14 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libpugixml-dev zlib1g-dev
       - name: Fetch Catch2 header from the DuckDB submodule
         run: git submodule update --init --depth 1 duckdb extension-ci-tools
+      - uses: astral-sh/setup-uv@v6
+      - name: Cache fetched fixtures
+        uses: actions/cache@v4
+        with:
+          path: test/data/external
+          key: fixtures-${{ hashFiles('test/data/MANIFEST.toml') }}
+      - name: Fetch and verify fixtures
+        run: make -f make/edi.mk fixtures fixtures_verify
       - name: Catch2 over src/edi
         run: make core_tests VCPKG_PREFIX=/usr
 
@@ -57,13 +67,14 @@ jobs:
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: sql-${{ runner.os }}
+      - uses: astral-sh/setup-uv@v6
       - name: Cache fetched fixtures
         uses: actions/cache@v4
         with:
           path: test/data/external
           key: fixtures-${{ hashFiles('test/data/MANIFEST.toml') }}
       - name: Fetch and verify fixtures
-        run: make fixtures && make fixtures_verify
+        run: make -f make/edi.mk fixtures fixtures_verify
       - name: Build
         run: make release
       - name: sqllogictest
