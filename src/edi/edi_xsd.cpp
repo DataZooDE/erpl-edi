@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <unordered_map>
 #include <iterator>
 
 namespace edi {
@@ -154,8 +155,8 @@ bool DatePart(const std::string &s, size_t &i) {
 		j++;
 	}
 	size_t ylen = j - i;
-	if (ylen < 4 || ylen > 9 || (ylen > 4 && s[i] == '0')) {
-		return false;
+	if (ylen < 4 || ylen > 9 || (ylen > 4 && s[i] == '0') || year == 0) {
+		return false; // XSD 1.0 (and libxml2) have no year 0000
 	}
 	i = j;
 	int mo, d;
@@ -275,6 +276,7 @@ bool CheckLanguage(const std::string &s) {
 //! Returns decoded length in octets, or -1 if not valid base64.
 long long Base64Octets(const std::string &s) {
 	size_t n = 0, pad = 0;
+	char last = 0; // last data character
 	for (char c : s) {
 		if (IsXmlSpace(c)) {
 			continue;
@@ -285,12 +287,17 @@ long long Base64Octets(const std::string &s) {
 			if (pad) {
 				return -1;
 			}
+			last = c;
 		} else {
 			return -1;
 		}
 		n++;
 	}
 	if (n % 4 != 0 || pad > 2) {
+		return -1;
+	}
+	// the unused bits of the last data character must be zero
+	if ((pad == 2 && !std::strchr("AQgw", last)) || (pad == 1 && !std::strchr("AEIMQUYcgkosw048", last))) {
 		return -1;
 	}
 	return static_cast<long long>(n / 4 * 3) - static_cast<long long>(pad);
@@ -415,21 +422,35 @@ private:
 	}
 
 	std::string Step(const Frame &f) {
-		size_t k = 1;
-		if (f.parent) {
-			for (size_t i = 0; i < f.idx; i++) {
-				const XmlNode &s = f.parent->children[i];
-				if (s.name == f.node->name && s.ns == f.node->ns) {
-					k++;
-				}
-			}
-		}
+		size_t k = f.parent ? Ordinals(*f.parent)[f.idx] : 1;
 		return QName(f.node->ns.str(), f.node->name) + "[" + std::to_string(k) + "]";
 	}
 
-	const std::string &Prefix(const std::string &ns) {
+	//! XPath positions of all children of `parent` (1-based among same-name siblings), O(children) once.
+	const std::vector<uint32_t> &Ordinals(const XmlNode &parent) {
+		auto it = ordinals_.find(&parent);
+		if (it != ordinals_.end()) {
+			return it->second;
+		}
+		std::vector<uint32_t> ord(parent.children.size());
+		std::unordered_map<std::string, uint32_t> seen;
+		std::string key;
+		for (size_t i = 0; i < parent.children.size(); i++) {
+			if ((i & 1023) == 1023) {
+				ctx_.CheckCancel();
+			}
+			const XmlNode &c = parent.children[i];
+			key.assign(c.ns.str());
+			key += '\x01';
+			key += c.name;
+			ord[i] = ++seen[key];
+		}
+		return ordinals_.emplace(&parent, std::move(ord)).first->second;
+	}
+
+	const char *Prefix(const std::string &ns) {
 		if (ns.empty()) {
-			return empty_;
+			return "";
 		}
 		if (!walked_) {
 			walked_ = true;
@@ -438,7 +459,7 @@ private:
 		return PrefixOf(ns);
 	}
 
-	const std::string &PrefixOf(const std::string &ns) {
+	const char *PrefixOf(const std::string &ns) {
 		struct Known {
 			const char *uri;
 			const char *prefix;
@@ -449,20 +470,19 @@ private:
 		    {ns::UBL_EXT, "ext"},
 		    {"urn:oasis:names:specification:ubl:schema:xsd:QualifiedDataTypes-2", "qdt"},
 		    {"urn:oasis:names:specification:ubl:schema:xsd:UnqualifiedDataTypes-2", "udt"},
+		    {kXsiNs, "xsi"},
 		};
 		for (auto &k : known) {
 			if (ns == k.uri) {
-				known_tmp_ = k.prefix;
-				return known_tmp_;
+				return k.prefix;
 			}
 		}
-		for (auto &p : unknown_) {
-			if (p.first == ns) {
-				return p.second;
-			}
+		auto it = unknown_.find(ns);
+		if (it == unknown_.end()) {
+			// node-based map: the prefix strings never move
+			it = unknown_.emplace(ns, "ns" + std::to_string(unknown_.size() + 1)).first;
 		}
-		unknown_.emplace_back(ns, "ns" + std::to_string(unknown_.size() + 1));
-		return unknown_.back().second;
+		return it->second.c_str();
 	}
 
 	//! Assign unknown-namespace prefixes in document order.
@@ -471,6 +491,9 @@ private:
 		while (!stack.empty()) {
 			const XmlNode *n = stack.back();
 			stack.pop_back();
+			if ((++walked_nodes_ & 1023) == 0) {
+				ctx_.CheckCancel();
+			}
 			PrefixOf(n->ns.str());
 			for (auto &a : n->attrs) {
 				if (!a.ns.empty()) {
@@ -483,9 +506,14 @@ private:
 		}
 	}
 
+	//! Element and attribute names come from the document: cap them (a legitimate name is far shorter).
+	static std::string Bounded(const std::string &name) {
+		return name.size() <= kMaxName ? name : BoundedSnippet(name, kMaxName);
+	}
+
 	std::string QName(const std::string &ns, const std::string &local) {
-		const std::string &p = Prefix(ns);
-		return p.empty() ? local : p + ":" + local;
+		const char *p = Prefix(ns);
+		return *p ? std::string(p) + ":" + Bounded(local) : Bounded(local);
 	}
 
 	// ----- simple types -----
@@ -497,9 +525,15 @@ private:
 		const std::string *v = &raw;
 		std::string tmp;
 		if (st.base == Builtin::NormalizedString) {
+			// whiteSpace=replace: TAB/CR/LF are spaces before the facets apply
 			if (raw.find_first_of("\r\n\t") != std::string::npos) {
-				Report("xsd.datatype", "'" + BoundedSnippet(raw) + "' is not a valid xs:normalizedString", suffix);
-				return false;
+				tmp = raw;
+				for (char &c : tmp) {
+					if (c == '\r' || c == '\n' || c == '\t') {
+						c = ' ';
+					}
+				}
+				v = &tmp;
 			}
 		} else if (st.base != Builtin::String && !IsCollapsed(raw)) {
 			tmp = Collapse(raw);
@@ -595,8 +629,8 @@ private:
 	// ----- attributes -----
 	void Attributes(const XmlNode &n, uint32_t first, uint32_t count, bool any_attr) {
 		for (const XmlAttr &a : n.attrs) {
-			if (a.ns == kXsiNs) {
-				continue;
+			if (a.ns == kXsiNs && (a.name == "schemaLocation" || a.name == "noNamespaceSchemaLocation")) {
+				continue; // hints only; xsi:nil (nothing here is nillable) and xsi:type are reported below
 			}
 			const AttrDecl *decl = nullptr;
 			for (uint32_t i = 0; i < count; i++) {
@@ -606,11 +640,11 @@ private:
 					break;
 				}
 			}
-			std::string suffix = "/@" + (a.ns.empty() ? a.name : QName(a.ns.str(), a.name));
+			std::string suffix = "/@" + (a.ns.empty() ? Bounded(a.name) : QName(a.ns.str(), a.name));
 			if (decl) {
 				CheckSimple(sch_.simple_types[decl->simple_type], a.value, suffix);
 			} else if (!any_attr) {
-				Report("xsd.attribute_unexpected", "unexpected attribute " + BoundedSnippet(a.name), suffix);
+				Report("xsd.attribute_unexpected", "unexpected attribute " + (a.ns.empty() ? Bounded(a.name) : QName(a.ns.str(), a.name)), suffix);
 			}
 		}
 		for (uint32_t i = 0; i < count; i++) {
@@ -874,7 +908,7 @@ private:
 		if ((++count_ & 1023) == 0) {
 			ctx_.CheckCancel();
 		}
-		if (depth > ctx_.limits().max_depth + 8) {
+		if (depth > ctx_.limits().max_depth + kDepthSlack) {
 			ThrowLimit("limit.depth", "element nesting too deep for validation");
 		}
 		frames_.push_back({&n, parent, idx});
@@ -938,10 +972,14 @@ private:
 	std::vector<std::vector<uint32_t>> elem_cache_;
 	std::vector<char> elem_cached_;
 
-	std::string empty_;
-	std::string known_tmp_;
+	static constexpr size_t kMaxName = 128;
+	// the parser already enforces max_depth; the slack only guards against a table cycle
+	static constexpr uint32_t kDepthSlack = 8;
 	bool walked_ = false;
-	std::vector<std::pair<std::string, std::string>> unknown_;
+	uint64_t walked_nodes_ = 0;
+	std::unordered_map<std::string, std::string> unknown_;
+	// same-name ordinals of a parent's children, computed once per parent that gets a report
+	std::unordered_map<const XmlNode *, std::vector<uint32_t>> ordinals_;
 };
 
 } // namespace
