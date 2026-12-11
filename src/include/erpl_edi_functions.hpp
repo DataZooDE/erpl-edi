@@ -1,0 +1,13 @@
+#pragma once
+
+#include "duckdb.hpp"
+
+namespace duckdb {
+
+//! The registration hub. Each module adds one Register<Module>(loader) in its own
+//! register_<module>.cpp; only the integrator edits this list.
+void RegisterEdiFunctions(ExtensionLoader &loader);
+
+void RegisterVersionFunctions(ExtensionLoader &loader);
+
+} // namespace duckdb

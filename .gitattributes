@@ -1,0 +1,3 @@
+# Fixtures are byte-exact (EDI separators, 128-byte VDA records, SHA-256 pins).
+test/data/** -text
+test/fuzz/** -text

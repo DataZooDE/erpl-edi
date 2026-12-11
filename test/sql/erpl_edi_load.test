@@ -1,0 +1,15 @@
+# name: test/sql/erpl_edi_load.test
+# description: the extension loads and documents itself
+# group: [erpl_edi]
+
+require erpl_edi
+
+query I
+SELECT erpl_edi_version() <> '';
+----
+true
+
+query I
+SELECT description IS NOT NULL FROM duckdb_functions() WHERE function_name = 'erpl_edi_version';
+----
+true

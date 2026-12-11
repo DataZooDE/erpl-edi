@@ -1,0 +1,10 @@
+build/
+.crew/
+test/data/external/
+duckdb_unittest_tempdir/
+*.log
+.env
+rust/target/
+__pycache__/
+.venv/
+oracle/cache/
