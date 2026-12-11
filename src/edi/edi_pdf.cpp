@@ -1939,6 +1939,9 @@ PdfInfo Doc::Run(const PdfSelection &sel) {
 		PdfAttachment &att = info.attachments[i];
 		const uint64_t before = ctx_.decoded();
 		try {
+			if (ctx_.DecodedBudgetExhausted()) {
+				ThrowLimit("limit.decoded_bytes", "decompressed-content budget of the document is used up");
+			}
 			const Obj *so = Get(stream_nums[i]);
 			if (!so || !so->stream) {
 				Fail("pdf.malformed", "embedded file stream is gone", ObjLoc(stream_nums[i]));

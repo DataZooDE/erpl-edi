@@ -47,6 +47,11 @@ INSERT INTO expected VALUES
   ('pdf/strings.pdf', NULL),
   ('pdf/xmp_attr.pdf', NULL),
   ('pdf/xrefstream.pdf', NULL),
+  ('pdf/corrupt_invoice_only.pdf', 'pdf.malformed'),
+  -- 64 attachments sharing one 300 MiB bomb: budget rollbacks are capped, the file fails in seconds
+  ('pdf/shared_bombs.pdf', 'limit.decoded_bytes'),
+  -- a corrupt supplement next to a valid factur-x.xml: the invoice is read, with a warning
+  ('pdf/corrupt_supplement.pdf', NULL),
   ('pdf/cycle_skip.pdf', NULL),
   ('pdf/hybrid_gap.pdf', NULL),
   ('pdf/hybrid_xref.pdf', NULL),
@@ -105,5 +110,27 @@ test/data/hostile/xml/billion_laughs.xml: XML with a DOCTYPE
 # the error text never contains file content (no XXE echo)
 query I
 SELECT count(*) FROM got WHERE error LIKE '%/etc/hostname%' OR error LIKE '%lol%lol%';
+----
+0
+
+# a corrupt supplement does not lose the invoice: values from factur-x.xml, one skip warning
+query TTT
+SELECT document.number, document.totals.payable::VARCHAR, [w.rule FOR w IN warnings]
+FROM read_document('test/data/hostile/pdf/corrupt_supplement.pdf');
+----
+INV-ISO-1	119.00	[pdf.attachment_skipped]
+
+# pdf_attachments lists an undecodable attachment instead of failing the call
+query TTT
+SELECT a.name, a.size IS NULL, a.content IS NULL
+FROM (SELECT unnest(pdf_attachments(content)) a FROM read_blob('test/data/hostile/pdf/corrupt_supplement.pdf'))
+ORDER BY 1;
+----
+factur-x.xml	false	false
+supplement.xml	true	true
+
+# every failure names its rule exactly once
+query I
+SELECT count(*) FROM got WHERE len(regexp_extract_all(error, '\[' || rule || '\]')) > 1;
 ----
 0

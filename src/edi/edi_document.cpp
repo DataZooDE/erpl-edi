@@ -132,7 +132,9 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 			auto close = msg.find(']');
 			d.rule = msg.size() > 2 && msg[0] == '[' && close != std::string::npos ? msg.substr(1, close - 1) : "pdf.malformed";
 			d.location = "pdf:attachment " + BoundedSnippet(failed.front()->name);
-			d.message = "invoice attachment '" + BoundedSnippet(failed.front()->name) + "' cannot be read: " + msg;
+			// the rule goes into d.rule (the DuckDB layer appends it once), the message keeps the text after it
+			auto text = close != std::string::npos && close + 2 <= msg.size() ? msg.substr(close + 2) : msg;
+			d.message = "invoice attachment '" + BoundedSnippet(failed.front()->name) + "' cannot be read: " + text;
 			if (d.rule.compare(0, 6, "limit.") == 0) {
 				d.kind = DiagKind::Limit;
 			}
