@@ -11,6 +11,8 @@ Attachment-isolation fixtures (one bad attachment must not lose the invoice):
   corrupt_supplement.pdf    valid factur-x.xml (EN16931 CII, invoice INV-ISO-1, payable 119.00) + supplement.xml
                             (relationship Data) whose flate stream is corrupt -> zugferd + pdf.attachment_skipped
   corrupt_invoice_only.pdf  factur-x.xml with a corrupt flate stream and nothing else -> pdf.malformed
+  shared_bombs.pdf          64 *.xml attachments sharing one 300 MiB zero stream: per-attachment budget
+                            rollbacks must not multiply the decompression work -> limit.decoded_bytes, fast
 """
 import os
 import random
@@ -425,6 +427,18 @@ def xref_indirect_filter_pdf():
     return bytes(out)
 
 
+def shared_bombs_pdf():
+    objs = base_objs()
+    arr = b"["
+    for i in range(64):
+        name = b"f%04d.xml" % i
+        objs[10 + i] = filespec(name, 200)
+        arr += b"(%s) %d 0 R " % (name, 10 + i)
+    objs[3] = b"<< /Names %s] >>" % arr
+    objs[200] = stream(flate_zeros(300 << 20), b"/Type /EmbeddedFile /Subtype /text#2Fxml /Filter /FlateDecode ")
+    return build(objs)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     files = {}
@@ -555,6 +569,7 @@ def main():
     files["xref_indirect_filter.pdf"] = xref_indirect_filter_pdf()
     files["corrupt_supplement.pdf"] = corrupt_supplement_pdf()
     files["corrupt_invoice_only.pdf"] = corrupt_invoice_only_pdf()
+    files["shared_bombs.pdf"] = shared_bombs_pdf()
 
     for name, data in sorted(files.items()):
         with open(os.path.join(OUT, name), "wb") as f:

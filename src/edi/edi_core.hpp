@@ -94,6 +94,8 @@ public:
 	void SetCancelCheck(std::function<bool()> check) { cancel_check_ = std::move(check); }
 
 	uint64_t decoded() const { return decoded_; }
+	//! All decompression done for this document, including what a rollback gave back.
+	uint64_t decoded_work() const { return decoded_work_; }
 	uint64_t nodes() const { return nodes_; }
 
 private:
@@ -101,6 +103,7 @@ private:
 	const std::atomic<bool> *cancel_;
 	std::function<bool()> cancel_check_;
 	uint64_t decoded_ = 0;
+	uint64_t decoded_work_ = 0;
 	uint64_t nodes_ = 0;
 };
 

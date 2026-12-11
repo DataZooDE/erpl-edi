@@ -1075,3 +1075,23 @@ TEST_CASE("ParseDocuments: an oversize candidate does not eat the budget of the 
 	REQUIRE(docs.size() == 1);
 	CHECK(docs[0].document_json.find("F20260023") != std::string::npos);
 }
+
+TEST_CASE("ReadPdf: budget rollbacks for failed attachments are capped (shared_bombs.pdf)", "[pdf][isolation]") {
+	// 64 attachments share one 300 MiB zero stream. Each failed decode gives its budget back so a
+	// supplement cannot starve the invoice, but all rollbacks together give back at most one budget:
+	// the decompression work for the document stays within 2x max_decoded_bytes, not 64x.
+	Limits limits;
+	limits.max_decoded_bytes = 1u << 20;
+	auto bytes = Slurp(std::string(HOSTILE) + "shared_bombs.pdf");
+	ParseContext ctx(limits);
+	PdfInfo info;
+	try {
+		info = ReadPdf(ByteView(bytes), ctx);
+	} catch (const EdiError &e) {
+		CHECK(e.diag.rule == "limit.decoded_bytes"); // also fine: the document stops once the cap is reached
+	}
+	for (auto &a : info.attachments) {
+		CHECK_FALSE(a.decoded);
+	}
+	CHECK(ctx.decoded_work() <= 2 * limits.max_decoded_bytes + (1u << 20));
+}

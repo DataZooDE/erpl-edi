@@ -61,6 +61,7 @@ void ParseContext::CheckInput(uint64_t bytes) const {
 
 void ParseContext::ChargeDecoded(uint64_t bytes) {
 	decoded_ += bytes;
+	decoded_work_ += bytes;
 	if (decoded_ > limits_.max_decoded_bytes) {
 		ThrowLimit("limit.decoded_bytes", "decompressed content exceeds " + std::to_string(limits_.max_decoded_bytes) +
 		                                      " bytes (possible decompression bomb)");
