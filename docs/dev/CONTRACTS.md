@@ -37,7 +37,9 @@ Fixed caps that do not raise an error:
 - XMP packets over 1 MiB are ignored (`pdf.too_large`, caught; the XMP fields stay empty).
 - The PDF scan fallback gives up after 16 trailer/catalogue candidates that ran into EOF.
 - A PDF attachment that fails to decode does not fail the document while another invoice
-  candidate decodes (`pdf.attachment_skipped` warning).
+  candidate decodes (`pdf.attachment_skipped` warning). Its partial output is given back to the
+  decoded budget, but only until one budget has been given back per document; after that, and
+  once the budget is used up, further attachments fail without decoding.
 
 Non-limit rules: `detect.unknown`, `detect.format_mismatch`, `xml.malformed`, `xml.doctype`,
 `xml.namespace`, `xml.internal`, `pdf.malformed`, `pdf.encrypted`, `pdf.cycle`,

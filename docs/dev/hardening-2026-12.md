@@ -32,32 +32,32 @@ Two reviews ran on P1. Their finding IDs appear in test names, commit messages a
 | ID | Finding | Status |
 |---|---|---|
 | R-F1 | `read_invoice` silently dropped non-invoices | fixed: a row with `read.not_an_invoice` |
-| R-F2, R-S7 | `pdf_attachments` failed on a large unrelated attachment | in progress: per-attachment decode isolation |
-| R-F3 | Hostile battery could not detect a broken selector | in progress: core `lazy_big` test through `ParseDocuments` |
-| R-F4, R-S3 | One undecodable candidate lost the invoice | in progress: per-attachment decode isolation |
+| R-F2, R-S7 | `pdf_attachments` failed on a large unrelated attachment | fixed: listed with NULL size and content |
+| R-F3 | Hostile battery could not detect a broken selector | fixed: core `lazy_big` tests through `ParseDocuments` and decode-all |
+| R-F4, R-S3 | One undecodable candidate lost the invoice | fixed: ranked candidates, `pdf.attachment_skipped`; budget rollbacks capped at one budget (`shared_bombs.pdf`: 66 s → 2 s) |
 | R-F5 | Cancellation became an error row | fixed: `InterruptException` |
-| R-F6 | No end-to-end interrupt test | open |
+| R-F6 | No end-to-end interrupt test | fixed: `scripts/test_interrupt.py` in `process_tests` |
 | R-F7, R-S6 | Broken catalogue example | fixed; every catalogue example is parsed in `surface_contract.test` |
 | R-F8 | Rule table in the skill wrong and incomplete | fixed |
 | R-F9 | "Please report it" footer on expected errors | open (shared `DATAZOO_GUARD`) |
 | R-F10 | Errors named `read_document` for `read_invoice` calls | fixed |
 | R-F11 | `document_parse` unmapped error without a rule | fixed: `[document.unmapped]` |
-| R-F12 | Tautological XMP warning test | in progress |
+| R-F12 | Tautological XMP warning test | fixed (mutation-checked) |
 | R-F13, R-S8 | Gate scripts asserted nothing; offline `sql_tests` needed network | fixed: `process_tests` |
 | R-F14 | `document_detect` runs the full mapping | follow-up |
 | R-F15 | `pdf_attachments` failed on non-PDF rows | fixed: NULL |
 | R-F16, R-S5 | `document_detect` gave no reason for unknown XML | fixed: `[detect.unknown]` |
 | R-F17 | Internal functions in the `edi` category | fixed |
-| R-F18 | Wall-clock assertions | in progress |
-| R-F19 | Doc check passed zero-row results | open |
+| R-F18 | Wall-clock assertions | fixed: generous hang guards only |
+| R-F19 | Doc check passed zero-row results | fixed: `empty_results.txt` allowlist |
 | R-F20 | Small nits | partly fixed |
 | R-S1, R-S2 | Telemetry opt-out could not stop the load event; docs incomplete | fixed: `DO_NOT_TRACK`, `DATAZOO_DISABLE_TELEMETRY`, sentinel test |
-| R-S4 | Markup pre-count counted `=` in text | open |
+| R-S4 | Markup pre-count counted `=` in text | fixed: start tags and their attributes only |
 | R-S9 | Internal review transcript in the repo | fixed: replaced by this file |
-| R-S10 | Rules and fixed caps undocumented | open |
+| R-S10 | Rules and fixed caps undocumented | fixed: CONTRACTS §2 |
 | R-S11 | Decoded budget per file, no SQL knob | follow-up |
 | R-S12 | Three UTF-8 repair rules | follow-up |
-| R-S13 | Scalars lacked the `bad_alloc` safety net | open |
+| R-S13 | Scalars lacked the `bad_alloc` safety net | fixed |
 | R-S14 | MAC fallback for the machine id | documented in TELEMETRY.md |
 | R-S15 | Hybrid-xref override is silent | open |
 | R-S16 | Small cleanups | open |
