@@ -20,7 +20,8 @@ struct PdfAttachment {
 	std::string relationship; // /AFRelationship, e.g. "Alternative", "Data", "Source"; "" if absent
 	std::string description;  // /Desc, UTF-8; "" if absent
 	std::string content;      // decoded bytes ("" when !decoded)
-	bool decoded = false;     // false: a decode_if selector skipped this attachment (metadata only)
+	bool decoded = false;     // false: skipped by a decode_if selector, or decoding failed (see decode_error)
+	std::string decode_error; // "[rule] message" when decoding this attachment failed on its own; "" otherwise
 };
 
 struct PdfInfo {

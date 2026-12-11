@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "edi_core.hpp"
+#include "edi_document.hpp"
 #include "edi_pdf.hpp"
 
 #include <algorithm>
@@ -908,4 +909,144 @@ TEST_CASE("regression: the fuzz corpus and recorded crashes stay fixed", "[pdf][
 	}
 	printf("  replayed %d corpus/recorded fuzz inputs\n", n);
 	CHECK(n >= 10);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Per-attachment failure isolation and candidate ranking
+// ---------------------------------------------------------------------------------------------
+
+struct AttSpec {
+	std::string name;
+	std::string rel;    // /AFRelationship
+	std::string data;   // stream bytes as stored
+	std::string filter; // "" or e.g. "/Filter /FlateDecode"
+};
+
+//! A PDF whose /AF lists the given attachments in order (objects 10+3i: filespec, 11+3i: stream).
+static std::string PdfWithAttachments(const std::vector<AttSpec> &atts) {
+	std::map<int, std::string> objs = {{1, ""}, {2, PAGES_EMPTY}};
+	std::string af;
+	for (size_t i = 0; i < atts.size(); i++) {
+		int fs = 10 + 2 * (int)i, st = fs + 1;
+		af += std::to_string(fs) + " 0 R ";
+		objs[fs] = "<< /Type /Filespec /F (" + atts[i].name + ") /UF (" + atts[i].name + ") /EF << /F " +
+		           std::to_string(st) + " 0 R >> /AFRelationship /" + atts[i].rel + " >>";
+		objs[st] = RawStream(atts[i].data, "/Type /EmbeddedFile /Subtype /text#2Fxml " + atts[i].filter + " ");
+	}
+	objs[1] = "<< /Type /Catalog /Pages 2 0 R /AF [" + af + "] >>";
+	return MiniPdf(objs);
+}
+
+static const std::string BAD_FLATE = std::string("\x78\x9c") + std::string(64, '\xff');
+
+static std::string ReadAll(const std::string &path) {
+	return Slurp(path);
+}
+
+TEST_CASE("ReadPdf: a corrupt or unsupported attachment fails alone (both overloads)", "[pdf][isolation]") {
+	auto good = ReadAll("test/data/committed/akretion/xml/factur-x-basic.xml");
+	auto bytes = PdfWithAttachments({{"a.xml", "Data", BAD_FLATE, "/Filter /FlateDecode"},
+	                                 {"b.xml", "Data", "<b/>", ""},
+	                                 {"c.xml", "Data", "zzz", "/Filter /LZWDecode"},
+	                                 {"factur-x.xml", "Alternative", good, ""}});
+	for (int variant = 0; variant < 2; variant++) {
+		INFO("variant " << variant);
+		ParseContext ctx;
+		auto info = variant == 0 ? ReadPdf(ByteView(bytes), ctx)
+		                         : ReadPdf(ByteView(bytes), ctx, [](const PdfAttachment &) { return true; });
+		REQUIRE(info.attachments.size() == 4);
+		auto a = Find(info, "a.xml"), b = Find(info, "b.xml"), c = Find(info, "c.xml"), f = Find(info, "factur-x.xml");
+		CHECK(!a->decoded);
+		CHECK(a->content.empty());
+		CHECK(a->decode_error.find("[pdf.malformed]") != std::string::npos);
+		CHECK(b->decoded);
+		CHECK(b->content == "<b/>");
+		CHECK(b->decode_error.empty());
+		CHECK(!c->decoded);
+		CHECK(c->decode_error.find("[pdf.unsupported_filter]") != std::string::npos);
+		CHECK(f->decoded);
+		CHECK(f->content == good);
+		// only the successful attachments are charged
+		CHECK(ctx.decoded() == b->content.size() + f->content.size());
+	}
+}
+
+TEST_CASE("ReadPdf: whole-document failures still throw (cancellation)", "[pdf][isolation]") {
+	auto bytes = PdfWithAttachments({{"a.xml", "Data", BAD_FLATE, "/Filter /FlateDecode"}});
+	std::atomic<bool> cancel(true);
+	ParseContext ctx(Limits(), &cancel);
+	try {
+		ReadPdf(ByteView(bytes), ctx);
+		FAIL("expected EdiError");
+	} catch (EdiError &e) {
+		CHECK(e.diag.rule == "limit.cancelled");
+	}
+}
+
+TEST_CASE("ParseDocuments ranks candidates: factur-x, zugferd-invoice, xrechnung, order-x, then related xml", "[pdf][document][ranking]") {
+	auto basic = ReadAll("test/data/committed/akretion/xml/factur-x-basic.xml");      // F20260023
+	auto en16931 = ReadAll("test/data/committed/akretion/xml/factur-x-en16931.xml");  // another number
+	auto number_of = [](const std::string &pdf) {
+		ParseContext ctx;
+		auto docs = ParseDocuments(ByteView(pdf), ctx, ParseOptions());
+		REQUIRE(docs.size() == 1);
+		return docs[0].document_json;
+	};
+	// listed order is the reverse of the rank: order-x.xml first, xrechnung.xml second
+	auto pdf = PdfWithAttachments({{"order-x.xml", "Alternative", en16931, ""}, {"XRechnung.xml", "Alternative", basic, ""}});
+	CHECK(number_of(pdf).find("F20260023") != std::string::npos);
+	// a related xml ranks below every e-invoice name, even when listed first
+	pdf = PdfWithAttachments({{"other.xml", "Data", en16931, ""}, {"zugferd-invoice.xml", "Alternative", basic, ""}});
+	CHECK(number_of(pdf).find("F20260023") != std::string::npos);
+	// factur-x.xml beats zugferd-invoice.xml
+	pdf = PdfWithAttachments({{"zugferd-invoice.xml", "Alternative", en16931, ""}, {"factur-x.xml", "Alternative", basic, ""}});
+	CHECK(number_of(pdf).find("F20260023") != std::string::npos);
+}
+
+TEST_CASE("ParseDocuments falls through a failed candidate to a lower-ranked one, with a warning", "[pdf][document][ranking]") {
+	auto basic = ReadAll("test/data/committed/akretion/xml/factur-x-basic.xml");
+	auto pdf = PdfWithAttachments({{"factur-x.xml", "Alternative", BAD_FLATE, "/Filter /FlateDecode"},
+	                               {"other.xml", "Data", basic, ""}});
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(pdf), ctx, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	CHECK(docs[0].document_json.find("F20260023") != std::string::npos);
+	int n = 0;
+	for (auto &w : docs[0].warnings) {
+		if (w.rule == "pdf.attachment_skipped") {
+			n++;
+			CHECK(w.location.find("factur-x.xml") != std::string::npos);
+		}
+	}
+	CHECK(n == 1);
+}
+
+TEST_CASE("ParseDocuments: all candidates failed throws the best-ranked failure; no candidate is 'none'", "[pdf][document][ranking]") {
+	auto pdf = PdfWithAttachments({{"other.xml", "Data", BAD_FLATE, "/Filter /FlateDecode"},
+	                               {"factur-x.xml", "Alternative", "x", "/Filter /LZWDecode"}});
+	ParseContext ctx;
+	try {
+		ParseDocuments(ByteView(pdf), ctx, ParseOptions());
+		FAIL("expected EdiError");
+	} catch (EdiError &e) {
+		CHECK(e.diag.rule == "pdf.unsupported_filter");
+	}
+	auto none = PdfWithAttachments({{"notes.txt", "Data", "hello", ""}});
+	ParseContext ctx2;
+	auto docs = ParseDocuments(ByteView(none), ctx2, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	CHECK(docs[0].detection.format == "none");
+}
+
+TEST_CASE("ParseDocuments: an oversize candidate does not eat the budget of the real invoice", "[pdf][document][isolation]") {
+	auto basic = ReadAll("test/data/committed/akretion/xml/factur-x-basic.xml");
+	Limits l;
+	l.max_decoded_bytes = basic.size() + 1000;
+	// uncompressed 10 KB candidate (over the budget left after the invoice, ranked after it)
+	auto pdf = PdfWithAttachments({{"big.xml", "Data", std::string(10000, ' '), ""},
+	                               {"factur-x.xml", "Alternative", basic, ""}});
+	ParseContext ctx(l);
+	auto docs = ParseDocuments(ByteView(pdf), ctx, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	CHECK(docs[0].document_json.find("F20260023") != std::string::npos);
 }

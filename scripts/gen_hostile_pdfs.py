@@ -6,6 +6,11 @@ Run from anywhere:  python3 scripts/gen_hostile_pdfs.py
 The expected values the tests assert for the "good" files (strings.pdf, af_only.pdf, incremental.pdf,
 xrefstream.pdf, bad_xref.pdf, no_xref.pdf) are the values written here, cross-checked with
 `qpdf --check` / `qpdf --list-attachments` / `pdfdetach -list`.
+
+Attachment-isolation fixtures (one bad attachment must not lose the invoice):
+  corrupt_supplement.pdf    valid factur-x.xml (EN16931 CII, invoice INV-ISO-1, payable 119.00) + supplement.xml
+                            (relationship Data) whose flate stream is corrupt -> zugferd + pdf.attachment_skipped
+  corrupt_invoice_only.pdf  factur-x.xml with a corrupt flate stream and nothing else -> pdf.malformed
 """
 import os
 import random
@@ -287,6 +292,65 @@ def hybrid_pdf(gaps=False):
     return bytes(out)
 
 
+CII = (
+    b'<?xml version="1.0" encoding="UTF-8"?>'
+    b'<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100" '
+    b'xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100" '
+    b'xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">'
+    b'<rsm:ExchangedDocumentContext><ram:GuidelineSpecifiedDocumentContextParameter>'
+    b'<ram:ID>urn:cen.eu:en16931:2017</ram:ID></ram:GuidelineSpecifiedDocumentContextParameter>'
+    b'</rsm:ExchangedDocumentContext>'
+    b'<rsm:ExchangedDocument><ram:ID>INV-ISO-1</ram:ID><ram:TypeCode>380</ram:TypeCode>'
+    b'<ram:IssueDateTime><udt:DateTimeString format="102">20261211</udt:DateTimeString></ram:IssueDateTime>'
+    b'</rsm:ExchangedDocument>'
+    b'<rsm:SupplyChainTradeTransaction>'
+    b'<ram:IncludedSupplyChainTradeLineItem><ram:AssociatedDocumentLineDocument><ram:LineID>1</ram:LineID>'
+    b'</ram:AssociatedDocumentLineDocument><ram:SpecifiedTradeProduct><ram:Name>Widget</ram:Name>'
+    b'</ram:SpecifiedTradeProduct><ram:SpecifiedLineTradeAgreement><ram:NetPriceProductTradePrice>'
+    b'<ram:ChargeAmount>100.00</ram:ChargeAmount></ram:NetPriceProductTradePrice></ram:SpecifiedLineTradeAgreement>'
+    b'<ram:SpecifiedLineTradeDelivery><ram:BilledQuantity unitCode="C62">1</ram:BilledQuantity>'
+    b'</ram:SpecifiedLineTradeDelivery><ram:SpecifiedLineTradeSettlement><ram:ApplicableTradeTax>'
+    b'<ram:TypeCode>VAT</ram:TypeCode><ram:CategoryCode>S</ram:CategoryCode>'
+    b'<ram:RateApplicablePercent>19.00</ram:RateApplicablePercent></ram:ApplicableTradeTax>'
+    b'<ram:SpecifiedTradeSettlementLineMonetarySummation><ram:LineTotalAmount>100.00</ram:LineTotalAmount>'
+    b'</ram:SpecifiedTradeSettlementLineMonetarySummation></ram:SpecifiedLineTradeSettlement>'
+    b'</ram:IncludedSupplyChainTradeLineItem>'
+    b'<ram:ApplicableHeaderTradeAgreement><ram:SellerTradeParty><ram:Name>Seller GmbH</ram:Name>'
+    b'</ram:SellerTradeParty><ram:BuyerTradeParty><ram:Name>Buyer AG</ram:Name></ram:BuyerTradeParty>'
+    b'</ram:ApplicableHeaderTradeAgreement><ram:ApplicableHeaderTradeDelivery/>'
+    b'<ram:ApplicableHeaderTradeSettlement><ram:InvoiceCurrencyCode>EUR</ram:InvoiceCurrencyCode>'
+    b'<ram:ApplicableTradeTax><ram:CalculatedAmount>19.00</ram:CalculatedAmount><ram:TypeCode>VAT</ram:TypeCode>'
+    b'<ram:BasisAmount>100.00</ram:BasisAmount><ram:CategoryCode>S</ram:CategoryCode>'
+    b'<ram:RateApplicablePercent>19.00</ram:RateApplicablePercent></ram:ApplicableTradeTax>'
+    b'<ram:SpecifiedTradeSettlementHeaderMonetarySummation><ram:LineTotalAmount>100.00</ram:LineTotalAmount>'
+    b'<ram:TaxBasisTotalAmount>100.00</ram:TaxBasisTotalAmount>'
+    b'<ram:TaxTotalAmount currencyID="EUR">19.00</ram:TaxTotalAmount>'
+    b'<ram:GrandTotalAmount>119.00</ram:GrandTotalAmount><ram:DuePayableAmount>119.00</ram:DuePayableAmount>'
+    b'</ram:SpecifiedTradeSettlementHeaderMonetarySummation></ram:ApplicableHeaderTradeSettlement>'
+    b'</rsm:SupplyChainTradeTransaction></rsm:CrossIndustryInvoice>')
+
+
+def corrupt_flate():
+    """A flate stream whose header is valid but whose body is garbage (inflate -> Z_DATA_ERROR)."""
+    return b"\x78\x9c" + b"\xff" * 64
+
+
+def corrupt_supplement_pdf():
+    objs = base_objs(b"[(factur-x.xml) 10 0 R (supplement.xml) 12 0 R]")
+    objs[10] = filespec(b"factur-x.xml", 11, b"Alternative")
+    objs[11] = stream(CII, b"/Type /EmbeddedFile /Subtype /text#2Fxml ")
+    objs[12] = filespec(b"supplement.xml", 13, b"Data")
+    objs[13] = stream(corrupt_flate(), b"/Type /EmbeddedFile /Subtype /text#2Fxml /Filter /FlateDecode ")
+    return build(objs)
+
+
+def corrupt_invoice_only_pdf():
+    objs = base_objs(b"[(factur-x.xml) 10 0 R]")
+    objs[10] = filespec(b"factur-x.xml", 11, b"Alternative")
+    objs[11] = stream(corrupt_flate(), b"/Type /EmbeddedFile /Subtype /text#2Fxml /Filter /FlateDecode ")
+    return build(objs)
+
+
 def lazy_big_pdf():
     """A valid factur-x.xml plus a 300 MiB-of-zeros flate attachment (> the 256 MiB decoded budget) (F10)."""
     objs = base_objs(b"[(big.bin) 12 0 R (factur-x.xml) 10 0 R]")
@@ -489,6 +553,8 @@ def main():
     files["many_nonef.pdf"] = many_nonef_pdf()
     files["cycle_skip.pdf"] = cycle_skip_pdf()
     files["xref_indirect_filter.pdf"] = xref_indirect_filter_pdf()
+    files["corrupt_supplement.pdf"] = corrupt_supplement_pdf()
+    files["corrupt_invoice_only.pdf"] = corrupt_invoice_only_pdf()
 
     for name, data in sorted(files.items()):
         with open(os.path.join(OUT, name), "wb") as f:
