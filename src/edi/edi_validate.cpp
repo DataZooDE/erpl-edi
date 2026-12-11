@@ -56,6 +56,10 @@ ValidationRow FromDiagnostic(const Diagnostic &d) {
 }
 } // namespace
 
+ValidationRow FindingFor(const Diagnostic &d) {
+	return FromDiagnostic(d);
+}
+
 std::vector<DocumentValidation> ValidateDocuments(ByteView bytes, ParseContext &ctx, const std::string &schema,
                                                   size_t max_violations) {
 	const xsd::Schema *forced = nullptr;

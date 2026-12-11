@@ -41,4 +41,7 @@ std::vector<DocumentValidation> ValidateDocuments(ByteView bytes, ParseContext &
 //! Comma-separated ids of all schemas, in registry order (for messages and docs).
 std::string KnownSchemas();
 
+//! The row for a diagnostic raised before validation (parse error, a limit): kind syntax/limit/pdf.
+ValidationRow FindingFor(const Diagnostic &d);
+
 } // namespace edi

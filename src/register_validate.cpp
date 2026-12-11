@@ -7,6 +7,7 @@
 #include "edi_files.hpp"
 
 #include "edi_validate.hpp"
+#include "edi_xsd.hpp"
 
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -71,13 +72,9 @@ unique_ptr<FunctionData> ValidateBind(ClientContext &context, TableFunctionBindI
 	}
 	if (!bind->schema.empty()) {
 		// fail at bind time, not per file: a typo in schema := is a usage error
-		edi::ParseContext probe;
-		try {
-			edi::ValidateDocuments(edi::ByteView(""), probe, bind->schema);
-		} catch (const edi::EdiError &e) {
-			if (e.diag.rule == "validate.schema") {
-				throw BinderException("%s: %s [%s]", CALLER, e.diag.message, e.diag.rule);
-			}
+		if (!edi::xsd::FindSchema(bind->schema)) {
+			throw BinderException("%s: unknown schema '%s' (known: %s) [validate.schema]", CALLER,
+			                      edi::BoundedSnippet(bind->schema), edi::KnownSchemas());
 		}
 	}
 	for (auto n : {"filename", "document_index", "schema", "kind", "severity", "location", "rule", "message",
@@ -117,8 +114,13 @@ void ValidateFile(ClientContext &context, const ValidateBindData &bind, const st
 			bytes = ReadWholeFile(context, path, bind.maximum_object_size, CALLER);
 		} catch (const edi::EdiError &e) {
 			// a file over maximum_object_size is a finding about that file
-			ValidateOut o {0, "", {"limit", "error", "", e.diag.rule, e.diag.message}};
-			out.rows.push_back(std::move(o));
+			out.rows.push_back({0, "", edi::FindingFor(e.diag)});
+			return;
+		} catch (IOException &e) {
+			// so is a file that cannot be opened or read: one bad path must not end the batch
+			string msg = ErrorData(e).RawMessage();
+			auto rule_at = msg.rfind(" [read.io]");
+			out.rows.push_back({0, "", {"io", "error", "", "read.io", rule_at == string::npos ? msg : msg.substr(0, rule_at)}});
 			return;
 		}
 		for (auto &doc : edi::ValidateDocuments(edi::ByteView(bytes), ctx, bind.schema, bind.max_violations)) {
@@ -131,8 +133,6 @@ void ValidateFile(ClientContext &context, const ValidateBindData &bind, const st
 			throw InterruptException();
 		}
 		ThrowRuleError(e);
-	} catch (Exception &) {
-		throw;
 	} catch (std::bad_alloc &) {
 		throw OutOfMemoryException("%s: %s: out of memory while validating [limit.memory]", CALLER, path);
 	}
@@ -230,15 +230,15 @@ void DocumentValidFun(DataChunk &args, ExpressionState &state, Vector &result) {
 } // namespace
 
 void RegisterValidateFunctions(ExtensionLoader &loader) {
-	RegisterDocTableFunctionSet(
-	    loader, ValidateSet(),
+	const string description =
 	    "Structural (XSD) validation of e-invoices: one row per violation, none for a valid document. Covers CII "
 	    "invoices (Factur-X/ZUGFeRD 2.x profiles MINIMUM to EXTENDED, XRechnung CII; the schema follows the "
 	    "detected profile) and UBL 2.1 Invoice/CreditNote (XRechnung UBL, Peppol BIS), also embedded in PDFs. "
-	    "location is an XPath. Unreadable input is a row (kind syntax, limit or pdf), not a failed query. "
-	    "schema := overrides the choice (cii-minimum, cii-basic-wl, cii-basic, cii-en16931, cii-extended, "
-	    "ubl-invoice, ubl-creditnote). Business rules (EN 16931, XRechnung, Peppol Schematron) are not checked: "
-	    "scope is 'structural'.",
+	    "location is an XPath. Unreadable input is a row (kind io, syntax, limit or pdf), not a failed query. "
+	    "schema := overrides the choice (" + edi::KnownSchemas() + "). Business rules (EN 16931, XRechnung, "
+	    "Peppol Schematron) are not checked: scope is 'structural'.";
+	RegisterDocTableFunctionSet(
+	    loader, ValidateSet(), description,
 	    {"SELECT filename, rule, location, message FROM validate_document('inbox/*.{pdf,xml}')"},
 	    {"files", "schema", "maximum_object_size", "max_violations"});
 	vector<ScalarFunction> valid;
