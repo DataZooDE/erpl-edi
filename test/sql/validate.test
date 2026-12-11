@@ -34,7 +34,7 @@ SELECT count(*) FROM got;
 query II
 SELECT count(*), count(*) FILTER (document_valid(content)) FROM read_blob('test/data/xsd_mutants/valid/*.xml');
 ----
-5	5
+6	6
 
 query I
 SELECT count(*) FROM validate_document('test/data/xsd_mutants/valid/*.xml');
@@ -107,7 +107,51 @@ query TTT
 SELECT filename.split('/')[-1], kind, rule FROM validate_document(['test/data/hostile/xml/billion_laughs.xml', 'test/data/hostile/pdf/plain.pdf']) ORDER BY 1;
 ----
 billion_laughs.xml	syntax	xml.doctype
-plain.pdf	xsd	xsd.no_schema
+plain.pdf	scope	xsd.no_schema
+
+# out of scope is information, not a violation: document_valid is NULL (not checked), never false
+query TT
+SELECT DISTINCT kind, severity FROM validate_document(['test/data/hostile/pdf/plain.pdf', 'test/data/committed/akretion/xml/order-x-basic.xml']);
+----
+scope	info
+
+query II
+SELECT count(*), count(document_valid(content)) FROM read_blob(['test/data/hostile/pdf/plain.pdf', 'test/data/committed/akretion/xml/order-x-basic.xml']);
+----
+2	0
+
+# document_valid(content, schema): the same check against a named schema, for a BLOB column
+query TT
+SELECT document_valid(content, 'cii-basic-wl'), document_valid(content, 'cii-en16931')
+FROM read_blob('test/data/committed/akretion/xml/factur-x-basicwl.xml');
+----
+true	false
+
+statement error
+SELECT document_valid(content, 'cii-full') FROM read_blob('test/data/committed/akretion/xml/factur-x-basicwl.xml');
+----
+unknown schema 'cii-full'
+
+# a per-file report: glob() and validate_document name files the same way, so a LEFT JOIN tells a
+# clean file (no row) from one that was never checked
+query II
+SELECT count(*), count(*) FILTER (v.filename IS NULL)
+FROM glob('test/data/xsd_mutants/*.xml') g LEFT JOIN validate_document('test/data/xsd_mutants/*.xml') v ON v.filename = g.file;
+----
+22	0
+
+# CII dates are text in the XSD (udt:DateTimeString format 102): a bad one is structurally valid;
+# read_invoice is where it shows (NULL issue_date, warning map.date)
+query T
+SELECT document_valid(content) FROM read_blob('test/data/xsd_mutants/valid/cii_date_text.xml');
+----
+true
+
+query TT
+SELECT issue_date IS NULL, list_contains([w.rule FOR w IN warnings], 'map.date')
+FROM read_invoice('test/data/xsd_mutants/valid/cii_date_text.xml');
+----
+true	true
 
 query T
 SELECT document_valid('<?xml version="1.0"?><nope/>'::BLOB);
@@ -139,7 +183,7 @@ ORDER BY 1;
 ----
 
 query I
-SELECT count(*) FROM hostile_val WHERE kind <> 'xsd' AND filename NOT IN (SELECT filename FROM hostile_read);
+SELECT count(*) FROM hostile_val WHERE kind NOT IN ('xsd', 'scope') AND filename NOT IN (SELECT filename FROM hostile_read);
 ----
 0
 

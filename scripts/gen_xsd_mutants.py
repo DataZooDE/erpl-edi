@@ -158,6 +158,9 @@ VALID = [
      lambda t: extension(t, '<x:Foo xmlns:x="urn:example:x" a="1"><x:Bar>anything</x:Bar></x:Foo>')),
     ("ubl_base64_ok.xml", UBL,
      lambda t: attachment(t, "AA==")),
+    ("cii_date_text.xml", CII,  # CII dates are xs:string in the XSD: structurally valid, caught by read_invoice
+     lambda t: once(t, '<udt:DateTimeString format="102">20160404</udt:DateTimeString>',
+                    '<udt:DateTimeString format="102">20161304</udt:DateTimeString>')),
     ("ubl_xsi_schemalocation.xml", UBL,
      lambda t: once(t, "<ubl:Invoice ", '<ubl:Invoice %s xsi:schemaLocation="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2 x.xsd" ' % XSI)),
 ]
