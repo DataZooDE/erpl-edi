@@ -1,7 +1,8 @@
 # ADR 0003: edi_invoice → INVOIC02 as macros over erpl_idoc, with a mapping table
 
-Status: proposed, 2026-12-11 (P6 slice pulled forward; HLD §12, D15, BRD FR-I1). The dictionary-free
-half has red tests; the encoding half waits for a real INVOIC02 definition (see "Waiting for").
+Status: accepted for the P6 slice, 2026-12-11 (HLD §12, D15, BRD FR-I1). Implemented against the INVOIC02
+definition in `test/data/committed/idoc`: docs-derived, release 750, unconfirmed against a live S/4
+(docs/dev/FIXTURE-SOURCES.md §9).
 
 ## Context
 Use case 1 of the agentic integration work sends incoming e-invoices into SAP as INVOIC02 IDocs.
@@ -44,8 +45,8 @@ can become that thin dispatcher; the per-type macros stay the documented buildin
 `invoice_to_invoic02_fields` is pure erpl_edi: the canonical model plus the mapping table, no
 dictionary. It is what an agent or a mapping owner reviews ("what will be written?"), what the
 tests compare with the XPath oracle, and what the encoding half turns into `STRUCT`s for
-`sap_idoc_encode_segment`. `value` is the text of the typed value handed to the encoder: dates
-`YYYY-MM-DD`, decimals as DuckDB prints them, text unchanged. Nothing is cut or rounded here:
+`sap_idoc_encode_segment`. `value` is the text of the value handed to the encoder: dates
+`YYYY-MM-DD` (written as `YYYYMMDD`), decimals without trailing zeros, text unchanged. Nothing is cut or rounded here:
 length and precision are the encoder's (dictionary's) business, and a value that does not fit is
 a rejection with the encoder's reason.
 
@@ -61,34 +62,42 @@ Customers copy the default (`CREATE TABLE my_map AS FROM invoic02_default_mappin
 pass `mapping := 'my_map'`. In the agentic set-up the table lives next to the mapping macro in an
 anofox-scenario branch and is merged with it.
 
-Shipped default (every row carries its note; **none of the qualifier codes could be verified
-against a real INVOIC02 definition yet**, so every qualifier row is noted "assumption"):
+Shipped default. The evidence is kept in three grades, because a fixed value of a domain is not the
+same as what the inbound function reads:
+- **documented**: SAP Help, Logistics Invoice Verification, "Inbound Processing of IDocs Received"
+  (SOURCE-4 in FIXTURE-SOURCES §9) names the code for inbound invoices;
+- **domain only**: the code is a fixed value of the field's domain (SOURCE-2, a CRM-system DDIC snapshot,
+  `test/data/committed/idoc/invoic02.qualifiers.csv`), but no source says inbound processing reads it;
+- **choice**: our convention, no SAP code involved.
 
-| kind | source | target | segment / field | basis |
+None of these is confirmed on a live system yet.
+
+| kind | source | target | segment / field | grade |
 |---|---|---|---|---|
-| document_type | 380 | INVO | E1EDK01-BSART | assumption: INVO/CRME as used by MM inbound invoice processing |
-| document_type | 381 | CRME | E1EDK01-BSART | assumption, as above |
-| partner_role | seller | RS | E1EDKA1-PARVW | assumption: RS = invoicing party, by which SAP finds the vendor |
-| partner_role | buyer | RE | E1EDKA1-PARVW | assumption: RE = bill-to party (AG = sold-to is the alternative) |
-| partner_number | * | (empty) | E1EDKA1-PARTN | by design: customers map the seller's VAT id to their vendor number |
-| reference_qualifier | invoice_number | 009 | E1EDK02-QUALF | assumption |
-| reference_qualifier | order_reference | 001 | E1EDK02-QUALF | assumption: 001 = customer purchase order |
-| date_qualifier | issue_date | 012 | E1EDK03-IDDAT | assumption: 012 = document date |
-| item_reference_qualifier | order_reference | 001 | E1EDP02-QUALF (BELNR = PO, ZEILE = PO item) | assumption |
-| item_id_qualifier | buyer_id | 001 | E1EDP19-QUALF | assumption: 001 = customer's material number |
-| item_id_qualifier | seller_id | 002 | E1EDP19-QUALF | assumption: 002 = vendor's material number |
-| line_amount_qualifier | net_amount | 003 | E1EDP26-QUALF | assumption |
-| summary_qualifier | tax | 005 | E1EDS01-SUMID | assumption |
-| summary_qualifier | tax_exclusive | 010 | E1EDS01-SUMID | assumption |
-| summary_qualifier | tax_inclusive | 011 | E1EDS01-SUMID | assumption |
-| tax_code | * | (empty) | E1EDK04/E1EDP04-MWSKZ | by design: left empty, SAP converts rate → tax code (assumption: its EDI tax-code table) |
-| unit | * | * | E1EDP01-MENEE | identity: UN/ECE Rec 20 codes pass through |
-| currency | * | * | E1EDK01-CURCY | identity: ISO 4217 |
-| country | * | * | E1EDKA1-LAND1 | identity: ISO 3166 alpha-2 |
+| document_type | 380 | INVO | E1EDK01-BSART | documented (INVO = invoice; BSART has no domain fixed values, value table T161) |
+| document_type | 381 | CRME | E1EDK01-BSART | documented (CRME = credit memo) |
+| partner_role | seller | RS | E1EDKA1-PARVW | documented that inbound uses LF/RS/RE; RS = invoicing party. **Assumption:** RS, not LF, is the partner that identifies the vendor |
+| partner_role | buyer | RE | E1EDKA1-PARVW | documented (RE = invoice recipient) |
+| partner_number | * | (empty) | E1EDKA1-PARTN | choice: customers map the seller's VAT id to their vendor number |
+| reference_qualifier | invoice_number | 009 | E1EDK02-QUALF | documented (009 = invoice number) |
+| reference_qualifier | order_reference | 001 | E1EDK02-QUALF | domain only (001 = customer purchase order); inbound reads the PO per item from E1EDP02 |
+| date_qualifier | issue_date | 012 | E1EDK03-IDDAT | documented (012 = document date; 024 = baseline date, not mapped) |
+| item_reference_qualifier | order_reference | 001 | E1EDP02-QUALF (BELNR = PO, ZEILE = item) | documented (001; 016 = preceding document, not mapped) |
+| item_id_qualifier | seller_id | 002 | E1EDP19-QUALF | documented (002 = vendor material number; 003 = EAN, not mapped yet) |
+| item_id_qualifier | buyer_id | 001 | E1EDP19-QUALF | domain only (001 = customer material number) |
+| line_amount_qualifier | net_amount | 003 | E1EDP26-QUALF | documented (003 = net value; 005 = absolute net value, not mapped) |
+| summary_qualifier | tax | 005 | E1EDS01-SUMID | domain only (005 = sales tax total) |
+| summary_qualifier | tax_exclusive | 010 | E1EDS01-SUMID | documented (010 = net invoice value) |
+| summary_qualifier | tax_inclusive | 011 | E1EDS01-SUMID | documented (011 = invoiced value) |
+| tax_code | * | (empty) | E1EDK04/E1EDP04-MWSKZ, source `<category>/<rate>` | choice; **assumption** that SAP derives the tax code from the rate |
+| unit | * | * | E1EDP01-MENEE | choice: UN/ECE Rec 20 passes through (**assumption:** SAP's ISO unit codes accept them) |
+| currency | * | * | E1EDK01-CURCY | choice: ISO 4217 |
+| country | * | * | E1EDKA1-LAND1 | choice: ISO 3166 alpha-2 |
 
 ### Segments and fields (the slice)
-Field names are SAP's segment field names as far as we know them; they are checked at bind time by
-`sap_idoc_encode_segment` against the real dictionary, so a wrong name fails loudly, never silently.
+Every field name exists in `invoic02.dict.csv` (checked at bind time by `sap_idoc_encode_segment`, so a
+dictionary without one fails loudly). All of them are CHAR fields there: dates are written as `YYYYMMDD`,
+amounts as their decimal text without trailing zeros, never rounded.
 
 | Segment | From the model | Fields |
 |---|---|---|
@@ -107,7 +116,7 @@ Field names are SAP's segment field names as far as we know them; they are check
 Segment order inside an IDoc follows the structure's `nr` (from `sap_idoc_structure`), not a
 hard-coded list; `ord` is `nr(top) * 10^12 + instance * 10^6 + nr(child) * 10^3 + child instance`.
 SEGNUM/PSGNUM/HLEVEL come from `sap_idoc_number`, which `invoice_to_invoic02` calls with a
-parenthesised query over `invoice_to_invoic02_segments` text built from quoted literals (erpl_idoc's
+parenthesised query over `__erpl_edi_invoic02_segments` text built from quoted literals (erpl_idoc's
 argument rule; the arguments are SQL-quoted, so no user value reaches SQL unquoted).
 
 ### Rejections, never truncation
@@ -127,22 +136,28 @@ CTEs on use (checked on 2.0.1), so this error comes before any "function does no
 
 ### Tests and CI
 - `test/sql/invoic02_fields.test`: no erpl_idoc, committed samples only; runs everywhere (CI).
-  Oracle: `codegen/golden_xpath.py --detail` → `test/data/golden/invoic02_detail.csv` (lxml).
-- `test/sql/invoic02_records.test`: `require-env ERPL_EDI_IDOC_EXT_DIR` and
-  `require-env ERPL_EDI_INVOIC02_DIR`, then `SET extension_directory`; `LOAD erpl_idoc`.
+  Oracle: `codegen/golden_xpath.py --detail` → the golden file `test/data/golden/invoic02_detail.csv` (lxml).
+- `test/sql/invoic02_records.test`: `require-env ERPL_EDI_IDOC_EXT_DIR`, then `SET extension_directory`;
+  `LOAD erpl_idoc`. Dictionary and tree: `test/data/committed/idoc`.
   `make idoc_extension` INSTALLs the signed community build into `build/erpl_idoc_ext` (a bare
   downloaded file is refused: LOAD needs the `.info` that records the community repository), and
   edi.mk exports the variable when it is there. Without either variable the file is skipped, so CI
   does not break; `require erpl_idoc` is not used because the 2.0.1 runner fails, not skips, on an
   extension it does not know.
 
-## Waiting for
-A real INVOIC02 dictionary and segment tree (`sap_idoc_dictionary` / `sap_idoc_structure` on a
-system that has the type). The a4h trial has no INVOIC basic or message type. They are never
-written by hand. Until then: no `feat:` for the encoding half, and the qualifier codes stay
-assumptions. To verify on the source system, besides the files: the fixed values of the domains
-behind E1EDKA1-PARVW (TPAR), E1EDK02-QUALF, E1EDK03-IDDAT, E1EDP19-QUALF, E1EDP26-QUALF and
-E1EDS01-SUMID (DD07L/DD07T), and which fields the inbound function reads.
+## Found on the samples
+KoSIT 01.01a refers to purchase-order line `6171175.1` (BT-132); E1EDP02-ZEILE holds 6 characters. The
+invoice is rejected with the encoder's reason rather than cut. Real EN 16931 order line references are free
+text, so this will happen in production: the remedy (a mapping kind for order line references, or a
+lookup to the SAP PO item) is open.
+
+## Open before a real posting
+- The INVOIC02 definition is docs-derived (two transcriptions of third-party copies of SAP documentation,
+  extended to release 750); confirm it with `sap_idoc_dictionary` / `sap_idoc_structure` on the target.
+- The "domain only" and "assumption" rows above: what IDOC_INPUT_INVOIC_MRM reads on the target
+  (vendor via RS or LF, company code via RE, tax code from MSATZ or from a mapped MWSKZ, unit codes).
+- POSEX is the line position 1..n (EN 16931 line ids are free text that does not fit 6 characters).
+- E1IDOCENHANCEMENT and the S/4 additions to E1EDP01/02/19 are not written.
 
 ## Consequences
 - erpl_edi gains no code dependency on erpl_idoc; one small table function guards the macros.

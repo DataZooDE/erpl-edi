@@ -38,8 +38,7 @@ export ERPL_EDI_REQUIRE_FIXTURES ?= 1
 endif
 # erpl_idoc for DuckDB v2.0.1, for the INVOIC02 tests (test/sql/invoic02_records.test). `make idoc_extension`
 # installs the community build (signed; LOAD needs its .info file, so it is INSTALLed, not downloaded) into
-# its own extension directory. Without it, or without a real INVOIC02 dictionary in ERPL_EDI_INVOIC02_DIR,
-# those tests are skipped.
+# its own extension directory. Without it that test is skipped.
 IDOC_EXT_DIR ?= $(abspath build/erpl_idoc_ext)
 .PHONY: idoc_extension
 idoc_extension:

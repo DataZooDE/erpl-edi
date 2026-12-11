@@ -55,6 +55,7 @@ It is part of the [erpl](https://erpl.io) family, next to
 | Write XRechnung / Peppol / ZUGFeRD PDF/A-3, KSeF, XAdES | planned (P2) |
 | EDIFACT / X12 / VDA, other document classes | planned (P3/P4) |
 | LLM extraction from plain PDFs | planned (P5) |
+| E-invoices → SAP INVOIC02 IDocs, composing [`erpl_idoc`](https://github.com/DataZooDE/erpl-idoc) | preview (P6 slice) |
 
 ---
 
@@ -135,11 +136,51 @@ FROM read_document(['test/data/committed/kosit/LICENSE', 'test/data/committed/ak
 WHERE error IS NOT NULL;
 ```
 
+## 🏭 Into SAP: invoices as INVOIC02 IDocs (preview)
+
+`invoice_to_invoic02` turns `read_invoice` rows into INVOIC02 IDoc records for SAP's inbound invoice
+processing. It composes the separate [`erpl_idoc`](https://github.com/DataZooDE/erpl-idoc) extension:
+erpl_edi maps, erpl_idoc encodes, numbers, validates and writes the file. Qualifiers and code
+conversions (partner roles, reference and date qualifiers, document types, units, tax codes, vendor
+numbers) come from a **mapping table**, not from the macro: start from `invoic02_default_mapping()`
+and change rows.
+
+What will be written, field by field, before anything is encoded (needs no erpl_idoc):
+
+```sql
+CREATE TABLE inv AS FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf');
+SELECT segnam, qualifier, seg_index, field_name, value
+FROM invoice_to_invoic02_fields('inv') WHERE segnam IN ('E1EDKA1', 'E1EDS01') ORDER BY ALL;
+```
+
+The IDoc file itself, with erpl_idoc loaded. The INVOIC02 dictionary and segment tree committed under
+`test/data/committed/idoc` are docs-derived (release 750) and not yet confirmed against a live
+S/4HANA system; for production read your own system's with `sap_idoc_dictionary` / `sap_idoc_structure`:
+
+```sql
+INSTALL erpl_idoc FROM community; LOAD erpl_idoc;
+CREATE TABLE inv AS FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml');
+SELECT * FROM invoice_to_invoic02_rejections('inv', 'test/data/committed/idoc/invoic02.dict.csv');  -- no rows: all encode
+CREATE TABLE recs AS FROM invoice_to_invoic02('inv', 'test/data/committed/idoc/invoic02.dict.csv',
+    'test/data/committed/idoc/invoic02.structure.csv',
+    control := {mandt: '001', sndpor: 'EINVOICE', sndprt: 'LS', sndprn: 'EINVOICE',
+                rcvpor: 'SAPS4H', rcvprt: 'LS', rcvprn: 'S4HCLNT100'});
+SELECT * FROM sap_idoc_validate('recs', 'test/data/committed/idoc/invoic02.structure.csv',
+                                'test/data/committed/idoc/invoic02.dict.csv');                  -- no rows: sound
+COPY (SELECT raw_record FROM recs ORDER BY document_key, record_index)
+  TO 'invoices.idoc' (FORMAT sap_idoc, framing 'lf', dict 'test/data/committed/idoc/invoic02.dict.csv');
+```
+
+[Guide 02](docs/guides/02-invoices-to-sap-idocs.md) covers the mapping table, rejections and the
+control record; [ADR 0003](docs/adr/0003-invoic02-mapping-macros.md) says which qualifiers are
+documented and which are still assumptions.
+
 ## 📚 Documentation
 
 | Guide | What it covers |
 |---|---|
 | [01 Reading an AP inbox](docs/guides/01-reading-an-inbox.md) | `read_invoice` / `read_document`, formats, profiles, PDFs, globs, errors, `raw` |
+| [02 Invoices into SAP as INVOIC02 IDocs](docs/guides/02-invoices-to-sap-idocs.md) | `invoice_to_invoic02`, the mapping table, rejections, validating and writing with erpl_idoc |
 | [Contracts (developers)](docs/dev/CONTRACTS.md) | layers, limits, the raw view, errors, network policy |
 | [Fixture sources](docs/dev/FIXTURE-SOURCES.md) | where every test file comes from, and its licence |
 
@@ -151,6 +192,8 @@ results.
 `plugins/erpl-edi` is a Claude Code plugin. Its skills are organised by task, not by function.
 - `erpl-edi-read-inbox` reads a folder of e-invoices, explains formats and profiles, finds what is
   wrong with a file, and reaches fields outside the model.
+- `erpl-edi-invoice-to-idoc` turns invoices into SAP INVOIC02 IDocs with erpl_idoc, with a mapping
+  table for qualifiers and codes.
 
 ```text
 /plugin marketplace add DataZooDE/erpl-edi
@@ -166,6 +209,10 @@ results.
 | `document_detect(content)` | what a BLOB or XML text is: STRUCT(format, syntax, container, version, profile, class, specification_id, error). Unknown or hostile input never fails it; it gives `format = 'unknown'` and the reason in `error` (`[detect.unknown]` and others). |
 | `document_parse(content)` | the canonical document of a BLOB or XML text as VARIANT. Fails with the rule: `[detect.unknown]` for input that is not a supported document, `[document.unmapped]` for a document without a model yet. |
 | `pdf_attachments(content)` | the embedded files of a PDF BLOB: LIST(STRUCT(name, mime, relationship, description, size, content)). An attachment that cannot be decoded has NULL size and content; input that is not a PDF gives NULL. |
+| `invoice_to_invoic02_fields(invoices, mapping := NULL)` | what will go into INVOIC02, before encoding: one row per segment field (`document_key`, `filename`, `document_index`, `number`, `segnam`, `qualifier`, `seg_index`, `parent_index`, `field_name`, `value`, `rejection`). `invoices` is a table or view of `read_invoice` rows, or e-invoice paths. Needs no erpl_idoc. |
+| `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL)` | one row per invoice problem (`document_key`, `filename`, `number`, `segnam`, `field_name`, `rejection`): a missing mapping, a value the field cannot hold, a file that is not an invoice. Needs erpl_idoc. |
+| `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | INVOIC02 records (`document_key`, `record_index`, `record_type`, `raw_record`) for `sap_idoc_validate` and `COPY … (FORMAT sap_idoc)`. `control` sets `EDI_DC40` fields by name (`direct` defaults to `'2'`, `mestyp` to `INVOIC`; `idoctyp` and `arckey` = invoice number are set by the macro). Fails when an invoice is rejected, unless `skip_rejected := true`. Needs erpl_idoc. |
+| `invoic02_default_mapping()` | the default mapping table (`kind`, `source`, `target`, `note`). Copy it, change rows, pass `mapping := 'my_map'` (a table, a view or a `.csv`). |
 | `erpl_edi_model()` | one row per field of the class models: class, path (`[]` marks a list), SQL type |
 | `erpl_edi_version()` | the extension version |
 
