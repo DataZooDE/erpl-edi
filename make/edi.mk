@@ -31,6 +31,11 @@ sanitize:
 	$(MAKE) core_tests CORE_EXTRA="-fsanitize=address,undefined -fno-omit-frame-pointer" CORE_FLAGS="-std=c++17 -O1 -g"
 
 UNITTEST=build/release/test/unittest
+# With fetched fixtures present, the fixture-backed tests (require-env ERPL_EDI_REQUIRE_FIXTURES)
+# run locally too; CI and `make gate` set the variable explicitly.
+ifneq ($(wildcard test/data/external/*),)
+export ERPL_EDI_REQUIRE_FIXTURES ?= 1
+endif
 .PHONY: sql_tests
 sql_tests:
 	@for t in test/sql/*.test; do $(UNITTEST) --test-dir . "$$t" || exit 1; done

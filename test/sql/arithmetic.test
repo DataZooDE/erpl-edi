@@ -12,6 +12,10 @@ require erpl_edi
 
 require json
 
+# needs the fetched fixtures (make fixtures); CI and make gate set this, the distribution
+# pipeline does not fetch them and skips this file
+require-env ERPL_EDI_REQUIRE_FIXTURES
+
 statement ok
 SET VARIABLE files = (SELECT list(DISTINCT path) FROM read_csv(['test/data/golden/core_fields.csv',
     'test/data/golden/corpus_fields.csv'], all_varchar := true, union_by_name := true));
