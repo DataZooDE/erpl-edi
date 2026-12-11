@@ -398,13 +398,18 @@ TEST_CASE("xsd: builtin datatypes", "[xsd][validate]") {
 	bad("Uri", std::string("a") + '\x01' + "b");
 	ok("Tok", "  a   b  ");
 	ok("NStr", "a b");
-	bad("NStr", "a\tb");
+	// normalizedString is whiteSpace=replace: TAB/CR/LF become spaces before facets, never an error (libxml2 agrees)
+	ok("NStr", "a\tb");
+	ok("NStr", "a\r\nb\n");
 	// base64: length facet 3 means 3 decoded octets
 	ok("B64", "QUJD");
 	ok("B64", "QU JD");
 	bad("B64", "QUJ");
 	bad("B64", "QUJD$");
 	bad("B64", "=QUJ");
+	// padding bits must be zero: before "==" only A/Q/g/w, before "=" only AEIMQUYcgkosw048 (libxml2 rejects others)
+	bad("B64", "QUJDRB==");
+	bad("B64", "QUJDRA=B");
 	auto v = one("B64", "QUI=");
 	REQUIRE(v.size() == 1);
 	CHECK(v[0].rule == "xsd.length");
@@ -588,4 +593,93 @@ TEST_CASE("xsd: 100,000 repeated lines validate in linear time", "[xsd][validate
 	CHECK(v.empty());
 	WARN("validated 100000 lines in " << ms << " ms");
 	CHECK(ms < 5000); // linear: ~0.1-0.5 s; quadratic: tens of seconds
+}
+
+TEST_CASE("xsd: year 0000 and base64 padding (libxml2 parity)", "[xsd][validate]") {
+	auto date = [](const std::string &s) {
+		return Run(Inv("<ID>1</ID><IssueDate>" + s + "</IssueDate><A/>" + std::string(kLine)));
+	};
+	for (const char *s : {"0000-01-01", "-0000-01-01", "0000-02-29Z"}) {
+		INFO(s);
+		auto v = date(s);
+		REQUIRE(v.size() == 1);
+		CHECK(v[0].rule == "xsd.datatype");
+	}
+	CHECK(date("0001-01-01").empty());
+	auto b64 = [](const std::string &s) {
+		return Run("<Types xmlns=\"urn:t\"><B64>" + s + "</B64></Types>");
+	};
+	// 3 octets with one '=' would be 2 octets -> length; here only the padding-bit rule is under test
+	CHECK(b64("QUJD").empty());
+	auto v = b64("QUJDRB==");
+	REQUIRE(v.size() == 1);
+	CHECK(v[0].rule == "xsd.datatype");
+}
+
+TEST_CASE("xsd: xsi attributes other than schemaLocation are refused", "[xsd][validate]") {
+	const std::string xsi = "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"";
+	// schemaLocation / noNamespaceSchemaLocation are hints and stay allowed
+	CHECK(Run(Inv(std::string("<ID>1</ID><IssueDate>2024-02-29</IssueDate><A/>") + kLine,
+	              xsi + " xsi:schemaLocation=\"urn:t t.xsd\" xsi:noNamespaceSchemaLocation=\"t.xsd\""))
+	          .empty());
+	// xsi:nil on a non-nillable element and xsi:type substitution: libxml2 rejects both
+	for (const char *a : {"xsi:nil=\"true\"", "xsi:nil=\"false\"", "xsi:type=\"Bogus\"", "xsi:whatever=\"1\""}) {
+		INFO(a);
+		auto v = Run(Inv("<ID " + xsi + " " + a + ">1</ID><IssueDate>2024-02-29</IssueDate><A/>" + std::string(kLine)));
+		REQUIRE(v.size() == 1);
+		CHECK(v[0].rule == "xsd.attribute_unexpected");
+		CHECK(v[0].location.rfind("/ns1:Invoice[1]/ns1:ID[1]/@xsi:", 0) == 0);
+	}
+}
+
+TEST_CASE("xsd: document-controlled names in messages are bounded", "[xsd][validate]") {
+	std::string big(100000, 'X');
+	auto v = Run(Inv("<ID>1</ID><IssueDate>2024-02-29</IssueDate><A/>" + std::string(kLine) + "<" + big + "/>"));
+	REQUIRE(v.size() == 1);
+	CHECK(v[0].rule == "xsd.unexpected_element");
+	CHECK(v[0].message.size() < 400);
+	CHECK(v[0].location.size() < 600);
+	v = Run("<Attrs xmlns=\"urn:t\" req=\"a\" " + big + "=\"1\"/>");
+	REQUIRE(v.size() == 1);
+	CHECK(v[0].message.size() < 400);
+	CHECK(v[0].location.size() < 600);
+}
+
+TEST_CASE("xsd: diagnostics stay linear on hostile shapes", "[xsd][validate][scale]") {
+	ParseContext ctx;
+	{
+		// 100k siblings each declaring its own default namespace, one violation: prefix assignment is linear
+		std::ostringstream os;
+		os << "<Invoice xmlns=\"urn:t\"><ID>1</ID><IssueDate>2024-01-01</IssueDate><A/>" << kLine;
+		for (int i = 0; i < 100000; i++) os << "<x xmlns=\"urn:n" << i << "\"/>";
+		os << "<ID>2</ID></Invoice>"; // foreign elements are allowed at the end; a second ID is not
+		std::string xml = os.str();
+		auto doc = ParseXml(ByteView(xml), ctx);
+		auto t0 = std::chrono::steady_clock::now();
+		ValidateOptions o;
+		o.max_violations = 1;
+		auto v = Validate(doc, kSchema, ctx, o);
+		auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+		REQUIRE(!v.empty());
+		CHECK(v[0].location == "/ns1:Invoice[1]/ns1:ID[2]");
+		WARN("100k sibling namespaces: " << ms << " ms");
+		CHECK(ms < 2000);
+	}
+	{
+		// 100k lines, the last 1000 with a bad amount: locating each violation does not rescan siblings
+		std::ostringstream os;
+		os << "<Invoice xmlns=\"urn:t\"><ID>1</ID><IssueDate>2024-01-01</IssueDate><A/>";
+		for (int i = 0; i < 100000; i++)
+			os << "<Line><Amount currencyID=\"EUR\">" << (i >= 99000 ? "x" : "1.25") << "</Amount></Line>";
+		os << "</Invoice>";
+		std::string xml = os.str();
+		auto doc = ParseXml(ByteView(xml), ctx);
+		auto t0 = std::chrono::steady_clock::now();
+		auto v = Validate(doc, kSchema, ctx);
+		auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+		REQUIRE(v.size() == 1000);
+		CHECK(v.back().location == "/ns1:Invoice[1]/ns1:Line[100000]/ns1:Amount[1]");
+		WARN("1000 tail violations in 100k lines: " << ms << " ms");
+		CHECK(ms < 2000);
+	}
 }
