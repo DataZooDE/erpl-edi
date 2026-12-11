@@ -118,3 +118,14 @@ statement error
 SELECT pdf_attachments(content) FROM read_blob('test/data/hostile/pdf/truncated.pdf');
 ----
 <!REGEX>:.*Please report.*
+
+# a path that matches nothing is a user error with a rule, no footer
+statement error
+SELECT * FROM read_document('no/such/dir/*.xml');
+----
+<!REGEX>:.*Please report.*
+
+statement error
+SELECT * FROM read_document('no/such/dir/*.xml');
+----
+no files match 'no/such/dir/*.xml' [read.no_files]

@@ -91,7 +91,7 @@ vector<string> ResolvePaths(ClientContext &context, const Value &arg, const stri
 			}
 		}
 		if (!any) {
-			throw BinderException("%s: no files match '%s'", caller, p);
+			throw BinderException("%s: no files match '%s' [read.no_files]", caller, p);
 		}
 	}
 	std::sort(out.begin(), out.end());
@@ -399,7 +399,7 @@ TableFunctionSet ScanSet() {
 	vector<LogicalType> arg_types = {LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)};
 	for (auto &arg : arg_types) {
 		TableFunction f(Identifier("__erpl_edi_scan"), vector<LogicalType> {arg},
-		                DATAZOO_GUARD(ERPL_EDI_BANNER, ScanFunction), DATAZOO_GUARD(ERPL_EDI_BANNER, ScanBind),
+		                EDI_GUARD(ScanFunction), EDI_GUARD(ScanBind),
 		                ScanInitGlobal, ScanInitLocal);
 		// 2.0: optional named parameters are typed **kwargs on the signature (as read_csv).
 		f.GetSignature().WithTypedKwargs(Identifier("options"), [](auto &kwargs) {

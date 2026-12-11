@@ -39,7 +39,7 @@ Two reviews ran on P1. Their finding IDs appear in test names, commit messages a
 | R-F6 | No end-to-end interrupt test | fixed: `scripts/test_interrupt.py` in `process_tests` |
 | R-F7, R-S6 | Broken catalogue example | fixed; every catalogue example is parsed in `surface_contract.test` |
 | R-F8 | Rule table in the skill wrong and incomplete | fixed |
-| R-F9 | "Please report it" footer on expected errors | open (shared `DATAZOO_GUARD`) |
+| R-F9 | "Please report it" footer on expected errors | fixed: `EDI_GUARD` drops it for errors with an input rule |
 | R-F10 | Errors named `read_document` for `read_invoice` calls | fixed |
 | R-F11 | `document_parse` unmapped error without a rule | fixed: `[document.unmapped]` |
 | R-F12 | Tautological XMP warning test | fixed (mutation-checked) |

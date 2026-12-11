@@ -249,8 +249,8 @@ void ModelFun(ClientContext &, TableFunctionInput &input, DataChunk &output) {
 void RegisterScalarFunctions(ExtensionLoader &loader) {
 	vector<ScalarFunction> detect, parse_json;
 	for (auto &in : {LogicalType::BLOB, LogicalType::VARCHAR}) {
-		detect.push_back(ScalarFunction({in}, DetectType(), DATAZOO_GUARD(ERPL_EDI_BANNER, DetectFun)));
-		parse_json.push_back(ScalarFunction({in}, LogicalType::VARCHAR, DATAZOO_GUARD(ERPL_EDI_BANNER, ParseJsonFun)));
+		detect.push_back(ScalarFunction({in}, DetectType(), EDI_GUARD(DetectFun)));
+		parse_json.push_back(ScalarFunction({in}, LogicalType::VARCHAR, EDI_GUARD(ParseJsonFun)));
 	}
 	RegisterDocScalarFunctionSet(
 	    loader, "document_detect", std::move(detect),
@@ -263,7 +263,7 @@ void RegisterScalarFunctions(ExtensionLoader &loader) {
 	RegisterDocScalarFunction(
 	    loader,
 	    ScalarFunction("pdf_attachments", {LogicalType::BLOB}, AttachmentsType(),
-	                   DATAZOO_GUARD(ERPL_EDI_BANNER, AttachmentsFun)),
+	                   EDI_GUARD(AttachmentsFun)),
 	    "The embedded files of a PDF (BLOB, e.g. from read_blob): name, mime type, AFRelationship, "
 	    "description, size and content (NULL for an attachment that cannot be decoded). NULL for input that is "
 	    "not a PDF; fails on an encrypted or broken PDF, naming the rule.",
@@ -282,7 +282,7 @@ void RegisterScalarFunctions(ExtensionLoader &loader) {
 
 	RegisterDocTableFunction(loader,
 	                         TableFunction(Identifier("erpl_edi_model"), vector<LogicalType> {},
-	                                       DATAZOO_GUARD(ERPL_EDI_BANNER, ModelFun), ModelBind, ModelInit),
+	                                       EDI_GUARD(ModelFun), ModelBind, ModelInit),
 	                         "The canonical class models: one row per field with its class, dotted path ([] marks "
 	                         "a list) and SQL type.",
 	                         {"SELECT * FROM erpl_edi_model() WHERE class = 'invoice'"}, {});
