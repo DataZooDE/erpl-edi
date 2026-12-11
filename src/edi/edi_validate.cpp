@@ -100,10 +100,12 @@ std::vector<DocumentValidation> ValidateDocuments(ByteView bytes, ParseContext &
 		}
 		if (!s || !docs[i].xml) {
 			ValidationRow r;
-			r.kind = "xsd";
-			r.severity = "error";
+			r.kind = "scope"; // information: not checked, not a violation
+			r.severity = "info";
 			r.rule = "xsd.no_schema";
-			std::string what = d.format == "none" ? "a PDF without an e-invoice attachment" : d.format;
+			std::string what = d.format == "none"      ? "a PDF without an e-invoice attachment"
+			                   : d.format == "unknown" ? "a document that is not a recognised e-invoice"
+			                                           : d.format;
 			if (!d.profile.empty()) {
 				what += " " + d.profile;
 			}

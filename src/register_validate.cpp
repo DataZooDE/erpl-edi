@@ -193,29 +193,41 @@ void ForEachRow(DataChunk &args, Vector &result, FN &&fn) {
 	auto &input = args.data[0];
 	for (idx_t i = 0; i < count; i++) {
 		auto v = input.GetValue(i);
-		if (v.IsNull()) {
+		// optional second argument: the schema id ("" = chosen from the detected profile)
+		Value schema = args.ColumnCount() > 1 ? args.data[1].GetValue(i) : Value("");
+		if (v.IsNull() || schema.IsNull()) {
 			result.SetValue(i, Value(result.GetType()));
 			continue;
 		}
-		result.SetValue(i, fn(v.type().id() == LogicalTypeId::BLOB ? StringValue::Get(v) : v.ToString()));
+		result.SetValue(i, fn(v.type().id() == LogicalTypeId::BLOB ? StringValue::Get(v) : v.ToString(),
+		                      schema.ToString()));
 	}
 	if (args.AllConstant()) {
 		result.SetVectorType(VectorType::CONSTANT_VECTOR);
 	}
 }
 
+//! false: any finding (incl. unreadable input); NULL: no document had a schema; true otherwise.
+Value Validity(const vector<edi::DocumentValidation> &docs) {
+	bool checked = false;
+	for (auto &d : docs) {
+		for (auto &r : d.rows) {
+			if (r.kind != "scope") {
+				return Value::BOOLEAN(false);
+			}
+		}
+		checked = checked || !d.schema.empty();
+	}
+	return checked ? Value::BOOLEAN(true) : Value(LogicalType::BOOLEAN);
+}
+
 void DocumentValidFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &context = state.GetContext();
-	ForEachRow(args, result, [&](const string &bytes) {
+	ForEachRow(args, result, [&](const string &bytes, const string &schema) {
 		edi::ParseContext ctx;
 		ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
 		try {
-			auto docs = edi::ValidateDocuments(edi::ByteView(bytes), ctx);
-			bool ok = !docs.empty();
-			for (auto &d : docs) {
-				ok = ok && d.rows.empty();
-			}
-			return Value::BOOLEAN(ok);
+			return Validity(edi::ValidateDocuments(edi::ByteView(bytes), ctx, StringUtil::Lower(schema)));
 		} catch (const edi::EdiError &e) {
 			if (e.diag.rule == "limit.cancelled") {
 				throw InterruptException();
@@ -244,13 +256,18 @@ void RegisterValidateFunctions(ExtensionLoader &loader) {
 	vector<ScalarFunction> valid;
 	for (auto &in : {LogicalType::BLOB, LogicalType::VARCHAR}) {
 		valid.push_back(ScalarFunction({in}, LogicalType::BOOLEAN, EDI_GUARD(DocumentValidFun)));
+		valid.push_back(ScalarFunction({in, LogicalType::VARCHAR}, LogicalType::BOOLEAN, EDI_GUARD(DocumentValidFun)));
 	}
 	RegisterDocScalarFunctionSet(
 	    loader, "document_valid", std::move(valid),
 	    "True if the content (BLOB or XML text) is an e-invoice that passes structural (XSD) validation under the "
-	    "schema of its detected profile, as validate_document reports it; false for any violation, unreadable "
-	    "input or a document without a schema. Business rules are not checked.",
-	    {"SELECT filename, document_valid(content) FROM read_blob('inbox/*.xml')"}, {"content"});
+	    "schema of its detected profile, or under the schema named as second argument (" + edi::KnownSchemas() +
+	        "); false for any violation or unreadable input; NULL for a document no schema covers (ZUGFeRD 1.0, "
+	        "Order-X, a PDF without an e-invoice). Business rules are not checked. To see why, run "
+	        "validate_document on the file.",
+	    {"SELECT filename, document_valid(content) FROM read_blob('inbox/*.xml')",
+	     "SELECT document_valid(content, 'cii-en16931') FROM read_blob('invoice.xml')"},
+	    {"content", "schema"});
 }
 
 } // namespace duckdb

@@ -153,10 +153,11 @@ FROM read_invoice('test/data/xsd_mutants/valid/cii_date_text.xml');
 ----
 true	true
 
+# XML that is not a recognised e-invoice is not covered by any schema: NULL, and the row says what it is
 query T
 SELECT document_valid('<?xml version="1.0"?><nope/>'::BLOB);
 ----
-false
+NULL
 
 # an unknown schema name is a binder error with a rule and the list of known ones
 statement error
