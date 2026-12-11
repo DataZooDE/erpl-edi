@@ -62,4 +62,21 @@ inline void RegisterDocScalarFunction(ExtensionLoader &loader, ScalarFunction fu
 	loader.RegisterFunction(std::move(info));
 }
 
+//! Overloads under one name (e.g. BLOB and VARCHAR), one description, all fallible. 2.0 sets hold
+//! const functions, so each overload is named and marked before it goes into the set.
+inline void RegisterDocScalarFunctionSet(ExtensionLoader &loader, const string &name, vector<ScalarFunction> overloads,
+                                         string description, vector<string> examples,
+                                         vector<string> parameter_names = {}) {
+	ScalarFunctionSet set {Identifier(name)};
+	for (auto &fun : overloads) {
+		edi_doc_detail::NameParameters(fun, parameter_names);
+		fun.SetFallible();
+		set.AddFunction(std::move(fun));
+	}
+	CreateScalarFunctionInfo info(std::move(set));
+	info.descriptions.push_back(
+	    edi_doc_detail::Describe(std::move(description), std::move(examples), std::move(parameter_names)));
+	loader.RegisterFunction(std::move(info));
+}
+
 } // namespace duckdb

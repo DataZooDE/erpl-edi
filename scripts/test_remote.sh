@@ -21,9 +21,9 @@ FROM read_invoice(['$base/akretion/pdf/invoice_EN16931.pdf',
 ORDER BY container, format;
 SQL
 )
-expected="xrechnung,xml,123456XX,336.9000
+expected="zugferd,pdf,F20260023,104.9000
 xrechnung,xml,123456XX,336.9000
-zugferd,pdf,F20260023,104.9000"
+xrechnung,xml,123456XX,336.9000"
 if [ "$out" = "$expected" ]; then
 	echo "ok   remote read over http (3 invoices)"
 else

@@ -11,6 +11,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "utf8proc_wrapper.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -232,6 +233,7 @@ void ParseFile(ClientContext &context, const ScanBindData &bind, const string &p
 		edi::Limits limits;
 		limits.max_input_bytes = bind.maximum_object_size;
 		edi::ParseContext ctx(limits);
+		ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
 		edi::ParseOptions options;
 		options.format = bind.format;
 		options.include_raw = bind.include_raw;
@@ -275,11 +277,41 @@ void ParseFile(ClientContext &context, const ScanBindData &bind, const string &p
 		row.filename = path;
 		row.error = e.what();
 		rows.push_back(std::move(row));
+	} catch (Exception &) {
+		throw; // DuckDB's own (interrupt, out of memory from the buffer manager, ...): never an error row
+	} catch (std::bad_alloc &) {
+		// Safety net: the core charges its budgets, but a library allocation can still fail.
+		if (!bind.ignore_errors) {
+			throw OutOfMemoryException("read_document: %s: out of memory while parsing [limit.memory]", path);
+		}
+		ScanRow row;
+		row.filename = path;
+		row.error = "out of memory while parsing [limit.memory]";
+		rows.push_back(std::move(row));
+	} catch (std::exception &e) {
+		// Safety net for a core invariant violation: name it, keep the scan going under ignore_errors.
+		auto msg = string("internal error while parsing: ") + e.what() + " [internal]";
+		if (!bind.ignore_errors) {
+			throw InternalException("read_document: %s: %s", path, msg);
+		}
+		ScanRow row;
+		row.filename = path;
+		row.error = msg;
+		rows.push_back(std::move(row));
 	}
 }
 
+//! Everything the core returns should be valid UTF-8; this is the last line of defence before
+//! DuckDB's Value (which rejects invalid UTF-8 outside the per-file try block).
+string ValidUtf8(string s) {
+	if (Utf8Proc::Analyze(s.data(), s.size()) == UnicodeType::INVALID) {
+		Utf8Proc::MakeValid(&s[0], s.size(), '?');
+	}
+	return s;
+}
+
 Value StrOrNull(const string &s) {
-	return s.empty() ? Value(LogicalType::VARCHAR) : Value(s);
+	return s.empty() ? Value(LogicalType::VARCHAR) : Value(ValidUtf8(s));
 }
 
 void ScanFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {

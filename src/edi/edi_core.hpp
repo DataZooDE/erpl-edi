@@ -7,6 +7,7 @@
 // and settings, and calls into the core with bytes and a ParseContext.
 
 #include <atomic>
+#include <functional>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -81,6 +82,9 @@ public:
 	void CheckAttachments(uint32_t count) const;
 	//! Cheap; parsers call it every few thousand nodes.
 	void CheckCancel() const;
+	//! An extra cancellation source polled by CheckCancel (the DuckDB layer passes the query's
+	//! interrupt state; DuckDB exposes it as a call, not as an atomic).
+	void SetCancelCheck(std::function<bool()> check) { cancel_check_ = std::move(check); }
 
 	uint64_t decoded() const { return decoded_; }
 	uint64_t nodes() const { return nodes_; }
@@ -88,6 +92,7 @@ public:
 private:
 	Limits limits_;
 	const std::atomic<bool> *cancel_;
+	std::function<bool()> cancel_check_;
 	uint64_t decoded_ = 0;
 	uint64_t nodes_ = 0;
 };

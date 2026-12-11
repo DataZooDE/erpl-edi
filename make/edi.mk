@@ -30,6 +30,7 @@ UNITTEST=build/release/test/unittest
 sql_tests:
 	@for t in test/sql/*.test; do $(UNITTEST) --test-dir . "$$t" || exit 1; done
 	scripts/test_hostile_ulimit.sh
+	scripts/test_remote.sh
 
 .PHONY: fixtures fixtures_verify
 fixtures:

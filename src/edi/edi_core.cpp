@@ -91,7 +91,7 @@ void ParseContext::CheckAttachments(uint32_t count) const {
 }
 
 void ParseContext::CheckCancel() const {
-	if (cancel_ && cancel_->load(std::memory_order_relaxed)) {
+	if ((cancel_ && cancel_->load(std::memory_order_relaxed)) || (cancel_check_ && cancel_check_())) {
 		ThrowLimit("limit.cancelled", "cancelled");
 	}
 }
