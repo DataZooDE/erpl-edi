@@ -1,0 +1,26 @@
+%PDF-1.7
+%‚„œ”
+20 0 obj
+<< /Length 20 0 R >>
+stream
+abc
+endstream
+endobj
+11 0 obj
+<< /Length 121 /Type /EmbeddedFile /Subtype /text#2Fxml >>
+stream
+<?xml version="1.0"?><rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"/>
+endstream
+endobj
+10 0 obj
+<< /Type /Filespec /F (f0000.xml) /UF (f0000.xml) /EF << /F 11 0 R >> /AFRelationship /Data >>
+endobj
+3 0 obj
+<< /Names [(f0000.xml) 10 0 R ] >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [] /Count 0 >>
+endobj
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> >>
+endobj

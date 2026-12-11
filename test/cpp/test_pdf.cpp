@@ -394,11 +394,7 @@ TEST_CASE("XMP of the XRECHNUNG corpus file", "[pdf]") {
 // Hardening battery (crew review 2026-12-11: F1 F3 F5 F7 F8 F10 F11 F12 F13 F14)
 // ---------------------------------------------------------------------------------------------
 
-static const char *CATALOG_MINIMAL = "<< /Type /Catalog /Pages 2 0 R >>";
 static const char *PAGES_EMPTY = "<< /Type /Pages /Kids [] /Count 0 >>";
-static const char *XML_BODY = "<?xml version=\"1.0\"?><rsm:CrossIndustryInvoice xmlns:rsm=\"urn:un:unece:uncefact:data:standard:"
-                              "CrossIndustryInvoice:100\"/>";
-
 //! A classic-xref PDF built from raw object bodies (object 1 is the catalogue).
 static std::string MiniPdf(const std::map<int, std::string> &objs) {
 	std::string out = "%PDF-1.7\n";
@@ -896,7 +892,8 @@ TEST_CASE("regression: the fuzz corpus and recorded crashes stay fixed", "[pdf][
 	// A missing corpus directory is a failure, not a pass: it means the replay silently checks nothing.
 	REQUIRE(fs::exists(FUZZ_CORPUS));
 	int n = 0;
-	for (const char *dir : {FUZZ_CORPUS, FUZZ_CRASHES}) {
+	// the corpus (small seeds), recorded crashes, and every hostile file: all must only ever throw EdiError
+	for (const char *dir : {FUZZ_CORPUS, FUZZ_CRASHES, "test/data/hostile/pdf"}) {
 		if (!fs::exists(dir)) {
 			continue;
 		}
