@@ -8,6 +8,7 @@
 
 #include "edi_core.hpp"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,8 @@ struct PdfAttachment {
 	std::string mime;         // /Subtype of the embedded file stream, e.g. "text/xml" (decoded from "#2F")
 	std::string relationship; // /AFRelationship, e.g. "Alternative", "Data", "Source"; "" if absent
 	std::string description;  // /Desc, UTF-8; "" if absent
-	std::string content;      // decoded bytes
+	std::string content;      // decoded bytes ("" when !decoded)
+	bool decoded = false;     // false: a decode_if selector skipped this attachment (metadata only)
 };
 
 struct PdfInfo {
@@ -39,5 +41,10 @@ bool LooksLikePdf(ByteView bytes);
 //! Parse the PDF structure and extract attachments + XMP. Throws EdiError
 //! (kind Pdf for malformed/encrypted files, Limit for limit hits).
 PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx);
+
+//! Same, but only attachments for which `decode_if(meta)` returns true are decompressed. The selector sees
+//! name/mime/relationship/description (content empty, decoded false); skipped attachments keep empty
+//! content and decoded == false and cost no decoded-byte budget. ReadPdf(bytes, ctx) decodes all.
+PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx, const std::function<bool(const PdfAttachment &meta)> &decode_if);
 
 } // namespace edi

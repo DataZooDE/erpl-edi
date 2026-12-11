@@ -1723,4 +1723,9 @@ PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx) {
 	}
 }
 
+PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx, const std::function<bool(const PdfAttachment &meta)> &decode_if) {
+	(void)decode_if; // STUB (red commit): the selector is wired in the fix commit
+	return ReadPdf(bytes, ctx);
+}
+
 } // namespace edi
