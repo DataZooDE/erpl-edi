@@ -59,5 +59,5 @@ Two reviews ran on P1. Their finding IDs appear in test names, commit messages a
 | R-S12 | Three UTF-8 repair rules | follow-up |
 | R-S13 | Scalars lacked the `bad_alloc` safety net | fixed |
 | R-S14 | MAC fallback for the machine id | documented in TELEMETRY.md |
-| R-S15 | Hybrid-xref override is silent | open |
+| R-S15 | Hybrid-xref override is silent | fixed: `pdf.hybrid_override` warning |
 | R-S16 | Small cleanups | open |

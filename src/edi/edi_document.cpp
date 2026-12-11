@@ -170,6 +170,17 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 				doc.warnings.push_back(std::move(w));
 			}
 		}
+		if (pdf.hybrid_overrides > 0) {
+			Diagnostic w;
+			w.kind = DiagKind::Pdf;
+			w.severity = Severity::Warning;
+			w.rule = "pdf.hybrid_override";
+			w.location = "pdf:xref";
+			w.message = std::to_string(pdf.hybrid_overrides) +
+			            " object(s) are free in the xref table but in use in its /XRefStm; read from the stream, "
+			            "as PDF 1.5 readers do (readers that ignore /XRefStm see a different file)";
+			doc.warnings.push_back(std::move(w));
+		}
 		for (auto *f : failed) {
 			Diagnostic w;
 			w.kind = DiagKind::Pdf;

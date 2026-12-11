@@ -360,6 +360,7 @@ private:
 	ParseContext &ctx_;
 	size_t base_ = 0; // offset of "%PDF-"
 	std::unordered_map<uint32_t, Entry> xref_, scan_;
+	uint32_t hybrid_overrides_ = 0; // free table entries replaced by /XRefStm entries (R-S15)
 	std::unordered_map<uint32_t, std::unique_ptr<Obj>> cache_;
 	std::unordered_set<uint32_t> in_progress_;
 	std::unordered_map<uint32_t, std::unique_ptr<ObjStm>> objstms_;
@@ -1089,6 +1090,7 @@ void Doc::ParseXrefStream(size_t pos, Val &dict, const std::unordered_set<uint32
 				// hybrid-reference file: the table of the same section lists the object as free (it is "hidden"
 				// from old readers); the /XRefStm section is where it really lives
 				ins.first->second = e;
+				hybrid_overrides_++;
 			}
 		}
 	}
@@ -1971,6 +1973,7 @@ PdfInfo Doc::Run(const PdfSelection &sel) {
 		}
 	}
 
+	info.hybrid_overrides = hybrid_overrides_;
 	info.xmp = ToValidUtf8(XmpOf(*root));
 	if (!info.xmp.empty()) {
 		ParseXmpFields(info);

@@ -96,6 +96,9 @@ FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
   - `map.date`, `map.value`: a date or number in the source could not be read; the field is NULL, the
     source text is in `raw` at the warning's location.
   - `pdf.xmp_profile`: the PDF's XMP metadata names a different profile than the XML does.
+  - `pdf.attachment_skipped`: one candidate attachment could not be decoded; the invoice came from another.
+  - `pdf.hybrid_override`: a hybrid-reference PDF hides objects from old readers (free in the xref table, in use
+    in `/XRefStm`); erpl_edi reads them like PDF 1.5 readers do, an older viewer may show a different file.
   - `read.not_an_invoice`: `read_invoice` got a document that is not an invoice; its invoice columns are NULL.
 
 ## When a file does not read

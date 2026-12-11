@@ -45,6 +45,7 @@ Non-limit rules: `detect.unknown`, `detect.format_mismatch`, `xml.malformed`, `x
 `xml.namespace`, `xml.internal`, `pdf.malformed`, `pdf.encrypted`, `pdf.cycle`,
 `pdf.unsupported_filter`, `pdf.absurd_size`, `document.unmapped`, `internal`; warnings
 `map.not_yet`, `map.date`, `map.value`, `map.root`, `pdf.xmp_profile`, `pdf.attachment_skipped`,
+`pdf.hybrid_override`,
 `read.not_an_invoice`. The read-inbox skill explains each for users.
 
 ## 3. Documents and raw
