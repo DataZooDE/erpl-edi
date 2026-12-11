@@ -1,0 +1,3 @@
+# file<TAB>first SQL line: doc blocks meant to return no rows (checks that list violations).
+README.md	SELECT filename, totals.line_net, list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL]) AS sum_lines
+plugins/erpl-edi/skills/erpl-edi-read-inbox/SKILL.md	SELECT filename, totals.tax_exclusive + totals.tax AS computed, totals.tax_inclusive

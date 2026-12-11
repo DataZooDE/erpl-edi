@@ -218,6 +218,7 @@ def main():
 
     synopsis, expected = keyed("synopsis.txt"), keyed("expected_errors.txt")
     null_ok = keyed("null_results.txt")  # "file<TAB>first SQL line": blocks meant to return NULLs
+    empty_ok = keyed("empty_results.txt")  # same format: blocks meant to return no rows
     files = a.files or default_files()
     rows, counts = [], {}
 
@@ -275,7 +276,11 @@ def main():
             lines = [l for l in (segments[i] if i < len(segments) else "").splitlines() if l.strip()]
             result_rows = lines[1:]  # the first line is the CSV header
             all_null = result_rows and all(set(l.split(",")) == {"@@NULL@@"} for l in result_rows)
-            if (not failed or i < last) and all_null and key not in null_ok:
+            if (not failed or i < last) and lines and not result_rows and key not in empty_ok:
+                # A header and no rows: a wrong filter or path usually; blocks meant to return nothing
+                # (a check that lists violations) are listed in empty_results.txt.
+                add("FAIL", f, line, first_line(b), "the query returns no rows (wrong filter or path?)")
+            elif (not failed or i < last) and all_null and key not in null_ok:
                 # A doc query whose rows are all NULL almost always reads a wrong path or key.
                 add("FAIL", f, line, first_line(b), "every value in the result is NULL (wrong path or key?)")
             elif not failed or i < last:
