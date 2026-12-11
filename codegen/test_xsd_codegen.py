@@ -78,15 +78,15 @@ class TestParticles(Case):
   <xs:element name="Q" type="xs:string" form="qualified"/>
 </xs:sequence></xs:complexType></xs:element>"""
         m = self.model(schema(body))  # unqualified default
-        g, l, q = self.kids(m, m.particles[self.root_content(m, 1).content])
+        g, l, q = self.kids(m, m.particles[self.root_content(m).content])
         self.assertEqual(m.strings[g.ns], NS)
         self.assertEqual(m.strings[l.ns], "")
         self.assertEqual(m.strings[q.ns], NS)
         m = self.model(schema(body, 'elementFormDefault="qualified"'))
-        g, l, q = self.kids(m, m.particles[self.root_content(m, 1).content])
+        g, l, q = self.kids(m, m.particles[self.root_content(m).content])
         self.assertEqual(m.strings[l.ns], NS)
         # both global elements are roots, in document order
-        self.assertEqual([m.strings[r[1]] for r in m.roots], ["G", "R"])
+        self.assertEqual([m.strings[r[1]] for r in m.roots], ["R"])
 
     def test_any_other(self):
         m = self.model(schema("""

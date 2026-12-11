@@ -56,6 +56,12 @@ fixtures:
 fixtures_verify:
 	ERPL_EDI_REQUIRE_FIXTURES=1 uv run --no-project scripts/fixtures.py verify
 
+# Regenerate the XSD rule tables (src/edi/edi_xsd_gen_*.cpp, committed) from the fetched Mustang schemas.
+.PHONY: xsd_tables
+xsd_tables:
+	@test -d test/data/external/mustang-xsd || { echo "missing fixtures: run make fixtures"; exit 1; }
+	python3 codegen/xsd_codegen.py test/data/external/mustang-xsd src/edi
+
 .PHONY: check_docs examples validate_plugin gate
 check_docs:
 	python3 scripts/check_doc_snippets.py
