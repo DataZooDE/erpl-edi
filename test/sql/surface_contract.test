@@ -129,3 +129,20 @@ statement error
 SELECT * FROM read_document('no/such/dir/*.xml');
 ----
 no files match 'no/such/dir/*.xml' [read.no_files]
+
+# an unreadable file: plain message with its rule (not exception JSON), no bug-report footer
+query T
+SELECT error LIKE 'Cannot open file "test/data/no_such_invoice.xml"%[read.io]'
+FROM read_document(['test/data/no_such_invoice.xml'], ignore_errors := true);
+----
+true
+
+statement error
+SELECT * FROM read_document('test/data/no_such_invoice.xml')
+----
+<REGEX>:.*Cannot open file.*\[read\.io\].*
+
+statement error
+SELECT * FROM read_document('test/data/no_such_invoice.xml')
+----
+<!REGEX>:.*Please report.*
