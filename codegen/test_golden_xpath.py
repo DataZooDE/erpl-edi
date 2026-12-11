@@ -101,7 +101,7 @@ def test_ubl_selfbilling_389(g):
 def test_cii_subinvoice_lines_counted(g):
     d = need(EXTERNAL / "mustang-zf252/4. EXTENDED/X02_SubInvoiceLines_Buero_Material_Bsp3")
     r = g.extract(d / "X02_01_SubInvoiceLines_Buero_Material_Bsp3__.xml")
-    assert r["line_count"] == "16"              # 16 IncludedSupplyChainTradeLineItem
+    assert r["line_count"] == "8"               # LineIDs 0101-0103,01,0201-0203,02 (sub-lines flat)
     assert r["first_line_id"] == "0101"         # first in document order is a sub-line
 
 

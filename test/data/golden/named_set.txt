@@ -1,0 +1,24 @@
+test/data/committed/akretion/xml/factur-x-minimum.xml
+test/data/committed/akretion/xml/factur-x-basicwl.xml
+test/data/committed/akretion/xml/factur-x-basic.xml
+test/data/committed/akretion/xml/factur-x-en16931.xml
+test/data/committed/akretion/xml/factur-x-extended.xml
+test/data/committed/akretion/xml/ubl-21-en16931.xml
+test/data/committed/akretion/pdf/invoice_EN16931.pdf
+test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml
+test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml
+test/data/committed/kosit/standard/02.01a-INVOICE_ubl.xml
+test/data/committed/kosit/standard/02.01a-INVOICE_uncefact.xml
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml
+test/data/committed/kosit/standard/03.01a-INVOICE_uncefact.xml
+test/data/committed/corpus/FX/EN16931_Einfach.pdf
+test/data/committed/corpus/FX/XRECHNUNG_Einfach.pdf
+test/data/committed/corpus/FX/EN16931_Gutschrift.pdf
+test/data/committed/corpus/CII/EN16931_Rabatte.cii.xml
+test/data/committed/corpus/UBL/EN16931_Rabatte.ubl.xml
+test/data/external/mustang-zf252/0. MINIMUM/MINIMUM_Rechnung/MINIMUM_Rechnung_fx.pdf
+test/data/external/mustang-zf252/1. BASIC WL/BASIC-WL_Einfach/BASIC-WL_Einfach_fx.pdf
+test/data/external/mustang-zf252/2. BASIC/B01_Einfach/B01_01_Einfach_fx.pdf
+test/data/external/mustang-zf252/4. EXTENDED/X02_SubInvoiceLines_Buero_Material_Bsp3/X02_01_SubInvoiceLines_Buero_Material_Bsp3___fx.pdf
+test/data/external/peppol-billing/base-example.xml
+test/data/external/peppol-billing/base-creditnote-correction.xml
