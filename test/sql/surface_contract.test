@@ -102,3 +102,19 @@ SELECT count(*) FROM (
 WHERE (json_serialize_sql(ex)::JSON ->> 'error')::BOOLEAN;
 ----
 0
+
+# F9: an expected input error (it carries a rule) gets no "please report it" footer
+statement error
+SELECT * FROM read_document('test/data/hostile/xml/billion_laughs.xml');
+----
+<!REGEX>:.*Please report.*
+
+statement error
+SELECT document_parse('<?xml version="1.0"?><nope/>'::BLOB);
+----
+<!REGEX>:.*Please report.*
+
+statement error
+SELECT pdf_attachments(content) FROM read_blob('test/data/hostile/pdf/truncated.pdf');
+----
+<!REGEX>:.*Please report.*
