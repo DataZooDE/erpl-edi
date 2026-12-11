@@ -273,8 +273,8 @@ def main():
         segments = re.split(r"^@@BLOCK \d+$", r.stdout, flags=re.M)[1:]
         for i, (b, line, key) in enumerate(checked):
             lines = [l for l in (segments[i] if i < len(segments) else "").splitlines() if l.strip()]
-            rows = lines[1:]  # the first line is the CSV header
-            all_null = rows and all(set(c for c in l.split(",")) == {"@@NULL@@"} for l in rows)
+            result_rows = lines[1:]  # the first line is the CSV header
+            all_null = result_rows and all(set(l.split(",")) == {"@@NULL@@"} for l in result_rows)
             if (not failed or i < last) and all_null and key not in null_ok:
                 # A doc query whose rows are all NULL almost always reads a wrong path or key.
                 add("FAIL", f, line, first_line(b), "every value in the result is NULL (wrong path or key?)")
