@@ -487,7 +487,8 @@ TEST_CASE("CII EXTENDED sub-lines: parent/child linking", "[map][cii][extended]"
 	CHECK(inv.issue_date == "2026-05-30");
 	CHECK(inv.totals.line_net == "1405.00");
 	CHECK(inv.totals.payable == "1671.95");
-	// the last SpecifiedTradePaymentTerms carries the due date
+	// two SpecifiedTradePaymentTerms: the first (20260606) has ApplicableTradePaymentDiscountTerms (Skonto),
+	// the second (20260613, "ohne Abzug") is the net due date
 	CHECK(inv.due_date == "2026-06-13");
 }
 
@@ -542,7 +543,7 @@ TEST_CASE("CII corpus sweep: every fixture maps with the mandatory fields", "[ma
 		files.push_back(f);
 		mustang++;
 	}
-	CHECK(kosit == 36);
+	CHECK(kosit == 33); // the brief said 36; `ls *_uncefact.xml | wc -l` = 33
 	CHECK(corpus == 27);
 	if (mustang == 0)
 		WARN("mustang-zf252 not present; sweep covers committed fixtures only");
@@ -551,7 +552,7 @@ TEST_CASE("CII corpus sweep: every fixture maps with the mandatory fields", "[ma
 
 	// Files whose source genuinely lacks a field, keyed by file name -> reason.
 	const std::vector<std::pair<std::string, std::string>> lacking = {
-	    // (filled from reading the sources; see below)
+	    // none: every swept file carries number, issue date, currency and DuePayableAmount
 	};
 	auto is_excused = [&](const std::string &path) {
 		for (auto &l : lacking)
@@ -560,7 +561,8 @@ TEST_CASE("CII corpus sweep: every fixture maps with the mandatory fields", "[ma
 		return false;
 	};
 
-	std::vector<std::string> arith_mismatch;
+	std::vector<std::string> arith_mismatch, naive_mismatch, warned;
+	size_t with_lines = 0;
 	for (auto &f : files) {
 		INFO(f);
 		std::vector<Diagnostic> w;
@@ -572,6 +574,8 @@ TEST_CASE("CII corpus sweep: every fixture maps with the mandatory fields", "[ma
 			CHECK_FALSE(inv.currency.empty());
 			CHECK_FALSE(inv.totals.payable.empty());
 		}
+		for (auto &d : w)
+			warned.push_back(f + ": " + d.rule + " at " + d.location);
 		// arithmetic report: sum of top-level line nets vs. totals.line_net (0.01 tolerance)
 		if (!inv.lines.empty() && !inv.totals.line_net.empty()) {
 			long double sum = 0, naive = 0;
@@ -583,6 +587,9 @@ TEST_CASE("CII corpus sweep: every fixture maps with the mandatory fields", "[ma
 			}
 			long double want = std::strtold(inv.totals.line_net.c_str(), nullptr);
 			auto diff = [](long double a, long double b) { return a > b ? a - b : b - a; };
+			with_lines++;
+			if (diff(naive, want) > 0.01L)
+				naive_mismatch.push_back(f);
 			if (diff(sum, want) > 0.01L) {
 				std::ostringstream os;
 				os << f << ": sum(top-level lines)=" << (double)sum << " (all lines " << (double)naive
@@ -595,6 +602,13 @@ TEST_CASE("CII corpus sweep: every fixture maps with the mandatory fields", "[ma
 	          << " files with sum(lines.net_amount) != totals.line_net\n";
 	for (auto &m : arith_mismatch)
 		std::cout << "ARITH-REPORT: " << m << "\n";
+	std::cout << "ARITH-REPORT: " << with_lines << " files have lines and totals.line_net; summing ALL lines (sub-lines "
+	          << "double count) would mismatch in " << naive_mismatch.size() << ":\n";
+	for (auto &m : naive_mismatch)
+		std::cout << "ARITH-REPORT:   " << m << "\n";
+	std::cout << "SWEEP-WARNINGS: " << warned.size() << "\n";
+	for (auto &m : warned)
+		std::cout << "SWEEP-WARNINGS:   " << m << "\n";
 }
 
 TEST_CASE("CII unsupported date format yields a warning with an XPath location", "[map][cii]") {
