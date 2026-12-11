@@ -5,6 +5,9 @@
 #include "erpl_edi_functions.hpp"
 #include "duckdb.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/common/string_util.hpp"
+
+#include <cstdlib>
 
 #include "telemetry.hpp"
 
@@ -37,15 +40,37 @@ static void RegisterConfiguration(DatabaseInstance &instance) {
 	                          LogicalTypeId::VARCHAR, Value(ERPL_TELEMETRY_KEY), OnTelemetryKey);
 }
 
+static bool EnvTruthy(const char *name) {
+	auto v = std::getenv(name);
+	if (!v || !*v) {
+		return false;
+	}
+	string s = StringUtil::Lower(v);
+	return s != "0" && s != "false" && s != "no";
+}
+
 static void LoadInternal(ExtensionLoader &loader) {
 	loader.SetDescription("E-invoices (ZUGFeRD/Factur-X, XRechnung, Peppol, KSeF) and EDI (EDIFACT, X12, VDA) "
 	                      "as tables: read, validate and write business documents in SQL.");
 
-	PostHogTelemetry::Instance().SetAPIKey(ERPL_TELEMETRY_KEY);
-	PostHogTelemetry::Instance().SetProduct("erpl_edi", ERPL_EDI_VERSION_STRING, "oss");
-	PostHogTelemetry::Instance().AssociateGroup("deployment", PostHogTelemetry::GetDistinctId());
-	PostHogTelemetry::Instance().CaptureExtensionLoad("erpl_edi", ERPL_EDI_VERSION_STRING);
 	RegisterConfiguration(loader.GetDatabaseInstance());
+
+	auto &telemetry = PostHogTelemetry::Instance();
+	telemetry.SetAPIKey(ERPL_TELEMETRY_KEY);
+	telemetry.SetProduct("erpl_edi", ERPL_EDI_VERSION_STRING, "oss");
+	// Self-hosted collector, and the loopback recorder of scripts/test_telemetry_optout.sh.
+	if (auto host = std::getenv("ERPL_EDI_TELEMETRY_HOST")) {
+		telemetry.SetHost(host);
+	}
+	// The load event is the only event erpl_edi sends and it is queued here, before any SET can run,
+	// so the opt-outs that reach it are environment variables: DO_NOT_TRACK (the cross-tool
+	// convention) and DATAZOO_DISABLE_TELEMETRY. Checked before anything is queued.
+	if (EnvTruthy("DO_NOT_TRACK") || EnvTruthy("DATAZOO_DISABLE_TELEMETRY")) {
+		telemetry.SetEnabled(false);
+	} else {
+		telemetry.AssociateGroup("deployment", PostHogTelemetry::GetDistinctId());
+		telemetry.CaptureExtensionLoad("erpl_edi", ERPL_EDI_VERSION_STRING);
+	}
 
 	RegisterEdiFunctions(loader);
 
