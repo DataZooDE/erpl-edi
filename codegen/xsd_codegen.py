@@ -15,7 +15,15 @@ import sys
 from types import SimpleNamespace
 from xml.parsers import expat
 
-MUSTANG_COMMIT = "9728e23956a93bf312dfde66aaded2cd415c6484"
+def _manifest_commit():
+    """The pinned Mustang commit, from test/data/MANIFEST.toml (the one place it is written down)."""
+    import tomllib
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "test", "data", "MANIFEST.toml")
+    with open(path, "rb") as f:
+        return tomllib.load(f)["source"]["mustang-xsd"]["commit"]
+
+
+MUSTANG_COMMIT = _manifest_commit()
 XSD_NS = "http://www.w3.org/2001/XMLSchema"
 UNBOUNDED = 0xFFFFFFFF
 NONE = 0xFFFFFFFF
@@ -137,6 +145,7 @@ class Model:
         self.particle_children = []
         self.complex_types = []
         self.roots = []
+        self.globals = []  # [(ns_str_idx, name_str_idx, type_simple, type_index)], only with a lax wildcard
         self.sources = []
         self.skipped = []
         self.notes = []
@@ -347,7 +356,7 @@ class Builder:
         self.reject(n)
         mn, mx = self.occurs(n)
         row = dict(kind=None, min=mn, max=mx, ns=0, name=0, type_simple=False, type_index=NONE,
-                   first_child=0, child_count=0, any_ns="Any", target_ns=0)
+                   first_child=0, child_count=0, any_ns="Any", target_ns=0, lax=False)
         if n.tag in ("sequence", "choice"):
             self.check_attrs(n, {"minOccurs", "maxOccurs", "id"})
             ids = [self.particle(c) for c in n.kids()]
@@ -361,8 +370,10 @@ class Builder:
                 raise XsdError("%s: unsupported xs:any processContents=%r (need lax or skip)" % (n.where(), pc))
             if ns not in ("##any", "##other"):
                 raise XsdError("%s: unsupported xs:any namespace=%r" % (n.where(), ns))
-            row.update(kind="Any", any_ns="Any" if ns == "##any" else "Other", target_ns=m.s(n.doc.tns))
-            m.notes.append("%s: xs:any %s processContents=%s: content not validated further" % (n.where(), ns, pc))
+            row.update(kind="Any", any_ns="Any" if ns == "##any" else "Other", target_ns=m.s(n.doc.tns),
+                       lax=pc == "lax")
+            if pc == "skip":
+                m.notes.append("%s: xs:any %s processContents=skip: content not validated" % (n.where(), ns))
         elif n.tag == "element":
             self.check_attrs(n, {"name", "type", "ref", "minOccurs", "maxOccurs", "form", "id"})
             if "ref" in n.attrs:
@@ -511,7 +522,7 @@ class Builder:
             m.particle_children.extend([b.content, own_id])
             m.particles.append(SimpleNamespace(kind="Sequence", min=1, max=1, ns=0, name=0, type_simple=False,
                                                type_index=NONE, first_child=first, child_count=2,
-                                               any_ns="Any", target_ns=0))
+                                               any_ns="Any", target_ns=0, lax=False))
             info.content = len(m.particles) - 1
         info.attrs = self.merge_attrs(b.attrs, kids, info)
 
@@ -525,7 +536,40 @@ class Builder:
                     m.notes.append("%s: global element '%s' has a simple type: not a root" % (n.where(), n.attrs["name"]))
                     continue
                 m.roots.append((m.s(self.main.tns), m.s(n.attrs["name"]), idx))
+        if any(p.lax for p in m.particles):
+            self.build_globals()
         return m
+
+    def build_globals(self):
+        """Every global element of the loaded schema documents, for elements met under a lax wildcard."""
+        m = self.model
+        rows = []
+        for (ns, local), decl in sorted(self.elements.items()):
+            mark = self.mark()
+            try:
+                simple, idx = self.element_type(decl)
+            except XsdError as e:
+                # unsupported construct (xmldsig/XAdES): roll back and treat the element as undeclared,
+                # i.e. lax (children only); listed in the generated file so the gap is visible
+                self.rollback(mark)
+                m.skipped.append("global element {%s}%s treated as undeclared under lax wildcards: %s" % (ns, local, e))
+                continue
+            rows.append((m.s(ns), m.s(local), simple, idx))
+        m.globals = rows
+
+    def mark(self):
+        m = self.model
+        return (len(m.particles), len(m.particle_children), len(m.complex_types), set(self.cx_index),
+                set(self.cx_info), set(self.anon), len(m.notes))
+
+    def rollback(self, mark):
+        """Undo a failed type build (interned strings, simple types and attribute runs may stay: unused)."""
+        m = self.model
+        np, npc, nct, cx, info, anon, notes = mark
+        del m.particles[np:], m.particle_children[npc:], m.complex_types[nct:], m.notes[notes:]
+        for d, keep in ((self.cx_index, cx), (self.cx_info, info), (self.anon, anon)):
+            for k in set(d) - keep:
+                del d[k]
 
 
 def build_model(main_xsd):
@@ -571,8 +615,8 @@ def emit_cpp(set_id, m, main_name, source_files):
         o.append("// skipped: %s\n" % s.replace("\n", " "))
     o.append('#include "edi_xsd.hpp"\n\nnamespace edi {\nnamespace xsd {\n\nextern const Schema %s;\n\nnamespace {\n'
              % ident(set_id))
-    o.append("constexpr ParticleKind kE = ParticleKind::Element, kS = ParticleKind::Sequence, "
-             "kC = ParticleKind::Choice, kA = ParticleKind::Any;\n")
+    used = sorted({p.kind for p in m.particles}, key=list(kinds).index)
+    o.append("constexpr ParticleKind %s;\n" % ", ".join("%s = ParticleKind::%s" % (kinds[k], k) for k in used))
     o.append(arr("char *const", "kStr", m.strings, cstr))
     o.append(arr("uint32_t", "kEnum", m.enum_values, str))
     o.append(arr("SimpleType", "kSimple", m.simple_types,
@@ -580,9 +624,10 @@ def emit_cpp(set_id, m, main_name, source_files):
     o.append(arr("AttrDecl", "kAttrs", m.attrs, lambda a: "{%d, %d, %d, %s}" % (a[0], a[1], a[2], b(a[3]))))
 
     def prow(p):
-        return "{%s, %s, %s, %d, %d, {%s, %s}, %d, %d, AnyNs::%s, %d}" % (
+        return "{%s, %s, %s, %d, %d, {%s, %s}, %d, %d, AnyNs::%s, %d, %s}" % (
             kinds[p.kind], p.min, u(p.max), p.ns, p.name, b(p.type_simple),
-            "kNone" if p.type_index == NONE else p.type_index, p.first_child, p.child_count, p.any_ns, p.target_ns)
+            "kNone" if p.type_index == NONE else p.type_index, p.first_child, p.child_count, p.any_ns, p.target_ns,
+            b(p.lax))
 
     o.append(arr("Particle", "kParts", m.particles, prow))
     o.append(arr("uint32_t", "kKids", m.particle_children, str))
@@ -590,12 +635,15 @@ def emit_cpp(set_id, m, main_name, source_files):
         c.name, "kNone" if c.content == NONE else c.content, b(c.simple_content), c.text_type, b(c.mixed),
         c.attr_first, c.attr_count, b(c.any_attribute))))
     o.append(arr("RootDecl", "kRoots", m.roots, lambda r: "{%d, %d, %d}" % r))
+    o.append(arr("GlobalDecl", "kGlobals", m.globals,
+                 lambda g: "{%d, %d, {%s, %d}}" % (g[0], g[1], b(g[2]), g[3])))
     o.append("} // namespace\n\n")
     src = "Mustang %s %s" % (MUSTANG_COMMIT[:7], main_name)
-    n = lambda a: len(a)
-    o.append("const Schema %s = {%s, %s, kStr, %d, kEnum, %d, kSimple, %d, kAttrs, %d, kParts, %d, kKids, %d, kCx, %d, kRoots, %d};\n"
+    n = len
+    o.append("const Schema %s = {%s, %s, kStr, %d, kEnum, %d, kSimple, %d, kAttrs, %d, kParts, %d, kKids, %d, kCx, %d, "
+             "kRoots, %d, kGlobals, %d};\n"
              % (ident(set_id), cstr(set_id), cstr(src), n(m.strings), n(m.enum_values), n(m.simple_types),
-                n(m.attrs), n(m.particles), n(m.particle_children), n(m.complex_types), n(m.roots)))
+                n(m.attrs), n(m.particles), n(m.particle_children), n(m.complex_types), n(m.roots), n(m.globals)))
     o.append("\n} // namespace xsd\n} // namespace edi\n")
     return "".join(o)
 

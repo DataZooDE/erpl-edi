@@ -360,6 +360,7 @@ public:
 	Validator(const XmlDocument &doc, const Schema &schema, ParseContext &ctx, const ValidateOptions &opts)
 	    : doc_(doc), sch_(schema), ctx_(ctx), opts_(opts) {
 		elem_cache_.resize(schema.complex_type_count);
+		lax_cache_.resize(schema.complex_type_count);
 		elem_cached_.assign(schema.complex_type_count, 0);
 	}
 
@@ -801,7 +802,11 @@ private:
 					const Particle &p = sch_.particles[pi];
 					if (p.kind == ParticleKind::Element) {
 						list.push_back(pi);
-					} else if (p.kind != ParticleKind::Any) {
+					} else if (p.kind == ParticleKind::Any) {
+						if (p.lax) {
+							lax_cache_[ct].push_back(pi);
+						}
+					} else {
 						for (uint32_t k = p.child_count; k-- > 0;) {
 							stack.push_back(sch_.particle_children[p.first_child + k]);
 						}
@@ -941,18 +946,71 @@ private:
 		ContentModel(n, ct);
 		if (ct.content != kNone && !n.children.empty()) {
 			const std::vector<uint32_t> &decls = DeclaredElements(type.index);
+			const std::vector<uint32_t> &lax = lax_cache_[type.index];
 			for (size_t i = 0; i < n.children.size() && !stop_; i++) {
 				const XmlNode &c = n.children[i];
+				bool done = false;
 				for (uint32_t pi : decls) {
 					const Particle &p = sch_.particles[pi];
 					if (Matches(p, c)) {
 						Element(c, &n, i, p.type, depth + 1);
+						done = true;
 						break;
+					}
+				}
+				for (size_t k = 0; !done && k < lax.size(); k++) {
+					if (Matches(sch_.particles[lax[k]], c)) {
+						Lax(c, &n, i, depth + 1);
+						done = true;
 					}
 				}
 			}
 		}
 		frames_.pop_back();
+	}
+
+	//! An element matched by a lax wildcard: strict against its global declaration if there is one;
+	//! otherwise unchecked itself, with its children processed laxly (libxml2 does the same).
+	void Lax(const XmlNode &n, const XmlNode *parent, size_t idx, uint32_t depth) {
+		if (stop_) {
+			return;
+		}
+		if (const GlobalDecl *g = FindGlobal(n)) {
+			Element(n, parent, idx, g->type, depth);
+			return;
+		}
+		if ((++count_ & 1023) == 0) {
+			ctx_.CheckCancel();
+		}
+		if (depth > ctx_.limits().max_depth + kDepthSlack) {
+			ThrowLimit("limit.depth", "element nesting too deep for validation");
+		}
+		frames_.push_back({&n, parent, idx});
+		for (size_t i = 0; i < n.children.size() && !stop_; i++) {
+			Lax(n.children[i], &n, i, depth + 1);
+		}
+		frames_.pop_back();
+	}
+
+	const GlobalDecl *FindGlobal(const XmlNode &n) const {
+		const std::string ns = n.ns.str();
+		const GlobalDecl *lo = sch_.globals, *hi = sch_.globals + sch_.global_count;
+		while (lo < hi) {
+			const GlobalDecl *mid = lo + (hi - lo) / 2;
+			int c = std::strcmp(Str(mid->ns), ns.c_str());
+			if (c == 0) {
+				c = std::strcmp(Str(mid->name), n.name.c_str());
+			}
+			if (c == 0) {
+				return mid;
+			}
+			if (c < 0) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
+		}
+		return nullptr;
 	}
 
 	const XmlDocument &doc_;
@@ -970,6 +1028,7 @@ private:
 	std::vector<Attempt> attempts_;
 
 	std::vector<std::vector<uint32_t>> elem_cache_;
+	std::vector<std::vector<uint32_t>> lax_cache_; // per complex type: its lax wildcard particles
 	std::vector<char> elem_cached_;
 
 	static constexpr size_t kMaxName = 128;

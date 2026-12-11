@@ -196,7 +196,9 @@ const Schema kSchema = {"test",
                         kComplex,
                         C_COUNT,
                         kRoots,
-                        sizeof(kRoots) / sizeof(kRoots[0])};
+                        sizeof(kRoots) / sizeof(kRoots[0]),
+                        nullptr,
+                        0};
 
 std::vector<Violation> Run(const std::string &xml, size_t cap = 1000) {
 	ParseContext ctx;

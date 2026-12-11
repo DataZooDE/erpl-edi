@@ -13,6 +13,12 @@
 //   (extension/restriction of a simple base, plus attributes), complexContent extension, mixed,
 //   attribute (use required/optional), anyAttribute, simpleType restriction of a built-in with
 //   minLength / maxLength / length / enumeration facets.
+//
+// Wildcards: under processContents="skip" nothing is checked. Under "lax" (UBL extensions, xmldsig),
+// as in libxml2: an element with a global declaration is validated strictly; an unknown one is not,
+// but its children are processed laxly in turn; attributes of unknown elements are not checked.
+// xsi:schemaLocation and xsi:noNamespaceSchemaLocation are ignored; any other xsi: attribute is
+// reported (no element in these schemas is nillable, and xsi:type substitution is not supported).
 
 #include "edi_core.hpp"
 #include "edi_xml.hpp"
@@ -31,7 +37,7 @@ constexpr uint32_t kNone = 0xFFFFFFFFu;
 enum class Builtin : uint8_t {
 	String,           // any text
 	NormalizedString, // no CR, LF, TAB
-	Token,            // normalizedString without leading/trailing/double spaces (checked after collapse: any)
+	Token,            // whiteSpace=collapse, then no further lexical constraint (any collapsed value is valid)
 	Decimal,          // [+-]?(digits)(.digits)?, at least one digit
 	Integer,          // [+-]?digits
 	Boolean,          // true|false|1|0
@@ -84,6 +90,7 @@ struct Particle {
 	// Any
 	AnyNs any_ns;
 	uint32_t target_ns; // string index of the target namespace (for ##other)
+	bool lax;           // Any only: processContents="lax" (else skip)
 };
 
 struct ComplexType {
@@ -104,6 +111,14 @@ struct RootDecl {
 };
 
 //! One schema set (e.g. "cii-en16931", "ubl-invoice"), generated as static data.
+//! A global element declaration. Emitted only for schemas with a lax wildcard: an element matched by
+//! one is validated against its global declaration when there is one (sorted by namespace, then name).
+struct GlobalDecl {
+	uint32_t ns;
+	uint32_t name;
+	TypeRef type;
+};
+
 struct Schema {
 	const char *id;                 // "cii-en16931", "cii-extended", "ubl-invoice", ...
 	const char *source;             // provenance, e.g. "Mustang 9728e23 ZF_260/EN16931/Factur-X_EN16931.xsd"
@@ -123,6 +138,8 @@ struct Schema {
 	uint32_t complex_type_count;
 	const RootDecl *roots;
 	uint32_t root_count;
+	const GlobalDecl *globals; // sorted by (namespace, name); empty without a lax wildcard
+	uint32_t global_count;
 };
 
 //! All generated schemas (edi_xsd_gen_*.cpp), and lookup by id; nullptr if unknown.

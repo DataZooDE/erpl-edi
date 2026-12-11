@@ -7,7 +7,7 @@ namespace xsd {
 extern const Schema kGen_cii_minimum;
 
 namespace {
-constexpr ParticleKind kE = ParticleKind::Element, kS = ParticleKind::Sequence, kC = ParticleKind::Choice, kA = ParticleKind::Any;
+constexpr ParticleKind kE = ParticleKind::Element, kS = ParticleKind::Sequence, kC = ParticleKind::Choice;
 const char *const kStr[] = {
 	"",
 	"schemeID",
@@ -79,51 +79,51 @@ const AttrDecl kAttrs[] = {
 	{0, 43, 0, false},
 };
 const Particle kParts[] = {
-	{kE, 1, 1, 3, 4, {false, 3}, 0, 0, AnyNs::Any, 0},
-	{kS, 1, 1, 0, 0, {false, kNone}, 0, 1, AnyNs::Any, 0},
-	{kE, 0, 1, 3, 6, {false, 2}, 0, 0, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 7, {false, 2}, 0, 0, AnyNs::Any, 0},
-	{kS, 1, 1, 0, 0, {false, kNone}, 1, 2, AnyNs::Any, 0},
-	{kE, 1, 1, 9, 10, {false, 1}, 0, 0, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 4, {false, 3}, 0, 0, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 12, {false, 5}, 0, 0, AnyNs::Any, 0},
-	{kE, 1, 1, 14, 15, {false, 7}, 0, 0, AnyNs::Any, 0},
-	{kC, 1, 1, 0, 0, {false, kNone}, 3, 1, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 17, {false, 6}, 0, 0, AnyNs::Any, 0},
-	{kS, 1, 1, 0, 0, {false, kNone}, 4, 3, AnyNs::Any, 0},
-	{kE, 1, 1, 9, 19, {false, 4}, 0, 0, AnyNs::Any, 0},
-	{kE, 0, 1, 3, 21, {false, 10}, 0, 0, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 22, {false, 10}, 0, 0, AnyNs::Any, 0},
-	{kE, 0, 1, 3, 4, {false, 3}, 0, 0, AnyNs::Any, 0},
-	{kS, 1, 1, 0, 0, {false, kNone}, 7, 1, AnyNs::Any, 0},
-	{kE, 0, 1, 3, 24, {false, 12}, 0, 0, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 26, {false, 14}, 0, 0, AnyNs::Any, 0},
-	{kS, 1, 1, 0, 0, {false, kNone}, 8, 1, AnyNs::Any, 0},
-	{kE, 0, 1, 3, 28, {false, 13}, 0, 0, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 4, {false, 3}, 0, 0, AnyNs::Any, 0},
-	{kS, 1, 1, 0, 0, {false, kNone}, 9, 1, AnyNs::Any, 0},
-	{kE, 0, 2, 3, 30, {false, 15}, 0, 0, AnyNs::Any, 0},
-	{kS, 1, 1, 0, 0, {false, kNone}, 10, 4, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 32, {false, 11}, 0, 0, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 33, {false, 11}, 0, 0, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 34, {false, 3}, 0, 0, AnyNs::Any, 0},
-	{kS, 1, 1, 0, 0, {false, kNone}, 14, 1, AnyNs::Any, 0},
-	{kE, 0, 1, 3, 36, {false, 16}, 0, 0, AnyNs::Any, 0},
-	{kS, 1, 1, 0, 0, {false, kNone}, 15, 4, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 38, {false, 9}, 0, 0, AnyNs::Any, 0},
-	{kE, 0, 1, 3, 40, {false, 17}, 0, 0, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 42, {false, 19}, 0, 0, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 45, {false, 21}, 0, 0, AnyNs::Any, 0},
-	{kE, 0, 2, 3, 46, {false, 21}, 0, 0, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 47, {false, 21}, 0, 0, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 48, {false, 21}, 0, 0, AnyNs::Any, 0},
-	{kS, 1, 1, 0, 0, {false, kNone}, 19, 4, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 50, {false, 20}, 0, 0, AnyNs::Any, 0},
-	{kS, 1, 1, 0, 0, {false, kNone}, 23, 2, AnyNs::Any, 0},
-	{kE, 1, 1, 3, 52, {false, 18}, 0, 0, AnyNs::Any, 0},
-	{kS, 1, 1, 0, 0, {false, kNone}, 25, 3, AnyNs::Any, 0},
-	{kE, 1, 1, 9, 54, {false, 8}, 0, 0, AnyNs::Any, 0},
-	{kS, 1, 1, 0, 0, {false, kNone}, 28, 3, AnyNs::Any, 0},
+	{kE, 1, 1, 3, 4, {false, 3}, 0, 0, AnyNs::Any, 0, false},
+	{kS, 1, 1, 0, 0, {false, kNone}, 0, 1, AnyNs::Any, 0, false},
+	{kE, 0, 1, 3, 6, {false, 2}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 7, {false, 2}, 0, 0, AnyNs::Any, 0, false},
+	{kS, 1, 1, 0, 0, {false, kNone}, 1, 2, AnyNs::Any, 0, false},
+	{kE, 1, 1, 9, 10, {false, 1}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 4, {false, 3}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 12, {false, 5}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 1, 1, 14, 15, {false, 7}, 0, 0, AnyNs::Any, 0, false},
+	{kC, 1, 1, 0, 0, {false, kNone}, 3, 1, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 17, {false, 6}, 0, 0, AnyNs::Any, 0, false},
+	{kS, 1, 1, 0, 0, {false, kNone}, 4, 3, AnyNs::Any, 0, false},
+	{kE, 1, 1, 9, 19, {false, 4}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 0, 1, 3, 21, {false, 10}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 22, {false, 10}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 0, 1, 3, 4, {false, 3}, 0, 0, AnyNs::Any, 0, false},
+	{kS, 1, 1, 0, 0, {false, kNone}, 7, 1, AnyNs::Any, 0, false},
+	{kE, 0, 1, 3, 24, {false, 12}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 26, {false, 14}, 0, 0, AnyNs::Any, 0, false},
+	{kS, 1, 1, 0, 0, {false, kNone}, 8, 1, AnyNs::Any, 0, false},
+	{kE, 0, 1, 3, 28, {false, 13}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 4, {false, 3}, 0, 0, AnyNs::Any, 0, false},
+	{kS, 1, 1, 0, 0, {false, kNone}, 9, 1, AnyNs::Any, 0, false},
+	{kE, 0, 2, 3, 30, {false, 15}, 0, 0, AnyNs::Any, 0, false},
+	{kS, 1, 1, 0, 0, {false, kNone}, 10, 4, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 32, {false, 11}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 33, {false, 11}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 34, {false, 3}, 0, 0, AnyNs::Any, 0, false},
+	{kS, 1, 1, 0, 0, {false, kNone}, 14, 1, AnyNs::Any, 0, false},
+	{kE, 0, 1, 3, 36, {false, 16}, 0, 0, AnyNs::Any, 0, false},
+	{kS, 1, 1, 0, 0, {false, kNone}, 15, 4, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 38, {false, 9}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 0, 1, 3, 40, {false, 17}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 42, {false, 19}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 45, {false, 21}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 0, 2, 3, 46, {false, 21}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 47, {false, 21}, 0, 0, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 48, {false, 21}, 0, 0, AnyNs::Any, 0, false},
+	{kS, 1, 1, 0, 0, {false, kNone}, 19, 4, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 50, {false, 20}, 0, 0, AnyNs::Any, 0, false},
+	{kS, 1, 1, 0, 0, {false, kNone}, 23, 2, AnyNs::Any, 0, false},
+	{kE, 1, 1, 3, 52, {false, 18}, 0, 0, AnyNs::Any, 0, false},
+	{kS, 1, 1, 0, 0, {false, kNone}, 25, 3, AnyNs::Any, 0, false},
+	{kE, 1, 1, 9, 54, {false, 8}, 0, 0, AnyNs::Any, 0, false},
+	{kS, 1, 1, 0, 0, {false, kNone}, 28, 3, AnyNs::Any, 0, false},
 };
 const uint32_t kKids[] = {
 	0,
@@ -185,9 +185,10 @@ const ComplexType kCx[] = {
 const RootDecl kRoots[] = {
 	{9, 56, 0},
 };
+const GlobalDecl kGlobals[1] = {};
 } // namespace
 
-const Schema kGen_cii_minimum = {"cii-minimum", "Mustang 9728e23 ZF_260/MINIMUM/Factur-X_MINIMUM.xsd", kStr, 57, kEnum, 0, kSimple, 3, kAttrs, 3, kParts, 45, kKids, 31, kCx, 22, kRoots, 1};
+const Schema kGen_cii_minimum = {"cii-minimum", "Mustang 9728e23 ZF_260/MINIMUM/Factur-X_MINIMUM.xsd", kStr, 57, kEnum, 0, kSimple, 3, kAttrs, 3, kParts, 45, kKids, 31, kCx, 22, kRoots, 1, kGlobals, 0};
 
 } // namespace xsd
 } // namespace edi

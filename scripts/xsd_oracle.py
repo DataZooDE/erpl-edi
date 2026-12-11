@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Differential oracle for structural validation (local only, needs xmllint): validates every XML file
-of the fixture corpus (and every XML attachment named in a CSV of extracted PDF attachments) against
-each generated schema set's XSD with libxml2, and writes build/xsd_oracle.csv:
+of the fixture corpus (committed, fetched, and the generated mutants and valid variants) against each
+schema set's XSD (the SCHEMA_SETS of codegen/xsd_codegen.py) with libxml2, and writes
+build/xsd_oracle.csv:
 
     file,schema,xmllint_valid
 
-`make xsd_diff` compares it with document_valid() per schema (see scripts/xsd_diff.sql).
+`make xsd_diff` compares it with validate_document per schema (scripts/xsd_diff.py).
 
     python3 scripts/xsd_oracle.py [-j N]
 """
@@ -17,15 +18,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 XSD = os.path.join(ROOT, "test/data/external/mustang-xsd")
-SCHEMAS = {
-    "cii-minimum": "ZF_260/MINIMUM/Factur-X_MINIMUM.xsd",
-    "cii-basic-wl": "ZF_260/BASIC-WL/Factur-X_BASICWL.xsd",
-    "cii-basic": "ZF_260/BASIC/Factur-X_BASIC.xsd",
-    "cii-en16931": "ZF_260/EN16931/Factur-X_EN16931.xsd",
-    "cii-extended": "ZF_260/EXTENDED/Factur-X_EXTENDED.xsd",
-    "ubl-invoice": "UBL_21/maindoc/UBL-Invoice-2.1.xsd",
-    "ubl-creditnote": "UBL_21/maindoc/UBL-CreditNote-2.1.xsd",
-}
+sys.path.insert(0, os.path.join(ROOT, "codegen"))
+from xsd_codegen import SCHEMA_SETS  # noqa: E402  (one list: a new schema set is compared automatically)
+
+SCHEMAS = dict(SCHEMA_SETS)
 CORPUS = ["test/data/committed", "test/data/external", "test/data/xsd_mutants"]
 
 
