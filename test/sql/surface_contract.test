@@ -131,8 +131,9 @@ SELECT * FROM read_document('no/such/dir/*.xml');
 no files match 'no/such/dir/*.xml' [read.no_files]
 
 # an unreadable file: plain message with its rule (not exception JSON), no bug-report footer
+# (the OS wording differs between platforms: only the file name and the rule are pinned)
 query T
-SELECT error LIKE 'Cannot open file "test/data/no_such_invoice.xml"%[read.io]'
+SELECT error LIKE '%no_such_invoice.xml%[read.io]' AND error NOT LIKE '%exception_type%'
 FROM read_document(['test/data/no_such_invoice.xml'], ignore_errors := true);
 ----
 true
@@ -140,7 +141,7 @@ true
 statement error
 SELECT * FROM read_document('test/data/no_such_invoice.xml')
 ----
-<REGEX>:.*Cannot open file.*\[read\.io\].*
+<REGEX>:.*no_such_invoice\.xml.*\[read\.io\].*
 
 statement error
 SELECT * FROM read_document('test/data/no_such_invoice.xml')
