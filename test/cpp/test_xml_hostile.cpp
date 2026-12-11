@@ -260,7 +260,10 @@ TEST_CASE("invalid UTF-8 is replaced by U+FFFD", "[xml][utf8]") {
 	    {"\xED\xA0\x80", fffd + fffd + fffd},                                                 // surrogate U+D800
 	    {"\xF4\x90\x80\x80", fffd + fffd + fffd + fffd},                                      // > U+10FFFF
 	    {"\xFF\xFE", fffd + fffd},
-	    {"x\xE2\x82", "x" + fffd + fffd}, // truncated at end
+	    // a truncated sequence is one maximal invalid subpart: one U+FFFD (Unicode best practice, the
+	    // same rule as the PDF reader; crew R-S12)
+	    {"x\xE2\x82", "x" + fffd},
+	    {"\xE2\x82z\xF0\x9F\x98y", fffd + "z" + fffd + "y"},
 	};
 	for (auto &c : cases) {
 		CHECK(SanitizeUtf8(c.in.data(), c.in.size()) == c.out);
