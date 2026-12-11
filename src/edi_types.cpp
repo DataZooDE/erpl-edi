@@ -1,7 +1,6 @@
 #include "edi_types.hpp"
 #include "erpl_edi_functions.hpp"
 
-#include "duckdb/main/config.hpp"
 
 namespace duckdb {
 
@@ -51,10 +50,127 @@ string EdiInvoiceTypeSql() {
 	       "content BLOB)[])";
 }
 
+namespace {
+
+//! Parser for the small type grammar above: STRUCT(name T, ...), T[], DECIMAL(p,s) and plain
+//! scalar names. (DBConfig::ParseLogicalType in 2.0.1 does not take DECIMAL(p,s).)
+class TypeParser {
+public:
+	explicit TypeParser(const string &s) : s_(s) {
+	}
+	LogicalType Parse() {
+		auto t = Type();
+		Ws();
+		if (pos_ != s_.size()) {
+			Fail("trailing input");
+		}
+		return t;
+	}
+
+private:
+	LogicalType Type() {
+		auto word = StringUtil::Upper(Word());
+		LogicalType t;
+		if (word == "STRUCT") {
+			Expect('(');
+			child_list_t<LogicalType> children;
+			do {
+				auto name = Word();
+				children.emplace_back(name, Type());
+			} while (Accept(','));
+			Expect(')');
+			t = LogicalType::STRUCT(std::move(children));
+		} else if (word == "DECIMAL") {
+			Expect('(');
+			auto width = std::stoi(Word());
+			Expect(',');
+			auto scale = std::stoi(Word());
+			Expect(')');
+			t = LogicalType::DECIMAL(width, scale);
+		} else if (word == "VARCHAR") {
+			t = LogicalType::VARCHAR;
+		} else if (word == "DATE") {
+			t = LogicalType::DATE;
+		} else if (word == "TIMESTAMP") {
+			t = LogicalType::TIMESTAMP;
+		} else if (word == "BOOLEAN") {
+			t = LogicalType::BOOLEAN;
+		} else if (word == "BLOB") {
+			t = LogicalType::BLOB;
+		} else if (word == "BIGINT") {
+			t = LogicalType::BIGINT;
+		} else {
+			Fail("unknown type " + word);
+		}
+		while (Accept('[')) {
+			Expect(']');
+			t = LogicalType::LIST(t);
+		}
+		return t;
+	}
+	void Ws() {
+		while (pos_ < s_.size() && StringUtil::CharacterIsSpace(s_[pos_])) {
+			pos_++;
+		}
+	}
+	string Word() {
+		Ws();
+		auto start = pos_;
+		while (pos_ < s_.size() && (StringUtil::CharacterIsAlphaNumeric(s_[pos_]) || s_[pos_] == '_')) {
+			pos_++;
+		}
+		if (start == pos_) {
+			Fail("expected a word");
+		}
+		return s_.substr(start, pos_ - start);
+	}
+	bool Accept(char c) {
+		Ws();
+		if (pos_ < s_.size() && s_[pos_] == c) {
+			pos_++;
+			return true;
+		}
+		return false;
+	}
+	void Expect(char c) {
+		if (!Accept(c)) {
+			Fail(string("expected '") + c + "'");
+		}
+	}
+	[[noreturn]] void Fail(const string &msg) {
+		throw InternalException("erpl_edi type definition: %s at %llu", msg, (unsigned long long)pos_);
+	}
+	const string &s_;
+	size_t pos_ = 0;
+};
+
+} // namespace
+
+string JsonTransformStructure(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::STRUCT: {
+		string out = "{";
+		auto &children = StructType::GetChildTypes(type);
+		for (idx_t i = 0; i < children.size(); i++) {
+			out += (i ? "," : "") + string("\"") + children[i].first + "\":" + JsonTransformStructure(children[i].second);
+		}
+		return out + "}";
+	}
+	case LogicalTypeId::LIST:
+		return "[" + JsonTransformStructure(ListType::GetChildType(type)) + "]";
+	default:
+		return "\"" + type.ToString() + "\"";
+	}
+}
+
+LogicalType ParseEdiType(const string &sql) {
+	return TypeParser(sql).Parse();
+}
+
 void RegisterEdiTypes(ExtensionLoader &loader) {
-	loader.RegisterType("edi_party", DBConfig::ParseLogicalType(EdiPartyTypeSql()));
-	loader.RegisterType("edi_allowance_charge", DBConfig::ParseLogicalType(EdiAllowanceChargeTypeSql()));
-	loader.RegisterType("edi_invoice", DBConfig::ParseLogicalType(EdiInvoiceTypeSql()));
+	loader.RegisterType("edi_party", ParseEdiType(EdiPartyTypeSql()));
+	loader.RegisterType("edi_allowance_charge", ParseEdiType(EdiAllowanceChargeTypeSql()));
+	loader.RegisterType("edi_invoice", ParseEdiType(EdiInvoiceTypeSql()));
 }
 
 } // namespace duckdb

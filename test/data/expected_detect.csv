@@ -123,28 +123,28 @@ test/data/committed/corpus/FX/XRECHNUNG_Betriebskostenabrechnung.pdf,zugferd,cii
 test/data/committed/corpus/FX/XRECHNUNG_Einfach.pdf,zugferd,cii,pdf,XRECHNUNG,invoice
 test/data/committed/corpus/FX/XRECHNUNG_Elektron.pdf,zugferd,cii,pdf,XRECHNUNG,invoice
 test/data/committed/corpus/FX/XRECHNUNG_Reisekostenabrechnung.pdf,zugferd,cii,pdf,XRECHNUNG,invoice
-test/data/committed/corpus/UBL/EN16931_1_Teilrechnung.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_2_Teilrechnung.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_AbweichenderZahlungsempf.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Betriebskostenabrechnung.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Einfach.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Einfach_DueDate.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Einfach_negativePaymentDue.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Elektron.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_ElektronischeAdresse.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Gutschrift.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Haftpflichtversicherung_Versicherungssteuer.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Innergemeinschaftliche_Lieferungen.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Kraftfahrversicherung_Bruttopreise.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Miete.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_OEPNV.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Physiotherapeut.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Rabatte.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_RechnungsUebertragung.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Rechnungskorrektur.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Reisekostenabrechnung.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_SEPA_Prenotification.ubl.xml,ubl,ubl,xml,EN16931,invoice
-test/data/committed/corpus/UBL/EN16931_Sachversicherung_berechneter_Steuersatz.ubl.xml,ubl,ubl,xml,EN16931,invoice
+test/data/committed/corpus/UBL/EN16931_1_Teilrechnung.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_2_Teilrechnung.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_AbweichenderZahlungsempf.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Betriebskostenabrechnung.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Einfach.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Einfach_DueDate.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Einfach_negativePaymentDue.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Elektron.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_ElektronischeAdresse.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Gutschrift.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Haftpflichtversicherung_Versicherungssteuer.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Innergemeinschaftliche_Lieferungen.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Kraftfahrversicherung_Bruttopreise.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Miete.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_OEPNV.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Physiotherapeut.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Rabatte.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_RechnungsUebertragung.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Rechnungskorrektur.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Reisekostenabrechnung.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_SEPA_Prenotification.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
+test/data/committed/corpus/UBL/EN16931_Sachversicherung_berechneter_Steuersatz.ubl.xml,peppol,ubl,xml,BIS Billing 3.0,invoice
 test/data/committed/corpus/UBL/XRECHNUNG_Betriebskostenabrechnung.ubl.xml,xrechnung,ubl,xml,XRECHNUNG,invoice
 test/data/committed/corpus/UBL/XRECHNUNG_Einfach.ubl.xml,xrechnung,ubl,xml,XRECHNUNG,invoice
 test/data/committed/corpus/UBL/XRECHNUNG_Elektron.ubl.xml,xrechnung,ubl,xml,XRECHNUNG,invoice

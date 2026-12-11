@@ -11,10 +11,12 @@ require json
 statement ok
 CREATE TABLE golden AS SELECT * FROM read_csv('test/data/golden/core_fields.csv', all_varchar := true);
 
+# table functions take constants, not subqueries: hand the list over in a variable
 statement ok
-CREATE TABLE inv AS
-SELECT * FROM read_invoice(
-  (SELECT list(path) FROM read_csv('test/data/golden/core_fields.csv', all_varchar := true)));
+SET VARIABLE named = (SELECT list(path ORDER BY path) FROM golden);
+
+statement ok
+CREATE TABLE inv AS SELECT * FROM read_invoice(getvariable('named'));
 
 # one row per named file, no errors
 query II

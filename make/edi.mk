@@ -54,3 +54,11 @@ gate:
 	ERPL_EDI_REQUIRE_FIXTURES=1 $(MAKE) sql_tests
 	$(MAKE) check_docs
 	$(MAKE) examples
+
+.PHONY: goldens
+# Regenerate the oracle CSVs (deliberately; review the diff, explain changes in the commit).
+goldens:
+	uv run --script codegen/golden_xpath.py --out test/data/golden/core_fields.csv --list test/data/golden/named_set.txt
+	uv run --script codegen/golden_xpath.py --out test/data/golden/corpus_fields.csv \
+	    test/data/committed/kosit/standard/*.xml test/data/committed/corpus/CII/*.xml \
+	    test/data/committed/corpus/UBL/*.xml test/data/committed/corpus/FX/*.pdf

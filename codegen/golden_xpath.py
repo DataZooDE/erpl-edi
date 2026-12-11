@@ -102,8 +102,13 @@ def extract_cii(root):
     tx = "/rsm:CrossIndustryInvoice/rsm:SupplyChainTradeTransaction"
     agr = tx + "/ram:ApplicableHeaderTradeAgreement"
     stl = tx + "/ram:ApplicableHeaderTradeSettlement"
-    r["due_date"] = cii_date(first(
-        root, stl + "/ram:SpecifiedTradePaymentTerms/ram:DueDateDateTime/udt:DateTimeString"))
+    # BT-9 is the net due date. EXTENDED may carry a Skonto term first (it has
+    # ApplicableTradePaymentDiscountTerms; its date is the discount deadline), so prefer the
+    # first term without discount terms and fall back to the first term (Mustang X02).
+    terms = stl + "/ram:SpecifiedTradePaymentTerms"
+    # (lxml elements without children are falsy: compare with None, never use `or`)
+    net = first(root, terms + "[not(ram:ApplicableTradePaymentDiscountTerms)]/ram:DueDateDateTime/udt:DateTimeString")
+    r["due_date"] = cii_date(net if net is not None else first(root, terms + "/ram:DueDateDateTime/udt:DateTimeString"))
     cur = txt(root, stl + "/ram:InvoiceCurrencyCode")
     r["currency"] = cur
     r["buyer_reference"] = txt(root, agr + "/ram:BuyerReference")

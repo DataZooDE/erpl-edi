@@ -1,0 +1,12 @@
+# name<TAB>why it is fine without being a registered function
+document_index	a column of read_document
+edi_raw	core source file name (src/edi/edi_raw.*)
+edi_xml	core source file name (src/edi/edi_xml.*)
+edi_core	core source file name (src/edi/edi_core.*)
+edi_map	core source file name (src/edi/edi_map*)
+edi_pdf	core source file name (src/edi/edi_pdf.*)
+edi_detect	core source file name (src/edi/edi_detect.*)
+edi_model	core source file name (src/edi/edi_model.*)
+edi_document	core source file name (src/edi/edi_document.*)
+erpl_edi_functions	DuckDB-layer source file name (src/erpl_edi_functions.cpp)
+erpl_edi_extension	DuckDB-layer source file name

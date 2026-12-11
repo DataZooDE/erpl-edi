@@ -45,7 +45,7 @@ From the repo root (needs `uv`):
         test/data/committed/kosit/standard/*.xml test/data/committed/corpus/CII/*.xml \
         test/data/committed/corpus/UBL/*.xml test/data/committed/corpus/FX/*.pdf
 
-`make goldens` should wrap exactly these two commands. The CSVs are regenerated
+`make goldens` wraps exactly these two commands. The CSVs are regenerated
 only deliberately and reviewed as diffs; a changed golden value means either the
 inputs or the oracle changed and must be explained in the commit. Never
 regenerate to make a failing extension test pass.

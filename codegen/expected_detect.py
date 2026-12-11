@@ -32,7 +32,15 @@ for p in sorted((C / "corpus").rglob("*")):
     elif p.parent.name == "CII":
         add(p, "xrechnung" if prof == "XRECHNUNG" else "zugferd", "cii", "xml", prof)
     elif p.parent.name == "UBL":
-        add(p, "xrechnung" if prof == "XRECHNUNG" else "ubl", "ubl", "xml", prof)
+        # The corpus publishes its EN16931 UBL variants in the Peppol BIS Billing 3 flavour: all 22
+        # EN16931_*.ubl.xml carry CustomizationID ...#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0
+        # (checked with grep, 2026-12-11). Peppol is the more specific label.
+        if prof == "XRECHNUNG":
+            add(p, "xrechnung", "ubl", "xml", prof)
+        elif p.name.startswith("EN16931_"):
+            add(p, "peppol", "ubl", "xml", "BIS Billing 3.0")
+        else:  # ubl-tc434-creditnote1.xml: the CEN TC434 example, plain urn:cen.eu:en16931:2017
+            add(p, "ubl", "ubl", "xml", "EN16931")
 
 # akretion/factur-x fixtures: the file name states standard and profile.
 ak = {

@@ -169,24 +169,25 @@ LogicalType WarningsType() {
 }
 
 unique_ptr<FunctionData> ScanBind(ClientContext &context, TableFunctionBindInput &input,
-                                  vector<LogicalType> &return_types, vector<string> &names) {
+                                  vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto bind = make_uniq<ScanBindData>();
 	bind->files = ResolvePaths(context, input.inputs[0]);
 	for (auto &kv : input.named_parameters) {
 		if (kv.second.IsNull()) {
 			continue;
 		}
-		if (kv.first == "format") {
+		auto key = StringUtil::Lower(kv.first.GetIdentifierName());
+		if (key == "format") {
 			bind->format = StringUtil::Lower(kv.second.ToString());
-		} else if (kv.first == "ignore_errors") {
+		} else if (key == "ignore_errors") {
 			bind->ignore_errors = BooleanValue::Get(kv.second);
-		} else if (kv.first == "maximum_object_size") {
+		} else if (key == "maximum_object_size") {
 			auto v = kv.second.GetValue<int64_t>();
 			if (v <= 0) {
 				throw BinderException("read_document: maximum_object_size must be positive, got %lld", (long long)v);
 			}
 			bind->maximum_object_size = static_cast<idx_t>(v);
-		} else if (kv.first == "include_raw") {
+		} else if (key == "include_raw") {
 			bind->include_raw = BooleanValue::Get(kv.second);
 		}
 	}
@@ -199,7 +200,9 @@ unique_ptr<FunctionData> ScanBind(ClientContext &context, TableFunctionBindInput
 		throw BinderException("read_document: unknown format '%s' (use auto, zugferd, xrechnung, peppol, cii or ubl)",
 		                      bind->format);
 	}
-	names = COLUMN_NAMES;
+	for (auto &n : COLUMN_NAMES) {
+		names.emplace_back(Identifier(n));
+	}
 	return_types = {LogicalType::VARCHAR, LogicalType::BIGINT,  LogicalType::VARCHAR, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, WarningsType(),
@@ -329,13 +332,18 @@ void ScanFunction(ClientContext &context, TableFunctionInput &input, DataChunk &
 
 TableFunctionSet ScanSet() {
 	TableFunctionSet set("__erpl_edi_scan");
-	for (auto &arg : {LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)}) {
-		TableFunction f("__erpl_edi_scan", {arg}, DATAZOO_GUARD(ERPL_EDI_BANNER, ScanFunction),
-		                DATAZOO_GUARD(ERPL_EDI_BANNER, ScanBind), ScanInitGlobal, ScanInitLocal);
-		f.named_parameters["format"] = LogicalType::VARCHAR;
-		f.named_parameters["ignore_errors"] = LogicalType::BOOLEAN;
-		f.named_parameters["maximum_object_size"] = LogicalType::BIGINT;
-		f.named_parameters["include_raw"] = LogicalType::BOOLEAN;
+	vector<LogicalType> arg_types = {LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)};
+	for (auto &arg : arg_types) {
+		TableFunction f(Identifier("__erpl_edi_scan"), vector<LogicalType> {arg},
+		                DATAZOO_GUARD(ERPL_EDI_BANNER, ScanFunction), DATAZOO_GUARD(ERPL_EDI_BANNER, ScanBind),
+		                ScanInitGlobal, ScanInitLocal);
+		// 2.0: optional named parameters are typed **kwargs on the signature (as read_csv).
+		f.GetSignature().WithTypedKwargs(Identifier("options"), [](auto &kwargs) {
+			kwargs.Add(Identifier("format"), LogicalType::VARCHAR);
+			kwargs.Add(Identifier("ignore_errors"), LogicalType::BOOLEAN);
+			kwargs.Add(Identifier("maximum_object_size"), LogicalType::BIGINT);
+			kwargs.Add(Identifier("include_raw"), LogicalType::BOOLEAN);
+		});
 		set.AddFunction(std::move(f));
 	}
 	return set;
@@ -356,9 +364,11 @@ const DefaultTableMacro READ_MACROS[] = {
       {"maximum_object_size", "16777216"},
       {"include_raw", "true"},
       {nullptr, nullptr}},
-     "SELECT filename, document_index, format, syntax, container, version, profile, \"class\", specification_id, "
-     "document_json::JSON::VARIANT AS document, raw_json::JSON::VARIANT AS raw, warnings, error "
-     "FROM __erpl_edi_scan(" EDI_SCAN_ARGS ")"},
+     // Columns are qualified (s.): an unqualified "format" would be the macro parameter.
+     "SELECT s.filename, s.document_index, s.format, s.syntax, s.container, s.version, s.profile, s.\"class\", "
+     "s.specification_id, s.document_json::JSON::VARIANT AS document, s.raw_json::JSON::VARIANT AS raw, "
+     "s.warnings, s.error "
+     "FROM __erpl_edi_scan(" EDI_SCAN_ARGS ") AS s"},
     {DEFAULT_SCHEMA,
      "read_invoice",
      {"files", nullptr},
@@ -367,10 +377,11 @@ const DefaultTableMacro READ_MACROS[] = {
       {"maximum_object_size", "16777216"},
       {"include_raw", "false"},
       {nullptr, nullptr}},
-     "SELECT filename, document_index, format, syntax, container, version, profile, "
-     "UNNEST(document_json::JSON::edi_invoice), raw_json::JSON::VARIANT AS raw, warnings, error "
-     "FROM __erpl_edi_scan(" EDI_SCAN_ARGS ") "
-     "WHERE \"class\" = 'invoice' OR error IS NOT NULL"},
+     "SELECT s.filename, s.document_index, s.format, s.syntax, s.container, s.version, s.profile, "
+     "UNNEST(json_transform(s.document_json, @INVOICE_STRUCTURE@)::edi_invoice), "
+     "s.raw_json::JSON::VARIANT AS raw, s.warnings, s.error "
+     "FROM __erpl_edi_scan(" EDI_SCAN_ARGS ") AS s "
+     "WHERE s.\"class\" = 'invoice' OR s.error IS NOT NULL"},
     {nullptr, nullptr, {nullptr}, {{nullptr, nullptr}}, nullptr}};
 
 FunctionDescription MacroDoc(string description, vector<string> examples, vector<string> params) {
@@ -405,8 +416,18 @@ void RegisterReadFunctions(ExtensionLoader &loader) {
 	const char *examples[] = {
 	    "SELECT filename, format, profile, document.number FROM read_document('inbox/*.{pdf,xml}')",
 	    "SELECT number, issue_date, seller.name, totals.payable FROM read_invoice('inbox/**/*.{pdf,xml}')"};
+	// json_transform, not a cast: the document JSON omits empty fields, and a JSON -> STRUCT cast
+	// requires every key. The structure literal is generated from the edi_invoice type itself.
+	static string invoice_macro;
+	invoice_macro = READ_MACROS[1].macro;
+	auto structure = "'" + StringUtil::Replace(JsonTransformStructure(ParseEdiType(EdiInvoiceTypeSql())), "'", "''") + "'";
+	invoice_macro = StringUtil::Replace(invoice_macro, "@INVOICE_STRUCTURE@", structure);
 	for (idx_t i = 0; READ_MACROS[i].name != nullptr; i++) {
-		auto info = DefaultTableFunctionGenerator::CreateTableMacroInfo(READ_MACROS[i]);
+		auto def = READ_MACROS[i];
+		if (i == 1) {
+			def.macro = invoice_macro.c_str();
+		}
+		auto info = DefaultTableFunctionGenerator::CreateTableMacroInfo(def);
 		info->descriptions.push_back(MacroDoc(docs[i], {examples[i]},
 		                                      {"files", "format", "ignore_errors", "maximum_object_size",
 		                                       "include_raw"}));

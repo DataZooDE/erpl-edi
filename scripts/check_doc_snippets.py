@@ -202,8 +202,8 @@ def main():
     # live blocks get their secrets from the environment of the caller (P5+)
 
     names = subprocess.run([duckdb, "-unsigned", "-csv", "-noheader", ":memory:"],
-                           input=preamble + "\nSELECT DISTINCT function_name FROM duckdb_functions() WHERE function_name LIKE ANY "
-                                            "('read_%', 'document_%', 'pdf_%', 'xades_%', 'edi_%', 'erpl_edi_%') "
+                           input=preamble + "\nSELECT DISTINCT function_name FROM duckdb_functions() WHERE regexp_matches(function_name, "
+                                            "'^(read_|document_|pdf_|xades_|edi_|erpl_edi_)') "
                                             "UNION SELECT type_name FROM duckdb_types() WHERE type_name LIKE 'edi_%';\n",
                            capture_output=True, text=True).stdout.split()
     settings = subprocess.run([duckdb, "-unsigned", "-csv", "-noheader", ":memory:"],
