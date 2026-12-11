@@ -1095,3 +1095,9 @@ TEST_CASE("ReadPdf: budget rollbacks for failed attachments are capped (shared_b
 	}
 	CHECK(ctx.decoded_work() <= 2 * limits.max_decoded_bytes + (1u << 20));
 }
+
+TEST_CASE("R-S15: a hybrid xref override is counted, a filled gap is not", "[pdf][f8]") {
+	CHECK(ReadFile(std::string(HOSTILE) + "hybrid_xref.pdf").hybrid_overrides == 2);
+	CHECK(ReadFile(std::string(HOSTILE) + "hybrid_gap.pdf").hybrid_overrides == 0);
+	CHECK(ReadFile(std::string(HOSTILE) + "xrefstream.pdf").hybrid_overrides == 0);
+}

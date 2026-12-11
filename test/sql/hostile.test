@@ -134,3 +134,11 @@ query I
 SELECT count(*) FROM got WHERE len(regexp_extract_all(error, '\[' || rule || '\]')) > 1;
 ----
 0
+
+# a hybrid-reference file whose /XRefStm overrides free table entries reads, with a warning
+query TT
+SELECT filename.split('/')[-1], [w.rule FOR w IN warnings]
+FROM read_document('test/data/hostile/pdf/hybrid_*.pdf', include_raw := false) ORDER BY 1;
+----
+hybrid_gap.pdf	[]
+hybrid_xref.pdf	[pdf.hybrid_override]

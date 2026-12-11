@@ -34,6 +34,9 @@ struct PdfInfo {
 	std::string fx_document_file_name;
 	std::string fx_version;           // fx:Version, e.g. "1.0", "2p0"
 	std::string fx_conformance_level; // fx:ConformanceLevel, e.g. "EN 16931", "BASIC WL"
+	//! Objects a hybrid-reference file lists as free in its table but as in use in the same section's
+	//! /XRefStm; the stream wins (ADR 0002), and readers that ignore /XRefStm see a different file.
+	uint32_t hybrid_overrides = 0;
 };
 
 //! Attachment selection for ReadPdf. All callbacks see metadata only (content empty, decoded false).
