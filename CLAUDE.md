@@ -30,11 +30,16 @@ The design is in the HLD and BRD at
 - `make core_tests`: Catch2 over the core. `make sanitize` runs the same with ASan/UBSan, **locally only**.
 - `make fixtures` / `make fixtures_verify`: fetch the files that are not committed, pinned and
   SHA-256 checked, into `test/data/external`. With `ERPL_EDI_REQUIRE_FIXTURES=1`, a missing fixture fails.
-- `make sql_tests`: the sqllogictests in `test/sql`.
+- `make sql_tests`: the sqllogictests in `test/sql` (offline). Fixture-backed files need
+  `ERPL_EDI_REQUIRE_FIXTURES` (set automatically when `test/data/external` is fetched).
+- `make process_tests`: checks that need a process around DuckDB: the hostile battery under
+  `ulimit -v`, the remote read over loopback http (needs network once for `INSTALL httpfs`; SKIP
+  offline unless `ERPL_EDI_REQUIRE_REMOTE=1`) and the telemetry sentinel.
+- `make fuzz`: a time-boxed ASan/UBSan mutation run over the PDF reader (`EDI_FUZZ_ITERS`), local only.
 - `make check_docs`: every ```sql block in README.md, docs/ and plugins/erpl-edi runs. Every function name
   mentioned must exist. Doc SQL reads only `test/data/committed/**`.
 - `make examples`: every `examples/NN_*.sql` prints a `PASS` line for each of its checks.
-- `make gate`: all of the above, the local phase gate.
+- `make gate`: all of the above plus `validate_plugin` and a size report: the local phase gate.
 
 ## Rules
 

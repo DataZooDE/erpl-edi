@@ -36,11 +36,18 @@ UNITTEST=build/release/test/unittest
 ifneq ($(wildcard test/data/external/*),)
 export ERPL_EDI_REQUIRE_FIXTURES ?= 1
 endif
-.PHONY: sql_tests
+.PHONY: sql_tests process_tests
+# The sqllogictests: offline, no ports.
 sql_tests:
 	@for t in test/sql/*.test; do $(UNITTEST) --test-dir . "$$t" || exit 1; done
+
+# Story checks that need a process around DuckDB: the hostile battery under ulimit -v, the remote read
+# over loopback http (INSTALL httpfs needs network once; SKIP offline unless ERPL_EDI_REQUIRE_REMOTE=1)
+# and the telemetry sentinel (loopback recorder, no network).
+process_tests:
 	scripts/test_hostile_ulimit.sh
 	scripts/test_remote.sh
+	scripts/test_telemetry_optout.sh
 
 .PHONY: fixtures fixtures_verify
 fixtures:
@@ -75,6 +82,7 @@ gate:
 	GEN=ninja $(MAKE) release
 	$(MAKE) core_tests
 	ERPL_EDI_REQUIRE_FIXTURES=1 $(MAKE) sql_tests
+	ERPL_EDI_REQUIRE_REMOTE=1 $(MAKE) process_tests
 	$(MAKE) fuzz
 	$(MAKE) check_docs
 	$(MAKE) examples
