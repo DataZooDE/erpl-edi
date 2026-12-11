@@ -58,14 +58,28 @@ examples:
 validate_plugin:
 	claude plugin validate plugins/erpl-edi
 
+# Time-boxed mutation fuzzing of the PDF reader under ASan/UBSan (local only, never in CI).
+# A crash leaves its input in build/core/fuzz_current.bin; add it to test/fuzz/crashes/pdf.
+EDI_FUZZ_ITERS ?= 20000
+.PHONY: fuzz size
+fuzz: sanitize
+	EDI_FUZZ_ITERS=$(EDI_FUZZ_ITERS) build/core/core_tests "[.fuzz]"
+
+# Binary size report (reported, not gated).
+size:
+	@ls -l build/release/extension/erpl_edi/erpl_edi.duckdb_extension | awk '{printf "erpl_edi.duckdb_extension: %.1f MiB\n", $$5/1048576}'
+
 # The local phase gate (see CLAUDE.md). Oracles join at P1b/P2.
 gate:
 	ERPL_EDI_REQUIRE_FIXTURES=1 $(MAKE) fixtures_verify
 	GEN=ninja $(MAKE) release
 	$(MAKE) core_tests
 	ERPL_EDI_REQUIRE_FIXTURES=1 $(MAKE) sql_tests
+	$(MAKE) fuzz
 	$(MAKE) check_docs
 	$(MAKE) examples
+	$(MAKE) validate_plugin
+	$(MAKE) size
 
 .PHONY: goldens
 # Regenerate the oracle CSVs (deliberately; review the diff, explain changes in the commit).
