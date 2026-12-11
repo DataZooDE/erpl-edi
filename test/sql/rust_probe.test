@@ -1,0 +1,10 @@
+# name: test/sql/rust_probe.test
+# description: S-1b spike - the Rust staticlib is linked into the extension
+# group: [erpl_edi]
+
+require erpl_edi
+
+query I
+SELECT erpl_edi_rust_abi();
+----
+1
