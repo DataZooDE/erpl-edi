@@ -571,3 +571,21 @@ TEST_CASE("xsd: cancellation is polled", "[xsd][validate]") {
 	ParseContext ctx(Limits(), &cancel);
 	CHECK_THROWS_AS(Validate(doc, kSchema, ctx), EdiError);
 }
+
+TEST_CASE("xsd: 100,000 repeated lines validate in linear time", "[xsd][validate][scale]") {
+	// A repeated particle accumulates its reachable positions once per occurrence; merging the whole
+	// set each time made n lines cost O(n^2). 100k lines (a large EDI-sized invoice) must stay fast.
+	std::ostringstream os;
+	os << "<Invoice xmlns=\"urn:t\"><ID>1</ID><IssueDate>2024-01-01</IssueDate><A/>";
+	for (int i = 0; i < 100000; i++) os << "<Line><Amount currencyID=\"EUR\">" << i << ".25</Amount></Line>";
+	os << "</Invoice>";
+	std::string xml = os.str();
+	ParseContext ctx;
+	auto doc = ParseXml(ByteView(xml), ctx);
+	auto t0 = std::chrono::steady_clock::now();
+	auto v = Validate(doc, kSchema, ctx);
+	auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+	CHECK(v.empty());
+	WARN("validated 100000 lines in " << ms << " ms");
+	CHECK(ms < 5000); // linear: ~0.1-0.5 s; quadratic: tens of seconds
+}
