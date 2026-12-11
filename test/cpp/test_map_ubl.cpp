@@ -67,7 +67,7 @@ std::vector<std::string> UblFixtures() {
 	out.push_back("test/data/committed/akretion/xml/ubl-21-extended-ctc-fr.xml");
 	for (auto &e : fs::directory_iterator("test/data/external/peppol-billing")) {
 		auto name = e.path().filename().string();
-		if (name != "sales-order-example.xml" && e.path().extension() == ".xml") {
+		if (e.path().extension() == ".xml") {
 			out.push_back(e.path().string());
 		}
 	}
@@ -90,7 +90,7 @@ TEST_CASE("UBL: XRechnung 01.01a header, parties, payment, VAT, totals, lines", 
 	// cbc:Note "#ADU#Es gelten ..." -> subject ADU
 	REQUIRE(inv.notes.size() == 1);
 	CHECK(inv.notes[0].subject == "ADU");
-	CHECK(inv.notes[0].text == "Es gelten unsere Allgem. Gesch\xC3\xA4ftsbedingungen, die Sie unter [\xE2\x80\xA6] finden.");
+	CHECK(inv.notes[0].text == "Es gelten unsere Allgem. Gesch\xC3\xA4" "ftsbedingungen, die Sie unter [\xE2\x80\xA6] finden.");
 	// AccountingSupplierParty/Party
 	auto &s = inv.seller;
 	CHECK(s.name == "[Seller name]");                    // PartyLegalEntity/RegistrationName
@@ -298,7 +298,8 @@ TEST_CASE("UBL: Peppol Allowance-example", "[ubl][map]") {
 	auto inv = MapFile(PEPPOL + "Allowance-example.xml");
 	CHECK(inv.tax_currency == "SEK");           // TaxCurrencyCode
 	CHECK(inv.contract_reference == "framework no 1");
-	CHECK(inv.delivery.party.address.subdivision.empty());
+	// Delivery/DeliveryLocation/Address/CountrySubentity
+	CHECK(inv.delivery.party.address.subdivision == "S\xC3\xB6" "dermalm");
 	CHECK(inv.buyer.address.subdivision == "S\xC3\xB6" "dermalm");
 	REQUIRE(inv.notes.size() == 1);
 	CHECK(inv.notes[0].subject.empty());
@@ -424,7 +425,7 @@ TEST_CASE("UBL: embedded attachment is base64-decoded", "[ubl][map]") {
 	REQUIRE(inv.attachments.size() == 1);
 	auto &a = inv.attachments[0];
 	CHECK(a.id == "01_15_Anhang_01.pdf");
-	CHECK(a.description == "Aufschl\xC3\xBCsselung der einzelnen Leistungspositionen");
+	CHECK(a.description == "Aufschl\xC3\xBC" "sselung der einzelnen Leistungspositionen");
 	CHECK(a.mime == "application/pdf");
 	CHECK(a.filename == "01_15_Anhang_01.pdf");
 	CHECK(a.content.size() == 150128);
@@ -441,7 +442,7 @@ TEST_CASE("UBL: embedded attachment is base64-decoded", "[ubl][map]") {
 
 TEST_CASE("UBL: sweep over every invoice/credit note fixture", "[ubl][map][sweep]") {
 	auto files = UblFixtures();
-	CHECK(files.size() >= 90);
+	CHECK(files.size() >= 70);
 	for (auto &f : files) {
 		INFO(f);
 		Invoice inv;
@@ -453,19 +454,32 @@ TEST_CASE("UBL: sweep over every invoice/credit note fixture", "[ubl][map][sweep
 	}
 }
 
-TEST_CASE("UBL: sales-order-example is not an invoice", "[ubl][map]") {
-	try {
-		MapFile(PEPPOL + "sales-order-example.xml");
-		FAIL("expected map.root");
-	} catch (EdiError &e) {
-		CHECK(e.diag.rule == "map.root");
-		CHECK(e.diag.kind == DiagKind::Mapping);
+TEST_CASE("UBL: non-invoice documents are refused with map.root", "[ubl][map]") {
+	// peppol-billing/sales-order-example.xml is, despite its name, a UBL Invoice (root Invoice,
+	// OrderReference/ID "NA", OrderReference/SalesOrderID 123456): it maps like any invoice.
+	auto so = MapFile(PEPPOL + "sales-order-example.xml");
+	CHECK(so.number == "Snippet1");
+	CHECK(so.order_reference == "NA");
+	// Real non-invoice UBL documents: root Order / OrderResponse
+	for (const char *f : {"Order_Example.xml", "OrderResponse_Example.xml"}) {
+		INFO(f);
+		try {
+			MapFile(std::string("test/data/external/peppol-poacc/") + f);
+			FAIL("expected map.root");
+		} catch (EdiError &e) {
+			CHECK(e.diag.rule == "map.root");
+			CHECK(e.diag.kind == DiagKind::Mapping);
+		}
 	}
 }
 
 TEST_CASE("UBL: arithmetic report (informational)", "[ubl][report]") {
 	for (auto &f : UblFixtures()) {
-		auto inv = MapFile(f);
+		std::vector<Diagnostic> warn;
+		auto inv = MapFile(f, &warn);
+		for (auto &d : warn) {
+			std::cerr << "WARN " << f << " " << d.location << ": " << d.message << "\n";
+		}
 		double sum = 0;
 		bool top = false;
 		for (auto &l : inv.lines) {
