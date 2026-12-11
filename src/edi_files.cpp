@@ -93,8 +93,15 @@ vector<string> ResolvePaths(ClientContext &context, const Value &arg, const stri
 
 string ReadWholeFile(ClientContext &context, const string &path, idx_t max_size, const string &caller) {
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
-	auto size = static_cast<idx_t>(handle->GetFileSize());
+	unique_ptr<FileHandle> handle;
+	idx_t size;
+	try {
+		handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
+		size = static_cast<idx_t>(handle->GetFileSize());
+	} catch (IOException &e) {
+		// name the rule: an unreadable file is about the input, not a bug in the extension
+		throw IOException("%s [read.io]", ErrorData(e).RawMessage());
+	}
 	if (size > max_size) {
 		edi::Diagnostic d;
 		d.kind = edi::DiagKind::Limit;
@@ -109,7 +116,7 @@ string ReadWholeFile(ClientContext &context, const string &path, idx_t max_size,
 	while (total < size) {
 		auto n = handle->Read(reinterpret_cast<void *>(&buffer[total]), size - total);
 		if (n <= 0) {
-			throw IOException("%s: short read on '%s'", caller, path);
+			throw IOException("%s: short read on '%s' [read.io]", caller, path);
 		}
 		total += static_cast<idx_t>(n);
 	}

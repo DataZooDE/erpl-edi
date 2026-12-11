@@ -202,7 +202,7 @@ void ParseFile(ClientContext &context, const ScanBindData &bind, const string &p
 		}
 		ScanRow row;
 		row.filename = path;
-		row.error = e.what();
+		row.error = ErrorData(e).RawMessage(); // the message, not DuckDB's exception JSON
 		rows.push_back(std::move(row));
 	} catch (Exception &) {
 		throw; // DuckDB's own (interrupt, out of memory from the buffer manager, ...): never an error row
