@@ -726,7 +726,13 @@ private:
 				break;
 			}
 			if (count >= p.min_occurs) {
-				res = Union(res, next);
+				// Each occurrence usually ends strictly after everything reached so far: append
+				// instead of merging, so n repetitions stay O(n) instead of O(n^2).
+				if (res.empty() || next.front() > res.back()) {
+					res.insert(res.end(), next.begin(), next.end());
+				} else {
+					res = Union(res, next);
+				}
 			}
 			if (next == cur) { // no progress: every further iteration gives the same set
 				if (count < p.min_occurs) {
