@@ -310,24 +310,88 @@ void Convert(const pugi::xml_node &src, XmlNode &dst, uint32_t depth, ConvertSta
 	st.in_scope -= pushed.size();
 }
 
-// Cheap upper bound on the nodes pugixml would build, before it builds anything: every
-// element has one '<' that is not "</", every attribute one '='. Text full of '=' can
-// over-count; that only matters within a factor of the (generous) limit.
-// UTF-16/32 input (BOM or NULs in the first two bytes) cannot be scanned that way; there the
-// raw '<' and '=' bytes are counted against twice the limit (closing tags count too).
+// Position of `needle` at or after `from`, or n. Linear: memchr on the first byte.
+size_t FindSeq(const unsigned char *p, size_t n, size_t from, const char *needle) {
+	size_t len = std::strlen(needle);
+	while (from + len <= n) {
+		auto hit = static_cast<const unsigned char *>(std::memchr(p + from, needle[0], n - from - len + 1));
+		if (!hit) {
+			return n;
+		}
+		size_t at = static_cast<size_t>(hit - p);
+		if (std::memcmp(p + at, needle, len) == 0) {
+			return at;
+		}
+		from = at + 1;
+	}
+	return n;
+}
+
+// The nodes pugixml would build, counted before it builds anything (one linear pass): each start
+// tag is one element and each '=' inside a start tag (outside quotes) one attribute. Text,
+// comments, CDATA, processing instructions, the DOCTYPE, end tags and attribute values are skipped,
+// so '=' as data (base64, notes) never counts. Malformed markup just ends the scan: pugixml
+// reports it. UTF-16/32 input (BOM or NULs in the first two bytes) cannot be scanned bytewise;
+// there the raw '<' and '=' bytes are counted against twice the limit.
 void PreCountMarkup(ByteView bytes, ParseContext &ctx) {
 	const unsigned char *p = reinterpret_cast<const unsigned char *>(bytes.data);
 	size_t n = bytes.size;
 	const uint64_t max = ctx.limits().max_nodes;
 	bool wide = n >= 2 && ((p[0] == 0xFF && p[1] == 0xFE) || (p[0] == 0xFE && p[1] == 0xFF) || p[0] == 0 || p[1] == 0);
 	uint64_t count = 0;
-	uint64_t bound = wide ? 2 * max : max;
-	for (size_t i = 0; i < n; i++) {
-		unsigned char c = p[i];
-		if (c == '=' || (c == '<' && (wide || i + 1 >= n || p[i + 1] != '/'))) {
-			if (++count > bound) {
-				ThrowLimit("limit.nodes", "document has more than " + std::to_string(max) +
-				                              " elements and attributes (checked before parsing)");
+	auto charge = [&](uint64_t bound) {
+		if (++count > bound) {
+			ThrowLimit("limit.nodes", "document has more than " + std::to_string(max) +
+			                              " elements and attributes (checked before parsing)");
+		}
+	};
+	if (wide) {
+		for (size_t i = 0; i < n; i++) {
+			if (p[i] == '=' || p[i] == '<') {
+				charge(2 * max);
+			}
+		}
+		return;
+	}
+	size_t i = 0;
+	while (i < n) {
+		auto lt = static_cast<const unsigned char *>(std::memchr(p + i, '<', n - i));
+		if (!lt) {
+			return;
+		}
+		i = static_cast<size_t>(lt - p) + 1;
+		if (i >= n) {
+			return;
+		}
+		if (p[i] == '!') {
+			if (n - i >= 3 && p[i + 1] == '-' && p[i + 2] == '-') {
+				i = FindSeq(p, n, i + 3, "-->") + 3;
+			} else if (n - i >= 8 && std::memcmp(p + i, "![CDATA[", 8) == 0) {
+				i = FindSeq(p, n, i + 8, "]]>") + 3;
+			} else {
+				i = FindSeq(p, n, i, ">") + 1; // DOCTYPE (refused later) and other declarations
+			}
+		} else if (p[i] == '?') {
+			i = FindSeq(p, n, i + 1, "?>") + 2;
+		} else if (p[i] == '/') {
+			i = FindSeq(p, n, i, ">") + 1;
+		} else {
+			charge(max); // a start tag: one element; then its attributes up to the closing '>'
+			unsigned char quote = 0;
+			for (; i < n; i++) {
+				unsigned char c = p[i];
+				if (quote) {
+					if (c == quote) {
+						quote = 0;
+					}
+				} else if (c == '"' || c == '\'') {
+					quote = c;
+				} else if (c == '=') {
+					charge(max);
+				} else if (c == '>') {
+					i++;
+					break;
+				}
 			}
 		}
 	}
