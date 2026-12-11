@@ -26,7 +26,10 @@ Rust staticlib build through `extension-ci-tools` `_extension_distribution.yml@v
 
 All four jobs then failed in `make test_release` on fixture-backed tests (the distribution
 pipeline does not fetch `test/data/external`); fixed by `require-env ERPL_EDI_REQUIRE_FIXTURES`.
-A rerun confirms `erpl_edi_rust_abi()` at runtime on every platform before P2 merges Rust.
+The rerun on top of the P1 branch (run 48821517447) is green on all four platforms, build, tests and
+smoke test: `erpl_edi_rust_abi()` returns 1 at runtime everywhere, and the hostile battery (incl.
+the PDF reference-chain files that need bounded recursion) passes on the smaller Windows and macOS
+stacks.
 
 Costs: +1.75 MiB extension size for the hello-world crate (Rust std; not yet trimmed with
 `-Cstrip`/gc-sections), 2.5 s cargo compile, configure needs network (corrosion FetchContent).
