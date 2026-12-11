@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -393,16 +394,18 @@ TEST_CASE("XMP of the XRECHNUNG corpus file", "[pdf]") {
 // Fuzzing (hidden: run with `make sanitize CORE_TEST_ARGS='[.fuzz]'`) and replay of its findings
 // ---------------------------------------------------------------------------------------------
 
-static void MustOnlyThrowEdiError(const std::string &bytes, const std::string &what) {
+static bool MustOnlyThrowEdiError(const std::string &bytes, const std::string &what) {
 	Limits l;
 	l.max_decoded_bytes = 8ull << 20; // keep each iteration fast
 	ParseContext ctx(l);
 	try {
 		ReadPdf(ByteView(bytes), ctx);
+		return true;
 	} catch (const EdiError &) {
 	} catch (const std::exception &e) {
 		FAIL("non-EdiError escaped for " << what << ": " << e.what());
 	}
+	return false;
 }
 
 TEST_CASE("fuzz: mutated PDFs only ever throw EdiError", "[.fuzz]") {
@@ -423,8 +426,11 @@ TEST_CASE("fuzz: mutated PDFs only ever throw EdiError", "[.fuzz]") {
 		}
 	}
 	REQUIRE_FALSE(corpus.empty());
-	std::mt19937_64 rng(20261211);
-	const int iterations = 20000;
+	const char *seed_env = getenv("EDI_FUZZ_SEED");
+	const char *iter_env = getenv("EDI_FUZZ_ITERS");
+	std::mt19937_64 rng(seed_env ? strtoull(seed_env, nullptr, 10) : 20261211ull);
+	const int iterations = iter_env ? atoi(iter_env) : 20000;
+	int survived = 0;
 	fs::create_directories("test/fuzz/crashes/pdf");
 	for (int it = 0; it < iterations; it++) {
 		std::string data = corpus[rng() % corpus.size()];
@@ -459,7 +465,7 @@ TEST_CASE("fuzz: mutated PDFs only ever throw EdiError", "[.fuzz]") {
 			}
 		}
 		try {
-			MustOnlyThrowEdiError(data, "iteration " + std::to_string(it));
+			survived += MustOnlyThrowEdiError(data, "iteration " + std::to_string(it)) ? 1 : 0;
 		} catch (...) {
 			char name[128];
 			snprintf(name, sizeof(name), "test/fuzz/crashes/pdf/fuzz-%05d.pdf", it);
@@ -467,7 +473,9 @@ TEST_CASE("fuzz: mutated PDFs only ever throw EdiError", "[.fuzz]") {
 			throw;
 		}
 	}
-	SUCCEED("20000 mutated inputs");
+	printf("  fuzz: %d mutated inputs, %d still parsed, %d refused with EdiError\n", iterations, survived,
+	       iterations - survived);
+	SUCCEED("mutated inputs done");
 }
 
 TEST_CASE("regression: inputs that crashed the fuzzer stay fixed", "[pdf][fuzz_regression]") {
