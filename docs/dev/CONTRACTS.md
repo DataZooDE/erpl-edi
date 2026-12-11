@@ -41,7 +41,7 @@ Fixed caps that do not raise an error:
   decoded budget, but only until one budget has been given back per document; after that, and
   once the budget is used up, further attachments fail without decoding.
 
-Non-limit rules: `read.no_files`, `detect.unknown`, `detect.format_mismatch`, `xml.malformed`, `xml.doctype`,
+Non-limit rules: `read.no_files`, `read.io`, `detect.unknown`, `detect.format_mismatch`, `xml.malformed`, `xml.doctype`,
 `xml.namespace`, `xml.internal`, `pdf.malformed`, `pdf.encrypted`, `pdf.cycle`,
 `pdf.unsupported_filter`, `pdf.absurd_size`, `document.unmapped`, `internal`; warnings
 `map.not_yet`, `map.date`, `map.value`, `map.root`, `pdf.xmp_profile`, `pdf.attachment_skipped`,
