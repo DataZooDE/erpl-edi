@@ -1,0 +1,86 @@
+# name: test/sql/hostile.test
+# description: P1 release blocker — the hostile battery (scripts/gen_hostile_pdfs.py,
+#   scripts/gen_hostile_xml.py). Every hostile file is an error row with the exact rule (rules
+#   from the generators' documentation and the qpdf/xmllint cross-checks in test/cpp/test_pdf.cpp),
+#   never a crash; odd-but-legal files read without error. scripts/test_hostile_ulimit.sh runs the
+#   same scan under ulimit -v.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+CREATE TABLE expected(file VARCHAR, rule VARCHAR);
+
+statement ok
+INSERT INTO expected VALUES
+  ('pdf/flate_bomb.pdf', 'limit.decoded_bytes'),
+  ('pdf/kids_cycle.pdf', 'pdf.cycle'),
+  ('pdf/kids_cycle_root.pdf', 'pdf.cycle'),
+  ('pdf/prev_cycle.pdf', 'pdf.cycle'),
+  ('pdf/self_length.pdf', 'pdf.cycle'),
+  ('pdf/truncated.pdf', 'pdf.malformed'),
+  ('pdf/garbage.pdf', 'pdf.malformed'),
+  ('pdf/absurd_size.pdf', 'pdf.absurd_size'),
+  ('pdf/nested_arrays.pdf', 'limit.depth'),
+  ('pdf/nested_dicts.pdf', 'limit.depth'),
+  ('pdf/encrypted.pdf', 'pdf.encrypted'),
+  ('pdf/many_files.pdf', 'limit.attachments'),
+  ('xml/billion_laughs.xml', 'xml.doctype'),
+  ('xml/xxe_file.xml', 'xml.doctype'),
+  ('xml/xxe_param.xml', 'xml.doctype'),
+  ('xml/deep.xml', 'limit.depth'),
+  ('xml/malformed.xml', 'xml.malformed'),
+  ('xml/undeclared_ns.xml', 'xml.namespace'),
+  -- odd but legal: must read
+  ('pdf/absurd_length.pdf', NULL),
+  ('pdf/af_only.pdf', NULL),
+  ('pdf/bad_xref.pdf', NULL),
+  ('pdf/incremental.pdf', NULL),
+  ('pdf/no_xref.pdf', NULL),
+  ('pdf/plain.pdf', NULL),
+  ('pdf/strings.pdf', NULL),
+  ('pdf/xmp_attr.pdf', NULL),
+  ('pdf/xrefstream.pdf', NULL),
+  ('xml/utf16_invoice.xml', NULL),
+  ('xml/wide_attr.xml', NULL);
+
+statement ok
+CREATE TABLE got AS
+SELECT replace(filename, 'test/data/hostile/', '') AS file,
+       regexp_extract(error, '\[([a-z_.]+)\]', 1) AS rule, format, error
+FROM read_document('test/data/hostile/**/*.{pdf,xml}', ignore_errors := true, include_raw := false);
+
+# every file is covered, and every outcome is exactly the expected one
+query TTT
+SELECT coalesce(e.file, g.file), e.rule, nullif(g.rule, '')
+FROM expected e FULL OUTER JOIN got g USING (file)
+WHERE e.file IS NULL OR g.file IS NULL OR e.rule IS DISTINCT FROM nullif(g.rule, '')
+ORDER BY 1;
+----
+
+# a PDF without attachments is format none, not an error
+query T
+SELECT format FROM got WHERE file = 'pdf/plain.pdf';
+----
+none
+
+# the UTF-16 and the 1 MiB-attribute invoices read to their values
+query TT
+SELECT number, totals.payable::VARCHAR FROM read_invoice('test/data/hostile/xml/{utf16_invoice,wide_attr}.xml') ORDER BY 1;
+----
+HOSTILE-1	119.0000
+HOSTILE-1	119.0000
+
+# without ignore_errors the first hostile file fails the query and names itself and the rule
+statement error
+SELECT * FROM read_document('test/data/hostile/xml/billion_laughs.xml');
+----
+test/data/hostile/xml/billion_laughs.xml: XML with a DOCTYPE
+
+# the error text never contains file content (no XXE echo)
+query I
+SELECT count(*) FROM got WHERE error LIKE '%/etc/hostname%' OR error LIKE '%lol%lol%';
+----
+0

@@ -105,9 +105,9 @@ FROM read_invoice('test/data/committed/corpus/CII/EN16931_Einfach.cii.xml'), UNN
 A sanity check that needs no validator: do the line totals add up?
 
 ```sql
-SELECT filename, totals.line_net, list_sum([l.net_amount FOR l IN lines]) AS sum_lines
+SELECT filename, totals.line_net, list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL]) AS sum_lines
 FROM read_invoice('test/data/committed/corpus/CII/*.xml')
-WHERE totals.line_net <> list_sum([l.net_amount FOR l IN lines]);
+WHERE totals.line_net <> list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL]);
 ```
 
 Anything outside the model is in `raw`, the source tree. Elements keep their canonical prefix

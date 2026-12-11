@@ -24,6 +24,6 @@ SELECT CASE WHEN format = 'zugferd' AND container = 'pdf' AND profile = 'EN16931
 FROM inbox WHERE container = 'pdf';
 
 -- every invoice's lines add up to its line total
-SELECT CASE WHEN bool_and(abs(totals.line_net - list_sum([l.net_amount FOR l IN lines])) <= 0.01)
+SELECT CASE WHEN bool_and(abs(totals.line_net - list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL])) <= 0.01)
             THEN 'PASS line totals add up' ELSE error('FAIL line totals') END
 FROM inbox;

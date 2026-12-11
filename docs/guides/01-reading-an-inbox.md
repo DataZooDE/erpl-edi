@@ -68,16 +68,18 @@ ORDER BY number LIMIT 10;
 
 ## 4. Plausibility checks in SQL
 
-erpl_edi does not run Schematron business rules. The arithmetic ones are easy to check in SQL:
+erpl_edi does not run Schematron business rules. The arithmetic ones are easy to check in SQL.
+Sum only the top-level lines: an EXTENDED invoice can carry sub-lines (`parent_line_id` set) whose
+amounts are detail of their group line, not additional to it.
 
 ```sql
 SELECT filename,
        totals.line_net,
-       list_sum([l.net_amount FOR l IN lines]) AS sum_lines,
+       list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL]) AS sum_lines,
        totals.tax_exclusive + totals.tax AS computed_gross,
        totals.tax_inclusive
 FROM read_invoice('test/data/committed/corpus/**/*.xml')
-WHERE abs(totals.line_net - list_sum([l.net_amount FOR l IN lines])) > 0.01
+WHERE abs(totals.line_net - list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL])) > 0.01
    OR abs(totals.tax_exclusive + totals.tax - totals.tax_inclusive) > 0.01;
 ```
 
