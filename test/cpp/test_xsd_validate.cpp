@@ -300,10 +300,11 @@ TEST_CASE("xsd: optional element skipped, repetition inside a nullable group ter
 	// (R* Opt2?)* : fully nullable iteration must not loop forever
 	CHECK(Run("<Rep xmlns=\"urn:t\"/>").empty());
 	CHECK(Run("<Rep xmlns=\"urn:t\"><R/><R/><Opt2/><R/><Opt2/></Rep>").empty());
-	v = Run("<Rep xmlns=\"urn:t\"><Opt2/><Opt2/></Rep>");
+	CHECK(Run("<Rep xmlns=\"urn:t\"><Opt2/><Opt2/></Rep>").empty()); // two iterations of the group
+	v = Run("<Rep xmlns=\"urn:t\"><R/><Bad/></Rep>");
 	REQUIRE(v.size() == 1);
 	CHECK(v[0].rule == "xsd.unexpected_element");
-	CHECK(v[0].location == "/ns1:Rep[1]/ns1:Opt2[2]");
+	CHECK(v[0].location == "/ns1:Rep[1]/ns1:Bad[1]");
 }
 
 TEST_CASE("xsd: wildcard ##other", "[xsd][validate]") {
