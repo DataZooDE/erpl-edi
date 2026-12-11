@@ -124,8 +124,8 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 				w.severity = Severity::Warning;
 				w.rule = "pdf.xmp_profile";
 				w.location = "pdf:xmp fx:ConformanceLevel";
-				w.message = "XMP says conformance level '" + pdf.fx_conformance_level + "', the XML says '" +
-				            doc.detection.profile + "'";
+				w.message = "XMP says conformance level '" + BoundedSnippet(pdf.fx_conformance_level) +
+				            "', the XML says '" + BoundedSnippet(doc.detection.profile) + "'";
 				doc.warnings.push_back(std::move(w));
 			}
 		}

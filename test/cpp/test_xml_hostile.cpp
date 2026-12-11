@@ -267,7 +267,7 @@ TEST_CASE("invalid UTF-8 is replaced by U+FFFD", "[xml][utf8]") {
 
 TEST_CASE("every string out of ParseXml is valid UTF-8", "[xml][utf8]") {
 	const std::string fffd = "\xEF\xBF\xBD";
-	std::string xml = "<r a\xC3(=\"v\xC3(\"><n\xC3(>t\xC3(</n\xC3(><![CDATA[c\xC3(]]></r>";
+	std::string xml = "<r a\xFF=\"v\xC3(\"><n\xFF>t\xC3(</n\xFF><![CDATA[c\xC3(]]></r>";
 	ParseContext ctx;
 	XmlDocument doc;
 	try {
@@ -276,11 +276,11 @@ TEST_CASE("every string out of ParseXml is valid UTF-8", "[xml][utf8]") {
 		FAIL("an invalid byte must not refuse the document");
 	}
 	CHECK(doc.root.attrs.at(0).name == "a" + fffd);
-	CHECK(doc.root.attrs.at(0).value == "v" + fffd);
-	CHECK(doc.root.text == "c" + fffd);
+	CHECK(doc.root.attrs.at(0).value == "v" + fffd + "(");
+	CHECK(doc.root.text == "c" + fffd + "(");
 	REQUIRE(doc.root.children.size() == 1);
 	CHECK(doc.root.children[0].name == "n" + fffd);
-	CHECK(doc.root.children[0].text == "t" + fffd);
+	CHECK(doc.root.children[0].text == "t" + fffd + "(");
 }
 
 TEST_CASE("hostile fixture bad_utf8_note.xml reads, note keeps U+FFFD", "[xml][utf8]") {
