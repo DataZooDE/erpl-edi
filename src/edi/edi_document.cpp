@@ -41,8 +41,13 @@ bool LooksLikeXml(ByteView b) {
 	throw EdiError(std::move(d));
 }
 
-ParsedDocument FromXml(const XmlDocument &doc, const ParseOptions &options) {
+ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options) {
 	ParsedDocument out;
+	auto tree = std::make_shared<const XmlDocument>(std::move(parsed));
+	const XmlDocument &doc = *tree;
+	if (options.keep_xml) {
+		out.xml = tree;
+	}
 	out.detection = DetectXml(doc);
 	if (options.include_raw) {
 		out.raw_json = RawJson(doc);
@@ -147,8 +152,7 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 			docs.push_back(std::move(none));
 			return docs;
 		}
-		auto xml = ParseXml(ByteView(chosen->content), ctx);
-		auto doc = FromXml(xml, options);
+		auto doc = FromXml(ParseXml(ByteView(chosen->content), ctx), options);
 		doc.detection.container = "pdf";
 		// In a PDF, a CII invoice is ZUGFeRD/Factur-X whatever its profile (incl. XRECHNUNG).
 		if (doc.detection.syntax == "cii" && doc.detection.document_class == "invoice") {

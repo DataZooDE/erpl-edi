@@ -43,11 +43,16 @@ unexpected ram:TypeCode; expected ram:ID
 '2016-13-04' is not a valid xs:date
 attribute currencyID is required
 
-# the committed positive corpus is valid under the schema of its detected profile
-query I
-SELECT count(*) FROM validate_document(['test/data/committed/kosit/standard/*.xml', 'test/data/committed/kosit/extension/*.xml', 'test/data/committed/akretion/xml/*.xml', 'test/data/committed/corpus/**/*.xml']);
+# the committed positive corpus is valid under the schema of its detected profile; only the
+# documents outside the schema set (ZUGFeRD 1.0, Order-X) say so
+query TT
+SELECT filename.split('/')[-1], rule FROM validate_document(['test/data/committed/kosit/standard/*.xml', 'test/data/committed/kosit/extension/*.xml', 'test/data/committed/akretion/xml/*.xml', 'test/data/committed/corpus/**/*.xml']) ORDER BY 1;
 ----
-0
+order-x-basic.xml	xsd.no_schema
+order-x-comfort.xml	xsd.no_schema
+zugferd-basic.xml	xsd.no_schema
+zugferd-comfort.xml	xsd.no_schema
+zugferd-extended.xml	xsd.no_schema
 
 # document_valid agrees with validate_document, per file
 query II

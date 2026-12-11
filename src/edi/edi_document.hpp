@@ -6,6 +6,9 @@
 #include "edi_core.hpp"
 #include "edi_detect.hpp"
 #include "edi_model.hpp"
+#include "edi_xml.hpp"
+
+#include <memory>
 
 #include <string>
 #include <vector>
@@ -15,6 +18,7 @@ namespace edi {
 struct ParseOptions {
 	std::string format = "auto"; // "auto" or a Detection::format / syntax to insist on
 	bool include_raw = true;
+	bool keep_xml = false;      // keep the parsed XML tree in ParsedDocument::xml (validation)
 };
 
 struct ParsedDocument {
@@ -22,6 +26,7 @@ struct ParsedDocument {
 	std::string document_json;   // canonical class as JSON ("" if the class has no mapping)
 	std::string raw_json;        // grouped raw view ("" if not requested or not available)
 	std::vector<Diagnostic> warnings;
+	std::shared_ptr<const XmlDocument> xml; // the business document's XML tree, when keep_xml
 };
 
 //! Parse every business document in `bytes` (one for XML and PDF; EDI interchanges

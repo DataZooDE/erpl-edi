@@ -6,6 +6,7 @@ void RegisterEdiFunctions(ExtensionLoader &loader) {
 	RegisterVersionFunctions(loader);
 	RegisterReadFunctions(loader);
 	RegisterScalarFunctions(loader);
+	RegisterValidateFunctions(loader);
 }
 
 } // namespace duckdb
