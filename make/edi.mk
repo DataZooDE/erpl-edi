@@ -1,7 +1,11 @@
+# Worktrees of this repo (parallel streams) reuse the main checkout's vcpkg tree and Catch2.
+EDI_MAIN ?= $(HOME)/Projects/datazoo/erpl-edi
+
 # erpl_edi convenience targets (included by the Makefile).
 
 # The vcpkg tree a release/debug build installs (pugixml, zlib, openssl).
-VCPKG_PREFIX ?= $(firstword $(wildcard build/release/vcpkg_installed/x64-linux) $(wildcard build/debug/vcpkg_installed/x64-linux))
+VCPKG_PREFIX ?= $(firstword $(wildcard build/release/vcpkg_installed/x64-linux) $(wildcard build/debug/vcpkg_installed/x64-linux) $(wildcard $(EDI_MAIN)/build/release/vcpkg_installed/x64-linux))
+CATCH_DIR ?= $(firstword $(wildcard duckdb/third_party/catch) $(EDI_MAIN)/duckdb/third_party/catch)
 CORE_CXX ?= g++
 CORE_FLAGS ?= -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter
 
@@ -12,7 +16,7 @@ CORE_TESTS := $(wildcard test/cpp/*.cpp)
 .PHONY: core_tests
 core_tests:
 	@mkdir -p build/core
-	$(CORE_CXX) $(CORE_FLAGS) $(CORE_EXTRA) -Isrc/edi -I$(VCPKG_PREFIX)/include -Iduckdb/third_party/catch \
+	$(CORE_CXX) $(CORE_FLAGS) $(CORE_EXTRA) -Isrc/edi -I$(VCPKG_PREFIX)/include -I$(CATCH_DIR) \
 	    $(CORE_TESTS) $(CORE_SRCS) -L$(VCPKG_PREFIX)/lib -lpugixml -lz -o build/core/core_tests
 	cd $(PROJ_DIR) && build/core/core_tests $(CORE_TEST_ARGS)
 
