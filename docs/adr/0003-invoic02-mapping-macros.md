@@ -78,7 +78,7 @@ None of these is confirmed on a live system yet.
 | document_type | 381 | CRME | E1EDK01-BSART | documented (CRME = credit memo) |
 | partner_role | seller | RS | E1EDKA1-PARVW | documented that inbound uses LF/RS/RE; RS = invoicing party. **Assumption:** RS, not LF, is the partner that identifies the vendor |
 | partner_role | buyer | RE | E1EDKA1-PARVW | documented (RE = invoice recipient) |
-| partner_number | * | (empty) | E1EDKA1-PARTN | choice: customers map the seller's VAT id to their vendor number |
+| po_item_rule | * | as_is | E1EDP02-ZEILE | choice: a 1-6 digit order line reference is the PO item |
 | reference_qualifier | invoice_number | 009 | E1EDK02-QUALF | documented (009 = invoice number) |
 | reference_qualifier | order_reference | 001 | E1EDK02-QUALF | domain only (001 = customer purchase order); inbound reads the PO per item from E1EDP02 |
 | date_qualifier | issue_date | 012 | E1EDK03-IDDAT | documented (012 = document date; 024 = baseline date, not mapped) |
@@ -90,7 +90,8 @@ None of these is confirmed on a live system yet.
 | summary_qualifier | tax_exclusive | 010 | E1EDS01-SUMID | documented (010 = net invoice value) |
 | summary_qualifier | tax_inclusive | 011 | E1EDS01-SUMID | documented (011 = invoiced value) |
 | tax_code | * | (empty) | E1EDK04/E1EDP04-MWSKZ, source `<category>/<rate>` | choice; **assumption** that SAP derives the tax code from the rate |
-| unit | * | * | E1EDP01-MENEE | choice: UN/ECE Rec 20 passes through (**assumption:** SAP's ISO unit codes accept them) |
+| unit | C62 | PCE | E1EDP01-MENEE | **assumption:** PCE is the ISO code of SAP's piece unit (T006/T006I) |
+| unit | H87 | PCE | E1EDP01-MENEE | as C62. No default for XPP: Rec 20's XPP is a package code (Rec 21 PP, piece) with no documented SAP ISO equivalent, so it is a rejection until a customer maps it |
 | currency | * | * | E1EDK01-CURCY | choice: ISO 4217 |
 | country | * | * | E1EDKA1-LAND1 | choice: ISO 3166 alpha-2 |
 
@@ -102,12 +103,12 @@ amounts as their decimal text without trailing zeros, never rounded.
 | Segment | From the model | Fields |
 |---|---|---|
 | E1EDK01 | header | CURCY, BSART, BELNR |
-| E1EDKA1 ×2 | seller (RS), buyer (RE) | PARVW, PARTN, NAME1, STRAS, ORT01, PSTLZ, LAND1 |
+| E1EDKA1 ×2 | seller (RS, PARTN = vendor), buyer (RE, PARTN = buyer_partner) | PARVW, PARTN, NAME1, STRAS, ORT01, PSTLZ, LAND1 |
 | E1EDK02 | invoice number (009), order reference (001, if any) | QUALF, BELNR, DATUM |
 | E1EDK03 | issue date (012) | IDDAT, DATUM |
 | E1EDK04 ×VAT rows | vat_breakdown | MWSKZ, MSATZ, MWSBT |
 | E1EDP01 ×lines | lines (top-level) | POSEX (line position 1..n), MENGE, MENEE, NETWR, VPREI |
-| E1EDP02 | header order reference + line's order_line_reference (if either) | QUALF, BELNR, ZEILE |
+| E1EDP02 | PO number (header order reference, else from `po_dot_item`) + PO item by the vendor's `po_item_rule` | QUALF, BELNR, ZEILE |
 | E1EDP04 | line VAT rate | MWSKZ, MSATZ |
 | E1EDP19 | seller id (002, with the item name in KTEXT), buyer id (001) | QUALF, IDTNR, KTEXT |
 | E1EDP26 | line net amount (003) | QUALF, BETRG |
@@ -145,17 +146,39 @@ CTEs on use (checked on 2.0.1), so this error comes before any "function does no
   does not break; `require erpl_idoc` is not used because the 2.0.1 runner fails, not skips, on an
   extension it does not know.
 
-## Found on the samples
-KoSIT 01.01a refers to purchase-order line `6171175.1` (BT-132); E1EDP02-ZEILE holds 6 characters. The
-invoice is rejected with the encoder's reason rather than cut. Real EN 16931 order line references are free
-text, so this will happen in production: the remedy (a mapping kind for order line references, or a
-lookup to the SAP PO item) is open.
+### Partners, units and PO items are the sender's mapping (user decision 2026-12-11)
+- **vendor / buyer_partner** (E1EDKA1-PARTN of RS / RE). Source: the party's identifiers as `<scheme>:<id>`:
+  `VAT:<vat id>`, `<scheme>:<legal id>` (`LEGAL:` without a scheme), `<scheme>:<id>` per further id (`ID:`
+  without a scheme), `TAX:<tax number>`, tried in that order; then a `*` row. A `*` target never passes the
+  raw id through. No row: rejection listing the ids tried. The default has no rows for either kind, so the
+  default mapping rejects every invoice: a customer must name its partners.
+- **unit**: UN/ECE Rec 20 → SAP ISO code, rows only (no pass-through). Defaults C62 and H87 → PCE.
+- **po_item_rule** (E1EDP02-ZEILE, 6 characters). Source: the SAP vendor number (after the vendor mapping),
+  else `*`. Target: a comma-separated list of rules, tried in order:
+  - `as_is`: the reference is 1-6 digits;
+  - `po_dot_item`: `<PO>.<item>`: the item is the 1-6 digits after the last dot, the PO number (E1EDP02-BELNR)
+    the part before it when the invoice header has no order reference;
+  - `lookup`: a `po_item` row whose source is the reference.
+
+  An unknown rule name is a rejection. A reference no rule resolves is a rejection saying the line needs
+  matching against the purchase order's items by material and quantity. That matching reads SAP (EKPO) and
+  belongs to the gateway runtime; erpl_edi does not do it.
+
+**Why `po_dot_item` for KoSIT 01.01a.** Its line 1 refers to order line `6171175.1` (BT-132) and the invoice
+has no header order reference (BT-13). The value reads as PO `6171175`, item `1`: a document number, a dot,
+a short position number, the common shape of a "PO.line" reference. Splitting at the *last* dot keeps PO
+numbers that contain dots, and the item must be 1-6 digits (ZEILE's width), so a reference that is not of
+that shape does not match by accident. It is a per-vendor rule in the test mapping, not a default: whether
+`1` means SAP item 00001 or the first item (00010) is the vendor's convention, which the customer knows.
 
 ## Open before a real posting
 - The INVOIC02 definition is docs-derived (two transcriptions of third-party copies of SAP documentation,
   extended to release 750); confirm it with `sap_idoc_dictionary` / `sap_idoc_structure` on the target.
 - The "domain only" and "assumption" rows above: what IDOC_INPUT_INVOIC_MRM reads on the target
-  (vendor via RS or LF, company code via RE, tax code from MSATZ or from a mapped MWSKZ, unit codes).
+  (vendor via RS or LF, company code via RE's PARTN, tax code from MSATZ or from a mapped MWSKZ, PCE as the
+  ISO code of the piece unit).
+- Whether an E1EDP02 with ZEILE but no BELNR (a `lookup` item without a PO number) is accepted.
+- PO line matching by material and quantity (gateway runtime, reads SAP).
 - POSEX is the line position 1..n (EN 16931 line ids are free text that does not fit 6 characters).
 - E1IDOCENHANCEMENT and the S/4 additions to E1EDP01/02/19 are not written.
 

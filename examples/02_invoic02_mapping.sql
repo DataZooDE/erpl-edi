@@ -7,14 +7,29 @@ CREATE TABLE inv AS
 SELECT * FROM read_invoice(['test/data/committed/akretion/pdf/invoice_EN16931.pdf',
                             'test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml']);
 
-CREATE TABLE f AS SELECT * FROM invoice_to_invoic02_fields('inv');
+-- the default mapping knows none of your partners: both invoices are rejected, with the reasons
+SELECT CASE WHEN count(DISTINCT document_key) FILTER (WHERE rejection LIKE '%has no vendor for the seller%') = 2
+            THEN 'PASS unknown vendors are rejections' ELSE error('FAIL vendor rejections') END
+FROM invoice_to_invoic02_fields('inv');
+
+-- your mapping: vendor numbers by seller id, the company-code partner, XPP, and how KoSIT's seller
+-- writes its PO lines ('6171175.1' = PO 6171175, item 1)
+CREATE TABLE my_map AS FROM invoic02_default_mapping();
+INSERT INTO my_map VALUES
+  ('vendor', '0088:587451236587', '0000100042', 'akretion seller, by GLN'),
+  ('vendor', 'VAT:DE 123456789', '0000100001', 'KoSIT seller'),
+  ('buyer_partner', '*', '1000', 'one company code'),
+  ('unit', 'XPP', 'PCE', 'piece'),
+  ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'writes <PO>.<item>');
+
+CREATE TABLE f AS SELECT * FROM invoice_to_invoic02_fields('inv', mapping := 'my_map');
 
 SELECT CASE WHEN count(rejection) = 0 AND count(DISTINCT document_key) = 2
             THEN 'PASS two invoices map without a rejection' ELSE error('FAIL rejections: ' || count(rejection)) END
 FROM f;
 
--- the seller is the invoicing party (RS) with name and city from the PDF's embedded XML
-SELECT CASE WHEN list_sort(list(field_name || '=' || value)) = ['LAND1=FR', 'NAME1=LE FOURNISSEUR', 'ORT01=PARIS', 'PARVW=RS', 'PSTLZ=75018', 'STRAS=35 rue d''ici']
+-- the seller is the invoicing party (RS), vendor 0000100042, with name and city from the PDF's embedded XML
+SELECT CASE WHEN list_sort(list(field_name || '=' || value)) = ['LAND1=FR', 'NAME1=LE FOURNISSEUR', 'ORT01=PARIS', 'PARTN=0000100042', 'PARVW=RS', 'PSTLZ=75018', 'STRAS=35 rue d''ici']
             THEN 'PASS seller partner segment E1EDKA1/RS' ELSE error('FAIL seller: ' || list(field_name || '=' || value)::VARCHAR) END
 FROM f WHERE number = 'F20260023' AND segnam = 'E1EDKA1' AND qualifier = 'RS' AND value <> '';
 
@@ -30,13 +45,13 @@ SELECT CASE WHEN list_sort(list(n)) = [2, 3]
             THEN 'PASS one E1EDP01 per invoice line' ELSE error('FAIL line counts') END
 FROM (SELECT number, count(DISTINCT seg_index) AS n FROM f WHERE segnam = 'E1EDP01' GROUP BY number);
 
--- a customer mapping: the buyer as sold-to party; a unit without a row rejects the invoice
-CREATE TABLE my_map AS FROM invoic02_default_mapping();
-UPDATE my_map SET target = 'AG' WHERE kind = 'partner_role' AND source = 'buyer';
-DELETE FROM my_map WHERE kind = 'unit' AND source = '*';
+-- the PO line '6171175.1' of KoSIT 01.01a becomes PO 6171175, item 1
+SELECT CASE WHEN list_sort(list(field_name || '=' || value)) = ['BELNR=6171175', 'QUALF=001', 'ZEILE=1']
+            THEN 'PASS PO 6171175 item 1 from order line 6171175.1' ELSE error('FAIL PO item') END
+FROM f WHERE number = '123456XX' AND segnam = 'E1EDP02';
 
-SELECT CASE WHEN count(*) FILTER (WHERE field_name = 'PARVW' AND value = 'AG') = 2
-                 AND list_sort(list(DISTINCT rejection) FILTER (WHERE rejection IS NOT NULL))
-                     = ['mapping my_map has no unit for ''C62''', 'mapping my_map has no unit for ''XPP''']
-            THEN 'PASS custom roles apply; unmapped units are rejections' ELSE error('FAIL custom mapping') END
-FROM invoice_to_invoic02_fields('inv', mapping := 'my_map');
+-- without the vendor's rule the line needs matching against the PO in SAP: a rejection that says so
+DELETE FROM my_map WHERE kind = 'po_item_rule' AND source = '0000100001';
+SELECT CASE WHEN count(*) = 1 THEN 'PASS an unresolvable PO line is a rejection' ELSE error('FAIL PO line rejection') END
+FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
+WHERE rejection LIKE 'order line reference ''6171175.1'' gives no PO item%';

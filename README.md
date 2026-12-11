@@ -141,16 +141,20 @@ WHERE error IS NOT NULL;
 `invoice_to_invoic02` turns `read_invoice` rows into INVOIC02 IDoc records for SAP's inbound invoice
 processing. It composes the separate [`erpl_idoc`](https://github.com/DataZooDE/erpl-idoc) extension:
 erpl_edi maps, erpl_idoc encodes, numbers, validates and writes the file. Qualifiers and code
-conversions (partner roles, reference and date qualifiers, document types, units, tax codes, vendor
-numbers) come from a **mapping table**, not from the macro: start from `invoic02_default_mapping()`
-and change rows.
+conversions (partner roles, reference and date qualifiers, document types, units, tax codes) and your
+partners (seller id → vendor number, buyer → company-code partner, how a vendor writes PO line references)
+come from a **mapping table**, not from the macro: start from `invoic02_default_mapping()` and add rows.
+A value without a row rejects the invoice with the reason; nothing is guessed or sent raw.
 
 What will be written, field by field, before anything is encoded (needs no erpl_idoc):
 
 ```sql
 CREATE TABLE inv AS FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf');
-SELECT segnam, qualifier, seg_index, field_name, value
-FROM invoice_to_invoic02_fields('inv') WHERE segnam IN ('E1EDKA1', 'E1EDS01') ORDER BY ALL;
+CREATE TABLE my_map AS FROM invoic02_default_mapping();
+INSERT INTO my_map VALUES ('vendor', '0088:587451236587', '0000100042', 'supplier by GLN'),
+                          ('buyer_partner', '*', '1000', 'our company code');
+SELECT segnam, qualifier, seg_index, field_name, value, rejection
+FROM invoice_to_invoic02_fields('inv', mapping := 'my_map') WHERE segnam IN ('E1EDKA1', 'E1EDS01') ORDER BY ALL;
 ```
 
 The IDoc file itself, with erpl_idoc loaded. The INVOIC02 dictionary and segment tree committed under
@@ -159,10 +163,10 @@ S/4HANA system; for production read your own system's with `sap_idoc_dictionary`
 
 ```sql
 INSTALL erpl_idoc FROM community; LOAD erpl_idoc;
-CREATE TABLE inv AS FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml');
-SELECT * FROM invoice_to_invoic02_rejections('inv', 'test/data/committed/idoc/invoic02.dict.csv');  -- no rows: all encode
+SELECT * FROM invoice_to_invoic02_rejections('inv', 'test/data/committed/idoc/invoic02.dict.csv',
+                                             mapping := 'my_map');                               -- no rows: all encode
 CREATE TABLE recs AS FROM invoice_to_invoic02('inv', 'test/data/committed/idoc/invoic02.dict.csv',
-    'test/data/committed/idoc/invoic02.structure.csv',
+    'test/data/committed/idoc/invoic02.structure.csv', mapping := 'my_map',
     control := {mandt: '001', sndpor: 'EINVOICE', sndprt: 'LS', sndprn: 'EINVOICE',
                 rcvpor: 'SAPS4H', rcvprt: 'LS', rcvprn: 'S4HCLNT100'});
 SELECT * FROM sap_idoc_validate('recs', 'test/data/committed/idoc/invoic02.structure.csv',
@@ -212,7 +216,7 @@ results.
 | `invoice_to_invoic02_fields(invoices, mapping := NULL)` | what will go into INVOIC02, before encoding: one row per segment field (`document_key`, `filename`, `document_index`, `number`, `segnam`, `qualifier`, `seg_index`, `parent_index`, `field_name`, `value`, `rejection`). `invoices` is a table or view of `read_invoice` rows, or e-invoice paths. Needs no erpl_idoc. |
 | `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL)` | one row per invoice problem (`document_key`, `filename`, `number`, `segnam`, `field_name`, `rejection`): a missing mapping, a value the field cannot hold, a file that is not an invoice. Needs erpl_idoc. |
 | `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | INVOIC02 records (`document_key`, `record_index`, `record_type`, `raw_record`) for `sap_idoc_validate` and `COPY … (FORMAT sap_idoc)`. `control` sets `EDI_DC40` fields by name (`direct` defaults to `'2'`, `mestyp` to `INVOIC`; `idoctyp` and `arckey` = invoice number are set by the macro). Fails when an invoice is rejected, unless `skip_rejected := true`. Needs erpl_idoc. |
-| `invoic02_default_mapping()` | the default mapping table (`kind`, `source`, `target`, `note`). Copy it, change rows, pass `mapping := 'my_map'` (a table, a view or a `.csv`). |
+| `invoic02_default_mapping()` | the default mapping table (`kind`, `source`, `target`, `note`). Copy it, add your `vendor`, `buyer_partner`, `unit` and `po_item_rule` rows, pass `mapping := 'my_map'` (a table, a view or a `.csv`). |
 | `erpl_edi_model()` | one row per field of the class models: class, path (`[]` marks a list), SQL type |
 | `erpl_edi_version()` | the extension version |
 

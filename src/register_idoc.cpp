@@ -171,6 +171,34 @@ const DefaultMacro HELPER_MACROS[] = {
     // an SQL string literal (or NULL) for a value spliced into a parenthesised query
     {DEFAULT_SCHEMA, "__erpl_edi_sqlq",
      "(x) AS CASE WHEN x IS NULL THEN 'NULL' ELSE '''' || replace(CAST(x AS VARCHAR), '''', '''''') || '''' END"},
+    // a party's identifiers as mapping sources, in order: VAT:<vat id>, <scheme>:<legal id> (LEGAL without a
+    // scheme), <scheme>:<id> for each further id (ID without a scheme), TAX:<tax number>
+    {DEFAULT_SCHEMA, "__erpl_edi_party_keys",
+     "(p) AS list_filter(["
+     "CASE WHEN p['vat_id'] IS NOT NULL THEN 'VAT:' || p['vat_id'] END, "
+     "CASE WHEN p['legal_id']['id'] IS NOT NULL THEN coalesce(p['legal_id']['scheme'], 'LEGAL') || ':' || p['legal_id']['id'] END] "
+     "|| coalesce(list_transform(p['ids'], lambda x: coalesce(x['scheme'], 'ID') || ':' || x['id']), []) "
+     "|| [CASE WHEN p['tax_number'] IS NOT NULL THEN 'TAX:' || p['tax_number'] END], lambda k: k IS NOT NULL)"},
+    // the first identifier with a row of `kind`, else the (kind, '*') row. A target of '*' never passes the
+    // raw identifier through: it counts as no mapping.
+    {DEFAULT_SCHEMA, "__erpl_edi_party_lookup",
+     "(mp, kind, keys) AS nullif(coalesce("
+     "list_filter(list_transform(keys, lambda k: CASE WHEN map_contains(mp, kind || chr(31) || k) "
+     "THEN mp[kind || chr(31) || k] END), lambda v: v IS NOT NULL)[1], "
+     "CASE WHEN map_contains(mp, kind || chr(31) || '*') THEN mp[kind || chr(31) || '*'] END), '*')"},
+    {DEFAULT_SCHEMA, "__erpl_edi_party_unmapped",
+     "(mp, kind, keys, who, mname) AS CASE WHEN __erpl_edi_party_lookup(mp, kind, keys) IS NULL "
+     "THEN 'mapping ' || mname || ' has no ' || kind || ' for the ' || who || ' (' || "
+     "coalesce(nullif(array_to_string(keys, ', '), ''), 'it has no identifier') || ')' END"},
+    // the PO item of an order line reference by the partner's rules, in order: as_is (1-6 digits),
+    // po_dot_item (<PO>.<item>, item 1-6 digits), lookup (a po_item row for the reference). NULL when none
+    // yields one.
+    {DEFAULT_SCHEMA, "__erpl_edi_po_item",
+     "(mp, rules, ref) AS list_filter(list_transform(rules, lambda r: CASE r "
+     "WHEN 'as_is' THEN CASE WHEN regexp_full_match(ref, '[0-9]{1,6}') THEN ref END "
+     "WHEN 'po_dot_item' THEN nullif(regexp_extract(ref, '^(.+)\\.([0-9]{1,6})$', 2), '') "
+     "WHEN 'lookup' THEN CASE WHEN map_contains(mp, 'po_item' || chr(31) || ref) THEN mp['po_item' || chr(31) || ref] END "
+     "END), lambda v: v IS NOT NULL AND v <> '')[1]"},
     // ISO date text -> the YYYYMMDD a CHAR date field of an IDoc holds
     {DEFAULT_SCHEMA, "__erpl_edi_d8", "(x) AS strftime(CAST(x AS DATE), '%Y%m%d')"},
     {nullptr, nullptr, nullptr}};
@@ -183,9 +211,10 @@ const char *DEFAULT_MAPPING_SQL = R"SQL(
 SELECT * FROM (VALUES
   ('document_type', '380', 'INVO', 'E1EDK01-BSART. Documented: LIV inbound, INVO = invoice'),
   ('document_type', '381', 'CRME', 'E1EDK01-BSART. Documented: LIV inbound, CRME = credit memo'),
+  -- no vendor and buyer_partner rows: every customer maps its own partners; a party without a row is a rejection
   ('partner_role', 'seller', 'RS', 'E1EDKA1-PARVW. Documented: LIV inbound uses LF/RS/RE; RS = invoicing party (domain EDIF3035). Assumption: RS rather than LF identifies the vendor'),
   ('partner_role', 'buyer', 'RE', 'E1EDKA1-PARVW. Documented: LIV inbound uses RE = invoice recipient (domain EDIF3035)'),
-  ('partner_number', '*', '', 'E1EDKA1-PARTN. Choice: empty; map the seller''s VAT id to your vendor number'),
+  ('po_item_rule', '*', 'as_is', 'E1EDP02-ZEILE. Choice: an order line reference that is 1-6 digits is the PO item; add rules per vendor (as_is, po_dot_item, lookup)'),
   ('reference_qualifier', 'invoice_number', '009', 'E1EDK02-QUALF. Documented: LIV inbound, 009 = invoice number'),
   ('reference_qualifier', 'order_reference', '001', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 001 = customer purchase order); LIV reads the PO per item (E1EDP02)'),
   ('date_qualifier', 'issue_date', '012', 'E1EDK03-IDDAT. Documented: LIV inbound, 012 = document date'),
@@ -197,7 +226,8 @@ SELECT * FROM (VALUES
   ('summary_qualifier', 'tax_exclusive', '010', 'E1EDS01-SUMID. Documented: LIV inbound, 010 = net invoice value'),
   ('summary_qualifier', 'tax_inclusive', '011', 'E1EDS01-SUMID. Documented: LIV inbound, 011 = invoiced (gross) value'),
   ('tax_code', '*', '', 'E1EDK04/E1EDP04-MWSKZ, source <category>/<rate>. Choice: empty, SAP derives the tax code from the rate (assumption)'),
-  ('unit', '*', '*', 'E1EDP01-MENEE. Choice: UN/ECE Rec 20 codes pass through'),
+  ('unit', 'C62', 'PCE', 'E1EDP01-MENEE. UN/ECE Rec 20 C62 (one) -> PCE. Assumption: PCE is the ISO code of the SAP piece unit (check T006/T006I)'),
+  ('unit', 'H87', 'PCE', 'E1EDP01-MENEE. UN/ECE Rec 20 H87 (piece) -> PCE. Assumption as for C62'),
   ('currency', '*', '*', 'E1EDK01-CURCY. Choice: ISO 4217 passes through'),
   ('country', '*', '*', 'E1EDKA1-LAND1. Choice: ISO 3166 alpha-2 passes through')
 ) t(kind, source, target, note)
@@ -221,12 +251,24 @@ i1 AS (SELECT * FROM (SELECT * FROM query(__erpl_edi_relation_sql(invoices, 'inv
 d AS (SELECT row_number() OVER (ORDER BY i1.filename, i1.document_index, i1.number) AS document_key, i1.*, mp.__mp,
              coalesce(mapping, 'invoic02_default_mapping()') AS __mname
       FROM i1, mp),
-ok AS (SELECT * FROM d WHERE d.error IS NULL AND d.number IS NOT NULL),
+ok AS (SELECT *,
+             -- the PO item rules of this vendor, else of '*': a comma-separated list such as 'as_is,po_dot_item'
+             string_split(replace(coalesce(
+                 __erpl_edi_lookup(__mp, 'po_item_rule',
+                                   coalesce(__erpl_edi_party_lookup(__mp, 'vendor', __erpl_edi_party_keys(seller)), '')),
+                 ''), ' ', ''), ',') AS __rules,
+             coalesce(__erpl_edi_lookup(__mp, 'po_item_rule',
+                 coalesce(__erpl_edi_party_lookup(__mp, 'vendor', __erpl_edi_party_keys(seller)), '')), '') AS __rule_text
+      FROM d WHERE d.error IS NULL AND d.number IS NOT NULL),
 vats AS (SELECT document_key, __mp, __mname, unnest(vat_breakdown) AS v, generate_subscripts(vat_breakdown, 1) AS n
          FROM ok),
-lns AS (SELECT document_key, __mp, __mname, order_reference, l,
-               row_number() OVER (PARTITION BY document_key ORDER BY idx) AS n
-        FROM (SELECT document_key, __mp, __mname, order_reference, unnest(lines) AS l,
+lns AS (SELECT document_key, __mp, __mname, order_reference, __rules, __rule_text, l,
+               row_number() OVER (PARTITION BY document_key ORDER BY idx) AS n,
+               __erpl_edi_po_item(__mp, __rules, l.order_line_reference) AS po_item,
+               coalesce(order_reference,
+                        CASE WHEN list_contains(__rules, 'po_dot_item')
+                             THEN nullif(regexp_extract(l.order_line_reference, '^(.+)\.[0-9]{1,6}$', 1), '') END) AS po_number
+        FROM (SELECT document_key, __mp, __mname, order_reference, __rules, __rule_text, unnest(lines) AS l,
                      generate_subscripts(lines, 1) AS idx FROM ok)
         WHERE l.parent_line_id IS NULL),
 seg AS (
@@ -239,13 +281,15 @@ seg AS (
   UNION ALL
   SELECT document_key, 'E1EDKA1', __erpl_edi_lookup(__mp, 'partner_role', x.role), true, 1, NULL,
          [__erpl_edi_mfld('PARVW', __mp, 'partner_role', x.role, __mname),
-          __erpl_edi_mfld('PARTN', __mp, 'partner_number', x.p.vat_id, __mname),
+          __erpl_edi_fld('PARTN', __erpl_edi_party_lookup(__mp, x.kind, __erpl_edi_party_keys(x.p)),
+                         __erpl_edi_party_unmapped(__mp, x.kind, __erpl_edi_party_keys(x.p), x.role, __mname)),
           __erpl_edi_fld('NAME1', x.p.name, NULL),
           __erpl_edi_fld('STRAS', x.p.address.lines[1], NULL),
           __erpl_edi_fld('ORT01', x.p.address.city, NULL),
           __erpl_edi_fld('PSTLZ', x.p.address.postcode, NULL),
           __erpl_edi_mfld('LAND1', __mp, 'country', x.p.address.country, __mname)]
-  FROM ok, UNNEST([{'role': 'seller', 'p': seller}, {'role': 'buyer', 'p': buyer}]) AS t(x)
+  FROM ok, UNNEST([{'role': 'seller', 'kind': 'vendor', 'p': seller},
+                   {'role': 'buyer', 'kind': 'buyer_partner', 'p': buyer}]) AS t(x)
   WHERE x.p IS NOT NULL
   UNION ALL
   SELECT document_key, 'E1EDK02', __erpl_edi_lookup(__mp, 'reference_qualifier', x.k), true, 1, NULL,
@@ -274,8 +318,15 @@ seg AS (
   UNION ALL
   SELECT document_key, 'E1EDP02', __erpl_edi_lookup(__mp, 'item_reference_qualifier', 'order_reference'), true, n, n,
          [__erpl_edi_mfld('QUALF', __mp, 'item_reference_qualifier', 'order_reference', __mname),
-          __erpl_edi_fld('BELNR', order_reference, NULL), __erpl_edi_fld('ZEILE', l.order_line_reference, NULL)]
-  FROM lns WHERE order_reference IS NOT NULL OR l.order_line_reference IS NOT NULL
+          __erpl_edi_fld('BELNR', po_number, NULL),
+          __erpl_edi_fld('ZEILE', po_item,
+              CASE WHEN l.order_line_reference IS NOT NULL AND list_filter(__rules, lambda r: r NOT IN ('as_is', 'po_dot_item', 'lookup')) <> []
+                   THEN 'mapping ' || __mname || ' has an unknown po_item_rule ''' || __rule_text || ''' (rules: as_is, po_dot_item, lookup)'
+                   WHEN l.order_line_reference IS NOT NULL AND po_item IS NULL
+                   THEN 'order line reference ''' || l.order_line_reference || ''' gives no PO item by the po_item_rule '''
+                        || __rule_text || ''' of mapping ' || __mname || '; it needs matching against the purchase '
+                        || 'order''s items (material, quantity), which reads SAP and is not done by erpl_edi' END)]
+  FROM lns WHERE po_number IS NOT NULL OR l.order_line_reference IS NOT NULL
   UNION ALL
   SELECT document_key, 'E1EDP04', '', false, n, n,
          [__erpl_edi_mfld('MWSKZ', __mp, 'tax_code', l.vat.category || '/' || __erpl_edi_num(l.vat.rate), __mname),

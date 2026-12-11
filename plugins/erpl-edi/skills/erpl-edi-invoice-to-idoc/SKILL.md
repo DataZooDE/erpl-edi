@@ -48,11 +48,15 @@ CREATE TABLE inv AS FROM read_invoice('test/data/committed/akretion/pdf/invoice_
 SELECT segnam, qualifier, seg_index, field_name, value, rejection
 FROM invoice_to_invoic02_fields('inv') ORDER BY segnam, seg_index, qualifier, field_name;
 
--- 2. adapt: copy the default mapping and change rows for this SAP system
+-- 2. adapt: the default knows no partners (every invoice is rejected: "has no vendor for the seller (...)");
+--    copy it and add the partners and codes of this SAP system
 CREATE TABLE my_map AS FROM invoic02_default_mapping();
-INSERT INTO my_map VALUES ('partner_number', 'FR11123456782', '0000100042', 'vendor by VAT id');
-SELECT field_name, value FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
-WHERE segnam = 'E1EDKA1' AND field_name IN ('PARVW', 'PARTN') ORDER BY ALL;
+INSERT INTO my_map VALUES
+  ('vendor', '0088:587451236587', '0000100042', 'supplier by GLN'),
+  ('buyer_partner', '*', '1000', 'our company code'),
+  ('po_item_rule', '0000100042', 'as_is', 'order line ids are the PO items');
+SELECT field_name, value, rejection FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
+WHERE field_name IN ('PARVW', 'PARTN', 'ZEILE') ORDER BY ALL;
 ```
 
 Then, with erpl_idoc loaded:
@@ -73,11 +77,16 @@ COPY (SELECT raw_record FROM recs ORDER BY document_key, record_index)
 ## The mapping table
 
 Columns `kind, source, target, note`. Kinds: `document_type` (E1EDK01-BSART), `partner_role`
-(E1EDKA1-PARVW, sources `seller`/`buyer`), `partner_number` (PARTN, source = the party's VAT id),
+(E1EDKA1-PARVW, sources `seller`/`buyer`), `vendor` and `buyer_partner` (E1EDKA1-PARTN of RS and RE; source
+= a party id as `VAT:<id>`, `<scheme>:<legal id>` or `LEGAL:<id>`, `<scheme>:<id>` or `ID:<id>`, `TAX:<id>`,
+tried in that order; `buyer_partner` may use `*`), `po_item_rule` (source = vendor number or `*`; target =
+rules tried in order: `as_is` for 1-6 digits, `po_dot_item` for `<PO>.<item>`, `lookup` for `po_item`
+rows with source = the reference),
 `reference_qualifier` (E1EDK02), `date_qualifier` (E1EDK03), `item_reference_qualifier` (E1EDP02),
 `item_id_qualifier` (E1EDP19, `seller_id`/`buyer_id`), `line_amount_qualifier` (E1EDP26),
 `summary_qualifier` (E1EDS01, `tax`/`tax_exclusive`/`tax_inclusive`), `tax_code` (MWSKZ, source
-`<category>/<rate>` such as `S/19`), `unit`, `currency`, `country`.
+`<category>/<rate>` such as `S/19`), `unit` (UN/ECE → SAP ISO; defaults only C62 and H87 → PCE), `currency`,
+`country`.
 
 - `source = '*'` is the fallback; `target = '*'` passes the value through; an empty target writes nothing.
 - No row and no fallback: the invoice is rejected (`mapping my_map has no unit for 'XPP'`). Add the row.
@@ -91,6 +100,9 @@ Columns `kind, source, target, note`. Kinds: `document_type` (E1EDK01-BSART), `p
 |---|---|---|
 | `invoice_to_invoic02 needs the erpl_idoc extension` | erpl_idoc not loaded | `INSTALL erpl_idoc FROM community; LOAD erpl_idoc;` |
 | `mapping … has no <kind> for '<value>'` | the mapping table lacks a row | insert the row (or a `*` fallback) |
+| `mapping … has no vendor for the seller (VAT:…, 0088:…)` | the seller is not mapped to a vendor number | add a `vendor` row for one of the listed ids; the raw id is never sent |
+| `order line reference '…' gives no PO item by the po_item_rule …` | no rule turns the reference into a PO item | add a rule for the vendor (`po_dot_item`, `lookup` with `po_item` rows); otherwise the line must be matched against the PO's items in SAP (material, quantity) — not done by erpl_edi |
+| `has an unknown po_item_rule` | a typo in the rule list | use `as_is`, `po_dot_item`, `lookup` |
 | `… is N characters, the field holds M` | a value too long for its segment field (never cut) | shorten at the source or send the invoice back |
 | `not an invoice (read.not_an_invoice)` | a file of the inbox is not an invoice | leave it out; see erpl-edi-read-inbox |
 | `invoice_to_invoic02: N invoice(s) rejected` | at least one rejection | list them with `invoice_to_invoic02_rejections`, or `skip_rejected := true` |

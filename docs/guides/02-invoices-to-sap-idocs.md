@@ -30,12 +30,12 @@ ORDER BY segnam, qualifier, field_name;
 | Segment | From the invoice |
 |---|---|
 | E1EDK01 | currency, document type (BSART), number |
-| E1EDKA1 | seller and buyer: partner role, partner number, name, street, city, postcode, country |
+| E1EDKA1 | seller and buyer: partner role, vendor / company-code partner number (mapped), name, street, city, postcode, country |
 | E1EDK02 | invoice number and date; the purchase order reference |
 | E1EDK03 | issue date |
 | E1EDK04 | one per VAT breakdown row: rate, tax amount, tax code |
 | E1EDP01 | one per line: position, quantity, unit, net amount, net price |
-| E1EDP02, E1EDP04, E1EDP19, E1EDP26 | per line: PO number and item, VAT rate, seller and buyer item ids with the name, net amount |
+| E1EDP02, E1EDP04, E1EDP19, E1EDP26 | per line: PO number and item (by the vendor's PO item rule), VAT rate, seller and buyer item ids with the name, net amount |
 | E1EDS01 | totals: tax, net, gross |
 
 Dates show as `YYYY-MM-DD` here; they are written as `YYYYMMDD`. Amounts are written as they are, without
@@ -58,25 +58,44 @@ Rules:
 - a value with no row and no fallback rejects the invoice with the reason;
 - two rows for one `(kind, source)` stop the query.
 
-Copy the default, change what your system needs, and pass the table (or a CSV file) as `mapping`:
+The default knows none of your partners, so with it every invoice is rejected until you add them:
+
+| kind | source | target |
+|---|---|---|
+| `vendor` | a seller identifier as `<scheme>:<id>`: `VAT:<VAT id>`, `<scheme>:<legal id>` (`LEGAL:` without a scheme), `<scheme>:<id>` for further ids such as a GLN `0088:…` (`ID:` without a scheme), `TAX:<tax number>`; tried in that order | the SAP vendor number for E1EDKA1-PARTN of the invoicing party (RS) |
+| `buyer_partner` | the same for the buyer, or `*` | the partner number for the bill-to party (RE), from which SAP finds the company code |
+| `unit` | a UN/ECE Rec 20 unit (`C62`, `H87`, `XPP`, …) | the SAP ISO unit code; only C62 and H87 have defaults (PCE) |
+| `po_item_rule` | the SAP vendor number, or `*` | a comma-separated rule list for the line's order reference (E1EDP02-ZEILE), tried in order: `as_is` (1-6 digits), `po_dot_item` (`<PO>.<item>`: PO number before the last dot, item after it), `lookup` (a `po_item` row for the reference) |
+
+The raw seller id is never sent as the vendor number: no row is a rejection.
 
 ```sql
 CREATE TABLE my_map AS FROM invoic02_default_mapping();
-UPDATE my_map SET target = 'LF' WHERE kind = 'partner_role' AND source = 'seller';
-INSERT INTO my_map VALUES ('partner_number', 'FR11123456782', '0000100042', 'vendor master, by VAT id'),
-                          ('unit', 'C62', 'PCE', 'SAP ISO code for piece');
+INSERT INTO my_map VALUES
+  ('vendor', '0088:587451236587', '0000100042', 'akretion, by GLN'),
+  ('vendor', 'VAT:DE 123456789', '0000100001', 'KoSIT 01.01a seller'),
+  ('vendor', 'VAT:DE123456789', '0000100002', 'KoSIT 01.02a seller'),
+  ('buyer_partner', '*', '1000', 'one company code receives every invoice'),
+  ('unit', 'XPP', 'PCE', 'we book XPP as piece'),
+  ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'this vendor writes <PO>.<item>');
 
-SELECT DISTINCT field_name, value FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
-WHERE number = 'F20260023' AND field_name IN ('PARVW', 'PARTN', 'MENEE') AND value <> ''
-ORDER BY ALL;
+SELECT number, segnam, qualifier, field_name, value FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
+WHERE field_name IN ('PARTN', 'MENEE', 'BELNR', 'ZEILE') AND segnam <> 'E1EDK01'
+ORDER BY number, segnam, qualifier, field_name;
 ```
+
+KoSIT 01.01a refers to order line `6171175.1` and has no PO number in its header. With `po_dot_item` it
+becomes PO `6171175`, item `1`. An order line reference that no rule turns into an item is a rejection:
+the line has to be matched against the purchase order's items by material and quantity, which needs reads
+from SAP. erpl_edi does not do that; it belongs to the runtime that talks to SAP.
 
 A gap is a rejection, never a guessed code:
 
 ```sql
-DELETE FROM my_map WHERE kind = 'unit' AND source = '*';
+DELETE FROM my_map WHERE kind = 'unit' AND source = 'XPP';
 SELECT DISTINCT number, rejection FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
 WHERE rejection IS NOT NULL ORDER BY ALL;
+INSERT INTO my_map VALUES ('unit', 'XPP', 'PCE', 'we book XPP as piece');
 ```
 
 ## 3. Records, validation and the file
@@ -89,11 +108,11 @@ INSTALL erpl_idoc FROM community; LOAD erpl_idoc;
 SET VARIABLE run_at = TIMESTAMP '2026-12-11 09:30:00';
 
 -- no rows: every invoice encodes
-SELECT * FROM invoice_to_invoic02_rejections('inv', 'test/data/committed/idoc/invoic02.dict.csv');
+SELECT * FROM invoice_to_invoic02_rejections('inv', 'test/data/committed/idoc/invoic02.dict.csv', mapping := 'my_map');
 
 -- sender = the partner profile SAP knows (WE20), receiver = your SAP system, ports as in WE21
 CREATE TABLE recs AS FROM invoice_to_invoic02('inv', 'test/data/committed/idoc/invoic02.dict.csv',
-    'test/data/committed/idoc/invoic02.structure.csv',
+    'test/data/committed/idoc/invoic02.structure.csv', mapping := 'my_map',
     control := {mandt: '001', sndpor: 'EINVOICE', sndprt: 'LS', sndprn: 'EINVOICE',
                 rcvpor: 'SAPS4H', rcvprt: 'LS', rcvprn: 'S4HCLNT100', credat: DATE '2026-12-11'});
 
@@ -121,6 +140,7 @@ The INVOIC02 definition here is transcribed from documentation, and some qualifi
 fixed values of their domain (see the `note` column and
 [ADR 0003](../adr/0003-invoic02-mapping-macros.md)). On the target system, check:
 - the dictionary and segment tree (`sap_idoc_dictionary`, `sap_idoc_structure`) against the committed ones;
-- which partner role identifies the vendor (RS or LF) and how the company code is found (RE);
+- which partner role identifies the vendor (RS or LF) and that SAP finds the company code from RE's PARTN;
+- that SAP's ISO unit codes are the targets of your `unit` rows (T006/T006I);
 - the tax code: empty by default, so SAP must derive it from the rate, or map `tax_code` rows;
 - the partner profile (WE20) and port (WE21) for the sender in `control`.
