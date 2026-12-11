@@ -12,6 +12,14 @@ Each file and the rule erpl_edi must answer with (asserted by test/sql/hostile.t
   undeclared_ns.xml    xml.namespace  element with an undeclared prefix
   utf16_invoice.xml    (reads)        a valid CII invoice in UTF-16LE with BOM
   wide_attr.xml        (reads)        CII invoice whose ID carries a 1 MiB attribute
+  ns_flood.xml         limit.namespaces  CII root declaring 300 xmlns:pN prefixes (cap is 256 in scope)
+  long_ns_uri.xml      (reads)        CII invoice declaring a 1 MiB namespace URI used by 10000 elements
+                                      (interned once per document, so memory stays bounded)
+  bad_utf8_note.xml    (reads)        valid CII invoice whose ram:Content note holds the invalid
+                                      UTF-8 bytes C3 28; read with U+FFFD in place of the bad byte
+  many_nodes.xml       (test only)    1 root + 1000 <a/> children = exactly 1001 nodes; core test
+                                      tightens max_nodes to 1000/1001 to prove the boundary
+                                      (not in the SQL battery: the default limit is 5M)
 """
 import os
 
@@ -53,6 +61,17 @@ def main():
     write("utf16_invoice.xml", b"\xff\xfe" + MINI.replace("{attr}", "").replace('encoding="UTF-8"', 'encoding="UTF-16"')
           .encode("utf-16-le"))
     write("wide_attr.xml", MINI.replace("{attr}", ' schemeID="' + "A" * (1 << 20) + '"'))
+    base = MINI.replace("{attr}", "")
+    decls = "".join(f' xmlns:p{i}="urn:p{i}"' for i in range(300))
+    write("ns_flood.xml", base.replace(f'xmlns:udt="{UDT}"', f'xmlns:udt="{UDT}"{decls}', 1))
+    big = "urn:" + "a" * (1 << 20)
+    write("long_ns_uri.xml", base.replace(f'xmlns:udt="{UDT}"', f'xmlns:udt="{UDT}" xmlns:big="{big}"', 1)
+          .replace("</rsm:ExchangedDocument>", "</rsm:ExchangedDocument>" + "<big:x/>" * 10000, 1))
+    note = "<ram:IncludedNote><ram:Content>bad \u00ff note</ram:Content></ram:IncludedNote>"
+    data = base.replace("</ram:IssueDateTime></rsm:ExchangedDocument>", "</ram:IssueDateTime>" + note +
+                        "</rsm:ExchangedDocument>", 1).encode("utf-8").replace(b"\xc3\xbf", b"\xc3\x28")
+    write("bad_utf8_note.xml", data)
+    write("many_nodes.xml", "<r>" + "<a/>" * 1000 + "</r>\n")
 
 
 if __name__ == "__main__":

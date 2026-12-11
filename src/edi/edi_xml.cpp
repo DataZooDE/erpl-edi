@@ -3,6 +3,7 @@
 #include <pugixml.hpp>
 
 #include <cstring>
+#include <memory>
 #include <map>
 
 namespace edi {
@@ -115,6 +116,18 @@ struct Scope {
 	}
 };
 
+} // namespace
+
+std::string BoundedSnippet(const std::string &s, size_t) {
+	return s; // STUB (red)
+}
+
+std::string SanitizeUtf8(const char *s, size_t len) {
+	return std::string(s, len); // STUB (red)
+}
+
+namespace {
+
 void SplitQName(const char *qname, std::string &prefix, std::string &local) {
 	const char *colon = std::strchr(qname, ':');
 	if (colon) {
@@ -154,7 +167,7 @@ void Convert(const pugi::xml_node &src, const Scope *parent_scope, XmlNode &dst,
 	SplitQName(src.name(), prefix, local);
 	dst.name = local;
 	if (auto uri = scope.lookup(prefix)) {
-		dst.ns = *uri;
+		dst.ns = NsUri(std::make_shared<const std::string>(*uri));
 	} else if (!prefix.empty() && prefix != "xml") {
 		ThrowParse("xml.namespace", "undeclared namespace prefix '" + prefix + "'", "<" + std::string(src.name()) + ">");
 	}
@@ -169,9 +182,9 @@ void Convert(const pugi::xml_node &src, const Scope *parent_scope, XmlNode &dst,
 		SplitQName(n, prefix, attr.name);
 		if (!prefix.empty()) {
 			if (prefix == "xml") {
-				attr.ns = "http://www.w3.org/XML/1998/namespace";
+				attr.ns = NsUri(std::make_shared<const std::string>("http://www.w3.org/XML/1998/namespace"));
 			} else if (auto uri = scope.lookup(prefix)) {
-				attr.ns = *uri;
+				attr.ns = NsUri(std::make_shared<const std::string>(*uri));
 			}
 		}
 		attr.value = a.value();
