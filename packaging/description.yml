@@ -1,0 +1,29 @@
+# Community Extensions descriptor for erpl_edi: the copy of
+# duckdb/community-extensions extensions/erpl_edi/description.yml. erpl_edi builds against DuckDB
+# 2.0 only, so there is no variegata line. At a release, `version` is the tag (without the v) and
+# `ref` is the tagged commit's full SHA; the bump PR to community-extensions changes those two lines.
+extension:
+  name: erpl_edi
+  version: 0.0.0
+  description: Read e-invoices (ZUGFeRD/Factur-X PDF and XML, XRechnung CII/UBL, Peppol BIS) into one typed EN 16931 model in DuckDB SQL — part of the erpl family.
+  language: C++
+  build: cmake
+  excluded_platforms: "windows_amd64_rtools;windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads;osx_amd64;"
+  license: BSL 1.1
+  requires_toolchains: "cmake"
+  maintainers:
+    - jrosskopf
+repo:
+  github: DataZooDE/erpl-edi
+  ref: 0000000000000000000000000000000000000000
+docs:
+  hello_world: |
+    SELECT number, issue_date, seller.name, totals.payable
+    FROM read_invoice('inbox/**/*.{pdf,xml}');
+  extended_description: |
+    erpl_edi reads business documents into one canonical model. ZUGFeRD/Factur-X PDFs (the embedded
+    XML is found and read), CII and UBL XML (XRechnung, Peppol BIS Billing 3) come back as the same
+    typed row: number, dates, parties, VAT breakdown, totals and lines. The complete source tree stays
+    available as a VARIANT. Formats are detected from the content. Hostile input is bounded (no DTDs,
+    size, decompression, node and depth limits) and can be turned into error rows.
+    Docs: https://github.com/DataZooDE/erpl-edi
