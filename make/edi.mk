@@ -43,11 +43,12 @@ sql_tests:
 
 # Story checks that need a process around DuckDB: the hostile battery under ulimit -v, the remote read
 # over loopback http (INSTALL httpfs needs network once; SKIP offline unless ERPL_EDI_REQUIRE_REMOTE=1)
-# and the telemetry sentinel (loopback recorder, no network).
+# the telemetry sentinel (loopback recorder, no network) and Connection.interrupt() end to end.
 process_tests:
 	scripts/test_hostile_ulimit.sh
 	scripts/test_remote.sh
 	scripts/test_telemetry_optout.sh
+	uv run --script scripts/test_interrupt.py
 
 .PHONY: fixtures fixtures_verify
 fixtures:

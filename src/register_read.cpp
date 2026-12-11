@@ -318,7 +318,11 @@ void ParseFile(ClientContext &context, const ScanBindData &bind, const string &p
 		rows.push_back(std::move(row));
 	} catch (std::exception &e) {
 		// Safety net for a core invariant violation: name it, keep the scan going under ignore_errors.
-		auto msg = string("internal error while parsing: ") + e.what() + " [internal]";
+		string what = e.what();
+		if (what.size() > 200) {
+			what = what.substr(0, 200) + "..."; // CONTRACTS §4: no unbounded text in errors
+		}
+		auto msg = "internal error while parsing: " + what + " [internal]";
 		if (!bind.ignore_errors) {
 			throw InternalException("%s: %s: %s", bind.caller, path, msg);
 		}

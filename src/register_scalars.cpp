@@ -24,6 +24,19 @@ void RethrowIfCancelled(const edi::EdiError &e) {
 	}
 }
 
+//! The scan's safety net, for the scalars: an allocation failure or a broken core invariant
+//! becomes a named rule (bounded text), never a crash or an unnamed internal error.
+string SafetyNetMessage(const std::exception &e) {
+	if (dynamic_cast<const std::bad_alloc *>(&e)) {
+		return "out of memory while parsing [limit.memory]";
+	}
+	string what = e.what();
+	if (what.size() > 200) {
+		what = what.substr(0, 200) + "...";
+	}
+	return "internal error while parsing: " + what + " [internal]";
+}
+
 string RuleMessage(const edi::EdiError &e) {
 	return string(e.diag.message) + " [" + e.diag.rule + "]" + (e.diag.location.empty() ? "" : " at " + e.diag.location);
 }
@@ -107,6 +120,13 @@ void DetectFun(DataChunk &args, ExpressionState &state, Vector &result) {
 			     {"container", Value(LogicalType::VARCHAR)}, {"version", Value(LogicalType::VARCHAR)},
 			     {"profile", Value(LogicalType::VARCHAR)},   {"class", Value(LogicalType::VARCHAR)},
 			     {"specification_id", Value(LogicalType::VARCHAR)}, {"error", Value(RuleMessage(e))}};
+		} catch (Exception &) {
+			throw; // DuckDB's own (interrupt, ...)
+		} catch (std::exception &e) {
+			s = {{"format", Value("unknown")},          {"syntax", Value(LogicalType::VARCHAR)},
+			     {"container", Value(LogicalType::VARCHAR)}, {"version", Value(LogicalType::VARCHAR)},
+			     {"profile", Value(LogicalType::VARCHAR)},   {"class", Value(LogicalType::VARCHAR)},
+			     {"specification_id", Value(LogicalType::VARCHAR)}, {"error", Value(SafetyNetMessage(e))}};
 		}
 		return Value::STRUCT(std::move(s));
 	});
@@ -133,6 +153,10 @@ void ParseJsonFun(DataChunk &args, ExpressionState &state, Vector &result) {
 		} catch (edi::EdiError &e) {
 			RethrowIfCancelled(e);
 			throw InvalidInputException("document_parse: %s", RuleMessage(e));
+		} catch (Exception &) {
+			throw;
+		} catch (std::exception &e) {
+			throw InvalidInputException("document_parse: %s", SafetyNetMessage(e));
 		}
 	});
 }
@@ -165,6 +189,10 @@ void AttachmentsFun(DataChunk &args, ExpressionState &state, Vector &result) {
 		} catch (edi::EdiError &e) {
 			RethrowIfCancelled(e);
 			throw InvalidInputException("pdf_attachments: %s", RuleMessage(e));
+		} catch (Exception &) {
+			throw;
+		} catch (std::exception &e) {
+			throw InvalidInputException("pdf_attachments: %s", SafetyNetMessage(e));
 		}
 	});
 }

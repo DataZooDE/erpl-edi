@@ -34,7 +34,8 @@ The design is in the HLD and BRD at
   `ERPL_EDI_REQUIRE_FIXTURES` (set automatically when `test/data/external` is fetched).
 - `make process_tests`: checks that need a process around DuckDB: the hostile battery under
   `ulimit -v`, the remote read over loopback http (needs network once for `INSTALL httpfs`; SKIP
-  offline unless `ERPL_EDI_REQUIRE_REMOTE=1`) and the telemetry sentinel.
+  offline unless `ERPL_EDI_REQUIRE_REMOTE=1`), the telemetry sentinel and an interrupt test
+  through the DuckDB 2.0.1 Python client.
 - `make fuzz`: a time-boxed ASan/UBSan mutation run over the PDF reader (`EDI_FUZZ_ITERS`), local only.
 - `make check_docs`: every ```sql block in README.md, docs/ and plugins/erpl-edi runs. Every function name
   mentioned must exist. Doc SQL reads only `test/data/committed/**`.
