@@ -162,10 +162,10 @@ results.
 | Function | Returns |
 |---|---|
 | `read_document(files, format := 'auto', ignore_errors := false, maximum_object_size := 16777216, include_raw := true)` | one row per business document. Columns: `filename`, `document_index`, `format`, `syntax`, `container`, `version`, `profile`, `class`, `specification_id`, `document` (VARIANT), `raw` (VARIANT), `warnings`, `error`. |
-| `read_invoice(files, …)` | the same arguments (`include_raw` defaults to false). One row per invoice: the detection columns plus every field of `edi_invoice`, then `raw`, `warnings` and `error`. |
-| `document_detect(content)` | what a BLOB or XML text is: STRUCT(format, syntax, container, version, profile, class, specification_id, error). Unknown or hostile input never fails it; it gives `format = 'unknown'` and the reason. |
-| `document_parse(content)` | the canonical document of a BLOB or XML text as VARIANT; fails with the rule |
-| `pdf_attachments(content)` | the embedded files of a PDF BLOB: LIST(STRUCT(name, mime, relationship, description, size, content)) |
+| `read_invoice(files, …)` | the same arguments (`include_raw` defaults to false). One row per document: the detection columns plus every field of `edi_invoice`, then `raw`, `warnings` and `error`. A file that is not an invoice (a PDF without embedded XML, an order) is still a row, with NULL invoice columns and the warning `read.not_an_invoice`: nothing in an inbox disappears. |
+| `document_detect(content)` | what a BLOB or XML text is: STRUCT(format, syntax, container, version, profile, class, specification_id, error). Unknown or hostile input never fails it; it gives `format = 'unknown'` and the reason in `error` (`[detect.unknown]` and others). |
+| `document_parse(content)` | the canonical document of a BLOB or XML text as VARIANT; fails with the rule (`[document.unmapped]` for a document without a model yet) |
+| `pdf_attachments(content)` | the embedded files of a PDF BLOB: LIST(STRUCT(name, mime, relationship, description, size, content)). An attachment that cannot be decoded has NULL size and content; input that is not a PDF gives NULL. |
 | `erpl_edi_model()` | one row per field of the class models: class, path (`[]` marks a list), SQL type |
 | `erpl_edi_version()` | the extension version |
 
@@ -189,8 +189,11 @@ description and example.
 - **Encrypted PDFs are refused**, with an error row.
 - **Formats without a mapping yet** (ZUGFeRD 1.0, Order-X) are detected and read into `raw`. The row
   carries the `map.not_yet` warning.
-- **Limits.** `maximum_object_size` caps the file size, 16 MiB by default. The internal parse limits are
-  256 MiB decompressed, 5 M nodes, depth 256 and 64 PDF attachments.
+- **Limits.** `maximum_object_size` caps the file size, 16 MiB by default (`limit.input_bytes`). The
+  internal parse limits are fixed: 256 MiB decompressed, 5 M nodes, depth 256, 256 namespace
+  declarations in scope and 64 PDF attachments. A file that hits one is almost certainly not a
+  legitimate invoice. Cancelling a query (Ctrl-C) stops it; it never becomes an error row.
+- **Every error names its rule** in brackets, e.g. `[xml.doctype]`. The read-inbox skill lists them all.
 
 ## 🛠️ Build
 
@@ -216,10 +219,11 @@ Read [CLAUDE.md](CLAUDE.md) for the working rules:
 
 ## 📊 Telemetry
 
-`erpl_edi` sends one anonymous event when it loads. The event carries the extension version, the
-platform, the DuckDB version and a pseudonymous per-machine id. It never carries SQL, paths, file
-contents or error texts. Turn it off with `SET erpl_telemetry_enabled = false;` or
-`DATAZOO_DISABLE_TELEMETRY=1`. Details: [TELEMETRY.md](TELEMETRY.md).
+`erpl_edi` sends pseudonymous telemetry once, when it loads: the extension version, the platform,
+the DuckDB version and a hashed machine id. It never carries SQL, paths, file contents or error
+texts. Turn it off with `DO_NOT_TRACK=1` or `DATAZOO_DISABLE_TELEMETRY=1` in the environment before
+DuckDB starts. Details, including why `SET erpl_telemetry_enabled = false` is not enough:
+[TELEMETRY.md](TELEMETRY.md).
 
 ## 📄 License
 

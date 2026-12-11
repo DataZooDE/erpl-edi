@@ -53,6 +53,17 @@ A file renamed to `.txt` is detected the same way.
 | `order-x` | a Factur-X style order (detected; mapping comes with the order class) |
 | `none` | a PDF without an e-invoice |
 
+`read_invoice` returns a row for every file. A document that is not an invoice (`none`, `order-x`)
+has NULL invoice columns and the warning `read.not_an_invoice`, so an inbox never loses a file
+silently:
+
+```sql
+SELECT filename, format, list_transform(warnings, lambda w: w.rule) AS rules
+FROM read_invoice(['test/data/committed/akretion/xml/order-x-basic.xml',
+                   'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml'])
+ORDER BY filename;
+```
+
 ## 3. Lines and the VAT breakdown
 
 ```sql
@@ -128,8 +139,9 @@ ORDER BY filename;
 ```
 
 `document_detect` never fails on content: unknown or hostile input gives `format = 'unknown'` and the
-reason in `error`. `document_parse` returns the canonical document as VARIANT. `pdf_attachments` lists
-what a PDF carries:
+reason in `error`. `document_parse` returns the canonical document as VARIANT, and fails with
+`[document.unmapped]` for a document without a model yet. `pdf_attachments` lists what a PDF
+carries; it is NULL for a BLOB that is not a PDF, so a mixed column of mail attachments works:
 
 ```sql
 SELECT a.name, a.relationship, document_parse(a.content).number AS number

@@ -25,7 +25,11 @@ inline FunctionDescription Describe(string description, vector<string> examples,
 	FunctionDescription d;
 	d.description = std::move(description);
 	d.examples = std::move(examples);
-	d.categories = {"edi", "einvoice"};
+	// Internal helpers (description starts with "Internal") stay out of the edi category, so
+	// `'edi' = ANY(categories)` lists only what users call.
+	if (d.description.rfind("Internal", 0) != 0) {
+		d.categories = {"edi", "einvoice"};
+	}
 	d.parameter_names = std::move(parameter_names);
 	return d;
 }

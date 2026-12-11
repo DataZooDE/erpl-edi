@@ -93,7 +93,10 @@ FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
 - **`profile`**: `MINIMUM`, `BASIC WL`, `BASIC`, `EN16931`, `EXTENDED`, `XRECHNUNG`, `BIS Billing 3.0`.
 - **`warnings`**:
   - `map.not_yet`: a recognised format without a mapping yet (ZUGFeRD 1.0, Order-X); use `raw`.
+  - `map.date`, `map.value`: a date or number in the source could not be read; the field is NULL, the
+    source text is in `raw` at the warning's location.
   - `pdf.xmp_profile`: the PDF's XMP metadata names a different profile than the XML does.
+  - `read.not_an_invoice`: `read_invoice` got a document that is not an invoice; its invoice columns are NULL.
 
 ## When a file does not read
 
@@ -105,7 +108,21 @@ The error ends with a rule in brackets:
 | `xml.malformed` | the XML is broken at the byte shown | open the file at that offset |
 | `xml.doctype` | the file has a DTD, which is refused for safety | remove the DOCTYPE |
 | `pdf.encrypted` | the PDF is encrypted | ask the sender for an unencrypted copy |
-| `limit.*` | a size or depth limit was hit | raise `maximum_object_size` if the file is genuinely large |
+| `detect.format_mismatch` | `format :=` was given and the file is something else | drop `format :=` or fix the file list |
+| `xml.namespace` | a prefix is used without a declaration | the XML is broken; ask the sender |
+| `xml.internal` | an unexpected parser failure | report it with the file |
+| `pdf.malformed` | the PDF structure is broken | ask the sender for a new copy |
+| `pdf.cycle` | the PDF references itself in a loop | ask the sender for a new copy |
+| `pdf.unsupported_filter` | a stream compression erpl_edi does not read | ask the sender for a standard PDF/A-3 |
+| `pdf.absurd_size` | a size field in the PDF is impossible | treat as hostile |
+| `document.unmapped` | `document_parse` on a document without a model yet | use `read_document`'s `raw` |
+| `limit.input_bytes` | the file is larger than `maximum_object_size` (16 MiB) | raise `maximum_object_size` if the file is genuinely large |
+| `limit.decoded_bytes`, `limit.nodes`, `limit.depth`, `limit.namespaces`, `limit.attachments`, `limit.work` | a fixed safety limit was hit | almost certainly not a legitimate invoice; these cannot be raised |
+| `limit.memory` | memory ran out while parsing | raise DuckDB's `memory_limit` or read fewer files at once |
 
-A PDF without an embedded invoice gives `format = 'none'` with no error. Such files need extraction
-from the page, which is planned for a later release.
+A cancelled query (Ctrl-C) stops; it is never an error row.
+
+`read_invoice` returns every file. A PDF without an embedded invoice (`format = 'none'`) or another
+document class (`order-x`) is a row with NULL invoice columns and the warning
+`read.not_an_invoice`; it is not an error. PDFs without XML need extraction from the page, which is
+planned for a later release.

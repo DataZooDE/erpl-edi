@@ -17,6 +17,13 @@ namespace duckdb {
 
 namespace {
 
+//! Cancellation stops the query (DuckDB's InterruptException); it is never a value or an error text.
+void RethrowIfCancelled(const edi::EdiError &e) {
+	if (e.diag.rule == "limit.cancelled") {
+		throw InterruptException();
+	}
+}
+
 string RuleMessage(const edi::EdiError &e) {
 	return string(e.diag.message) + " [" + e.diag.rule + "]" + (e.diag.location.empty() ? "" : " at " + e.diag.location);
 }
@@ -50,7 +57,6 @@ Value Str(string s) {
 	return Value(std::move(s));
 }
 
-//! Row-wise helper: NULL in, NULL out; fn(bytes) -> Value otherwise.
 //! The parse context of one scalar call: default limits plus the query's interrupt state.
 edi::ParseContext ScalarContext(ExpressionState &state) {
 	edi::ParseContext ctx;
@@ -59,6 +65,7 @@ edi::ParseContext ScalarContext(ExpressionState &state) {
 	return ctx;
 }
 
+//! Row-wise helper: NULL in, NULL out; fn(bytes) -> Value otherwise.
 template <class FN>
 void ForEachRow(DataChunk &args, Vector &result, FN &&fn) {
 	auto count = args.size();
@@ -86,11 +93,16 @@ void DetectFun(DataChunk &args, ExpressionState &state, Vector &result) {
 			opt.include_raw = false;
 			auto docs = edi::ParseDocuments(edi::ByteView(bytes), ctx, opt);
 			auto &d = docs.at(0).detection;
+			// Well-formed but not a business document we know: say so, as for non-XML input.
+			auto error = d.format == "unknown"
+			                 ? Value("well-formed XML, but not a supported business document [detect.unknown]")
+			                 : Value(LogicalType::VARCHAR);
 			s = {{"format", Str(d.format)},           {"syntax", Str(d.syntax)},
 			     {"container", Str(d.container)},     {"version", Str(d.version)},
 			     {"profile", Str(d.profile)},         {"class", Str(d.document_class)},
-			     {"specification_id", Str(d.specification_id)}, {"error", Value(LogicalType::VARCHAR)}};
+			     {"specification_id", Str(d.specification_id)}, {"error", error}};
 		} catch (edi::EdiError &e) {
+			RethrowIfCancelled(e);
 			s = {{"format", Value("unknown")},          {"syntax", Value(LogicalType::VARCHAR)},
 			     {"container", Value(LogicalType::VARCHAR)}, {"version", Value(LogicalType::VARCHAR)},
 			     {"profile", Value(LogicalType::VARCHAR)},   {"class", Value(LogicalType::VARCHAR)},
@@ -109,11 +121,17 @@ void ParseJsonFun(DataChunk &args, ExpressionState &state, Vector &result) {
 			auto docs = edi::ParseDocuments(edi::ByteView(bytes), ctx, opt);
 			auto &doc = docs.at(0);
 			if (doc.document_json.empty()) {
-				throw InvalidInputException("document_parse: no canonical mapping for %s %s (use read_document's raw)",
-				                            doc.detection.format, doc.detection.version);
+				auto &d = doc.detection;
+				auto what = d.format == "none" ? string("a PDF without an embedded e-invoice")
+				                               : "a " + (d.document_class.empty() ? d.format : d.document_class) +
+				                                     " (" + d.format + ")";
+				throw InvalidInputException("document_parse: no canonical model for %s yet [document.unmapped] "
+				                            "(read_document returns its source tree as raw)",
+				                            what);
 			}
 			return Str(doc.document_json);
 		} catch (edi::EdiError &e) {
+			RethrowIfCancelled(e);
 			throw InvalidInputException("document_parse: %s", RuleMessage(e));
 		}
 	});
@@ -122,6 +140,10 @@ void ParseJsonFun(DataChunk &args, ExpressionState &state, Vector &result) {
 void AttachmentsFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto child = ListType::GetChildType(AttachmentsType());
 	ForEachRow(args, result, [&](const string &bytes) {
+		// A mixed BLOB column (mail attachments): anything that is not a PDF has no attachments.
+		if (!edi::LooksLikePdf(edi::ByteView(bytes))) {
+			return Value(LogicalType::LIST(child));
+		}
 		try {
 			auto ctx = ScalarContext(state);
 			auto info = edi::ReadPdf(edi::ByteView(bytes), ctx);
@@ -132,12 +154,16 @@ void AttachmentsFun(DataChunk &args, ExpressionState &state, Vector &result) {
 				s.emplace_back("mime", Str(a.mime));
 				s.emplace_back("relationship", Str(a.relationship));
 				s.emplace_back("description", Str(a.description));
-				s.emplace_back("size", Value::BIGINT(static_cast<int64_t>(a.content.size())));
-				s.emplace_back("content", Value::BLOB(const_data_ptr_cast(a.content.data()), a.content.size()));
+				// An attachment that could not be decoded (too large, broken stream) has NULL size and content.
+				s.emplace_back("size", a.decoded ? Value::BIGINT(static_cast<int64_t>(a.content.size()))
+				                                 : Value(LogicalType::BIGINT));
+				s.emplace_back("content", a.decoded ? Value::BLOB(const_data_ptr_cast(a.content.data()), a.content.size())
+				                                    : Value(LogicalType::BLOB));
 				out.push_back(Value::STRUCT(std::move(s)));
 			}
 			return Value::LIST(child, std::move(out));
 		} catch (edi::EdiError &e) {
+			RethrowIfCancelled(e);
 			throw InvalidInputException("pdf_attachments: %s", RuleMessage(e));
 		}
 	});
@@ -203,7 +229,7 @@ void RegisterScalarFunctions(ExtensionLoader &loader) {
 	    "Detect what a business document is from its content (BLOB, e.g. from read_blob, or XML text): "
 	    "format, syntax, container, version, profile, class and specification_id. Never fails on content: "
 	    "unknown or hostile input gives format 'unknown' and the reason in error.",
-	    {"SELECT filename, document_detect(content).* FROM read_blob('inbox/*')"}, {"content"});
+	    {"SELECT filename, unnest(document_detect(content)) FROM read_blob('inbox/*')"}, {"content"});
 	RegisterDocScalarFunctionSet(loader, "__erpl_edi_parse_json", std::move(parse_json), "Internal to document_parse; may change without notice.",
 	                             {"SELECT __erpl_edi_parse_json('<x/>')"}, {"content"});
 	RegisterDocScalarFunction(
@@ -211,7 +237,8 @@ void RegisterScalarFunctions(ExtensionLoader &loader) {
 	    ScalarFunction("pdf_attachments", {LogicalType::BLOB}, AttachmentsType(),
 	                   DATAZOO_GUARD(ERPL_EDI_BANNER, AttachmentsFun)),
 	    "The embedded files of a PDF (BLOB, e.g. from read_blob): name, mime type, AFRelationship, "
-	    "description, size and content. Fails on an encrypted or broken PDF, naming the rule.",
+	    "description, size and content (NULL for an attachment that cannot be decoded). NULL for input that is "
+	    "not a PDF; fails on an encrypted or broken PDF, naming the rule.",
 	    {"SELECT unnest(pdf_attachments(content)) FROM read_blob('invoice.pdf')"}, {"content"});
 
 	auto macro = DefaultFunctionGenerator::CreateInternalMacroInfo(

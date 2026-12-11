@@ -30,9 +30,9 @@ SELECT replace(filename, 'test/data/', ''), format, number,
 FROM inbox ORDER BY filename;
 ----
 LICENSE	NULL	NULL	[]	detect.unknown
-committed/akretion/xml/order-x-basic.xml	order-x	NULL	[read.not_an_invoice]	(empty)
-committed/kosit/standard/01.01a-INVOICE_ubl.xml	xrechnung	123456XX	[]	(empty)
-hostile/pdf/plain.pdf	none	NULL	[read.not_an_invoice]	(empty)
+committed/akretion/xml/order-x-basic.xml	order-x	NULL	[map.not_yet, read.not_an_invoice]	NULL
+committed/kosit/standard/01.01a-INVOICE_ubl.xml	xrechnung	123456XX	[]	NULL
+hostile/pdf/plain.pdf	none	NULL	[read.not_an_invoice]	NULL
 
 # without ignore_errors a non-invoice is still a row (it is not an error), the non-document fails
 query T
