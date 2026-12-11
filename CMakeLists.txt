@@ -20,12 +20,62 @@ include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/duckdb/third_party
     ${CMAKE_CURRENT_SOURCE_DIR}/duckdb/third_party/httplib
     posthog-telemetry/include
+    rust/include
 )
 
 set(DUCKDB_THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/duckdb/third_party")
 add_subdirectory(posthog-telemetry)
 set(DATAZOO_BANNER_TELEMETRY ON CACHE BOOL "" FORCE)
 add_subdirectory(datazoo-banner)
+
+# Rust staticlib (rust/erpl-edi-rs) linked through corrosion. Typst PDF rendering
+# will live there (P2). Target selection follows anofox-forecast: the CI tools pass
+# OS_NAME/OS_ARCH, local builds fall back to the rustc host.
+execute_process(COMMAND rustup target list --installed OUTPUT_VARIABLE RUST_TARGETS ERROR_QUIET)
+set(Rust_CARGO_TARGET "")
+if("${OS_NAME}" STREQUAL "linux")
+    if("${OS_ARCH}" STREQUAL "arm64" OR "${CMAKE_CXX_COMPILER}" MATCHES "aarch64")
+        set(Rust_CARGO_TARGET "aarch64-unknown-linux-gnu")
+    else()
+        string(FIND "${RUST_TARGETS}" "musl" MUSL_TARGET_FOUND)
+        if(NOT MUSL_TARGET_FOUND EQUAL -1)
+            set(Rust_CARGO_TARGET "x86_64-unknown-linux-musl")
+        else()
+            set(Rust_CARGO_TARGET "x86_64-unknown-linux-gnu")
+        endif()
+    endif()
+elseif("${OS_NAME}" STREQUAL "osx")
+    if("${OSX_BUILD_ARCH}" STREQUAL "arm64" OR "${OS_ARCH}" STREQUAL "arm64")
+        set(Rust_CARGO_TARGET "aarch64-apple-darwin")
+    elseif("${OSX_BUILD_ARCH}" STREQUAL "x86_64")
+        set(Rust_CARGO_TARGET "x86_64-apple-darwin")
+    endif()
+elseif(WIN32)
+    if(MSVC AND "${OS_ARCH}" STREQUAL "arm64")
+        set(Rust_CARGO_TARGET "aarch64-pc-windows-msvc")
+    elseif(MSVC AND "${OS_ARCH}" STREQUAL "amd64")
+        set(Rust_CARGO_TARGET "x86_64-pc-windows-msvc")
+    endif()
+endif()
+if("${Rust_CARGO_TARGET}" STREQUAL "")
+    execute_process(COMMAND rustc --version --verbose OUTPUT_VARIABLE _RUSTC_VERBOSE ERROR_QUIET)
+    if(_RUSTC_VERBOSE MATCHES "host: ([a-zA-Z0-9_-]+)")
+        set(Rust_CARGO_TARGET "${CMAKE_MATCH_1}")
+    endif()
+endif()
+message(STATUS "erpl_edi Rust_CARGO_TARGET: ${Rust_CARGO_TARGET}")
+
+include(FetchContent)
+FetchContent_Declare(
+    Corrosion
+    GIT_REPOSITORY https://github.com/corrosion-rs/corrosion.git
+    GIT_TAG v0.6.1
+)
+FetchContent_MakeAvailable(Corrosion)
+corrosion_import_crate(MANIFEST_PATH ${CMAKE_CURRENT_SOURCE_DIR}/rust/Cargo.toml CRATES erpl-edi-rs)
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    corrosion_set_env_vars(erpl_edi_rs "CARGO_PROFILE_RELEASE_LTO=true")
+endif()
 
 # The DuckDB-free format core (src/edi) and the DuckDB layer (src/*.cpp).
 # Globbed on purpose: parallel streams add files without touching this list.
@@ -46,10 +96,21 @@ endif()
 
 foreach(t ${EXTENSION_NAME} ${LOADABLE_EXTENSION_NAME})
     target_link_libraries(${t} pugixml::pugixml ZLIB::ZLIB posthog_telemetry datazoo_banner OpenSSL::SSL OpenSSL::Crypto)
+    target_link_libraries(${t} erpl_edi_rs)
     if(APPLE)
         target_link_libraries(${t} "-framework CoreFoundation" "-framework Security")
+    elseif(WIN32)
+        target_link_libraries(${t} ws2_32 userenv bcrypt ntdll)
+    elseif(UNIX)
+        target_link_libraries(${t} dl pthread)
     endif()
 endforeach()
+
+# The Rust library must be in the DuckDB export set too (the extension links it).
+install(TARGETS erpl_edi_rs
+  EXPORT "${DUCKDB_EXPORT_SET}"
+  LIBRARY DESTINATION "${INSTALL_LIB_DIR}"
+  ARCHIVE DESTINATION "${INSTALL_LIB_DIR}")
 
 install(
   TARGETS ${EXTENSION_NAME}

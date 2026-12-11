@@ -1,0 +1,8 @@
+[package]
+name = "erpl-edi-rs"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["staticlib"]

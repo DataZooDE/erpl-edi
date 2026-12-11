@@ -27,6 +27,7 @@ jobs:
       duckdb_version: v2.0.1
       ci_tools_version: v2.0-cyanoptera
       extension_name: erpl_edi
+      enable_rust: true
       reduced_ci_mode: disabled
       vcpkg_commit: 84bab45d415d22042bd0b9081aea57f362da3f35
       # exclude_archs must stay identical across build/smoke-test/deploy.
