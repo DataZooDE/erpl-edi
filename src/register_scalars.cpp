@@ -7,6 +7,7 @@
 #include "edi_types.hpp"
 
 #include "edi_document.hpp"
+#include "edi_xml.hpp"
 #include "edi_pdf.hpp"
 
 #include "duckdb/catalog/default/default_functions.hpp"
@@ -65,7 +66,7 @@ Value Str(string s) {
 		return Value(LogicalType::VARCHAR);
 	}
 	if (Utf8Proc::Analyze(s.data(), s.size()) == UnicodeType::INVALID) {
-		Utf8Proc::MakeValid(&s[0], s.size(), '?');
+		return Value(edi::SanitizeUtf8(s.data(), s.size())); // the core's repair: U+FFFD
 	}
 	return Value(std::move(s));
 }

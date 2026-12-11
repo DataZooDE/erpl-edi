@@ -117,4 +117,9 @@ private:
 
 [[noreturn]] void ThrowLimit(const char *rule, const std::string &message);
 
+//! Valid UTF-8 out of arbitrary bytes, the one repair rule of erpl_edi: every maximal invalid subpart
+//! becomes one U+FFFD (Unicode best practice); overlongs, surrogates and > U+10FFFF are invalid.
+//! Valid input is returned unchanged.
+std::string ToValidUtf8(const std::string &s);
+
 } // namespace edi

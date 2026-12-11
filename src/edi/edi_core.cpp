@@ -97,4 +97,63 @@ void ParseContext::CheckCancel() const {
 	}
 }
 
+//! Valid UTF-8 out of arbitrary bytes: every maximal invalid subpart becomes one U+FFFD (same rule as
+//! WHATWG/Unicode "best practice"); overlongs, surrogates and values above U+10FFFF are invalid.
+std::string ToValidUtf8(const std::string &s) {
+	auto cont = [&](size_t i) { return i < s.size() && (static_cast<uint8_t>(s[i]) & 0xC0) == 0x80; };
+	const size_t kNone = static_cast<size_t>(-1);
+	size_t i = 0, bad = kNone; // bad: first invalid position; until then nothing is copied
+	std::string out;
+	while (i < s.size()) {
+		uint8_t c = static_cast<uint8_t>(s[i]);
+		size_t len = 0; // length of the valid sequence at i, 0 if invalid
+		size_t consumed = 1;
+		if (c < 0x80) {
+			len = 1;
+		} else if (c >= 0xC2 && c <= 0xDF) {
+			if (cont(i + 1)) {
+				len = 2;
+			} else {
+				consumed = 1;
+			}
+		} else if (c >= 0xE0 && c <= 0xEF) {
+			uint8_t lo = c == 0xE0 ? 0xA0 : 0x80, hi = c == 0xED ? 0x9F : 0xBF;
+			if (i + 1 < s.size() && static_cast<uint8_t>(s[i + 1]) >= lo && static_cast<uint8_t>(s[i + 1]) <= hi) {
+				if (cont(i + 2)) {
+					len = 3;
+				} else {
+					consumed = 2;
+				}
+			}
+		} else if (c >= 0xF0 && c <= 0xF4) {
+			uint8_t lo = c == 0xF0 ? 0x90 : 0x80, hi = c == 0xF4 ? 0x8F : 0xBF;
+			if (i + 1 < s.size() && static_cast<uint8_t>(s[i + 1]) >= lo && static_cast<uint8_t>(s[i + 1]) <= hi) {
+				if (cont(i + 2)) {
+					if (cont(i + 3)) {
+						len = 4;
+					} else {
+						consumed = 3;
+					}
+				} else {
+					consumed = 2;
+				}
+			}
+		}
+		if (len) {
+			if (bad != kNone) {
+				out.append(s, i, len);
+			}
+			i += len;
+		} else {
+			if (bad == kNone) {
+				bad = i;
+				out.assign(s, 0, i);
+			}
+			out += "\xEF\xBF\xBD";
+			i += consumed;
+		}
+	}
+	return bad == kNone ? s : out;
+}
+
 } // namespace edi

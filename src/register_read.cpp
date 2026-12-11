@@ -6,6 +6,7 @@
 #include "edi_types.hpp"
 
 #include "edi_document.hpp"
+#include "edi_xml.hpp"
 
 #include "duckdb/catalog/default/default_table_functions.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -335,9 +336,10 @@ void ParseFile(ClientContext &context, const ScanBindData &bind, const string &p
 
 //! Everything the core returns should be valid UTF-8; this is the last line of defence before
 //! DuckDB's Value (which rejects invalid UTF-8 outside the per-file try block).
+//! Same repair as the core (U+FFFD per offending byte), so a value never depends on the layer.
 string ValidUtf8(string s) {
 	if (Utf8Proc::Analyze(s.data(), s.size()) == UnicodeType::INVALID) {
-		Utf8Proc::MakeValid(&s[0], s.size(), '?');
+		return edi::SanitizeUtf8(s.data(), s.size());
 	}
 	return s;
 }

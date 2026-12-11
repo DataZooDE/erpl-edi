@@ -112,8 +112,7 @@ constexpr size_t kMaxNamespaceDecls = 256;
 //! `max_chars` characters followed by "..." when longer.
 std::string BoundedSnippet(const std::string &s, size_t max_chars = 32);
 
-//! Replace invalid UTF-8 (stray/truncated/overlong/surrogate/>U+10FFFF sequences) by
-//! U+FFFD, one per offending byte. Valid input is returned unchanged.
+//! ToValidUtf8 over a (pointer, length) pair: one U+FFFD per maximal invalid subpart.
 std::string SanitizeUtf8(const char *s, size_t len);
 
 //! Fixed canonical prefix for a namespace URI ("rsm", "ram", "udt", "qdt", "cac",

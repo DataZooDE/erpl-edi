@@ -107,6 +107,7 @@ The error ends with a rule in brackets:
 
 | Rule | Meaning | Next step |
 |---|---|---|
+| `read.no_files` | the path or glob matches no file | check the path; globs are relative to the working directory |
 | `detect.unknown` | neither a PDF nor XML | check that the file is really an invoice |
 | `xml.malformed` | the XML is broken at the byte shown | open the file at that offset |
 | `xml.doctype` | the file has a DTD, which is refused for safety | remove the DOCTYPE |

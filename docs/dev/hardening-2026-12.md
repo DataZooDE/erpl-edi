@@ -50,14 +50,14 @@ Two reviews ran on P1. Their finding IDs appear in test names, commit messages a
 | R-F17 | Internal functions in the `edi` category | fixed |
 | R-F18 | Wall-clock assertions | fixed: generous hang guards only |
 | R-F19 | Doc check passed zero-row results | fixed: `empty_results.txt` allowlist |
-| R-F20 | Small nits | partly fixed |
+| R-F20 | Small nits | fixed (U+FFFD everywhere, comment); NULL `version` for Factur-X PDFs is a P1b follow-up |
 | R-S1, R-S2 | Telemetry opt-out could not stop the load event; docs incomplete | fixed: `DO_NOT_TRACK`, `DATAZOO_DISABLE_TELEMETRY`, sentinel test |
 | R-S4 | Markup pre-count counted `=` in text | fixed: start tags and their attributes only |
 | R-S9 | Internal review transcript in the repo | fixed: replaced by this file |
 | R-S10 | Rules and fixed caps undocumented | fixed: CONTRACTS §2 |
 | R-S11 | Decoded budget per file, no SQL knob | follow-up |
-| R-S12 | Three UTF-8 repair rules | follow-up |
+| R-S12 | Three UTF-8 repair rules | fixed: one `edi::ToValidUtf8`, one U+FFFD per maximal invalid subpart |
 | R-S13 | Scalars lacked the `bad_alloc` safety net | fixed |
 | R-S14 | MAC fallback for the machine id | documented in TELEMETRY.md |
 | R-S15 | Hybrid-xref override is silent | fixed: `pdf.hybrid_override` warning |
-| R-S16 | Small cleanups | open |
+| R-S16 | Small cleanups | (a) (b) (d) (g) fixed; (c) `ReadPdf` overloads, (e) `NsUri` conversion and (f) the generator newline are deferred refactors |

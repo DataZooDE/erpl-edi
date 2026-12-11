@@ -117,70 +117,8 @@ std::string BoundedSnippet(const std::string &s, size_t max_chars) {
 	return out;
 }
 
-namespace {
-// Length of the valid UTF-8 sequence starting at s[i] (1-4), or 0 if invalid.
-size_t Utf8SeqLen(const unsigned char *s, size_t i, size_t len) {
-	unsigned char c = s[i];
-	if (c < 0x80) {
-		return 1;
-	}
-	auto cont = [&](size_t k) { return i + k < len && (s[i + k] & 0xC0) == 0x80; };
-	if (c >= 0xC2 && c <= 0xDF) {
-		return cont(1) ? 2 : 0;
-	}
-	if (c >= 0xE0 && c <= 0xEF) {
-		if (!cont(1) || !cont(2)) {
-			return 0;
-		}
-		if (c == 0xE0 && s[i + 1] < 0xA0) {
-			return 0; // overlong
-		}
-		if (c == 0xED && s[i + 1] >= 0xA0) {
-			return 0; // surrogate
-		}
-		return 3;
-	}
-	if (c >= 0xF0 && c <= 0xF4) {
-		if (!cont(1) || !cont(2) || !cont(3)) {
-			return 0;
-		}
-		if (c == 0xF0 && s[i + 1] < 0x90) {
-			return 0; // overlong
-		}
-		if (c == 0xF4 && s[i + 1] >= 0x90) {
-			return 0; // > U+10FFFF
-		}
-		return 4;
-	}
-	return 0;
-}
-} // namespace
-
 std::string SanitizeUtf8(const char *str, size_t len) {
-	auto *s = reinterpret_cast<const unsigned char *>(str);
-	size_t i = 0;
-	while (i < len) { // fast path: valid input is copied once
-		size_t n = Utf8SeqLen(s, i, len);
-		if (n == 0) {
-			break;
-		}
-		i += n;
-	}
-	if (i == len) {
-		return std::string(str, len);
-	}
-	std::string out(str, i);
-	while (i < len) {
-		size_t n = Utf8SeqLen(s, i, len);
-		if (n == 0) {
-			out += "\xEF\xBF\xBD";
-			i++;
-		} else {
-			out.append(str + i, n);
-			i += n;
-		}
-	}
-	return out;
+	return ToValidUtf8(std::string(str, len));
 }
 
 namespace {
