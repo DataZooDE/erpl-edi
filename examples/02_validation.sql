@@ -34,3 +34,12 @@ FROM findings WHERE file = 'cii_missing_settlement.xml';
 SELECT CASE WHEN count(*) = 1 AND first(rule) = 'xsd.unexpected_element'
             THEN 'PASS BASIC WL is not EN16931' ELSE error('FAIL basicwl under en16931') END
 FROM validate_document('test/data/committed/akretion/xml/factur-x-basicwl.xml', schema := 'cii-en16931');
+
+-- a column checked against a stricter profile; out-of-scope documents are NULL, not false
+SELECT CASE WHEN document_valid(content, 'cii-basic-wl') AND NOT document_valid(content, 'cii-en16931')
+            THEN 'PASS document_valid with a named schema' ELSE error('FAIL document_valid(content, schema)') END
+FROM read_blob('test/data/committed/akretion/xml/factur-x-basicwl.xml');
+
+SELECT CASE WHEN document_valid(content) IS NULL
+            THEN 'PASS Order-X is out of scope (NULL)' ELSE error('FAIL order-x validity') END
+FROM read_blob('test/data/committed/akretion/xml/order-x-basic.xml');

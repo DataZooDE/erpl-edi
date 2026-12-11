@@ -171,8 +171,8 @@ results.
 | `document_detect(content)` | what a BLOB or XML text is: STRUCT(format, syntax, container, version, profile, class, specification_id, error). Unknown or hostile input never fails it; it gives `format = 'unknown'` and the reason in `error` (`[detect.unknown]` and others). |
 | `document_parse(content)` | the canonical document of a BLOB or XML text as VARIANT. Fails with the rule: `[detect.unknown]` for input that is not a supported document, `[document.unmapped]` for a document without a model yet. |
 | `pdf_attachments(content)` | the embedded files of a PDF BLOB: LIST(STRUCT(name, mime, relationship, description, size, content)). An attachment that cannot be decoded has NULL size and content; input that is not a PDF gives NULL. |
-| `validate_document(files, schema := NULL, maximum_object_size := 16777216, max_violations := 1000)` | one row per structural (XSD) violation, none for a valid document: `filename`, `document_index`, `schema`, `kind` (`xsd`; `io` for a file that cannot be opened, `syntax`/`limit`/`pdf` for one that does not parse), `severity`, `location` (XPath), `rule`, `message`, `scope` (`structural`). The schema follows the detected profile; `schema :=` names one (`cii-minimum`, `cii-basic-wl`, `cii-basic`, `cii-en16931`, `cii-extended`, `ubl-invoice`, `ubl-creditnote`). |
-| `document_valid(content)` | true if a BLOB or XML text passes structural validation under its profile's schema; false for any violation, unreadable input or a document without a schema |
+| `validate_document(files, schema := NULL, maximum_object_size := 16777216, max_violations := 1000)` | one row per structural (XSD) violation, none for a valid document: `filename`, `document_index`, `schema`, `kind` (`xsd`; `scope` for a document no schema covers; `io` for a file that cannot be opened, `syntax`/`limit`/`pdf` for one that does not parse), `severity`, `location` (XPath), `rule`, `message`, `scope` (`structural`). The schema follows the detected profile; `schema :=` names one (`cii-minimum`, `cii-basic-wl`, `cii-basic`, `cii-en16931`, `cii-extended`, `ubl-invoice`, `ubl-creditnote`). |
+| `document_valid(content [, schema])` | for a BLOB or XML text: true if it passes structural validation under its profile's schema (or the one named), false for any violation or unreadable input, NULL when no schema covers it |
 | `erpl_edi_model()` | one row per field of the class models: class, path (`[]` marks a list), SQL type |
 | `erpl_edi_version()` | the extension version |
 
@@ -192,6 +192,8 @@ description and example.
   data types, lengths, attributes). EN 16931, XRechnung and Peppol business rules (Schematron) are not
   executed: a schema-valid file with wrong VAT arithmetic passes (the quick start shows that check in
   SQL). For legal validation use the KoSIT validator or Mustang.
+  CII dates are plain text in the Factur-X XSDs, so a bad CII date is structurally valid; `read_invoice`
+  reports it (NULL date, warning `map.date`).
 - **One embedded invoice per PDF.** The reader looks for `factur-x.xml`, `zugferd-invoice.xml`,
   `xrechnung.xml` or `order-x.xml`, and otherwise for an XML attached as `Alternative` or `Data`.
 - **Encrypted PDFs are refused**, with an error row.

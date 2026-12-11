@@ -1,13 +1,13 @@
 # 02 Structural validation
 
-Before an invoice is booked, it should at least be well-formed against its schema. A missing element,
-a date like `2016-13-04` or an amount without a currency breaks downstream processing. Two functions
-check that from SQL.
+Before an invoice is booked, it should at least be valid against its schema. A missing element, a UBL
+date like `2016-13-04` or an amount without a currency breaks downstream processing. Two functions check
+that from SQL.
 
 - `validate_document(files)` returns **one row per violation**, with an XPath to the place. A valid
   file returns no rows.
-- `document_valid(content)` returns **true or false** for a BLOB or XML text, for example from
-  `read_blob` or a table column.
+- `document_valid(content [, schema])` returns **true, false or NULL** for a BLOB or XML text, for
+  example from `read_blob` or a table column. NULL means no schema covers the document.
 
 The checks are **structural only**: the XSD of the document's standard and profile. EN 16931, XRechnung
 and Peppol **business rules** (Schematron: VAT arithmetic, code lists, conditional fields) are not
@@ -53,14 +53,37 @@ ORDER BY filename;
 
 The valid KoSIT invoice produces no row.
 
-The XPath uses the usual prefixes (`rsm`, `ram`, `udt`, `qdt` for CII; `ubl`, `cac`, `cbc`, `ext` for
-UBL; `ns1`, `ns2`, … for any other namespace). Every step carries its position, so the path addresses
-exactly one element, and `/@name` addresses an attribute. One content-model violation is reported per
-parent element, not a cascade, and validation continues into the children.
+Every step of the XPath carries its position, so the path addresses exactly one element; `/@name`
+addresses an attribute. One content-model violation is reported per parent element, not a cascade,
+and validation continues into the children. The prefixes are fixed, whatever the file itself uses:
+
+| Prefix | Namespace |
+|---|---|
+| `rsm` | `urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100` |
+| `ram` | `urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100` |
+| `udt` / `qdt` (CII) | `urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100` / `…:QualifiedDataType:100` |
+| `ubl` | `urn:oasis:names:specification:ubl:schema:xsd:Invoice-2` (or `CreditNote-2`) |
+| `cac` / `cbc` / `ext` | `urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2` / `CommonBasicComponents-2` / `CommonExtensionComponents-2` |
+| `xsi` | `http://www.w3.org/2001/XMLSchema-instance` |
+| `ns1`, `ns2`, … | any other namespace, numbered in order of appearance **in that file** (not stable across files) |
+
+`severity` is `error` for every finding and `info` for `xsd.no_schema`; `scope` is always `structural`.
+Business-rule checks would use other values.
+
+A valid file gives no row, so to tell a clean file from one that was never read, join with `glob()`.
+Both name files the same way:
+
+```sql
+SELECT g.file, count(v.rule) AS findings
+FROM glob('test/data/xsd_mutants/*.xml') g
+LEFT JOIN validate_document('test/data/xsd_mutants/*.xml') v ON v.filename = g.file
+GROUP BY g.file ORDER BY g.file;
+```
 
 ## A gate in one query
 
-`document_valid` fits into a `WHERE` or a `CASE`:
+`document_valid` fits into a `WHERE` or a `CASE`. Name a schema as second argument to check a column
+against a stricter profile, e.g. `document_valid(content, 'cii-en16931')`:
 
 ```sql
 SELECT filename, document_valid(content) AS valid
@@ -68,15 +91,20 @@ FROM read_blob('test/data/committed/akretion/xml/factur-x-*.xml')
 ORDER BY filename;
 ```
 
-It is true only when a schema applies and no violation was found. It is false for any violation,
-for input that cannot be read, and for a document outside the schema set.
+- **true**: a schema applies and nothing was found.
+- **false**: a violation, or input that cannot be read.
+- **NULL**: no schema covers the document (ZUGFeRD 1.0, Order-X, a PDF without an e-invoice, XML that is
+  not an e-invoice).
+
+`WHERE document_valid(content)` keeps only checked, valid documents. To see why a value is false, run
+`validate_document` on the file it came from.
 
 ## Rules
 
 | Rule | Meaning |
 |---|---|
 | `xsd.root` | the root element is not the schema's (an Order where an Invoice was expected) |
-| `xsd.unexpected_element` | an element the schema does not allow at that point: unknown, misplaced, or a required element before it is missing |
+| `xsd.unexpected_element` | an element the schema does not allow at that point: unknown or misplaced, or a required element is missing before it (the message names what was expected) |
 | `xsd.missing_element` | a required element is missing at the end of its parent |
 | `xsd.too_many` | an element repeats more often than allowed |
 | `xsd.text` | text inside an element that may only contain elements |
@@ -84,8 +112,8 @@ for input that cannot be read, and for a document outside the schema set.
 | `xsd.length` | too short or too long (e.g. a unit code over 3 characters) |
 | `xsd.enumeration` | not one of the allowed values |
 | `xsd.attribute_missing` / `xsd.attribute_unexpected` | a required attribute is missing / an undeclared one is present |
-| `xsd.too_many_violations` | more than `max_violations` (1000) findings; the rest are not listed |
-| `xsd.no_schema` | no schema in scope: ZUGFeRD 1.0, Order-X, other classes, a PDF without an e-invoice |
+| `xsd.too_many_violations` | the document had more than `max_violations` (default 1000) findings: the first `max_violations` are listed, then this row, and the rest of that document is skipped |
+| `xsd.no_schema` | `kind = 'scope'`, severity `info`: no schema covers the document (ZUGFeRD 1.0, Order-X, other classes, a PDF without an e-invoice). Not a violation. |
 
 A file that cannot be read is a row as well, not a failed query:
 - a path that does not exist or cannot be opened gives `kind = 'io'` and the rule `read.io`;
@@ -94,6 +122,10 @@ A file that cannot be read is a row as well, not a failed query:
 
 ## Details worth knowing
 
+- **CII dates are text in the schema.** `udt:DateTimeString` with `format="102"` is a string in the
+  Factur-X XSDs, so `20161304` passes structural validation (libxml2 agrees). `read_invoice` parses the
+  dates: a bad one gives a NULL `issue_date` and the warning `map.date`. UBL dates are `xs:date` and are
+  checked here.
 - **UBL extensions** (`ext:UBLExtensions`) accept content from other namespaces. As in libxml2, an
   element there that the UBL schemas declare (a `cbc:` date, for example) is still checked; unknown
   elements are not, but known elements inside them are. XML signature and XAdES elements are not
