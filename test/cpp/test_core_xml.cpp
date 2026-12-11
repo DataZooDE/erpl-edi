@@ -108,3 +108,25 @@ TEST_CASE("ParseXml reports malformed XML with a byte offset", "[xml]") {
 		CHECK(e.diag.message.find("at byte") != std::string::npos);
 	}
 }
+
+TEST_CASE("a cancel check stops parsing with limit.cancelled", "[core][cancel]") {
+	// 200k elements: the XML converter calls CheckCancel every few thousand nodes.
+	std::string xml = "<r>";
+	for (int i = 0; i < 200000; i++) {
+		xml += "<a/>";
+	}
+	xml += "</r>";
+	int polls = 0;
+	edi::ParseContext ctx;
+	ctx.SetCancelCheck([&] { return ++polls >= 3; });
+	try {
+		edi::ParseXml(edi::ByteView(xml), ctx);
+		FAIL("expected limit.cancelled");
+	} catch (edi::EdiError &e) {
+		CHECK(e.diag.rule == "limit.cancelled");
+	}
+	CHECK(polls == 3);
+	// without the check the same input parses
+	edi::ParseContext plain;
+	CHECK(edi::ParseXml(edi::ByteView(xml), plain).root.children.size() == 200000);
+}
