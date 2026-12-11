@@ -1,5 +1,10 @@
 # Worktrees of this repo (parallel streams) reuse the main checkout's vcpkg tree and Catch2.
 EDI_MAIN ?= $(HOME)/Projects/datazoo/erpl-edi
+# Set by extension-ci-tools when included from the Makefile; empty when edi.mk runs directly.
+PROJ_DIR ?= ./
+ifeq ($(strip $(PROJ_DIR)),)
+PROJ_DIR := ./
+endif
 
 # erpl_edi convenience targets (included by the Makefile).
 
