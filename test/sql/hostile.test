@@ -33,6 +33,7 @@ INSERT INTO expected VALUES
   ('xml/deep.xml', 'limit.depth'),
   ('xml/malformed.xml', 'xml.malformed'),
   ('xml/undeclared_ns.xml', 'xml.namespace'),
+  ('xml/ns_flood.xml', 'limit.namespaces'),
   -- odd but legal: must read
   ('pdf/absurd_length.pdf', NULL),
   ('pdf/af_only.pdf', NULL),
@@ -44,7 +45,10 @@ INSERT INTO expected VALUES
   ('pdf/xmp_attr.pdf', NULL),
   ('pdf/xrefstream.pdf', NULL),
   ('xml/utf16_invoice.xml', NULL),
-  ('xml/wide_attr.xml', NULL);
+  ('xml/wide_attr.xml', NULL),
+  ('xml/long_ns_uri.xml', NULL),
+  ('xml/bad_utf8_note.xml', NULL),
+  ('xml/many_nodes.xml', NULL);
 
 statement ok
 CREATE TABLE got AS
@@ -72,6 +76,12 @@ SELECT number, totals.payable::VARCHAR FROM read_invoice('test/data/hostile/xml/
 ----
 HOSTILE-1	119.0000
 HOSTILE-1	119.0000
+
+# invalid UTF-8 in a note is repaired to U+FFFD, not passed on and not an error
+query T
+SELECT list_filter(notes, lambda n: n.text LIKE 'bad %')[1].text FROM read_invoice('test/data/hostile/xml/bad_utf8_note.xml');
+----
+bad �( note
 
 # without ignore_errors the first hostile file fails the query and names itself and the rule
 statement error
