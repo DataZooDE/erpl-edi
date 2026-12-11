@@ -80,20 +80,27 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 	std::vector<ParsedDocument> docs;
 
 	if (LooksLikePdf(bytes)) {
-		auto pdf = ReadPdf(bytes, ctx);
+		// An XML attached under another name with an Alternative/Data relationship (Factur-X style).
+		auto is_related_xml = [](const PdfAttachment &a) {
+			auto n = Lower(a.name);
+			return n.size() > 4 && n.compare(n.size() - 4, 4, ".xml") == 0 &&
+			       (a.relationship == "Alternative" || a.relationship == "Data");
+		};
+		// Decode only candidates: other attachments (drawings, scans, archives) cost no decode
+		// budget, so a large unrelated attachment cannot make the invoice unreadable.
+		auto pdf = ReadPdf(bytes, ctx, [&](const PdfAttachment &meta) {
+			return IsEinvoiceAttachmentName(meta.name) || is_related_xml(meta);
+		});
 		const PdfAttachment *chosen = nullptr;
 		for (auto &a : pdf.attachments) {
-			if (IsEinvoiceAttachmentName(a.name)) {
+			if (a.decoded && IsEinvoiceAttachmentName(a.name)) {
 				chosen = &a;
 				break;
 			}
 		}
 		if (!chosen) {
-			// A Factur-X-style XML attached under another name (Alternative/Data relationship).
 			for (auto &a : pdf.attachments) {
-				auto n = Lower(a.name);
-				if (n.size() > 4 && n.compare(n.size() - 4, 4, ".xml") == 0 &&
-				    (a.relationship == "Alternative" || a.relationship == "Data")) {
+				if (a.decoded && is_related_xml(a)) {
 					chosen = &a;
 					break;
 				}
