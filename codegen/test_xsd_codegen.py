@@ -85,7 +85,7 @@ class TestParticles(Case):
         m = self.model(schema(body, 'elementFormDefault="qualified"'))
         g, l, q = self.kids(m, m.particles[self.root_content(m).content])
         self.assertEqual(m.strings[l.ns], NS)
-        # both global elements are roots, in document order
+        # only the global element with a complex type is a root (a simple-typed global is not)
         self.assertEqual([m.strings[r[1]] for r in m.roots], ["R"])
 
     def test_any_other(self):
@@ -97,6 +97,31 @@ class TestParticles(Case):
         a, b = self.kids(m, m.particles[self.root_content(m).content])
         self.assertEqual((a.kind, a.any_ns, m.strings[a.target_ns]), ("Any", "Other", NS))
         self.assertEqual((b.kind, b.any_ns, b.min, b.max), ("Any", "Any", 0, G.UNBOUNDED))
+
+    def test_lax_any_emits_global_declarations(self):
+        # processContents is kept per particle; with any lax wildcard, every global element is emitted
+        # (sorted by namespace and name) so the validator can check known elements under it
+        m = self.model(schema("""
+<xs:element name="R"><xs:complexType><xs:sequence>
+  <xs:any namespace="##other" processContents="lax"/>
+  <xs:any processContents="skip" minOccurs="0"/>
+</xs:sequence></xs:complexType></xs:element>
+<xs:element name="D" type="xs:date"/>
+<xs:element name="C"><xs:complexType><xs:sequence><xs:element ref="t:D"/></xs:sequence></xs:complexType></xs:element>"""))
+        a, b = self.kids(m, m.particles[self.root_content(m).content])
+        self.assertEqual((a.lax, b.lax), (True, False))
+        names = [(m.strings[g[0]], m.strings[g[1]], g[2]) for g in m.globals]
+        self.assertEqual([(ns, n) for ns, n, _ in names], [(NS, "C"), (NS, "D"), (NS, "R")])
+        self.assertTrue(names[1][2])       # D: simple type
+        self.assertFalse(names[0][2])      # C: complex type
+
+    def test_no_lax_no_globals(self):
+        m = self.model(schema("""
+<xs:element name="R"><xs:complexType><xs:sequence>
+  <xs:any processContents="skip"/>
+</xs:sequence></xs:complexType></xs:element>
+<xs:element name="D" type="xs:date"/>"""))
+        self.assertEqual(m.globals, [])
 
     def test_mixed_and_any_attribute(self):
         m = self.model(schema("""

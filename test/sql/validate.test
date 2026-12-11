@@ -27,7 +27,19 @@ ORDER BY 1;
 query I
 SELECT count(*) FROM got;
 ----
-16
+22
+
+# edge cases libxml2 accepts (normalizedString with a TAB, lax UBL extensions with known and unknown
+# content, valid base64 padding, xsi:schemaLocation): no findings
+query II
+SELECT count(*), count(*) FILTER (document_valid(content)) FROM read_blob('test/data/xsd_mutants/valid/*.xml');
+----
+5	5
+
+query I
+SELECT count(*) FROM validate_document('test/data/xsd_mutants/valid/*.xml');
+----
+0
 
 # the constant columns say what this is: structural XSD checks only, errors
 query TTTI
@@ -59,7 +71,7 @@ query II
 SELECT count(*) FILTER (WHERE document_valid(content)), count(*) FILTER (WHERE NOT document_valid(content))
 FROM read_blob('test/data/xsd_mutants/*.xml');
 ----
-0	16
+0	22
 
 query I
 SELECT bool_and(document_valid(content)) FROM read_blob('test/data/committed/kosit/standard/*.xml');
