@@ -130,3 +130,23 @@ query I
 SELECT count(*) FROM hostile_val WHERE kind <> 'xsd' AND filename NOT IN (SELECT filename FROM hostile_read);
 ----
 0
+
+# a missing or unreadable file is a row (kind io, rule read.io), not a failed batch
+query TTTT
+SELECT filename, kind, rule, message LIKE 'Cannot open file%'
+FROM validate_document(['test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', 'test/data/no_such_invoice.xml']);
+----
+test/data/no_such_invoice.xml	io	read.io	true
+
+# max_violations caps the findings and says so
+query IT
+SELECT count(*), max(rule) FILTER (rule = 'xsd.too_many_violations')
+FROM validate_document('test/data/committed/akretion/xml/factur-x-extended.xml', schema := 'cii-minimum', max_violations := 3);
+----
+4	xsd.too_many_violations
+
+# maximum_object_size: an oversize file is a limit row
+query TT
+SELECT kind, rule FROM validate_document('test/data/committed/akretion/xml/factur-x-minimum.xml', maximum_object_size := 10);
+----
+limit	limit.input_bytes
