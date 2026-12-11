@@ -35,3 +35,22 @@ fixtures:
 	uv run --no-project scripts/fixtures.py fetch
 fixtures_verify:
 	ERPL_EDI_REQUIRE_FIXTURES=1 uv run --no-project scripts/fixtures.py verify
+
+.PHONY: check_docs examples validate_plugin gate
+check_docs:
+	python3 scripts/check_doc_snippets.py
+
+examples:
+	scripts/run_examples.sh
+
+validate_plugin:
+	claude plugin validate plugins/erpl-edi
+
+# The local phase gate (see CLAUDE.md). Oracles join at P1b/P2.
+gate:
+	ERPL_EDI_REQUIRE_FIXTURES=1 $(MAKE) fixtures_verify
+	GEN=ninja $(MAKE) release
+	$(MAKE) core_tests
+	ERPL_EDI_REQUIRE_FIXTURES=1 $(MAKE) sql_tests
+	$(MAKE) check_docs
+	$(MAKE) examples

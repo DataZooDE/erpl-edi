@@ -1,0 +1,16 @@
+{
+  "name": "erpl-edi",
+  "description": "Claude Code plugin for erpl-edi — e-invoices and EDI in DuckDB from SQL.",
+  "owner": {
+    "name": "DataZoo GmbH",
+    "url": "https://github.com/DataZooDE"
+  },
+  "plugins": [
+    {
+      "name": "erpl-edi",
+      "source": "./plugins/erpl-edi",
+      "description": "E-invoices and EDI in DuckDB from SQL: skills for the erpl_edi extension — reading an accounts-payable inbox of ZUGFeRD/Factur-X PDFs, XRechnung and Peppol UBL/CII into one typed invoice model, finding out why a file does not read, and reaching fields outside the model.",
+      "keywords": ["duckdb", "e-invoice", "zugferd", "factur-x", "xrechnung", "peppol", "edi", "sql", "claude-code"]
+    }
+  ]
+}

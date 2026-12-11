@@ -1,0 +1,64 @@
+# CLAUDE.md
+
+Guidance for Claude Code when working in this repository.
+
+## Project
+
+`erpl_edi` is a DuckDB extension. It reads, and later writes, business documents into one canonical
+model of SQL classes:
+- e-invoices: ZUGFeRD/Factur-X, XRechnung, Peppol BIS and KSeF;
+- EDI: EDIFACT, X12, VDA.
+
+It is built against **DuckDB v2.0.1 only**.
+
+The design is in the HLD and BRD at
+`~/Projects/tmp/research/2026-12-06-erpl-edi-extension/`. The phase plan is P0–P7.
+
+## Layers (see docs/dev/CONTRACTS.md)
+
+- `src/edi/`: the format core, in C++17, with **no DuckDB dependency**. It is tested with Catch2 in
+  `test/cpp` via `make core_tests`, which takes seconds. Everything that parses hostile input lives here
+  and obeys `ParseContext` limits.
+- `src/`: the DuckDB layer: functions, macros, types, the VFS and the banner/telemetry wiring.
+- `rust/`: only for modules where Rust wins (Typst rendering, from P2 on). It produces one static
+  library behind a C ABI.
+
+## Build and test
+
+- `GEN=ninja make release`. Always use `GEN=ninja`. Never run two builds or two test runs at the same
+  time.
+- `make core_tests`: Catch2 over the core. `make sanitize` runs the same with ASan/UBSan, **locally only**.
+- `make fixtures` / `make fixtures_verify`: fetch the files that are not committed, pinned and
+  SHA-256 checked, into `test/data/external`. With `ERPL_EDI_REQUIRE_FIXTURES=1`, a missing fixture fails.
+- `make sql_tests`: the sqllogictests in `test/sql`.
+- `make check_docs`: every ```sql block in README.md, docs/ and plugins/erpl-edi runs. Every function name
+  mentioned must exist. Doc SQL reads only `test/data/committed/**`.
+- `make examples`: every `examples/NN_*.sql` prints a `PASS` line for each of its checks.
+- `make gate`: all of the above, the local phase gate.
+
+## Rules
+
+- **Red/green TDD.** Commit `test:` (red) first, then `feat:` (green). `scripts/prove_red.sh <test-commit>`
+  shows that the test failed before the change.
+- **Realistic tests.** A test asserts concrete values from real sample files, not just "rows exist".
+  Expected values come from an independent source:
+  - `codegen/golden_xpath.py` (lxml) or `codegen/expected_detect.py` (upstream labels);
+  - never from erpl_edi's own output.
+- **No mocks.** Something is done when it works end to end on real files.
+- **A public SQL surface change updates the README, the guide, the example and the plugin skill** in the
+  same commit. `make check_docs` fails on a name that no longer exists.
+- **At release**, set `plugins/erpl-edi/.claude-plugin/plugin.json` `version` to the tag date.
+- **Hostile input:** a new parser gets hostile fixtures under `test/data/hostile` and fuzz seeds under
+  `test/fuzz`. A limit violation is an error row, never a crash and never unbounded memory.
+- **Network:** only the VFS (user paths), telemetry (allowlisted fields) and, later, explicitly enabled LLM
+  providers and model downloads may open connections.
+
+## Workflow
+
+- The P0 scaffold went straight to main. After that there is **one PR per phase**, on a branch
+  `phase/pN-...`. Ask the user before merging a phase PR and before tagging or releasing.
+- Conventional commits (`feat:`, `fix:`, `test:`, `docs:`, `build:`, `ci:`).
+- CI: `ci.yml` is the fast lane (core + linux sqllogictest). The platform matrix
+  (`MainDistributionPipeline.yml`) runs only on tags, on the `full-ci` label, or when started by hand.
+- Releases are CalVer tags `vYYYY.MM.DD`. A tag deploys to get.erpl.io, then the community-extensions
+  descriptor is bumped.

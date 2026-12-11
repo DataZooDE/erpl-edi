@@ -1,0 +1,82 @@
+# name: test/sql/read_invoice_golden.test
+# description: P1 story 1 — read_invoice over the named fixture set agrees field by field with
+#   the independent lxml/XPath oracle (codegen/golden_xpath.py -> test/data/golden/core_fields.csv).
+#   Needs the fetched fixtures (make fixtures).
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+CREATE TABLE golden AS SELECT * FROM read_csv('test/data/golden/core_fields.csv', all_varchar := true);
+
+statement ok
+CREATE TABLE inv AS
+SELECT * FROM read_invoice(
+  (SELECT list(path) FROM read_csv('test/data/golden/core_fields.csv', all_varchar := true)));
+
+# one row per named file, no errors
+query II
+SELECT count(*), count(error) FROM inv;
+----
+24	0
+
+statement ok
+CREATE TABLE mine AS
+SELECT filename AS path, syntax, type_code, number, issue_date::VARCHAR AS issue_date, due_date::VARCHAR AS due_date,
+       currency, buyer_reference, seller.name AS seller_name, seller.vat_id AS seller_vat_id,
+       seller.address.country AS seller_country, buyer.name AS buyer_name, buyer.address.country AS buyer_country,
+       coalesce(len(lines), 0) AS line_count,
+       totals.line_net AS line_net_total, totals.tax_exclusive, totals.tax AS tax_total, totals.tax_inclusive,
+       totals.prepaid, totals.payable, coalesce(len(vat_breakdown), 0) AS vat_rows,
+       lines[1].id AS first_line_id, lines[1].quantity AS first_line_quantity, lines[1].unit AS first_line_unit,
+       lines[1].net_amount AS first_line_net
+FROM inv;
+
+# field-by-field disagreement with the oracle: must be empty
+query TTTT
+WITH g AS (SELECT * FROM golden), m AS (SELECT * FROM mine),
+cmp AS (
+  SELECT g.path, f.field, f.oracle, f.ours FROM g JOIN m ON g.path = m.path,
+  LATERAL (VALUES
+    ('syntax', g.syntax, m.syntax),
+    ('type_code', g.type_code, m.type_code),
+    ('number', g.number, m.number),
+    ('issue_date', g.issue_date, m.issue_date),
+    ('due_date', g.due_date, m.due_date),
+    ('currency', g.currency, m.currency),
+    ('buyer_reference', g.buyer_reference, m.buyer_reference),
+    ('seller_name', g.seller_name, m.seller_name),
+    ('seller_vat_id', g.seller_vat_id, m.seller_vat_id),
+    ('seller_country', g.seller_country, m.seller_country),
+    ('buyer_name', g.buyer_name, m.buyer_name),
+    ('buyer_country', g.buyer_country, m.buyer_country),
+    ('line_count', g.line_count, m.line_count::VARCHAR),
+    ('vat_rows', g.vat_rows, m.vat_rows::VARCHAR),
+    ('first_line_id', g.first_line_id, m.first_line_id),
+    ('first_line_unit', g.first_line_unit, m.first_line_unit)
+  ) f(field, oracle, ours)
+  WHERE nullif(f.oracle, '') IS DISTINCT FROM f.ours
+  UNION ALL
+  SELECT g.path, f.field, f.oracle, f.ours::VARCHAR FROM g JOIN m ON g.path = m.path,
+  LATERAL (VALUES
+    ('line_net_total', g.line_net_total, m.line_net_total),
+    ('tax_exclusive', g.tax_exclusive, m.tax_exclusive),
+    ('tax_total', g.tax_total, m.tax_total),
+    ('tax_inclusive', g.tax_inclusive, m.tax_inclusive),
+    ('prepaid', g.prepaid, m.prepaid),
+    ('payable', g.payable, m.payable),
+    ('first_line_quantity', g.first_line_quantity, m.first_line_quantity),
+    ('first_line_net', g.first_line_net, m.first_line_net)
+  ) f(field, oracle, ours)
+  WHERE TRY_CAST(nullif(f.oracle, '') AS DECIMAL(19,6)) IS DISTINCT FROM f.ours::DECIMAL(19,6)
+)
+SELECT * FROM cmp ORDER BY 1, 2;
+----
+
+# every named file was compared
+query I
+SELECT count(*) FROM golden JOIN mine USING (path);
+----
+24

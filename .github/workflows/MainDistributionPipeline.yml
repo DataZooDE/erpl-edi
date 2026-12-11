@@ -1,0 +1,61 @@
+#
+# Platform matrix, smoke test and deploy to get.erpl.io. Runs only on version
+# tags, on PRs labelled full-ci, and by hand: the fast lane is ci.yml.
+#
+name: Main Extension Distribution Pipeline
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    types: [labeled, synchronize, opened, reopened]
+  workflow_dispatch:
+
+permissions:
+  id-token: write  # AWS OIDC in the deploy job
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build & test (v2.0.1)
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera
+    with:
+      duckdb_version: v2.0.1
+      ci_tools_version: v2.0-cyanoptera
+      extension_name: erpl_edi
+      reduced_ci_mode: disabled
+      vcpkg_commit: 84bab45d415d22042bd0b9081aea57f362da3f35
+      # exclude_archs must stay identical across build/smoke-test/deploy.
+      exclude_archs: 'windows_amd64_rtools;windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads;osx_amd64;'
+      extra_extension_config: |
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+          set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-gnu-unique")
+        endif()
+
+  smoke-test:
+    name: Smoke test (v2.0.1)
+    needs: build
+    uses: ./.github/workflows/_extension_smoke_test.yml
+    with:
+      duckdb_version: v2.0.1
+      extension_name: erpl_edi
+      exclude_archs: 'windows_amd64_rtools;windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads;osx_amd64;'
+
+  deploy:
+    name: Deploy (v2.0.1)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, smoke-test]
+    uses: ./.github/workflows/_extension_deploy.yml
+    secrets: inherit
+    with:
+      duckdb_version: v2.0.1
+      ci_tools_version: v2.0-cyanoptera
+      extension_name: erpl_edi
+      exclude_archs: 'windows_amd64_rtools;windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads;osx_amd64;'
+      deploy_latest: true
+      # Versioned paths only from the tag run (deploy race, see duckdb-2-port).
+      deploy_versioned: true

@@ -33,7 +33,12 @@ struct Party {
 	SchemeId electronic_address;
 	Address address;
 	Contact contact;
-	bool empty() const;
+	bool empty() const {
+		return name.empty() && trading_name.empty() && ids.empty() && legal_id.id.empty() && vat_id.empty() &&
+		       tax_number.empty() && electronic_address.id.empty() && address.lines.empty() && address.city.empty() &&
+		       address.postcode.empty() && address.subdivision.empty() && address.country.empty() &&
+		       contact.name.empty() && contact.phone.empty() && contact.email.empty();
+	}
 };
 
 struct AllowanceCharge {

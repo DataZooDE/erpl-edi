@@ -1,0 +1,79 @@
+#
+# Fast lane for every PR and main push: the DuckDB-free core tests and one
+# linux_amd64 build with all sqllogictests (fixtures fetched and verified).
+# The platform matrix and the deploy live in MainDistributionPipeline.yml and
+# run only on tags, the full-ci label, or by hand.
+#
+name: CI
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.txt', 'LICENSE', 'docs/adr/**']
+  pull_request:
+    paths-ignore: ['**/*.txt', 'LICENSE', 'docs/adr/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Core unit tests (no DuckDB)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pugixml and zlib
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libpugixml-dev zlib1g-dev
+      - name: Fetch Catch2 header from the DuckDB submodule
+        run: git submodule update --init --depth 1 duckdb extension-ci-tools
+      - name: Catch2 over src/edi
+        run: make core_tests VCPKG_PREFIX=/usr
+
+  sql:
+    name: Build and sqllogictest (linux_amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GEN: ninja
+      VCPKG_TOOLCHAIN_PATH: ${{ github.workspace }}/vcpkg/scripts/buildsystems/vcpkg.cmake
+      ERPL_EDI_REQUIRE_FIXTURES: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install build tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build ccache
+      - uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: 84bab45d415d22042bd0b9081aea57f362da3f35
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: sql-${{ runner.os }}
+      - name: Cache fetched fixtures
+        uses: actions/cache@v4
+        with:
+          path: test/data/external
+          key: fixtures-${{ hashFiles('test/data/MANIFEST.toml') }}
+      - name: Fetch and verify fixtures
+        run: make fixtures && make fixtures_verify
+      - name: Build
+        run: make release
+      - name: sqllogictest
+        run: make sql_tests
+
+  ci-gate:
+    name: ci-gate
+    if: always()
+    needs: [core, sql]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          [ "${{ needs.core.result }}" = success ] && [ "${{ needs.sql.result }}" = success ]

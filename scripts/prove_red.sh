@@ -6,10 +6,13 @@ test_commit=$1; feat_commit=$2; target=${3:-core_tests}
 wt=$(mktemp -d)
 trap 'git worktree remove --force "$wt" >/dev/null 2>&1 || true' EXIT
 git worktree add -q --detach "$wt" "$test_commit"
-ln -s "$PWD/build/release" "$wt/build_release_link" 2>/dev/null || true
-if make -C "$wt" "$target" VCPKG_PREFIX="$PWD/build/release/vcpkg_installed/x64-linux" >/dev/null 2>&1; then
-	echo "NOT RED: $target passes at $test_commit"; exit 1
-fi
+ln -sfn "$PWD/test/data/external" "$wt/test/data/external"
+V="$PWD/build/release/vcpkg_installed/x64-linux"
+# make/edi.mk directly: a worktree's extension-ci-tools submodule is usually empty.
+run() { make -C "$wt" -f make/edi.mk PROJ_DIR="$wt/" EDI_MAIN="$PWD" VCPKG_PREFIX="$V" "$target"; }
+out=$(run 2>&1) && { echo "NOT RED: $target passes at $test_commit"; exit 1; }
+# red must mean failing tests, not a broken build
+grep -qE "test cases?:.*failed|FAILED" <<<"$out" || { echo "NOT RED (build error?) at $test_commit:"; tail -5 <<<"$out"; exit 1; }
 git -C "$wt" checkout -q --detach "$feat_commit"
-make -C "$wt" "$target" VCPKG_PREFIX="$PWD/build/release/vcpkg_installed/x64-linux" >/dev/null
+run >/dev/null
 echo "red at $test_commit, green at $feat_commit"

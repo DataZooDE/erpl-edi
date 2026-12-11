@@ -1,0 +1,123 @@
+# 01 Reading an accounts-payable inbox
+
+An AP inbox holds mixed files. Typical contents:
+- ZUGFeRD or Factur-X PDFs from German and French suppliers;
+- XRechnung XML from public-sector workflows;
+- Peppol UBL from the network.
+
+`erpl_edi` reads them all into one table. This guide uses the sample files committed under
+`test/data/committed`; run it from a checkout of the repository.
+
+## 1. One query for every format
+
+```sql
+SELECT format, syntax, container, profile, number, issue_date, seller.name AS seller, totals.payable
+FROM read_invoice('test/data/committed/akretion/{pdf,xml}/*.{pdf,xml}')
+ORDER BY format, profile;
+```
+
+The column types are the same for every row:
+- `issue_date` is a `DATE`;
+- `totals.payable` is a `DECIMAL(19,4)`;
+- `seller` is a `STRUCT` with name, VAT ID, address and contact.
+
+`DESCRIBE` shows the whole shape:
+
+```sql
+DESCRIBE SELECT * FROM read_invoice('test/data/committed/corpus/CII/EN16931_Einfach.cii.xml');
+```
+
+## 2. Which file is which
+
+`read_document` returns what was detected for every document, whether or not it is an invoice:
+
+```sql
+SELECT filename, format, syntax, version, profile, "class", specification_id
+FROM read_document('test/data/committed/akretion/xml/*.xml', include_raw := false)
+ORDER BY filename;
+```
+
+Detection reads the content only:
+- the root element and its namespace;
+- the specification identifier (BT-24, `GuidelineSpecifiedDocumentContextParameter` or `CustomizationID`);
+- for PDFs, the embedded file names and their relationship.
+
+A file renamed to `.txt` is detected the same way.
+
+| `format` | Means |
+|---|---|
+| `zugferd` | CII in a PDF, or CII with a Factur-X/ZUGFeRD guideline ID |
+| `xrechnung` | CII or UBL with an XRechnung specification ID |
+| `peppol` | UBL with the Peppol BIS Billing 3 customization |
+| `cii`, `ubl` | the syntax is known; the specification is something else (`specification_id` shows it) |
+| `order-x` | a Factur-X style order (detected; mapping comes with the order class) |
+| `none` | a PDF without an e-invoice |
+
+## 3. Lines and the VAT breakdown
+
+```sql
+SELECT number, l.id, l.item.name, l.quantity, l.unit, l.price.net, l.net_amount, l.vat.rate
+FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml'), UNNEST(lines) AS t(l);
+```
+
+```sql
+SELECT number, v.category, v.rate, v.taxable, v.tax
+FROM read_invoice('test/data/committed/corpus/UBL/*.xml'), UNNEST(vat_breakdown) AS t(v)
+ORDER BY number LIMIT 10;
+```
+
+## 4. Plausibility checks in SQL
+
+erpl_edi does not run Schematron business rules. The arithmetic ones are easy to check in SQL:
+
+```sql
+SELECT filename,
+       totals.line_net,
+       list_sum([l.net_amount FOR l IN lines]) AS sum_lines,
+       totals.tax_exclusive + totals.tax AS computed_gross,
+       totals.tax_inclusive
+FROM read_invoice('test/data/committed/corpus/**/*.xml')
+WHERE abs(totals.line_net - list_sum([l.net_amount FOR l IN lines])) > 0.01
+   OR abs(totals.tax_exclusive + totals.tax - totals.tax_inclusive) > 0.01;
+```
+
+## 5. Broken and unexpected files
+
+By default, a file that cannot be read fails the query, and the error names the file and the rule.
+For an inbox, collect the errors instead:
+
+```sql
+SELECT filename, error
+FROM read_document(['test/data/committed/kosit/LICENSE',
+                    'test/data/committed/corpus/CII/EN16931_Einfach.cii.xml'],
+                   ignore_errors := true)
+ORDER BY filename;
+```
+
+`maximum_object_size`, 16 MiB by default, rejects larger files before they are read.
+
+## 6. Fields outside the model
+
+The EN 16931 model covers the core invoice. Anything else is in `raw`, the source tree as VARIANT. It
+includes EXTENDED-profile fields, national extensions and the guideline itself:
+
+```sql
+SELECT raw."rsm:CrossIndustryInvoice"."rsm:ExchangedDocumentContext"."ram:GuidelineSpecifiedDocumentContextParameter"."ram:ID"::VARCHAR AS guideline
+FROM read_document('test/data/committed/akretion/xml/factur-x-extended.xml');
+```
+
+The tree follows these rules:
+- Keys use the canonical prefixes `rsm:`/`ram:`/`udt:`/`qdt:` (CII) and `cac:`/`cbc:` (UBL), whatever
+  prefixes the file used.
+- The default UBL namespace has no prefix (`Invoice`).
+- Attributes are `@name`, and the text of an element with attributes is `#text`.
+- An element that occurs more than once becomes a list.
+
+## 7. Remote files
+
+Any file system DuckDB can read works. With `httpfs` loaded:
+
+```text
+SELECT number, totals.payable
+FROM read_invoice('s3://my-bucket/ap-inbox/2026/**/*.{pdf,xml}');
+```

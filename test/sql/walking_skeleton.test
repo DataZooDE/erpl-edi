@@ -1,0 +1,59 @@
+# name: test/sql/walking_skeleton.test
+# description: P0 walking skeleton — detection of every committed e-invoice sample matches
+#   test/data/expected_detect.csv, which is derived from upstream folder/file labels only
+#   (codegen/expected_detect.py), never from erpl_edi output.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+CREATE TABLE expected AS SELECT * FROM read_csv('test/data/expected_detect.csv', all_varchar := true);
+
+statement ok
+CREATE TABLE got AS
+SELECT filename AS path, format, syntax, container, profile, "class"
+FROM read_document('test/data/committed/**/*.{pdf,xml}', include_raw := false)
+WHERE filename NOT LIKE '%not_validating%';
+
+# every expected row is detected exactly so
+query IIIIII
+SELECT * FROM expected EXCEPT SELECT * FROM got ORDER BY 1;
+----
+
+# and nothing else was detected
+query IIIIII
+SELECT * FROM got EXCEPT SELECT * FROM expected ORDER BY 1;
+----
+
+query I
+SELECT count(*) = (SELECT count(*) FROM expected) FROM got;
+----
+true
+
+# one typed row: the canonical document is a VARIANT with the invoice number
+query TT
+SELECT document.number::VARCHAR, document.totals.payable::VARCHAR
+FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml');
+----
+123456XX	336.9
+
+# one error row: a file that is not a business document, with ignore_errors
+query TTT
+SELECT format IS NULL, error LIKE '%not a supported business document%', document_index IS NULL
+FROM read_document('test/data/committed/kosit/LICENSE', ignore_errors := true);
+----
+true	true	true
+
+# without ignore_errors the query fails and names the file
+statement error
+SELECT * FROM read_document('test/data/committed/kosit/LICENSE');
+----
+test/data/committed/kosit/LICENSE
+
+# one limit case: maximum_object_size is enforced before parsing
+statement error
+SELECT * FROM read_document('test/data/committed/akretion/pdf/invoice_EN16931.pdf', maximum_object_size := 1000);
+----
+maximum_object_size

@@ -1,0 +1,215 @@
+<a name="top"></a>
+
+[![License: BSL 1.1](https://img.shields.io/badge/License-BSL%201.1-blue.svg)](LICENSE)
+[![DuckDB](https://img.shields.io/badge/DuckDB-2.0.1-green.svg)](https://duckdb.org)
+[![CI](https://github.com/DataZooDE/erpl-edi/actions/workflows/ci.yml/badge.svg)](https://github.com/DataZooDE/erpl-edi/actions/workflows/ci.yml)
+
+# ERPL EDI — e-invoices and EDI in DuckDB, in plain SQL
+
+`erpl_edi` is a DuckDB extension that reads business documents into tables. It reads:
+- **e-invoices**: ZUGFeRD / Factur-X PDFs and XML, XRechnung (CII and UBL) and Peppol BIS Billing 3;
+- **EDI** (on the roadmap): EDIFACT, X12, VDA.
+
+Every format lands in **one canonical model**. A ZUGFeRD PDF from one supplier and a Peppol UBL file from
+another come back as the same typed row: number, dates, parties, VAT breakdown, totals and lines. The
+complete source tree stays available next to it as `raw`.
+
+It is part of the [erpl](https://erpl.io) family, next to
+[`erpl_idoc`](https://github.com/DataZooDE/erpl-idoc) (SAP IDocs) and `erpl_rfc` (SAP RFC).
+
+> **🤖 Using an AI assistant?** erpl-edi ships a [Claude Code plugin](#-claude-code-plugin) with skills
+> organised by task. Install it with `/plugin marketplace add DataZooDE/erpl-edi`, then
+> `/plugin install erpl-edi@erpl-edi`.
+
+> SEO topics: DuckDB e-invoice, read ZUGFeRD PDF SQL, Factur-X XML to table, XRechnung UBL CII parser,
+> Peppol BIS Billing 3 SQL, EN 16931 invoice model, accounts payable inbox SQL, E-Rechnung einlesen.
+
+## ✨ Highlights
+
+- **One function for the whole AP inbox.** `read_invoice('inbox/**/*.{pdf,xml}')` reads ZUGFeRD/Factur-X
+  PDFs, CII and UBL XML in one query and returns one row per invoice.
+- **The format comes from the content, never from the file name.** Each row states:
+  - the format: `zugferd`, `xrechnung`, `peppol`, `cii`, `ubl` or `order-x`;
+  - the syntax and the container;
+  - the version and the profile: `MINIMUM` … `EXTENDED`, `XRECHNUNG`, `BIS Billing 3.0`.
+- **Typed EN 16931 model** (`edi_invoice`): `DATE` for dates, `DECIMAL` for amounts, and nested
+  `STRUCT`s and lists for parties, the VAT breakdown, lines and attachments.
+- **Nothing is lost.** `read_document` returns the canonical document *and* the complete source tree as
+  `VARIANT`. Profile extensions and national fields the model does not cover can be queried from the tree.
+- **Any file system DuckDB has**: local, `s3://`, `https://` and others. Globs with `{a,b}` alternatives
+  and lists of paths are accepted.
+- **Hostile input is bounded.** The readers:
+  - refuse DTDs, so there are no entity bombs and no XXE;
+  - cap input size, decompressed bytes, node count, depth and attachments;
+  - check for cancellation while they parse.
+  
+  With `ignore_errors := true`, a broken file becomes an error row instead of a failed query.
+
+### Status
+
+| Area | State |
+|---|---|
+| Read ZUGFeRD/Factur-X (PDF, XML), XRechnung CII/UBL, Peppol BIS invoices and credit notes | ✅ |
+| Detect Order-X, ZUGFeRD 1.0 | ✅ (detected, `raw` only) |
+| Structural validation (`validate_document`) | planned (P1b) |
+| Write XRechnung / Peppol / ZUGFeRD PDF/A-3, KSeF, XAdES | planned (P2) |
+| EDIFACT / X12 / VDA, other document classes | planned (P3/P4) |
+| LLM extraction from plain PDFs | planned (P5) |
+
+---
+
+## 🚀 Install
+
+```text
+INSTALL erpl_edi FROM 'https://get.erpl.io';
+LOAD erpl_edi;
+```
+
+Builds are signed. You never need `allow_unsigned_extensions`.
+
+## ⚡ Quick start
+
+The queries below run from a checkout of this repository, against the sample invoices in
+`test/data/committed` (KoSIT, the XML-Rechnung corpus and the Factur-X samples, all permissively
+licensed).
+
+What is in the folder? One row per document, with the detected format and profile:
+
+```sql
+SELECT format, syntax, profile, count(*) AS files
+FROM read_document('test/data/committed/corpus/**/*.xml', include_raw := false)
+GROUP BY ALL ORDER BY ALL;
+```
+
+The invoices as typed rows. The same columns come back for CII, UBL and PDF:
+
+```sql
+SELECT number, issue_date, seller.name AS seller, buyer.name AS buyer, currency, totals.payable
+FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_{ubl,uncefact}.xml');
+```
+
+A ZUGFeRD PDF works the same way. The embedded `factur-x.xml` is found and read:
+
+```sql
+SELECT format, container, profile, number, totals.tax_inclusive, len(lines) AS lines
+FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf');
+```
+
+Lines, flattened:
+
+```sql
+SELECT number, l.id, l.item.name, l.quantity, l.unit, l.net_amount, l.vat.rate
+FROM read_invoice('test/data/committed/corpus/CII/EN16931_Einfach.cii.xml'), UNNEST(lines) AS t(l);
+```
+
+A sanity check that needs no validator: do the line totals add up?
+
+```sql
+SELECT filename, totals.line_net, list_sum([l.net_amount FOR l IN lines]) AS sum_lines
+FROM read_invoice('test/data/committed/corpus/CII/*.xml')
+WHERE totals.line_net <> list_sum([l.net_amount FOR l IN lines]);
+```
+
+Anything outside the model is in `raw`, the source tree. Elements keep their canonical prefix
+(`rsm:`, `ram:`, `cac:`, `cbc:`). An element that repeats becomes a list:
+
+```sql
+SELECT raw."rsm:CrossIndustryInvoice"."rsm:ExchangedDocumentContext"."ram:GuidelineSpecifiedDocumentContextParameter"."ram:ID" AS guideline
+FROM read_document('test/data/committed/akretion/xml/factur-x-extended.xml');
+```
+
+Errors are rows when you ask for them:
+
+```sql
+SELECT filename, error
+FROM read_document(['test/data/committed/kosit/LICENSE', 'test/data/committed/akretion/xml/factur-x-basic.xml'],
+                   ignore_errors := true)
+WHERE error IS NOT NULL;
+```
+
+## 📚 Documentation
+
+| Guide | What it covers |
+|---|---|
+| [01 Reading an AP inbox](docs/guides/01-reading-an-inbox.md) | `read_invoice` / `read_document`, formats, profiles, PDFs, globs, errors, `raw` |
+| [Contracts (developers)](docs/dev/CONTRACTS.md) | layers, limits, the raw view, errors, network policy |
+| [Fixture sources](docs/dev/FIXTURE-SOURCES.md) | where every test file comes from, and its licence |
+
+Runnable examples live in [`examples/`](examples). `make examples` runs each one and checks its
+results.
+
+## 🤖 Claude Code plugin
+
+`plugins/erpl-edi` is a Claude Code plugin. Its skills are organised by task, not by function.
+- `erpl-edi-read-inbox` reads a folder of e-invoices, explains formats and profiles, finds what is
+  wrong with a file, and reaches fields outside the model.
+
+```text
+/plugin marketplace add DataZooDE/erpl-edi
+/plugin install erpl-edi@erpl-edi
+```
+
+## 📖 Function reference
+
+| Function | Returns |
+|---|---|
+| `read_document(files, format := 'auto', ignore_errors := false, maximum_object_size := 16777216, include_raw := true)` | one row per business document. Columns: `filename`, `document_index`, `format`, `syntax`, `container`, `version`, `profile`, `class`, `specification_id`, `document` (VARIANT), `raw` (VARIANT), `warnings`, `error`. |
+| `read_invoice(files, …)` | the same arguments (`include_raw` defaults to false). One row per invoice: the detection columns plus every field of `edi_invoice`, then `raw`, `warnings` and `error`. |
+| `erpl_edi_version()` | the extension version |
+
+**Arguments**
+- `files` is a path, a glob or a list of paths. `format` insists on a format and fails otherwise; it
+  never overrides detection.
+- **Types.** `edi_invoice`, `edi_party` and `edi_allowance_charge` are registered types.
+  `DESCRIBE SELECT * FROM read_invoice(...)` shows the full shape.
+- **Settings.** `erpl_telemetry_enabled` (see [Telemetry](#-telemetry)).
+
+`SELECT * FROM duckdb_functions() WHERE 'edi' = ANY(categories)` lists every function with its
+description and example.
+
+## 🎯 Scope and limits
+
+- **No Schematron business rules run.** erpl_edi reads documents; it does not certify them. A
+  syntactically valid file with wrong VAT arithmetic reads fine (the quick start shows the check in SQL).
+  For legal validation use the KoSIT validator or Mustang.
+- **One embedded invoice per PDF.** The reader looks for `factur-x.xml`, `zugferd-invoice.xml`,
+  `xrechnung.xml` or `order-x.xml`, and otherwise for an XML attached as `Alternative` or `Data`.
+- **Encrypted PDFs are refused**, with an error row.
+- **Formats without a mapping yet** (ZUGFeRD 1.0, Order-X) are detected and read into `raw`. The row
+  carries the `map.not_yet` warning.
+- **Limits.** `maximum_object_size` caps the file size, 16 MiB by default. The internal parse limits are
+  256 MiB decompressed, 5 M nodes, depth 256 and 64 PDF attachments.
+
+## 🛠️ Build
+
+```text
+git clone --recurse-submodules https://github.com/DataZooDE/erpl-edi && cd erpl-edi
+export VCPKG_TOOLCHAIN_PATH=~/vcpkg/scripts/buildsystems/vcpkg.cmake
+GEN=ninja make release
+make core_tests       # the DuckDB-free core (Catch2), seconds
+make fixtures         # fetch the test files that are not committed (pinned, SHA-256 checked)
+make sql_tests        # sqllogictests
+make check_docs       # every SQL block in README, guides and plugin runs
+make examples
+make gate             # all of the above: the local phase gate
+```
+
+## 🤝 Contributing
+
+Read [CLAUDE.md](CLAUDE.md) for the working rules:
+- red/green TDD;
+- realistic SQL tests over real sample files;
+- a change to the public SQL surface also updates the README, the guide, the example and the skill
+  that cover it, in the same commit.
+
+## 📊 Telemetry
+
+`erpl_edi` sends one anonymous event when it loads: extension name and version, platform, DuckDB
+version. It sends no SQL, paths, file contents or error texts. Turn it off with
+`SET erpl_telemetry_enabled = false;` or `DATAZOO_DISABLE_TELEMETRY=1`.
+
+## 📄 License
+
+[Business Source License 1.1](LICENSE). Production use is allowed, except offering erpl_edi to third
+parties as a hosted or embedded service. Each version converts to MPL 2.0 after the change date.
+Test fixtures keep their own licences (see `test/data/committed/*/LICENSE*`).
