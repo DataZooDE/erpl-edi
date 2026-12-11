@@ -190,7 +190,7 @@ SELECT count(*) FROM hostile_val WHERE kind NOT IN ('xsd', 'scope') AND filename
 
 # a missing or unreadable file is a row (kind io, rule read.io), not a failed batch
 query TTTT
-SELECT filename, kind, rule, message LIKE 'Cannot open file%'
+SELECT filename, kind, rule, message LIKE '%no_such_invoice.xml%' AND message NOT LIKE '%[read.io]%'
 FROM validate_document(['test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', 'test/data/no_such_invoice.xml']);
 ----
 test/data/no_such_invoice.xml	io	read.io	true
