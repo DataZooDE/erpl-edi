@@ -1,0 +1,104 @@
+# name: test/sql/validate.test
+# description: P1b story 5, structural validation. validate_document reports one row per XSD
+#   violation with an XPath; document_valid agrees. Negatives are scripted mutants of KoSIT invoices
+#   (scripts/gen_xsd_mutants.py checks each against libxml2); positives are the committed corpus.
+# group: [sql]
+
+require erpl_edi
+
+require json
+
+# every mutant reports exactly one violation: the expected rule at the expected location
+statement ok
+CREATE TABLE expected AS SELECT * FROM read_csv('test/data/xsd_mutants/expected.csv', header := true);
+
+statement ok
+CREATE TABLE got AS
+SELECT filename.split('/')[-1] AS file, document_index, schema, kind, severity, location, rule, message, scope
+FROM validate_document('test/data/xsd_mutants/*.xml');
+
+query TTTT
+SELECT coalesce(e.file, g.file), e.rule, g.rule, g.location
+FROM expected e FULL OUTER JOIN got g USING (file)
+WHERE e.file IS NULL OR g.file IS NULL OR e.rule <> g.rule OR e.location <> g.location OR e.schema <> g.schema
+ORDER BY 1;
+----
+
+query I
+SELECT count(*) FROM got;
+----
+16
+
+# the constant columns say what this is: structural XSD checks only, errors
+query TTTI
+SELECT DISTINCT kind, severity, scope, document_index FROM got;
+----
+xsd	error	structural	0
+
+# messages name what is wrong and never carry more than a bounded snippet of the document
+query T
+SELECT message FROM got WHERE file IN ('cii_missing_id.xml', 'ubl_bad_date.xml', 'ubl_no_currency.xml') ORDER BY file;
+----
+unexpected ram:TypeCode; expected ram:ID
+'2016-13-04' is not a valid xs:date
+attribute currencyID is required
+
+# the committed positive corpus is valid under the schema of its detected profile
+query I
+SELECT count(*) FROM validate_document(['test/data/committed/kosit/standard/*.xml', 'test/data/committed/kosit/extension/*.xml', 'test/data/committed/akretion/xml/*.xml', 'test/data/committed/corpus/**/*.xml']);
+----
+0
+
+# document_valid agrees with validate_document, per file
+query II
+SELECT count(*) FILTER (WHERE document_valid(content)), count(*) FILTER (WHERE NOT document_valid(content))
+FROM read_blob('test/data/xsd_mutants/*.xml');
+----
+0	16
+
+query I
+SELECT bool_and(document_valid(content)) FROM read_blob('test/data/committed/kosit/standard/*.xml');
+----
+true
+
+# the schema is chosen from the detected profile and can be named explicitly
+query T
+SELECT DISTINCT schema FROM validate_document('test/data/committed/akretion/xml/factur-x-minimum.xml', schema := 'cii-en16931');
+----
+cii-en16931
+
+# a BASIC WL invoice (no lines) validated against EN16931, which requires line items before the
+# header agreement (libxml2: "ApplicableHeaderTradeAgreement: This element is not expected")
+query TT
+SELECT rule, location FROM validate_document('test/data/committed/akretion/xml/factur-x-basicwl.xml', schema := 'cii-en16931');
+----
+xsd.unexpected_element	/rsm:CrossIndustryInvoice[1]/rsm:SupplyChainTradeTransaction[1]/ram:ApplicableHeaderTradeAgreement[1]
+
+# an embedded invoice in a PDF is validated too (libxml2 accepts its factur-x.xml as EN16931)
+query IT
+SELECT count(*), bool_and(document_valid(content)) FROM read_blob('test/data/committed/akretion/pdf/*.pdf');
+----
+1	true
+
+query TT
+SELECT DISTINCT schema, kind FROM validate_document('test/data/xsd_mutants/cii_twice.xml');
+----
+cii-en16931	xsd
+
+# a broken file is a finding, not a query failure; a document without a schema says so
+query TTT
+SELECT filename.split('/')[-1], kind, rule FROM validate_document(['test/data/hostile/xml/billion_laughs.xml', 'test/data/hostile/pdf/plain.pdf']) ORDER BY 1;
+----
+billion_laughs.xml	syntax	xml.doctype
+plain.pdf	xsd	xsd.no_schema
+
+query T
+SELECT document_valid('<?xml version="1.0"?><nope/>'::BLOB);
+----
+false
+
+# an unknown schema name is a binder error with a rule and the list of known ones
+statement error
+SELECT * FROM validate_document('test/data/xsd_mutants/cii_twice.xml', schema := 'cii-full');
+----
+unknown schema 'cii-full' (known: cii-minimum, cii-basic-wl, cii-basic, cii-en16931, cii-extended, ubl-invoice, ubl-creditnote) [validate.schema]
