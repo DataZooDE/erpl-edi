@@ -128,3 +128,15 @@ TEST_CASE("corrupt_invoice_only.pdf: a candidate that fails and nothing else is 
 		CHECK(e.diag.rule == "pdf.malformed");
 	}
 }
+
+TEST_CASE("flate_bomb.pdf through ParseDocuments is still limit.decoded_bytes", "[document][hostile][f4]") {
+	auto bytes = SlurpFile("test/data/hostile/pdf/flate_bomb.pdf");
+	ParseContext ctx;
+	try {
+		ParseDocuments(ByteView(bytes), ctx, ParseOptions());
+		FAIL("expected EdiError");
+	} catch (EdiError &e) {
+		CHECK(e.diag.rule == "limit.decoded_bytes");
+		CHECK(e.diag.kind == DiagKind::Limit);
+	}
+}

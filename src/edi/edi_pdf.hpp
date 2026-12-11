@@ -36,16 +36,31 @@ struct PdfInfo {
 	std::string fx_conformance_level; // fx:ConformanceLevel, e.g. "EN 16931", "BASIC WL"
 };
 
+//! Attachment selection for ReadPdf. All callbacks see metadata only (content empty, decoded false).
+struct PdfSelection {
+	//! Decode this attachment? (null: all)
+	std::function<bool(const PdfAttachment &meta)> decode_if;
+	//! Decode order: lower first, ties in document order (null: document order).
+	std::function<int(const PdfAttachment &meta)> rank;
+};
+
 //! True if the bytes start with "%PDF-" (after at most 1024 bytes of junk, as readers allow).
 bool LooksLikePdf(ByteView bytes);
 
 //! Parse the PDF structure and extract attachments + XMP. Throws EdiError
 //! (kind Pdf for malformed/encrypted files, Limit for limit hits).
+//! Decoding one attachment can fail on its own (corrupt/unsupported filter, over the remaining decoded
+//! budget): that attachment gets decoded=false + decode_error ("[rule] message"), its partial output is
+//! not charged, and the others are still read. Cancellation, limit.work/depth/nodes/input_bytes,
+//! encryption and structural errors still throw.
 PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx);
 
 //! Same, but only attachments for which `decode_if(meta)` returns true are decompressed. The selector sees
 //! name/mime/relationship/description (content empty, decoded false); skipped attachments keep empty
 //! content and decoded == false and cost no decoded-byte budget. ReadPdf(bytes, ctx) decodes all.
 PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx, const std::function<bool(const PdfAttachment &meta)> &decode_if);
+
+//! Same with a decode order (see PdfSelection). attachments stay in document order.
+PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx, const PdfSelection &selection);
 
 } // namespace edi

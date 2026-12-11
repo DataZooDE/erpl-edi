@@ -352,7 +352,7 @@ public:
 	Doc(ByteView b, ParseContext &ctx) : d_(b.data), n_(b.size), ctx_(ctx) {
 		work_limit_ = (64ull << 20) + 4ull * b.size;
 	}
-	PdfInfo Run(const std::function<bool(const PdfAttachment &)> *decode_if);
+	PdfInfo Run(const PdfSelection &sel);
 
 private:
 	const uint8_t *d_;
@@ -1777,7 +1777,7 @@ std::string Doc::XmpOf(const Val &root) {
 
 // -- main ---------------------------------------------------------------------------------------
 
-PdfInfo Doc::Run(const std::function<bool(const PdfAttachment &)> *decode_if) {
+PdfInfo Doc::Run(const PdfSelection &sel) {
 	ctx_.CheckInput(n_);
 	size_t h = FindBytes(d_, n_, 0, std::min<size_t>(n_, 1024), "%PDF-");
 	if (h == NPOS) {
@@ -1882,6 +1882,7 @@ PdfInfo Doc::Run(const std::function<bool(const PdfAttachment &)> *decode_if) {
 	}
 
 	// ---- read each attachment
+	std::vector<uint32_t> stream_nums;
 	for (auto &sp : specs) {
 		const Val &fs = *sp.dict;
 		const Val *ef = Find(fs, "EF"); // a dictionary: add() checked
@@ -1915,12 +1916,56 @@ PdfInfo Doc::Run(const std::function<bool(const PdfAttachment &)> *decode_if) {
 		if (sub && sub->t == Val::Name) {
 			att.mime = ToValidUtf8(sub->s);
 		}
-		// metadata first: the selector decides whether the (possibly huge) stream is inflated at all
-		if (!decode_if || (*decode_if)(att)) {
-			att.content = Decode(*so, snum);
-			att.decoded = true;
-		}
 		info.attachments.push_back(std::move(att));
+		stream_nums.push_back(snum);
+	}
+
+	// ---- decode: the selector sees metadata only, so unselected (possibly huge) streams are never inflated.
+	// One attachment failing on its own (bad stream, over the remaining budget) does not lose the others.
+	std::vector<size_t> order;
+	for (size_t i = 0; i < info.attachments.size(); i++) {
+		if (!sel.decode_if || sel.decode_if(info.attachments[i])) {
+			order.push_back(i);
+		}
+	}
+	if (sel.rank) {
+		std::vector<int> rk(info.attachments.size(), 0);
+		for (size_t i : order) {
+			rk[i] = sel.rank(info.attachments[i]);
+		}
+		std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return rk[a] < rk[b]; });
+	}
+	for (size_t i : order) {
+		PdfAttachment &att = info.attachments[i];
+		const uint64_t before = ctx_.decoded();
+		try {
+			const Obj *so = Get(stream_nums[i]);
+			if (!so || !so->stream) {
+				Fail("pdf.malformed", "embedded file stream is gone", ObjLoc(stream_nums[i]));
+			}
+			att.content = Decode(*so, stream_nums[i]);
+			att.decoded = true;
+		} catch (const EdiError &e) {
+			static const char *const PER_ATTACHMENT[] = {"pdf.malformed", "pdf.unsupported_filter", "pdf.too_large",
+			                                             "limit.decoded_bytes"};
+			bool local = false;
+			for (auto r : PER_ATTACHMENT) {
+				local = local || e.diag.rule == r;
+			}
+			if (!local) {
+				throw;
+			}
+			ctx_.RollbackDecoded(before);
+			att.content.clear();
+			att.content.shrink_to_fit();
+			att.decoded = false;
+			std::string msg = "[" + e.diag.rule + "] " + e.diag.message;
+			if (msg.size() > 200) {
+				msg.resize(200);
+			}
+			att.decode_error = ToValidUtf8(msg);
+			continue;
+		}
 	}
 
 	info.xmp = ToValidUtf8(XmpOf(*root));
@@ -1944,10 +1989,10 @@ bool LooksLikePdf(ByteView bytes) {
 }
 
 namespace {
-PdfInfo ReadPdfImpl(ByteView bytes, ParseContext &ctx, const std::function<bool(const PdfAttachment &)> *decode_if) {
+PdfInfo ReadPdfImpl(ByteView bytes, ParseContext &ctx, const PdfSelection &sel) {
 	try {
 		Doc doc(bytes, ctx);
-		return doc.Run(decode_if);
+		return doc.Run(sel);
 	} catch (const EdiError &) {
 		throw;
 	} catch (const std::bad_alloc &) {
@@ -1959,11 +2004,17 @@ PdfInfo ReadPdfImpl(ByteView bytes, ParseContext &ctx, const std::function<bool(
 } // namespace
 
 PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx) {
-	return ReadPdfImpl(bytes, ctx, nullptr);
+	return ReadPdfImpl(bytes, ctx, PdfSelection());
 }
 
 PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx, const std::function<bool(const PdfAttachment &meta)> &decode_if) {
-	return ReadPdfImpl(bytes, ctx, decode_if ? &decode_if : nullptr);
+	PdfSelection sel;
+	sel.decode_if = decode_if;
+	return ReadPdfImpl(bytes, ctx, sel);
+}
+
+PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx, const PdfSelection &selection) {
+	return ReadPdfImpl(bytes, ctx, selection);
 }
 
 } // namespace edi

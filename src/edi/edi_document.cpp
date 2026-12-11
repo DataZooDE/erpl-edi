@@ -86,25 +86,57 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 			return n.size() > 4 && n.compare(n.size() - 4, 4, ".xml") == 0 &&
 			       (a.relationship == "Alternative" || a.relationship == "Data");
 		};
-		// Decode only candidates: other attachments (drawings, scans, archives) cost no decode
-		// budget, so a large unrelated attachment cannot make the invoice unreadable.
-		auto pdf = ReadPdf(bytes, ctx, [&](const PdfAttachment &meta) {
-			return IsEinvoiceAttachmentName(meta.name) || is_related_xml(meta);
-		});
-		const PdfAttachment *chosen = nullptr;
-		for (auto &a : pdf.attachments) {
-			if (a.decoded && IsEinvoiceAttachmentName(a.name)) {
-				chosen = &a;
-				break;
-			}
-		}
-		if (!chosen) {
-			for (auto &a : pdf.attachments) {
-				if (a.decoded && is_related_xml(a)) {
-					chosen = &a;
-					break;
+		// Rank candidates by metadata: the well-known e-invoice names in a fixed order, then any other
+		// e-invoice name, then related xml. Only candidates are decoded (unrelated attachments cost no decode
+		// budget), best rank first, each failing on its own: a bad or oversize candidate neither loses the
+		// invoice nor eats the budget the better-ranked one needs.
+		auto rank = [&](const PdfAttachment &meta) {
+			static const char *const KNOWN[] = {"factur-x.xml", "zugferd-invoice.xml", "xrechnung.xml", "order-x.xml"};
+			auto n = Lower(meta.name);
+			for (int i = 0; i < 4; i++) {
+				if (n == KNOWN[i]) {
+					return i;
 				}
 			}
+			return IsEinvoiceAttachmentName(meta.name) ? 4 : 5;
+		};
+		PdfSelection sel;
+		sel.decode_if = [&](const PdfAttachment &meta) { return IsEinvoiceAttachmentName(meta.name) || is_related_xml(meta); };
+		sel.rank = rank;
+		auto pdf = ReadPdf(bytes, ctx, sel);
+		const PdfAttachment *chosen = nullptr;
+		std::vector<const PdfAttachment *> failed; // candidates that failed to decode, best rank first
+		{
+			std::vector<const PdfAttachment *> cands;
+			for (auto &a : pdf.attachments) {
+				if (sel.decode_if(a)) {
+					cands.push_back(&a);
+				}
+			}
+			std::stable_sort(cands.begin(), cands.end(),
+			                 [&](const PdfAttachment *x, const PdfAttachment *y) { return rank(*x) < rank(*y); });
+			for (auto *a : cands) {
+				if (a->decoded) {
+					chosen = chosen ? chosen : a;
+				} else if (!a->decode_error.empty()) {
+					failed.push_back(a);
+				}
+			}
+		}
+		if (!chosen && !failed.empty()) {
+			// every candidate failed: report the best-ranked one's failure, never "no invoice"
+			const auto &msg = failed.front()->decode_error; // "[rule] message"
+			Diagnostic d;
+			d.kind = DiagKind::Pdf;
+			d.severity = Severity::Error;
+			auto close = msg.find(']');
+			d.rule = msg.size() > 2 && msg[0] == '[' && close != std::string::npos ? msg.substr(1, close - 1) : "pdf.malformed";
+			d.location = "pdf:attachment " + BoundedSnippet(failed.front()->name);
+			d.message = "invoice attachment '" + BoundedSnippet(failed.front()->name) + "' cannot be read: " + msg;
+			if (d.rule.compare(0, 6, "limit.") == 0) {
+				d.kind = DiagKind::Limit;
+			}
+			throw EdiError(std::move(d));
 		}
 		if (!chosen) {
 			ParsedDocument none;
@@ -135,6 +167,16 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 				            "', the XML says '" + BoundedSnippet(doc.detection.profile) + "'";
 				doc.warnings.push_back(std::move(w));
 			}
+		}
+		for (auto *f : failed) {
+			Diagnostic w;
+			w.kind = DiagKind::Pdf;
+			w.severity = Severity::Warning;
+			w.rule = "pdf.attachment_skipped";
+			w.location = "pdf:attachment " + BoundedSnippet(f->name);
+			w.message = "candidate '" + BoundedSnippet(f->name) + "' could not be decoded, used '" +
+			            BoundedSnippet(chosen->name) + "' instead: " + f->decode_error;
+			doc.warnings.push_back(std::move(w));
 		}
 		docs.push_back(std::move(doc));
 		return docs;

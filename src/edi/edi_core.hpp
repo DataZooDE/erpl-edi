@@ -77,6 +77,13 @@ public:
 
 	void CheckInput(uint64_t bytes) const;
 	void ChargeDecoded(uint64_t bytes);
+	//! Give back what was charged since `decoded_before` (= decoded() read earlier): used when one
+	//! attachment's decode fails on its own, so its partial output does not eat the shared budget.
+	void RollbackDecoded(uint64_t decoded_before) {
+		if (decoded_before < decoded_) {
+			decoded_ = decoded_before;
+		}
+	}
 	void ChargeNodes(uint64_t n = 1);
 	void CheckDepth(uint32_t depth) const;
 	void CheckAttachments(uint32_t count) const;
