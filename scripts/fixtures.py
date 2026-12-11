@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Fixtures from the web, pinned by commit SHA and SHA-256 (test/data/MANIFEST.toml).
+
+  fixtures.py fetch     download every mode=fetch file into test/data/external/ (cached)
+  fixtures.py commit    (maintainers) download mode=commit files into test/data/committed/
+  fixtures.py verify    check the SHA-256 of every file present; exit 1 on any mismatch,
+                        and on any missing file when ERPL_EDI_REQUIRE_FIXTURES=1
+
+Standard library only. Run with: uv run --no-project scripts/fixtures.py <cmd>
+"""
+import hashlib, os, pathlib, sys, tomllib, urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+DATA = ROOT / "test" / "data"
+
+
+def load():
+    m = tomllib.loads((DATA / "MANIFEST.toml").read_text())
+    return m["source"], m["file"]
+
+
+def target(sources, f):
+    base = "committed" if sources[f["source"]]["mode"] == "commit" else "external"
+    return DATA / base / f["source"] / f["path"]
+
+
+def sha(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def download(f, dest):
+    data = urllib.request.urlopen(f["url"], timeout=120).read()
+    got = hashlib.sha256(data).hexdigest()
+    if got != f["sha256"]:
+        sys.exit(f"SHA-256 mismatch for {f['url']}: expected {f['sha256']}, got {got}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    tmp.write_bytes(data)
+    tmp.replace(dest)
+
+
+def main(cmd):
+    sources, files = load()
+    if cmd in ("fetch", "commit"):
+        mode = "fetch" if cmd == "fetch" else "commit"
+        n = 0
+        for f in files:
+            if sources[f["source"]]["mode"] != mode:
+                continue
+            dest = target(sources, f)
+            if dest.exists() and sha(dest) == f["sha256"]:
+                continue
+            download(f, dest)
+            n += 1
+        print(f"{cmd}: {n} downloaded")
+        return 0
+    if cmd == "verify":
+        require = os.environ.get("ERPL_EDI_REQUIRE_FIXTURES") == "1"
+        bad, missing = [], []
+        for f in files:
+            dest = target(sources, f)
+            if not dest.exists():
+                missing.append(dest)
+            elif sha(dest) != f["sha256"]:
+                bad.append(dest)
+        for p in bad:
+            print(f"MISMATCH {p.relative_to(ROOT)}")
+        print(f"verify: {len(files) - len(bad) - len(missing)} ok, {len(bad)} mismatched, {len(missing)} missing")
+        if missing and require:
+            for p in missing[:20]:
+                print(f"MISSING {p.relative_to(ROOT)}")
+        return 1 if bad or (missing and require) else 0
+    sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else ""))

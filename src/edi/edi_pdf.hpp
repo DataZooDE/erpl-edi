@@ -1,0 +1,43 @@
+#pragma once
+
+// PDF/A-3 attachment extraction (S-8 decision: C++ over zlib, behind this interface).
+// Reads the document catalogue: /Names /EmbeddedFiles name tree and the /AF array,
+// decompresses /EF /F streams (FlateDecode only), and reads the XMP metadata stream.
+// Hardened: every object, nesting level and decoded byte is charged to the
+// ParseContext; reference cycles are detected; encrypted PDFs are refused.
+
+#include "edi_core.hpp"
+
+#include <string>
+#include <vector>
+
+namespace edi {
+
+struct PdfAttachment {
+	std::string name;         // file name from the filespec (/UF preferred over /F), UTF-8
+	std::string mime;         // /Subtype of the embedded file stream, e.g. "text/xml" (decoded from "#2F")
+	std::string relationship; // /AFRelationship, e.g. "Alternative", "Data", "Source"; "" if absent
+	std::string description;  // /Desc, UTF-8; "" if absent
+	std::string content;      // decoded bytes
+};
+
+struct PdfInfo {
+	bool is_pdf = false;
+	std::string version;              // from the header, e.g. "1.7"
+	std::vector<PdfAttachment> attachments;
+	std::string xmp;                  // raw XMP packet (UTF-8), "" if none
+	// Factur-X/ZUGFeRD XMP extension properties, "" if absent:
+	std::string fx_document_type;     // fx:DocumentType, e.g. "INVOICE"
+	std::string fx_document_file_name;
+	std::string fx_version;           // fx:Version, e.g. "1.0", "2p0"
+	std::string fx_conformance_level; // fx:ConformanceLevel, e.g. "EN 16931", "BASIC WL"
+};
+
+//! True if the bytes start with "%PDF-" (after at most 1024 bytes of junk, as readers allow).
+bool LooksLikePdf(ByteView bytes);
+
+//! Parse the PDF structure and extract attachments + XMP. Throws EdiError
+//! (kind Pdf for malformed/encrypted files, Limit for limit hits).
+PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx);
+
+} // namespace edi

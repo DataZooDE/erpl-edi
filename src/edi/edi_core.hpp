@@ -1,0 +1,97 @@
+#pragma once
+
+// erpl_edi format core: the shared contract (docs/dev/CONTRACTS.md).
+//
+// Everything under src/edi/ is DuckDB-free: it builds and unit-tests standalone
+// (Catch2, seconds). The DuckDB layer (src/*.cpp) owns the VFS, vectors, secrets
+// and settings, and calls into the core with bytes and a ParseContext.
+
+#include <atomic>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace edi {
+
+// ---------------------------------------------------------------------------
+// Bytes in. The core never opens files or sockets: the caller hands it bytes.
+// ---------------------------------------------------------------------------
+struct ByteView {
+	const uint8_t *data = nullptr;
+	size_t size = 0;
+
+	ByteView() = default;
+	ByteView(const uint8_t *d, size_t n) : data(d), size(n) {}
+	explicit ByteView(const std::string &s) : data(reinterpret_cast<const uint8_t *>(s.data())), size(s.size()) {}
+	std::string str() const { return std::string(reinterpret_cast<const char *>(data), size); }
+	bool starts_with(const char *prefix) const;
+};
+
+// ---------------------------------------------------------------------------
+// Diagnostics: one shape for parse errors, limit hits and validation findings.
+// ---------------------------------------------------------------------------
+enum class DiagKind { Parse, Limit, Pdf, Xsd, Codelist, EdiSyntax, EdiStructure, Mapping };
+enum class Severity { Error, Warning, Info };
+
+const char *ToString(DiagKind kind);
+const char *ToString(Severity severity);
+
+struct Diagnostic {
+	DiagKind kind = DiagKind::Parse;
+	Severity severity = Severity::Error;
+	std::string location; // XPath ("/rsm:CrossIndustryInvoice/...") or segment path ("SG2[1]/NAD[2]") or "pdf:obj 12"
+	std::string rule;     // stable id, e.g. "limit.depth", "xml.malformed", "pdf.encrypted"
+	std::string message;  // human text; never contains document content beyond the location
+};
+
+//! Thrown by the core for anything that stops a document. The DuckDB layer turns it
+//! into an error row (ignore_errors) or an exception that names the file.
+class EdiError : public std::runtime_error {
+public:
+	explicit EdiError(Diagnostic d) : std::runtime_error(d.message), diag(std::move(d)) {}
+	Diagnostic diag;
+};
+
+// ---------------------------------------------------------------------------
+// Resource limits and cancellation (CONTRACTS.md §1). Every parser charges its work
+// here; a hit throws EdiError{kind=Limit}. Defaults are generous for real invoices
+// and tight enough that a hostile 1 KB file cannot take a gigabyte.
+// ---------------------------------------------------------------------------
+struct Limits {
+	uint64_t max_input_bytes = 64ull << 20;    // one document as read from the file
+	uint64_t max_decoded_bytes = 256ull << 20; // total after decompression (PDF streams, gzip)
+	uint64_t max_nodes = 5'000'000;            // XML elements+attributes, PDF objects, EDI segments
+	uint32_t max_depth = 256;                  // XML nesting, PDF object nesting
+	uint32_t max_attachments = 64;             // PDF embedded files considered
+};
+
+class ParseContext {
+public:
+	explicit ParseContext(Limits limits = Limits(), const std::atomic<bool> *cancel = nullptr)
+	    : limits_(limits), cancel_(cancel) {}
+
+	const Limits &limits() const { return limits_; }
+
+	void CheckInput(uint64_t bytes) const;
+	void ChargeDecoded(uint64_t bytes);
+	void ChargeNodes(uint64_t n = 1);
+	void CheckDepth(uint32_t depth) const;
+	void CheckAttachments(uint32_t count) const;
+	//! Cheap; parsers call it every few thousand nodes.
+	void CheckCancel() const;
+
+	uint64_t decoded() const { return decoded_; }
+	uint64_t nodes() const { return nodes_; }
+
+private:
+	Limits limits_;
+	const std::atomic<bool> *cancel_;
+	uint64_t decoded_ = 0;
+	uint64_t nodes_ = 0;
+};
+
+[[noreturn]] void ThrowLimit(const char *rule, const std::string &message);
+
+} // namespace edi

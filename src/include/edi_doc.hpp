@@ -18,7 +18,7 @@ void NameParameters(FN &fn, const vector<string> &names) {
 		if (!param.AcceptsPosition()) {
 			break;
 		}
-		param.SetName(names[i]);
+		param.SetName(Identifier(names[i]));
 	}
 }
 inline FunctionDescription Describe(string description, vector<string> examples, vector<string> parameter_names) {
