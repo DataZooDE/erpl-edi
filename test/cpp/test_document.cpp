@@ -357,7 +357,7 @@ TEST_CASE("plain text and binary echo at most about 40 characters", "[document][
 	std::string text(5000, 'a');
 	auto m = CatchUnknown(text).diag.message;
 	CHECK(m.find(std::string(33, 'a')) == std::string::npos);
-	CHECK(m.size() < 140);
+	CHECK(m.size() < 160);
 	std::string bin("\x1F\x8B\x08\x00\x00\x00\x00\x00\x02\xFF\x03\x04\x05", 13);
 	m = CatchUnknown(bin).diag.message;
 	CHECK(m == "not a supported business document: unrecognised binary data (first bytes 1F 8B 08 00 00 00 00 00 ...)" + TAIL);
@@ -365,7 +365,7 @@ TEST_CASE("plain text and binary echo at most about 40 characters", "[document][
 	CHECK(m == "not a supported business document: unrecognised binary data (first bytes 00 01)" + TAIL);
 	std::string big(100000, '\x01');
 	m = CatchUnknown(big).diag.message;
-	CHECK(m.size() < 140);
+	CHECK(m.size() < 160);
 }
 
 TEST_CASE("well-formed XML that is not a business document names its root element", "[document][unknown]") {

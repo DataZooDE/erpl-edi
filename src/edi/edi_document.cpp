@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 
 namespace edi {
 
@@ -33,11 +34,90 @@ bool LooksLikeXml(ByteView b) {
 	return b.size >= 2 && ((b.data[0] == 0xFF && b.data[1] == 0xFE) || (b.data[0] == 0xFE && b.data[1] == 0xFF));
 }
 
-[[noreturn]] void ThrowUnknown() {
+bool EqualsNoCase(const uint8_t *p, size_t n, const char *lit) {
+	size_t len = std::strlen(lit);
+	if (n < len) {
+		return false;
+	}
+	for (size_t i = 0; i < len; i++) {
+		if (std::tolower(p[i]) != lit[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// First bytes after a BOM and whitespace.
+size_t SkipLead(ByteView b) {
+	size_t i = b.size >= 3 && b.data[0] == 0xEF && b.data[1] == 0xBB && b.data[2] == 0xBF ? 3 : 0;
+	while (i < b.size && (b.data[i] == ' ' || b.data[i] == '\t' || b.data[i] == '\r' || b.data[i] == '\n')) {
+		i++;
+	}
+	return i;
+}
+
+//! "<!DOCTYPE html" or "<html" at the start: an HTML page (a login wall, an error page), not XML to parse.
+const char *HtmlStart(ByteView b) {
+	size_t i = SkipLead(b);
+	if (EqualsNoCase(b.data + i, b.size - i, "<!doctype html")) {
+		return "<!DOCTYPE html";
+	}
+	if (EqualsNoCase(b.data + i, b.size - i, "<html")) {
+		return "<html";
+	}
+	return nullptr;
+}
+
+bool LooksLikeText(ByteView b) {
+	size_t n = std::min<size_t>(b.size, 512);
+	for (size_t i = 0; i < n; i++) {
+		uint8_t c = b.data[i];
+		if (c == 0 || (c < 0x20 && c != '\t' && c != '\r' && c != '\n' && c != '\f')) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// What the bytes are, in plain words, for detect.unknown. Echoes at most ~32 sanitised characters.
+std::string DescribeBytes(ByteView b) {
+	const uint8_t *p = b.data;
+	size_t n = b.size;
+	if (const char *html = HtmlStart(b)) {
+		return std::string("an HTML page (starts with ") + html + ")";
+	}
+	if (n >= 3 && p[0] == 0xFF && p[1] == 0xD8 && p[2] == 0xFF) {
+		return "a JPEG image";
+	}
+	if (n >= 8 && std::memcmp(p, "\x89PNG\r\n\x1a\n", 8) == 0) {
+		return "a PNG image";
+	}
+	if (n >= 6 && (std::memcmp(p, "GIF87a", 6) == 0 || std::memcmp(p, "GIF89a", 6) == 0)) {
+		return "a GIF image";
+	}
+	if (n >= 4 && std::memcmp(p, "PK\x03\x04", 4) == 0) {
+		return "a ZIP archive or Office document (starts with PK)";
+	}
+	if (LooksLikeText(b)) {
+		return "looks like plain text (starts with '" + BoundedSnippet(std::string(reinterpret_cast<const char *>(p), std::min<size_t>(n, 33))) + "')";
+	}
+	static const char HEX[] = "0123456789ABCDEF";
+	std::string hex;
+	for (size_t i = 0; i < n && i < 8; i++) {
+		if (i) {
+			hex += ' ';
+		}
+		hex += HEX[p[i] >> 4];
+		hex += HEX[p[i] & 15];
+	}
+	return "unrecognised binary data (first bytes " + hex + (n > 8 ? " ..." : "") + ")";
+}
+
+[[noreturn]] void ThrowUnknown(ByteView bytes) {
 	Diagnostic d;
 	d.kind = DiagKind::Parse;
 	d.rule = "detect.unknown";
-	d.message = "not a supported business document (expected an e-invoice PDF or XML)";
+	d.message = "not a supported business document: " + DescribeBytes(bytes) + "; expected an e-invoice PDF or XML";
 	throw EdiError(std::move(d));
 }
 
@@ -113,6 +193,13 @@ bool IsEinvoiceAttachmentName(const std::string &name) {
 
 std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, const ParseOptions &options) {
 	ctx.CheckInput(bytes.size);
+	if (bytes.size == 0) {
+		Diagnostic d;
+		d.kind = DiagKind::Parse;
+		d.rule = "read.empty";
+		d.message = "the file is empty (0 bytes)";
+		throw EdiError(std::move(d));
+	}
 	std::vector<ParsedDocument> docs;
 
 	if (LooksLikePdf(bytes)) {
@@ -249,11 +336,11 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 		docs.push_back(std::move(doc));
 		return docs;
 	}
-	if (LooksLikeXml(bytes)) {
+	if (LooksLikeXml(bytes) && !HtmlStart(bytes)) {
 		docs.push_back(FromXml(ParseXml(bytes, ctx), options, ctx));
 		return docs;
 	}
-	ThrowUnknown();
+	ThrowUnknown(bytes);
 }
 
 } // namespace edi

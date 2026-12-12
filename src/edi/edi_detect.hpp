@@ -30,10 +30,17 @@ struct Detection {
 	std::string document_class;
 	// The CII/UBL guideline or customization id as found (BT-24), "" if none.
 	std::string specification_id;
+	// The root element of an XML document as "{namespace-uri}LocalName", or "LocalName" without a
+	// namespace; bounded (at most ~100 characters, printable ASCII). "" for non-XML input.
+	std::string root;
 };
 
 //! Detect an XML business document from its parsed tree.
 Detection DetectXml(const XmlDocument &doc);
+
+//! For format "unknown" (well-formed XML that is not a supported business document): the sentence
+//! the user sees, e.g. "well-formed XML, but not a supported business document (root element <html>)".
+std::string DescribeUnknownXml(const Detection &detection);
 
 //! Map a CII guideline id (BT-24) to format/version/profile (exposed for tests).
 void ClassifyCiiGuideline(const std::string &guideline, Detection &d);
