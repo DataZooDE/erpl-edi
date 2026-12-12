@@ -112,3 +112,5 @@ goldens:
 	uv run --script codegen/golden_xpath.py --detail --out test/data/golden/invoic02_detail.csv \
 	    test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml \
 	    test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml test/data/committed/akretion/pdf/invoice_EN16931.pdf
+	uv run --script codegen/golden_xpath.py --detail --out test/data/golden/invoic02_detail_po.csv \
+	    test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml

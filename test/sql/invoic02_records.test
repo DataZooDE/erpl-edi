@@ -44,7 +44,10 @@ INSERT INTO test_map VALUES
   ('vendor', '0088:587451236587', '0000100042', 'akretion seller, by GLN'),
   ('buyer_partner', '*', '1000', 'one company code receives every invoice'),
   ('unit', 'XPP', 'PCE', 'this customer books XPP (piece, package code) as PCE'),
-  ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'this vendor writes <PO>.<item>');
+  ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'this vendor writes <PO>.<item>'),
+  ('po_number', '0000100042|*', '*', 'akretion quotes our PO numbers'),
+  ('po_number', '0000100001|*', '*', 'the KoSIT 01.01a seller quotes our PO numbers'),
+  ('po_number', '0000100002|Dummywert', '4500000123', 'the KoSIT 01.02a/01.10a seller quotes its customer''s reference');
 
 # all four encode, KoSIT 01.01a's '6171175.1' included (PO 6171175, item 1)
 query I

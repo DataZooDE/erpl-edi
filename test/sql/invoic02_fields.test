@@ -63,12 +63,14 @@ SELECT DISTINCT replace(filename, 'test/data/committed/', ''), rejection
 FROM invoice_to_invoic02_fields('inv') WHERE rejection IS NOT NULL ORDER BY ALL;
 ----
 akretion/pdf/invoice_EN16931.pdf	mapping invoic02_default_mapping() has no buyer_partner for the buyer (VAT:FR 05 987 654 321, 0002:987654321, 0088:3654789851)
+akretion/pdf/invoice_EN16931.pdf	mapping invoic02_default_mapping() has no po_number for the order reference 'PO201925478' of vendor (unmapped); a quoted reference is never sent as the PO number
 akretion/pdf/invoice_EN16931.pdf	mapping invoic02_default_mapping() has no vendor for the seller (VAT:FR11123456782, 0002:123456782, ID:123, 0088:587451236587, 0009:12345678200077, 0060:DUNS1235487, 0177:ODETTE254879)
 kosit/standard/01.01a-INVOICE_uncefact.xml	mapping invoic02_default_mapping() has no buyer_partner for the buyer (ID:[Buyer identifier])
 kosit/standard/01.01a-INVOICE_uncefact.xml	mapping invoic02_default_mapping() has no unit for 'XPP'
 kosit/standard/01.01a-INVOICE_uncefact.xml	mapping invoic02_default_mapping() has no vendor for the seller (VAT:DE 123456789, LEGAL:[HRA-Eintrag])
 kosit/standard/01.01a-INVOICE_uncefact.xml	order line reference '6171175.1' gives no PO item by the po_item_rule 'as_is' of mapping invoic02_default_mapping(); it needs matching against the purchase order's items (material, quantity), which reads SAP and is not done by erpl_edi
 kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no buyer_partner for the buyer (ID:BI12345678)
+kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no po_number for the order reference 'Dummywert' of vendor (unmapped); a quoted reference is never sent as the PO number
 kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no unit for 'XPP'
 kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no vendor for the seller (VAT:DE123456789, LEGAL:[HRB-Eintrag])
 
@@ -85,7 +87,10 @@ INSERT INTO test_map VALUES
   ('vendor', '0088:587451236587', '0000100042', 'akretion seller, by GLN'),
   ('buyer_partner', '*', '1000', 'one company code receives every invoice'),
   ('unit', 'XPP', 'PCE', 'this customer books XPP (piece, package code) as PCE'),
-  ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'this vendor writes <PO>.<item>');
+  ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'this vendor writes <PO>.<item>'),
+  ('po_number', '0000100042|*', '*', 'akretion quotes our PO numbers'),
+  ('po_number', '0000100001|*', '*', 'the KoSIT 01.01a seller quotes our PO numbers'),
+  ('po_number', '0000100002|Dummywert', '4500000123', 'the KoSIT 01.02a/01.10a seller quotes its customer''s reference');
 
 statement ok
 CREATE TABLE f AS SELECT * FROM invoice_to_invoic02_fields('inv', mapping := 'test_map');
@@ -222,7 +227,12 @@ spec(grp, field, segnam, qualifier, field_name, numeric) AS (VALUES
     ('line', 'name', 'E1EDP19', '002', 'KTEXT', false),
     ('line', 'buyer_id', 'E1EDP19', '001', 'IDTNR', false),
     ('line', 'net', 'E1EDP26', '003', 'BETRG', true))
-SELECT o.path, s.segnam, s.qualifier, greatest(o.idx, 1) AS seg_index, s.field_name, o.value, s.numeric
+SELECT o.path, s.segnam, s.qualifier, greatest(o.idx, 1) AS seg_index, s.field_name,
+       -- a quoted PO number reaches BELNR through the test mapping's po_number rows ('*' keeps it)
+       CASE WHEN o.field = 'order_reference'
+            THEN coalesce((SELECT target FROM test_map WHERE kind = 'po_number' AND source LIKE '%|' || o.value
+                                                       AND target <> '*'), o.value)
+            ELSE o.value END AS value, s.numeric
 FROM o JOIN spec s USING (grp, field)
 -- 01.01a's '6171175.1' is converted by the vendor's PO item rule (asserted above), not copied
 WHERE NOT (o.path LIKE '%01.01a-INVOICE_uncefact.xml' AND o.field = 'order_line_reference')
@@ -230,7 +240,9 @@ UNION ALL
 -- the position of a line, and the header's order number repeated on every line's E1EDP02
 SELECT DISTINCT path, 'E1EDP01', '', idx, 'POSEX', idx::VARCHAR, false FROM o WHERE grp = 'line'
 UNION ALL
-SELECT l.path, 'E1EDP02', '001', l.idx, 'BELNR', h.value, false
+SELECT l.path, 'E1EDP02', '001', l.idx, 'BELNR',
+       coalesce((SELECT target FROM test_map WHERE kind = 'po_number' AND source LIKE '%|' || h.value AND target <> '*'),
+                h.value), false
 FROM (SELECT DISTINCT path, idx FROM o WHERE grp = 'line') l
 JOIN o h ON h.path = l.path AND h.grp = 'header' AND h.field = 'order_reference';
 
@@ -323,6 +335,54 @@ SELECT DISTINCT replace(filename, 'test/data/', ''), rejection FROM invoice_to_i
 WHERE rejection IS NOT NULL;
 ----
 hostile/pdf/plain.pdf	not an invoice (read.not_an_invoice)
+
+# --- po_number: KoSIT 01.10a quotes its customer's PO reference ------------------------------------
+# The oracle reads order reference 'Dummywert' (BT-13) and no order line reference; the test mapping turns
+# 'Dummywert' of vendor 0000100002 into PO 4500000123. E1EDP02 carries the PO with an empty ZEILE.
+statement ok
+CREATE TABLE golden10 AS SELECT * FROM read_csv('test/data/golden/invoic02_detail_po.csv', all_varchar := true);
+
+statement ok
+CREATE TABLE inv10 AS SELECT * FROM read_invoice('test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml');
+
+query TTTT
+SELECT f.segnam, f.qualifier, f.field_name, f.value
+FROM invoice_to_invoic02_fields('inv10', mapping := 'test_map') f
+WHERE f.segnam IN ('E1EDK02', 'E1EDP02') AND f.field_name IN ('BELNR', 'ZEILE') AND f.qualifier = '001'
+  AND f.value = (SELECT t.target FROM test_map t, golden10 g
+                 WHERE g.grp = 'header' AND g.field = 'order_reference' AND t.kind = 'po_number'
+                   AND t.source = '0000100002|' || g.value)
+ORDER BY ALL;
+----
+E1EDK02	001	BELNR	4500000123
+E1EDP02	001	BELNR	4500000123
+
+# no ZEILE (no order line reference), no rejection
+query II
+SELECT count(*) FILTER (WHERE field_name = 'ZEILE'), count(rejection)
+FROM invoice_to_invoic02_fields('inv10', mapping := 'test_map');
+----
+0	0
+
+# without the row the quoted reference is a rejection, never the PO number
+statement ok
+CREATE TABLE po_map AS FROM test_map WHERE NOT (kind = 'po_number' AND source = '0000100002|Dummywert');
+
+query TTT
+SELECT DISTINCT segnam, field_name, rejection FROM invoice_to_invoic02_fields('inv10', mapping := 'po_map')
+WHERE rejection IS NOT NULL ORDER BY ALL;
+----
+E1EDK02	BELNR	mapping po_map has no po_number for the order reference 'Dummywert' of vendor 0000100002; a quoted reference is never sent as the PO number
+E1EDP02	BELNR	mapping po_map has no po_number for the order reference 'Dummywert' of vendor 0000100002; a quoted reference is never sent as the PO number
+
+# '*|*' would accept every quoted reference as ours: allowed, but only as an explicit row
+statement ok
+INSERT INTO po_map VALUES ('po_number', '*|*', '*', 'all senders quote our PO numbers');
+
+query T
+SELECT DISTINCT value FROM invoice_to_invoic02_fields('inv10', mapping := 'po_map') WHERE field_name = 'BELNR' AND qualifier = '001';
+----
+Dummywert
 
 # --- PO item rules: an unknown rule name is a rejection, not a silent fallback -------------------
 statement ok
