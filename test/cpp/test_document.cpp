@@ -306,3 +306,86 @@ TEST_CASE("xml.encoding is reported with map and raw switched off too", "[docume
 	auto docs = ParseDocuments(ByteView(xml), ctx, opts);
 	CHECK(WarningsNamed(docs.at(0), "xml.encoding").size() == 1);
 }
+
+// ---- clearer errors for inbox debris ---------------------------------------------------------------------------
+
+static EdiError CatchUnknown(const std::string &bytes) {
+	ParseContext ctx;
+	try {
+		ParseDocuments(ByteView(bytes), ctx, ParseOptions());
+	} catch (const EdiError &e) {
+		return e;
+	}
+	FAIL("expected an EdiError");
+	return EdiError(Diagnostic());
+}
+
+static const std::string TAIL = "; expected an e-invoice PDF or XML";
+
+TEST_CASE("an empty file is read.empty", "[document][unknown]") {
+	auto e = CatchUnknown("");
+	CHECK(e.diag.rule == "read.empty");
+	CHECK(e.diag.severity == Severity::Error);
+	CHECK(e.diag.message == "the file is empty (0 bytes)");
+}
+
+TEST_CASE("HTML pages are named as such", "[document][unknown]") {
+	auto e = CatchUnknown("<!DOCTYPE html>\n<html><head><title>Login</title></head><body>Please sign in</body></html>");
+	CHECK(e.diag.rule == "detect.unknown");
+	CHECK(e.diag.message == "not a supported business document: an HTML page (starts with <!DOCTYPE html)" + TAIL);
+	e = CatchUnknown("  \r\n<HTML><body>x</body></HTML>");
+	CHECK(e.diag.rule == "detect.unknown");
+	CHECK(e.diag.message == "not a supported business document: an HTML page (starts with <html)" + TAIL);
+}
+
+TEST_CASE("images, archives and plain text are named", "[document][unknown]") {
+	auto msg = [](const std::string &b) {
+		auto e = CatchUnknown(b);
+		CHECK(e.diag.rule == "detect.unknown");
+		return e.diag.message;
+	};
+	CHECK(msg(std::string("\xFF\xD8\xFF\xE0\x00\x10JFIF\x00", 11)) == "not a supported business document: a JPEG image" + TAIL);
+	CHECK(msg(std::string("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", 16)) == "not a supported business document: a PNG image" + TAIL);
+	CHECK(msg("GIF89a\x01\x00\x01\x00") == "not a supported business document: a GIF image" + TAIL);
+	CHECK(msg(std::string("PK\x03\x04\x14\x00\x06\x00", 8)) ==
+	      "not a supported business document: a ZIP archive or Office document (starts with PK)" + TAIL);
+	CHECK(msg("Apache License\nVersion 2.0") ==
+	      "not a supported business document: looks like plain text (starts with 'Apache License?Version 2.0')" + TAIL);
+}
+
+TEST_CASE("plain text and binary echo at most about 40 characters", "[document][unknown]") {
+	std::string text(5000, 'a');
+	auto m = CatchUnknown(text).diag.message;
+	CHECK(m.find(std::string(33, 'a')) == std::string::npos);
+	CHECK(m.size() < 140);
+	std::string bin("\x1F\x8B\x08\x00\x00\x00\x00\x00\x02\xFF\x03\x04\x05", 13);
+	m = CatchUnknown(bin).diag.message;
+	CHECK(m == "not a supported business document: unrecognised binary data (first bytes 1F 8B 08 00 00 00 00 00 ...)" + TAIL);
+	m = CatchUnknown(std::string("\x00\x01", 2)).diag.message;
+	CHECK(m == "not a supported business document: unrecognised binary data (first bytes 00 01)" + TAIL);
+	std::string big(100000, '\x01');
+	m = CatchUnknown(big).diag.message;
+	CHECK(m.size() < 140);
+}
+
+TEST_CASE("well-formed XML that is not a business document names its root element", "[document][unknown]") {
+	std::string xml = "<?xml version=\"1.0\"?><catalog xmlns=\"urn:example:books\"><book/></catalog>";
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(xml), ctx, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	CHECK(docs[0].detection.format == "unknown");
+	CHECK(docs[0].detection.root == "{urn:example:books}catalog");
+	CHECK(DescribeUnknownXml(docs[0].detection) ==
+	      "well-formed XML, but not a supported business document (root element <catalog> in namespace 'urn:example:books')");
+	xml = "<plain/>";
+	docs = ParseDocuments(ByteView(xml), ctx, ParseOptions());
+	CHECK(docs[0].detection.root == "plain");
+	CHECK(DescribeUnknownXml(docs[0].detection) ==
+	      "well-formed XML, but not a supported business document (root element <plain>)");
+}
+
+TEST_CASE("a recognised document also carries its root element", "[document][unknown]") {
+	auto docs = ParseFile("test/data/committed/akretion/xml/factur-x-minimum.xml");
+	CHECK(docs.at(0).detection.root ==
+	      "{urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100}CrossIndustryInvoice");
+}
