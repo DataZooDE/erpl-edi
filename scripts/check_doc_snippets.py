@@ -50,7 +50,8 @@ NETWORK_RE = re.compile(r"\bINSTALL\b|https?://|s3://|gs://|az://", re.IGNORECAS
 LIVE_RE = re.compile(r"--\s*requires:\s*secret", re.IGNORECASE)
 NAME_RE = re.compile(
     r"\b(read_(?:document|invoice|order\w*|despatch_advice|receiving_advice|delivery_schedule|engineering_data)"
-    r"|document_[a-z0-9_]+|pdf_attachments|xades_[a-z0-9_]+|edi_[a-z0-9_]+|erpl_edi_[a-z0-9_]+)\b")
+    r"|document_[a-z0-9_]+|pdf_attachments|xades_[a-z0-9_]+|edi_[a-z0-9_]+|erpl_edi_[a-z0-9_]+"
+    r"|invoice_to_[a-z0-9_]+|invoic02_[a-z0-9_]+)\b")
 SETTING_RE = re.compile(r"\b(erpl_edi_[a-z0-9_]+)\b")
 SKILL_RE = re.compile(r"(?<![\w/.-])(erpl-edi-[a-z0-9-]*[a-z0-9])\b")
 COMMAND_RE = re.compile(r"/erpl-edi:([a-z0-9-]+)")
@@ -203,7 +204,7 @@ def main():
 
     names = subprocess.run([duckdb, "-unsigned", "-csv", "-noheader", ":memory:"],
                            input=preamble + "\nSELECT DISTINCT function_name FROM duckdb_functions() WHERE regexp_matches(function_name, "
-                                            "'^(read_|document_|pdf_|xades_|edi_|erpl_edi_)') "
+                                            "'^(read_|document_|pdf_|xades_|edi_|erpl_edi_|invoice_to_|invoic02_)') "
                                             "UNION SELECT type_name FROM duckdb_types() WHERE type_name LIKE 'edi_%';\n",
                            capture_output=True, text=True).stdout.split()
     settings = subprocess.run([duckdb, "-unsigned", "-csv", "-noheader", ":memory:"],

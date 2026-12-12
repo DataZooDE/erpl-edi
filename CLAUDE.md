@@ -32,6 +32,9 @@ The design is in the HLD and BRD at
   SHA-256 checked, into `test/data/external`. With `ERPL_EDI_REQUIRE_FIXTURES=1`, a missing fixture fails.
 - `make sql_tests`: the sqllogictests in `test/sql` (offline). Fixture-backed files need
   `ERPL_EDI_REQUIRE_FIXTURES` (set automatically when `test/data/external` is fetched).
+- `make idoc_extension`: INSTALLs the signed community erpl_idoc into `build/erpl_idoc_ext`. The
+  INVOIC02 records test (`test/sql/invoic02_records.test`) runs only with it; otherwise it is skipped
+  (docs/adr/0003).
 - `make process_tests`: checks that need a process around DuckDB: the hostile battery under
   `ulimit -v`, the remote read over loopback http (needs network once for `INSTALL httpfs`; SKIP
   offline unless `ERPL_EDI_REQUIRE_REMOTE=1`), the telemetry sentinel and an interrupt test
