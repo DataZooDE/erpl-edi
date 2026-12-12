@@ -137,7 +137,7 @@ GROUP BY ALL ORDER BY ALL;
 
 - **CII dates are text in the schema.** `udt:DateTimeString` with `format="102"` is a string in the
   Factur-X XSDs, so `20161304` passes structural validation (libxml2 agrees). `read_invoice` parses the
-  dates: a bad one gives a NULL `issue_date` and the warning `map.date`. UBL dates are `xs:date` and are
+  dates: a bad one gives a NULL `issue_date` and one `map.value` warning at `issue_date`. UBL dates are `xs:date` and are
   checked here.
 - **UBL extensions** (`ext:UBLExtensions`) accept content from other namespaces. As in libxml2, an
   element there that the UBL schemas declare (a `cbc:` date, for example) is still checked; unknown

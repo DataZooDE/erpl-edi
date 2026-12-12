@@ -75,9 +75,22 @@ bool IsRemote(const string &path) {
 
 vector<string> ResolvePaths(ClientContext &context, const Value &arg, const string &caller, bool allow_empty) {
 	vector<string> patterns;
+	// allow_empty decides whether "nothing to read" is an error: an empty glob, an empty list, and a NULL
+	// list (a job's "new files" list on a night without new files) alike.
 	if (arg.IsNull()) {
+		if (allow_empty && arg.type().id() == LogicalTypeId::LIST) {
+			return {};
+		}
 		throw BinderException("%s: files is NULL; pass a path, a glob such as 'inbox/**' or a list of paths "
-		                      "[read.files]",
+		                      "[read.files]%s",
+		                      caller,
+		                      arg.type().id() == LogicalTypeId::LIST
+		                          ? " (a NULL list with allow_empty := true reads nothing)"
+		                          : "");
+	}
+	if (arg.type().id() == LogicalTypeId::LIST && ListValue::GetChildren(arg).empty() && !allow_empty) {
+		throw BinderException("%s: the list of files is empty [read.no_files] (pass allow_empty := true to get no "
+		                      "rows instead)",
 		                      caller);
 	}
 	if (arg.type().id() == LogicalTypeId::LIST) {
@@ -225,6 +238,14 @@ string ReadWholeFile(ClientContext &context, const string &path, idx_t max_size)
 		        " bytes: " + ErrorData(e).RawMessage());
 	}
 	return buffer;
+}
+
+edi::Limits FileLimits(idx_t maximum_object_size, idx_t file_size) {
+	edi::Limits limits;
+	limits.max_input_bytes = maximum_object_size;
+	uint64_t need = 4ull * file_size + maximum_object_size;
+	limits.max_decoded_bytes = MinValue<uint64_t>(limits.max_decoded_bytes, need);
+	return limits;
 }
 
 string ValidUtf8(string s) {

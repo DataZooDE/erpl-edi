@@ -3,7 +3,9 @@
 #   corpus, 160 files over CII, UBL and PDF) add up, within 0.01:
 #     totals.line_net = sum of the top-level lines' net_amount (sub-lines are detail),
 #     totals.tax_exclusive + totals.tax = totals.tax_inclusive,
-#     each VAT row: tax = round(taxable * rate / 100, 2).
+#     each VAT row: tax = round(taxable * rate / 100, 2),
+#     totals.tax_inclusive - prepaid + rounding = totals.payable.
+#   A NULL operand is a deviation too (a check that skips NULLs proves nothing).
 #   The exceptions are listed with a reason in test/data/arith_exceptions.csv (each verified
 #   against the source XML) and asserted exactly.
 # group: [erpl_edi]
@@ -40,8 +42,12 @@ WITH c AS (
   UNION ALL
   SELECT filename, 'vat', v.tax, round(v.taxable * v.rate / 100, 2)
   FROM inv, UNNEST(vat_breakdown) AS t(v) WHERE v.rate IS NOT NULL
+  UNION ALL
+  SELECT filename, 'payable', totals.tax_inclusive - coalesce(totals.prepaid, 0) + coalesce(totals.rounding, 0),
+         totals.payable
+  FROM inv WHERE totals.tax_inclusive IS NOT NULL
 )
-SELECT DISTINCT filename AS path, chk AS "check" FROM c WHERE abs(a - b) > 0.01;
+SELECT DISTINCT filename AS path, chk AS "check" FROM c WHERE a IS NULL OR b IS NULL OR abs(a - b) > 0.01;
 
 # exactly the listed exceptions, both ways
 query TT

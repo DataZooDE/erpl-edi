@@ -44,7 +44,7 @@ ORDER BY filename;
 - It does **not** run business rules: VAT arithmetic, code-list values or conditional fields
   (EN 16931 / XRechnung / Peppol Schematron). Every row says `scope = 'structural'`.
 - CII dates (`udt:DateTimeString`, format 102) are plain text in the XSD, so `20161304` passes here.
-  `read_invoice` catches it: NULL `issue_date` with the warning `map.date`. UBL dates are checked here.
+  `read_invoice` catches it: NULL `issue_date` with the warning `map.value` at `issue_date`. UBL dates are checked here.
 - When the user needs legal certainty, point to the KoSIT validator or Mustang. A reconciliation in SQL
   over `read_invoice` covers the arithmetic (see the read-inbox skill).
 

@@ -28,3 +28,24 @@ SQL
 	exit 1
 }
 echo "ok   hostile battery under ulimit -v ${CAP_MB} MiB: files,errors = $out"
+
+# Many hostile files in parallel: memory grows with threads x per-file budget, so the per-file decode
+# budget must stay small for small files. 32 threads read 32 copies of the flate bomb (1 MiB that
+# inflates past any budget); peak RSS must stay under RSS_CAP_MB (it was 7.1 GiB with a flat 256 MiB
+# budget per file).
+RSS_CAP_MB="${RSS_CAP_MB:-2048}"
+peak=$(python3 - "$DUCKDB" "$EXT" <<'PY'
+import resource, subprocess, sys
+duckdb, ext = sys.argv[1], sys.argv[2]
+sql = f"""LOAD '{ext}'; SET threads = 32;
+SELECT count(*) FILTER (WHERE error.rule = 'limit.decoded_bytes')
+FROM read_invoice([repeat('./', i::INT) || 'test/data/hostile/pdf/flate_bomb.pdf' FOR i IN range(32)], ignore_errors := true);"""
+r = subprocess.run([duckdb, '-unsigned', '-csv', '-noheader', ':memory:', '-c', sql], capture_output=True, text=True)
+rows = r.stdout.strip()
+print(f"{rows} {resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024}")
+PY
+)
+set -- $peak
+[ "${1:-}" = 32 ] || { echo "FAIL: 32 parallel flate bombs: expected 32 limit.decoded_bytes rows, got '${1:-}'"; exit 1; }
+[ "$2" -le "$RSS_CAP_MB" ] || { echo "FAIL: 32 parallel flate bombs peaked at $2 MiB RSS (cap $RSS_CAP_MB MiB)"; exit 1; }
+echo "ok   32 parallel flate bombs: 32 limit rows, peak RSS $2 MiB (cap $RSS_CAP_MB MiB)"

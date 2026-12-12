@@ -64,20 +64,6 @@ bool IsDigits(const std::string &s, size_t b, size_t e) {
 	return true;
 }
 
-bool IsDecimal(const std::string &s) {
-	size_t i = 0;
-	if (i < s.size() && (s[i] == '-' || s[i] == '+')) {
-		i++;
-	}
-	size_t dot = s.find('.', i);
-	if (dot == std::string::npos) {
-		return IsDigits(s, i, s.size());
-	}
-	bool int_ok = dot == i || IsDigits(s, i, dot);
-	bool frac_ok = dot + 1 == s.size() || IsDigits(s, dot + 1, s.size());
-	return int_ok && frac_ok && s.size() > i + 1;
-}
-
 // Plain base64 decoder; whitespace is skipped. Returns false on any other stray character.
 bool DecodeBase64(const std::string &in, std::string &out) {
 	static const int8_t T[256] = {
@@ -175,18 +161,14 @@ private:
 			ok = z == "Z" || (z.size() == 6 && (z[0] == '+' || z[0] == '-') && z[3] == ':');
 		}
 		if (!ok) {
-			Warn(loc + "/cbc:" + local, "value is not a date (YYYY-MM-DD)");
-			return std::string();
+			return s; // the source text: the SQL layer reports it once, at the column (map.value)
 		}
 		return s.substr(0, 10);
 	}
 
 	std::string Dec(const XmlNode *p, const char *local, const std::string &loc) {
-		auto s = Cbc(p, local);
-		if (!s.empty() && !IsDecimal(s)) {
-			Warn(loc + "/cbc:" + local, "value is not a decimal number");
-		}
-		return s;
+		// the source text, also when it is not a decimal: the SQL layer reports it once, at the column
+		return Cbc(p, local);
 	}
 
 	// ---- header -----------------------------------------------------------
@@ -466,10 +448,7 @@ private:
 		if (!q) {
 			q = CbcN(ln, credit_ ? "InvoicedQuantity" : "CreditedQuantity");
 		}
-		l.quantity = Txt(q);
-		if (!l.quantity.empty() && !IsDecimal(l.quantity)) {
-			Warn(loc + "/cbc:" + (credit_ ? "CreditedQuantity" : "InvoicedQuantity"), "value is not a decimal number");
-		}
+		l.quantity = Txt(q); // a bad quantity is reported by the SQL layer (map.value at lines[i].quantity)
 		l.unit = Attr(q, "unitCode");
 		l.net_amount = Dec(ln, "LineExtensionAmount", loc);
 		l.order_line_reference = Cbc(Cac(ln, "OrderLineReference"), "LineID");

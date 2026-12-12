@@ -87,7 +87,11 @@ A misspelt parameter name is reported by DuckDB with a suggestion:
 
 ## Limits (error rows)
 
-The readers bound their work so a hostile file cannot exhaust memory or time. A legitimate invoice
+The readers bound their work per file, so one hostile file cannot exhaust memory or time. Memory grows
+with the number of files read at once (one per thread): a file may use about its own size five times
+over plus `maximum_object_size` while it is parsed. These allocations are outside DuckDB's
+`memory_limit`; for untrusted uploads lower `SET threads` and run the job with a memory limit of its own
+(a container, a cgroup). A legitimate invoice
 does not come near these limits, except the file size.
 
 | Rule | Means | What to do |
@@ -99,7 +103,7 @@ does not come near these limits, except the file size.
 | `limit.namespaces` | more than 256 namespace declarations in scope | reject the file |
 | `limit.attachments` | more than 64 embedded files in a PDF | reject the file |
 | `limit.work` | the PDF needs more parsing work than any invoice would | reject the file |
-| `limit.memory` | out of memory while parsing | raise DuckDB's `memory_limit`, or read fewer files at once |
+| `limit.memory` | out of memory while parsing | read fewer files at once (`SET threads`), or give the process more memory; DuckDB's `memory_limit` does not cover the parser |
 
 Cancelling a query (Ctrl-C, `interrupt()`) stops it with DuckDB's interrupt error; it never becomes an
 error row (`limit.cancelled` is the core's internal name for it).
@@ -108,8 +112,8 @@ error row (`limit.cancelled` is the core's internal name for it).
 
 | Rule | Means | What to do |
 |---|---|---|
-| `map.value` | a value does not fit its column (not a number, too many digits, an impossible date); the column is NULL. Also: more decimal places than the column has, rounded (trailing zeros such as `10.000000` are exact and give no warning) | the `location` names the column and the message the text found; fix the source, or read it from `raw` |
-| `map.date` | a CII date does not match its format (`102` = `YYYYMMDD`); `issue_date` etc. is NULL | as `map.value` |
+| `map.missing` | the invoice has no number, issue date, currency or amount due (the core fields needed to book it); the `location` names the column | ask the sender; the row is `warning`, not `ok` |
+| `map.value` | a value does not fit its column (not a number, too many digits, an impossible date or a year outside 1900-2999, a CII date in another format than `102`); the column is NULL. One warning per value, `location` is the column. Also: more decimal places than the column has, rounded (trailing zeros such as `10.000000` are exact and give no warning) | the `location` names the column and the message the text found; fix the source, or read it from `raw` |
 | `map.base64` | an embedded attachment is not valid base64; its `content` is NULL | ask the sender |
 | `map.not_yet` | a format we detect but cannot map yet (ZUGFeRD 1.0, KSeF, orders); `status` is `unmapped`, the source tree is in `raw` | read the fields you need from `raw` |
 | `read.not_an_invoice` | `read_invoice` read a document that is not an invoice (a PDF without an e-invoice, an order) | nothing: it is in the inbox, but not an invoice |

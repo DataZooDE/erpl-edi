@@ -58,11 +58,13 @@ A file renamed to `.txt` is detected the same way.
 | `order-x` | a Factur-X style order (detected; mapping comes with the order class) |
 | `ksef` | a Polish KSeF FA invoice (detected; mapping comes in a later release) |
 | `none` | a PDF without an e-invoice |
-
 | `unknown` | well-formed XML that is not a business document we know |
 
 A PDF that carries an XRechnung-profile CII invoice reports `format = 'zugferd'` (a CII invoice in a
-PDF is ZUGFeRD/Factur-X); the `profile` column says `XRECHNUNG`.
+PDF is ZUGFeRD/Factur-X); the `profile` column says `XRECHNUNG`. `version` is the version in the document's
+specification identifier (BT-24), where it has one: `1.0` for `urn:factur-x.eu:1p0:...` (Factur-X 1.0,
+the same as ZUGFeRD 2.x; not ZUGFeRD 1.0), XRechnung `3.0` or `2.1`, Peppol `3.0`. The plain EN 16931
+identifier (`urn:cen.eu:en16931:2017`) carries none, so `version` is NULL.
 
 ### The `status` column
 
@@ -70,7 +72,7 @@ Every file is a row, and `status` says in one word what happened to it:
 
 | `status` | Means | Invoice columns |
 |---|---|---|
-| `ok` | an invoice, read and mapped, no warnings | filled |
+| `ok` | an invoice, read and mapped, no warnings; number, issue date, currency and amount due are there. Not yet "approved": see §6 | filled |
 | `warning` | an invoice, read and mapped, with warnings (see `warnings`) | filled; a value that did not fit its column is NULL |
 | `unmapped` | a document we recognise but cannot map yet (ZUGFeRD 1.0, KSeF; in `read_document` also orders) | NULL; read it from `raw` (§7) |
 | `not_an_invoice` | `read_invoice` only: a recognised document of another class (an Order-X order) | NULL |
@@ -162,38 +164,109 @@ SELECT status, count(*) AS files FROM inbox_run GROUP BY ALL ORDER BY ALL;
 - `allow_empty := true`: no matching file gives zero rows instead of the `read.no_files` error. In a
   list of patterns, one empty pattern no longer fails the others.
 - `ignore_errors := true`: a broken file is a row with `status = 'error'`.
-- Book `status IN ('ok', 'warning')`; send `error` rows to a person; look at `warning` rows before
-  booking them (a value that did not fit is NULL).
+- `status = 'ok'` means *read*: mapped without warnings, with a number, issue date, currency and amount
+  due. It does not mean *approved*. Send `error` rows to a person and look at every `warning` row (a value
+  that did not fit is NULL, a core field may be missing).
 
-**Ready to book** means readable, structurally valid and arithmetically plausible. Validation and
-arithmetic are separate checks; join them on the file:
+**Only new files.** A nightly job reads what it has not read before. A table function cannot take a
+subquery, so put the new paths in a variable; on a night without new files the list is NULL, which
+`allow_empty := true` reads as nothing:
 
 ```sql
+CREATE TABLE IF NOT EXISTS ingested AS
+SELECT * FROM read_invoice([]::VARCHAR[], allow_empty := true);
+
+SET VARIABLE new_files = (
+    SELECT list(file ORDER BY file) FROM glob('test/data/committed/kosit/standard/*.xml')
+    WHERE file NOT IN (SELECT filename FROM ingested));
+
+INSERT INTO ingested
+SELECT * FROM read_invoice(getvariable('new_files'), ignore_errors := true, allow_empty := true);
+
+SELECT count(*) AS files_ingested FROM ingested;
+```
+
+Run it twice and the second run reads nothing. `filename` is the path as you passed it (`./x.xml` and
+`x.xml` are different strings), so build the list the same way every night. Rows come back in no fixed
+order: `ORDER BY filename, document_index` when the order matters.
+
+**Pre-booking checks.** Before an invoice is paid it should be read cleanly, structurally valid, add up,
+and not be a duplicate. Each check is a column, so a person sees why an invoice is held:
+
+```sql
+CREATE OR REPLACE TABLE checks AS
 WITH inv AS (
-    SELECT * FROM read_invoice('test/data/committed/kosit/standard/*.xml', ignore_errors := true)
+    SELECT * FROM read_invoice('test/data/committed/kosit/{standard,extension}/*.xml', ignore_errors := true)
 ), findings AS (
     SELECT filename, count(*) AS violations
-    FROM validate_document('test/data/committed/kosit/standard/*.xml')
+    FROM validate_document('test/data/committed/kosit/{standard,extension}/*.xml')
     WHERE severity = 'error'
     GROUP BY filename
 )
-SELECT inv.filename, number, seller.name, totals.payable,
+SELECT inv.filename, number, seller.name AS seller, currency, type_code, totals.payable,
+       status = 'ok' AS read_ok,
        coalesce(violations, 0) = 0 AS valid,
-       abs(totals.line_net - list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL])) <= 0.01 AS sums_ok
+       abs(totals.line_net - list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL])) <= 0.01 AS lines_add_up,
+       abs(totals.tax_exclusive + totals.tax - totals.tax_inclusive) <= 0.01 AS vat_adds_up,
+       abs(totals.tax_inclusive - coalesce(totals.prepaid, 0) + coalesce(totals.rounding, 0) - totals.payable) <= 0.01 AS payable_adds_up,
+       count(*) OVER (PARTITION BY coalesce(seller.vat_id, seller.name), number, currency) > 1 AS duplicate
 FROM inv LEFT JOIN findings USING (filename)
-WHERE inv.status IN ('ok', 'warning')
-ORDER BY inv.filename;
+WHERE inv.status IN ('ok', 'warning');
+
+-- what can be booked, and why the rest is held
+SELECT read_ok AND valid AND lines_add_up AND vat_adds_up AND payable_adds_up AND NOT duplicate AS bookable,
+       count(*) AS invoices
+FROM checks GROUP BY ALL ORDER BY ALL;
 ```
+
+A NULL in a check (a missing total) is not `true`, so the invoice is held. `duplicate` holds every copy
+of the same invoice (same seller, number and currency): suppliers resend, and the same invoice may
+arrive as PDF and as XML. `payable_adds_up` also holds invoices whose amount due includes something
+outside the model, such as the third-party payments of the XRechnung extension (`05.01a` in the KoSIT
+suite): read those from `raw`.
 
 `validate_document` never fails on a file's content: an unreadable file is a row (`kind` `io`,
 `syntax`, `pdf` or `limit`), so it needs no `ignore_errors`. No row at all means valid.
 
-**Export** works with DuckDB's `COPY`. Parquet keeps the nested types; CSV writes structs and lists as
-text, so flatten what you need first:
+**Credit notes.** EN 16931 amounts are positive on a credit note too; the document type says which way
+the money goes. Net them with the type code (`381` credit note, also `261`, `262`, `296`, `308`, `396`,
+`420`, `458`, `532`):
 
 ```sql
-COPY (SELECT filename, status, number, issue_date, seller.name AS seller, totals.payable
-      FROM read_invoice('test/data/committed/kosit/standard/*.xml', ignore_errors := true))
+SELECT seller.name AS seller, currency,
+       sum(CASE WHEN type_code IN ('381', '261', '262', '296', '308', '396', '420', '458', '532')
+                THEN -totals.payable ELSE totals.payable END) AS net_payable,
+       count(*) AS documents
+FROM read_invoice('test/data/committed/corpus/UBL/*.xml', ignore_errors := true)
+WHERE status IN ('ok', 'warning')
+GROUP BY ALL ORDER BY seller, currency;
+```
+
+A corrected invoice (`384`) carries its own signs: take its amounts as they are.
+
+**Due dates.** Many invoices state the due date only as text in `payment.terms` ("netto bis
+04.07.2018"); `due_date` is then NULL. A payment run should not drop them silently:
+
+```sql
+SELECT CASE WHEN due_date IS NULL THEN 'review terms'
+            WHEN due_date < DATE '2026-12-12' THEN 'overdue'
+            WHEN due_date < DATE '2026-12-12' + INTERVAL 7 DAY THEN 'due this week'
+            ELSE 'later' END AS queue,
+       count(*) AS invoices, sum(totals.payable) AS amount
+FROM read_invoice('test/data/committed/corpus/**', ignore_errors := true)
+WHERE status IN ('ok', 'warning')
+GROUP BY ALL ORDER BY ALL;
+```
+
+**Export** works with DuckDB's `COPY`. Parquet keeps the nested types; CSV writes structs and lists as
+text, so flatten what the ERP needs first:
+
+```sql
+COPY (SELECT filename, status, type_code, number, issue_date, due_date, payment.terms AS terms,
+             seller.name AS seller, seller.vat_id AS seller_vat_id, currency,
+             totals.tax_exclusive AS net, totals.tax AS vat, totals.payable
+      FROM read_invoice('test/data/committed/kosit/standard/*.xml', ignore_errors := true)
+      ORDER BY filename, document_index)
 TO '/tmp/inbox_export.csv' (HEADER);
 ```
 

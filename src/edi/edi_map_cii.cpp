@@ -105,10 +105,9 @@ std::string ParseDate(V holder, const std::string &location, Ctx &ctx) {
 			if (month >= 1 && month <= 12 && day >= 1 && day <= 31)
 				return val.substr(0, 4) + "-" + val.substr(4, 2) + "-" + val.substr(6, 2);
 		}
-		ctx.Warn(location, "map.date",
-		         fmt == "102" ? "date does not match format 102 (YYYYMMDD)"
-		                      : "unsupported date format '" + fmt + "' (only 102 = YYYYMMDD is mapped)");
-		return std::string();
+		// Not a 102 date (YYYYMMDD) we can convert: keep the source text; the SQL layer reports it once, at
+		// the column (map.value), and read_document's document shows what was there.
+		return val;
 	}
 	V dt = holder.any("DateTime"); // udt:DateTime, ISO 8601
 	if (dt) {
@@ -118,7 +117,7 @@ std::string ParseDate(V holder, const std::string &location, Ctx &ctx) {
 		if (val.size() >= 10 && val[4] == '-' && val[7] == '-' && AllDigits(val.substr(0, 4)) &&
 		    AllDigits(val.substr(5, 2)) && AllDigits(val.substr(8, 2)))
 			return val.substr(0, 10);
-		ctx.Warn(location, "map.date", "unparseable ISO date");
+		return val;
 	}
 	return std::string();
 }
