@@ -140,3 +140,79 @@ TEST_CASE("flate_bomb.pdf through ParseDocuments is still limit.decoded_bytes", 
 		CHECK(e.diag.kind == DiagKind::Limit);
 	}
 }
+
+// ---- damaged / truncated PDFs (pdf.damaged) -----------------------------------------------------------------
+
+static const char *const ZF_PDF = "test/data/committed/akretion/pdf/invoice_EN16931.pdf";
+
+static std::vector<Diagnostic> WarningsNamed(const ParsedDocument &d, const std::string &rule) {
+	std::vector<Diagnostic> out;
+	for (auto &w : d.warnings) {
+		if (w.rule == rule) {
+			out.push_back(w);
+		}
+	}
+	return out;
+}
+
+TEST_CASE("a ZUGFeRD PDF truncated early is an error pdf.damaged, not format none", "[document][pdf][damaged]") {
+	auto full = SlurpFile(ZF_PDF);
+	for (size_t keep : {size_t(2000), full.size() / 2, full.size() - 60000}) {
+		INFO("kept bytes: " << keep);
+		auto cut = full.substr(0, keep);
+		ParseContext ctx;
+		try {
+			ParseDocuments(ByteView(cut), ctx, ParseOptions());
+			FAIL("expected pdf.damaged");
+		} catch (const EdiError &e) {
+			CHECK(e.diag.rule == "pdf.damaged");
+			CHECK(e.diag.severity == Severity::Error);
+			CHECK(e.diag.message.find("the PDF is damaged or truncated (") == 0);
+			CHECK(e.diag.message.find("no embedded e-invoice could be found in what is left") != std::string::npos);
+			CHECK(e.diag.message.find("[") == std::string::npos); // the rule is appended by the DuckDB layer
+		}
+	}
+}
+
+TEST_CASE("a PDF that lost only its trailer still gives the invoice, with a pdf.damaged warning", "[document][pdf][damaged]") {
+	auto full = SlurpFile(ZF_PDF);
+	auto cut = full.substr(0, full.size() - 25); // "startxref\n301383\n%%EOF\n" gone
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(cut), ctx, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	CHECK(docs[0].detection.format == "zugferd");
+	CHECK(docs[0].document_json.find("\"payable\":\"104.90\"") != std::string::npos);
+	auto w = WarningsNamed(docs[0], "pdf.damaged");
+	REQUIRE(w.size() == 1);
+	CHECK(w[0].severity == Severity::Warning);
+	CHECK(w[0].message.find("the PDF is damaged or truncated (") == 0);
+	CHECK(w[0].message.find("the embedded invoice was recovered") != std::string::npos);
+}
+
+TEST_CASE("an intact PDF has no pdf.damaged", "[document][pdf][damaged]") {
+	auto docs = ParseFile(ZF_PDF);
+	REQUIRE(docs.size() == 1);
+	CHECK(docs[0].detection.format == "zugferd");
+	CHECK(WarningsNamed(docs[0], "pdf.damaged").empty());
+}
+
+TEST_CASE("a complete PDF without an invoice is format none, no error, no warning", "[document][pdf][damaged]") {
+	std::string pdf = "%PDF-1.7\n";
+	size_t o1 = pdf.size();
+	pdf += "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+	size_t o2 = pdf.size();
+	pdf += "2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n";
+	size_t xpos = pdf.size();
+	char line[64];
+	pdf += "xref\n0 3\n0000000000 65535 f \n";
+	snprintf(line, sizeof(line), "%010zu 00000 n \n", o1);
+	pdf += line;
+	snprintf(line, sizeof(line), "%010zu 00000 n \n", o2);
+	pdf += line;
+	pdf += "trailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n" + std::to_string(xpos) + "\n%%EOF\n";
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(pdf), ctx, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	CHECK(docs[0].detection.format == "none");
+	CHECK(docs[0].warnings.empty());
+}
