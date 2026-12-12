@@ -192,16 +192,16 @@ order: `ORDER BY filename, document_index` when the order matters.
 
 **After an update of the extension.** A new version can read more fields. A table you created before does not
 have them, and DuckDB does not always say so: a new column makes the `INSERT` fail, but a new field *inside*
-`payment` or `lines` is left out silently. Check after an update; no rows means the table is up to date:
+`payment` or `lines` is left out silently. Check after an update:
 
 ```sql
-SELECT column_name
+SELECT coalesce(string_agg(column_name, ', '), 'none: the table is up to date') AS columns_to_update
 FROM (DESCRIBE ingested) old
 FULL JOIN (DESCRIBE SELECT * FROM read_invoice([]::VARCHAR[], allow_empty := true)) new USING (column_name)
 WHERE old.column_type IS DISTINCT FROM new.column_type;
 ```
 
-If there are rows, rebuild the table once. Your rows stay, the new fields are NULL in them:
+If it names columns, rebuild the table once. Your rows stay, the new fields are NULL in them:
 
 ```sql
 CREATE OR REPLACE TABLE ingested AS
