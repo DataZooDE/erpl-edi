@@ -81,6 +81,27 @@ FROM recs r, LATERAL (SELECT sap_idoc_control_fields(r.raw_record) AS c) WHERE r
 ----
 2	001	EINVOICE	A4HCLNT001	20261211
 
+# HLEVEL as SAP writes it: a real release-750 INVOIC02 (FIXTURE-SOURCES §9, X5) has E1EDK01 at 01 (a top
+# segment that occurs once), the repeating top segments at 02 and their children at 03. Every segment of
+# ours that X5 shows (X5 has no E1EDK04) carries X5's level. a4h's ZINVOIC02 (sap_idoc_structure) agrees.
+query TT
+SELECT DISTINCT trim(d.segnam), d.hlevel
+FROM recs r, LATERAL (SELECT sap_idoc_data_fields(r.raw_record) AS d) WHERE r.record_type = 'D'
+  AND trim(d.segnam) IN ('E1EDK01', 'E1EDKA1', 'E1EDK02', 'E1EDK03', 'E1EDP01', 'E1EDP02', 'E1EDP19', 'E1EDP26',
+                         'E1EDP04', 'E1EDS01')
+ORDER BY 1;
+----
+E1EDK01	01
+E1EDK02	02
+E1EDK03	02
+E1EDKA1	02
+E1EDP01	02
+E1EDP02	03
+E1EDP04	03
+E1EDP19	03
+E1EDP26	03
+E1EDS01	02
+
 # sound against the type's syntax and the dictionary
 query I
 SELECT count(*) FROM sap_idoc_validate('recs', 'test/data/committed/idoc/invoic02.structure.csv', 'test/data/committed/idoc/invoic02.dict.csv');
