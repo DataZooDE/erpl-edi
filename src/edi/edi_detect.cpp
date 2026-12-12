@@ -138,6 +138,7 @@ Detection DetectXml(const XmlDocument &doc) {
 	Detection d;
 	d.container = "xml";
 	const auto &root = doc.root;
+	d.root = (root.ns.empty() ? "" : "{" + BoundedSnippet(root.ns.str(), 70) + "}") + BoundedSnippet(root.name, 40);
 
 	if (root.ns == ns::CII_RSM && root.name == "CrossIndustryInvoice") {
 		d.syntax = "cii";
@@ -195,6 +196,26 @@ Detection DetectXml(const XmlDocument &doc) {
 	}
 	d.format = "unknown";
 	return d;
+}
+
+std::string DescribeUnknownXml(const Detection &d) {
+	std::string what = "well-formed XML, but not a supported business document";
+	if (d.root.empty()) {
+		return what;
+	}
+	std::string name = d.root, uri;
+	if (name[0] == '{') {
+		auto close = name.find('}');
+		if (close != std::string::npos) {
+			uri = name.substr(1, close - 1);
+			name = name.substr(close + 1);
+		}
+	}
+	what += " (root element <" + name + ">";
+	if (!uri.empty()) {
+		what += " in namespace '" + uri + "'";
+	}
+	return what + ")";
 }
 
 } // namespace edi

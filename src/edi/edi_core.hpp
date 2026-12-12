@@ -33,7 +33,7 @@ struct ByteView {
 // ---------------------------------------------------------------------------
 // Diagnostics: one shape for parse errors, limit hits and validation findings.
 // ---------------------------------------------------------------------------
-enum class DiagKind { Parse, Limit, Pdf, Xsd, Codelist, EdiSyntax, EdiStructure, Mapping };
+enum class DiagKind { Parse, Limit, Pdf, Xsd, Codelist, EdiSyntax, EdiStructure, Mapping, Io };
 enum class Severity { Error, Warning, Info };
 
 const char *ToString(DiagKind kind);
@@ -121,5 +121,9 @@ private:
 //! becomes one U+FFFD (Unicode best practice); overlongs, surrogates and > U+10FFFF are invalid.
 //! Valid input is returned unchanged.
 std::string ToValidUtf8(const std::string &s);
+
+//! How many maximal invalid subparts (= U+FFFD replacements by ToValidUtf8) the bytes hold, in one linear pass;
+//! `first_byte` is the offset of the first one when the result is > 0. Polls ctx->CheckCancel() every MiB.
+uint64_t CountInvalidUtf8(const uint8_t *s, size_t n, uint64_t &first_byte, const ParseContext *ctx = nullptr);
 
 } // namespace edi

@@ -47,11 +47,23 @@ std::string KnownSchemas() {
 namespace {
 ValidationRow FromDiagnostic(const Diagnostic &d) {
 	ValidationRow r;
-	r.kind = d.kind == DiagKind::Limit ? "limit" : d.kind == DiagKind::Pdf ? "pdf" : "syntax";
+	r.kind = d.kind == DiagKind::Limit ? "limit" : d.kind == DiagKind::Pdf ? "pdf" : d.kind == DiagKind::Io ? "io" : "syntax";
 	r.severity = "error";
 	r.location = d.location;
 	r.rule = d.rule;
 	r.message = d.message;
+	return r;
+}
+} // namespace
+
+namespace {
+ValidationRow ErrorRowFor(const Diagnostic &w) {
+	ValidationRow r;
+	r.kind = "syntax";
+	r.severity = "error";
+	r.location = w.location;
+	r.rule = w.rule;
+	r.message = w.message;
 	return r;
 }
 } // namespace
@@ -79,12 +91,14 @@ std::vector<DocumentValidation> ValidateDocuments(ByteView bytes, ParseContext &
 		ParseOptions opts;
 		opts.include_raw = false;
 		opts.keep_xml = true;
+		opts.map = false; // validation needs the tree, not the canonical model
 		docs = ParseDocuments(bytes, ctx, opts);
 	} catch (const EdiError &e) {
 		if (e.diag.rule == "limit.cancelled") {
 			throw;
 		}
 		DocumentValidation v;
+		v.file_level = true;
 		v.rows.push_back(FromDiagnostic(e.diag));
 		out.push_back(std::move(v));
 		return out;
@@ -92,6 +106,12 @@ std::vector<DocumentValidation> ValidateDocuments(ByteView bytes, ParseContext &
 	for (size_t i = 0; i < docs.size(); i++) {
 		DocumentValidation v;
 		v.document_index = i;
+		for (auto &w : docs[i].warnings) {
+			if (w.rule == "xml.encoding" && (!docs[i].xml || docs[i].xml->invalid_utf8 > 0)) {
+				// libxml2/xmllint reject invalid UTF-8; reading repairs it, validation must not
+				v.rows.push_back(ErrorRowFor(w));
+			}
+		}
 		const auto &d = docs[i].detection;
 		const xsd::Schema *s = forced;
 		if (!s && docs[i].xml) {

@@ -1,0 +1,133 @@
+# 03 Errors and warnings
+
+Every problem `erpl_edi` reports has a **rule**: a stable, dotted id such as `xml.doctype` or
+`map.value`. Match on the rule in your SQL, not on the message: messages may get clearer between
+releases, rules stay.
+
+## Where a problem shows up
+
+| What happened | Without `ignore_errors` | With `ignore_errors := true` |
+|---|---|---|
+| A usage mistake: wrong argument, unknown option, no matching files, a folder | the query fails at bind time: `read_invoice: … [read.option]` | the same: a usage mistake is never a row |
+| A file cannot be read or is not a document we know | the query fails: `read_invoice: <file>: <message> [rule] (use ignore_errors := true …)` | a row with `status = 'error'` and `error` filled |
+| A file reads, but something in it is off | a row with `status = 'warning'` and the details in `warnings` | the same |
+| A structural (XSD) finding | `validate_document` returns a row per finding; it never fails on content | – |
+
+`error` and every element of `warnings` have the same shape:
+
+| Field | Content |
+|---|---|
+| `kind` | `io`, `parse`, `pdf`, `limit`, `mapping` |
+| `severity` | `error`, `warning`, `info` (`info` is a note, not a problem; it does not make `status` a warning) |
+| `rule` | the stable id, listed below |
+| `location` | where: an XPath (`/rsm:CrossIndustryInvoice/…`), a column path (`totals.payable`, `lines[3].price.net`) or a PDF position (`pdf:obj 12`, `pdf:attachment factur-x.xml`) |
+| `message` | what is wrong and, where there is one, what to do |
+
+Group the problems of an inbox by rule:
+
+```sql
+SELECT error.rule, count(*) AS files
+FROM read_invoice('test/data/hostile/**', ignore_errors := true)
+WHERE status = 'error'
+GROUP BY ALL ORDER BY files DESC, error.rule;
+```
+
+```sql
+SELECT w.rule, w.location, count(*) AS times
+FROM read_invoice('test/data/edge/*.xml'), UNNEST(warnings) AS t(w)
+GROUP BY ALL ORDER BY ALL;
+```
+
+What real inbox debris looks like (an empty upload, a saved login page, truncated downloads, foreign
+XML; the files are in `test/data/debris`):
+
+```sql
+SELECT parse_filename(filename) AS file, status, coalesce(error.rule, warnings[1].rule) AS rule,
+       coalesce(error.message, warnings[1].message) AS message
+FROM read_invoice('test/data/debris/*.{xml,pdf}', ignore_errors := true)
+ORDER BY file;
+```
+
+## Usage mistakes (query errors, never rows)
+
+| Rule | Means | What to do |
+|---|---|---|
+| `read.no_files` | the path or glob matches no file | check the path; in a scheduled job pass `allow_empty := true` to get zero rows instead |
+| `read.directory` | the path is a folder | read what is in it: `'folder/*'`, or `'folder/**'` with subfolders |
+| `read.files` | `files` is NULL, contains a NULL, or is an empty name | pass a path, a glob or a list of paths |
+| `read.glob` | the file system cannot list the pattern (HTTP has no directory listing) | over `https://` pass the URLs as a list |
+| `read.pattern_limit` | the `{a,b}` alternatives expand to more than 4096 patterns, or the pattern is longer than 4096 characters or has more than 64 `{` groups | simplify the pattern or pass a list |
+| `read.option` | an option is NULL, out of range or unknown (`format := 'xrechnungg'`) | the message lists the allowed values |
+| `read.json` | the `document`/`raw` columns need DuckDB's json extension, which could not be loaded | `INSTALL json; LOAD json;`, or leave those columns out |
+| `validate.schema` | `schema :=` names no known schema | the message lists the schema ids |
+
+A misspelt parameter name is reported by DuckDB with a suggestion:
+`Invalid named parameter "ignore_error" for function read_invoice … Did you mean: "ignore_errors"`.
+
+## A file that cannot be read (error rows)
+
+| Rule | Means | What to do |
+|---|---|---|
+| `read.io` | the file cannot be opened or read (missing, no permission, connection lost) | check the path and the credentials; for remote files retry |
+| `read.empty` | the file is empty (0 bytes) | usually an upload or a copy that failed: fetch it again |
+| `detect.unknown` | not an e-invoice PDF or XML (the message says what it looks like: an HTML or XHTML page, a JPEG, a ZIP, plain text with its first 16 characters …) | nothing to read; filter these out with `status = 'error'` |
+| `detect.format_mismatch` | `format :=` insists on a format, and the file has another | `format :=` is an assertion, not a filter: use `WHERE format = '…'` to filter |
+| `xml.malformed` | not well-formed XML; "ends unexpectedly" means a truncated file | ask the sender for the file again |
+| `xml.doctype` | the XML has a DOCTYPE; refused, because a DTD can carry entity bombs and external entities (XXE) | e-invoices never need one: reject the file |
+| `xml.namespace` | an element uses a namespace prefix that is not declared | the file is broken: ask the sender |
+| `xml.encoding` | in `validate_document`: the bytes are not valid in the declared encoding (typically Latin-1 bytes in a file that says UTF-8) | ask the sender to fix the encoding declaration (`read_invoice` still reads the file, with a warning) |
+| `pdf.malformed` | the PDF structure is broken (bad cross-reference table, truncated stream, …) | ask the sender for the file again |
+| `pdf.damaged` | the PDF is truncated or damaged, and no embedded e-invoice could be found in what is left | almost always an incomplete download or upload: fetch it again. A limit or encryption found in a damaged file keeps its own rule (`limit.*`, `pdf.encrypted`), with the damage noted in the message |
+| `pdf.encrypted` | the PDF is encrypted | e-invoice PDFs must not be encrypted (PDF/A-3): ask for an unencrypted one |
+| `pdf.cycle` | the PDF's object references loop | the file is broken or hostile: reject it |
+| `pdf.unsupported_filter` | a stream uses a compression filter the reader does not decode (e.g. a TIFF predictor) | report it with the file if it is a genuine e-invoice |
+| `pdf.too_large` | a stream decodes to more than its allowed size | see `limit.decoded_bytes` |
+| `pdf.absurd_size` | the PDF claims an impossible number of objects | the file is broken or hostile: reject it |
+| `map.root` | the root element is not one the invoice mapper handles (detection normally prevents this) | report it with the file |
+
+## Limits (error rows)
+
+The readers bound their work so a hostile file cannot exhaust memory or time. A legitimate invoice
+does not come near these limits, except the file size.
+
+| Rule | Means | What to do |
+|---|---|---|
+| `limit.input_bytes` | the file is larger than `maximum_object_size` (16 MiB by default) | raise `maximum_object_size` if the file is genuine (scanned ZUGFeRD PDFs can be large) |
+| `limit.decoded_bytes` | the decompressed content exceeds 256 MiB (a decompression bomb) | reject the file |
+| `limit.nodes` | more than 5 million XML nodes or PDF objects | reject the file |
+| `limit.depth` | nesting deeper than 256 levels | reject the file |
+| `limit.namespaces` | more than 256 namespace declarations in scope | reject the file |
+| `limit.attachments` | more than 64 embedded files in a PDF | reject the file |
+| `limit.work` | the PDF needs more parsing work than any invoice would | reject the file |
+| `limit.memory` | out of memory while parsing | raise DuckDB's `memory_limit`, or read fewer files at once |
+
+Cancelling a query (Ctrl-C, `interrupt()`) stops it with DuckDB's interrupt error; it never becomes an
+error row (`limit.cancelled` is the core's internal name for it).
+
+## Warnings: the file reads, something is off
+
+| Rule | Means | What to do |
+|---|---|---|
+| `map.value` | a value does not fit its column (not a number, too many digits, an impossible date); the column is NULL. Also: more decimal places than the column has, rounded (trailing zeros such as `10.000000` are exact and give no warning) | the `location` names the column and the message the text found; fix the source, or read it from `raw` |
+| `map.date` | a CII date does not match its format (`102` = `YYYYMMDD`); `issue_date` etc. is NULL | as `map.value` |
+| `map.base64` | an embedded attachment is not valid base64; its `content` is NULL | ask the sender |
+| `map.not_yet` | a format we detect but cannot map yet (ZUGFeRD 1.0, KSeF, orders); `status` is `unmapped`, the source tree is in `raw` | read the fields you need from `raw` |
+| `read.not_an_invoice` | `read_invoice` read a document that is not an invoice (a PDF without an e-invoice, an order) | nothing: it is in the inbox, but not an invoice |
+| `xml.encoding` | invalid bytes for the declared encoding were replaced by `�` (U+FFFD); or the file declares an encoding the reader does not decode (anything but UTF-8/16/32, ASCII, Latin-1 and Windows-1252), so it was read as UTF-8 | names may be garbled: ask the sender to fix the encoding declaration |
+| `pdf.damaged` | the PDF is truncated or damaged (or complete, with wrong cross-reference offsets: the message says which), but the embedded invoice was recovered | the invoice is complete; consider fetching the PDF again |
+| `pdf.attachment_skipped` | an e-invoice attachment could not be decoded; another one was used | check which was used (`pdf_attachments()`) |
+| `pdf.multiple_candidates` | the PDF carries more than one e-invoice attachment; the best-ranked one was read | `pdf_attachments()` lists them all |
+| `pdf.xmp_profile` | the PDF's XMP metadata names another profile than the XML | the XML wins; tell the sender their PDF metadata is inconsistent |
+| `pdf.hybrid_override` | a hybrid-reference PDF whose two cross-reference sections disagree; read as PDF 1.5 readers do | other readers may see a different file: treat with care |
+
+## Structural validation (`validate_document` rows)
+
+The `xsd.*` rules and `xsd.no_schema` are explained in [02 Structural validation](02-validation.md#rules).
+A file that cannot be read gives one row with the read rule from the tables above (`kind` `io`,
+`syntax`, `pdf` or `limit`, and a NULL `document_index`).
+
+## `internal`
+
+An error with the rule `internal` or `xml.internal` (or one that ends with a link to the issue tracker) is a bug in
+`erpl_edi`, not a problem with your file. Please report it, with the file if you can share it:
+<https://github.com/DataZooDE/erpl-edi/issues>.

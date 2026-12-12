@@ -169,7 +169,7 @@ unknown schema 'cii-full' (known: cii-minimum, cii-basic-wl, cii-basic, cii-en16
 # the same rule (kind syntax/limit/pdf), and no hostile file is reported valid by accident
 statement ok
 CREATE TABLE hostile_read AS
-SELECT filename, regexp_extract(error, '\[([a-z_.]+)\]', 1) AS rule
+SELECT filename, error.rule AS rule
 FROM read_document('test/data/hostile/**/*.{pdf,xml}', ignore_errors := true, include_raw := false)
 WHERE error IS NOT NULL;
 
@@ -183,10 +183,17 @@ WHERE v.rule IS DISTINCT FROM r.rule
 ORDER BY 1;
 ----
 
-query I
-SELECT count(*) FROM hostile_val WHERE kind NOT IN ('xsd', 'scope') AND filename NOT IN (SELECT filename FROM hostile_read);
+# the only file validation rejects that reading accepts: invalid UTF-8 (read repairs it with a warning,
+# validation reports it like libxml2 does)
+query TTT
+SELECT filename, kind, rule FROM hostile_val WHERE kind NOT IN ('xsd', 'scope') AND filename NOT IN (SELECT filename FROM hostile_read);
 ----
-0
+test/data/hostile/xml/bad_utf8_note.xml	syntax	xml.encoding
+
+query TT
+SELECT status, [w.rule FOR w IN warnings] FROM read_document('test/data/hostile/xml/bad_utf8_note.xml');
+----
+warning	[xml.encoding]
 
 # a missing or unreadable file is a row (kind io, rule read.io), not a failed batch
 query TTTT

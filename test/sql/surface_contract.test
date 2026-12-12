@@ -24,15 +24,15 @@ SELECT count(*) FROM inbox;
 4
 
 # the non-invoices have no invoice fields and say why; the invoice reads; the non-document errors
-query TTTTT
-SELECT replace(filename, 'test/data/', ''), format, number,
-       list_transform(warnings, lambda w: w.rule)::VARCHAR, regexp_extract(error, '\[([a-z_.]+)\]', 1)
+query TTTTTT
+SELECT replace(filename, 'test/data/', ''), status, format, number,
+       list_transform(warnings, lambda w: w.rule)::VARCHAR, error.rule
 FROM inbox ORDER BY filename;
 ----
-LICENSE	NULL	NULL	[]	detect.unknown
-committed/akretion/xml/order-x-basic.xml	order-x	NULL	[map.not_yet, read.not_an_invoice]	NULL
-committed/kosit/standard/01.01a-INVOICE_ubl.xml	xrechnung	123456XX	[]	NULL
-hostile/pdf/plain.pdf	none	NULL	[read.not_an_invoice]	NULL
+LICENSE	error	NULL	NULL	[]	detect.unknown
+committed/akretion/xml/order-x-basic.xml	not_an_invoice	order-x	NULL	[map.not_yet, read.not_an_invoice]	NULL
+committed/kosit/standard/01.01a-INVOICE_ubl.xml	ok	xrechnung	123456XX	[]	NULL
+hostile/pdf/plain.pdf	unrecognised	none	NULL	[read.not_an_invoice]	NULL
 
 # without ignore_errors a non-invoice is still a row (it is not an error), the non-document fails
 query T
@@ -65,12 +65,12 @@ read_document: LICENSE: not a supported business document
 statement error
 SELECT document_parse(content) FROM read_blob('test/data/hostile/pdf/plain.pdf');
 ----
-[document.unmapped]
+the PDF has no embedded e-invoice [detect.unknown]
 
 statement error
 SELECT document_parse(content) FROM read_blob('test/data/committed/akretion/xml/order-x-basic.xml');
 ----
-[document.unmapped]
+no canonical model yet for an order (order-x 1.0) [map.not_yet]
 
 # --- F15: pdf_attachments over a mixed BLOB column is NULL for non-PDF rows ---------------------
 query TT
@@ -132,11 +132,11 @@ no files match 'no/such/dir/*.xml' [read.no_files]
 
 # an unreadable file: plain message with its rule (not exception JSON), no bug-report footer
 # (the OS wording differs between platforms: only the file name and the rule are pinned)
-query T
-SELECT error LIKE '%no_such_invoice.xml%[read.io]' AND error NOT LIKE '%exception_type%'
+query TTTTT
+SELECT error.rule, error.kind, error.message LIKE '%no_such_invoice.xml%' AND error.message NOT LIKE '%exception_type%', status, document_index
 FROM read_document(['test/data/no_such_invoice.xml'], ignore_errors := true);
 ----
-true
+read.io	io	true	error	NULL
 
 statement error
 SELECT * FROM read_document('test/data/no_such_invoice.xml')

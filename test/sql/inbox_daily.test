@@ -1,0 +1,297 @@
+# name: test/sql/inbox_daily.test
+# description: The daily inbox job (release hardening): every file is a row with a status, errors are
+#   structured, an empty inbox is not a failure when asked, bad values never turn NULL silently, and
+#   every usage mistake names the function, the argument and the fix.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+# --- status: one word per file, for WHERE and GROUP BY ---------------------------------------------
+statement ok
+CREATE TABLE inbox AS
+SELECT replace(filename, 'test/data/', '') AS file, status, error.rule AS error_rule
+FROM read_invoice(['LICENSE',
+                   'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml',
+                   'test/data/committed/akretion/xml/order-x-basic.xml',
+                   'test/data/hostile/pdf/plain.pdf',
+                   'test/data/edge/ubl_amount_too_large.xml'], ignore_errors := true);
+
+query TTT
+SELECT * FROM inbox ORDER BY file;
+----
+LICENSE	error	detect.unknown
+committed/akretion/xml/order-x-basic.xml	not_an_invoice	NULL
+committed/kosit/standard/01.01a-INVOICE_ubl.xml	ok	NULL
+edge/ubl_amount_too_large.xml	warning	NULL
+hostile/pdf/plain.pdf	unrecognised	NULL
+
+# read_document has the same status column (an order is recognised but not mapped yet)
+query TT
+SELECT replace(filename, 'test/data/', ''), status
+FROM read_document(['test/data/committed/akretion/xml/order-x-basic.xml', 'test/data/hostile/pdf/plain.pdf'])
+ORDER BY 1;
+----
+committed/akretion/xml/order-x-basic.xml	unmapped
+hostile/pdf/plain.pdf	unrecognised
+
+# --- error is a struct like a warning: rule, kind, location, message -------------------------------
+query TTTT
+SELECT error.kind, error.severity, error.rule, error.message
+FROM read_invoice('LICENSE', ignore_errors := true);
+----
+parse	error	detect.unknown	not a supported business document: looks like plain text (starts with 'License text cop...'); expected an e-invoice PDF or XML
+
+# an error row has no document: document_index is NULL, like the detection columns
+query TT
+SELECT document_index IS NULL, format IS NULL FROM read_invoice('LICENSE', ignore_errors := true);
+----
+true	true
+
+# --- a value that does not fit its column: NULL plus a map.value warning that names the column -----
+query TTTT
+SELECT replace(filename, 'test/data/edge/', ''), totals.payable::VARCHAR, issue_date::VARCHAR,
+       [w.rule || ' ' || w.location FOR w IN warnings]
+FROM read_invoice('test/data/edge/*.xml') ORDER BY 1;
+----
+cii_amount_comma.xml	NULL	2016-04-04	[map.value totals.payable]
+cii_date_feb30.xml	336.9000	NULL	[map.value issue_date]
+ubl_amount_rounded.xml	336.9001	2016-04-04	[map.value totals.payable]
+ubl_amount_too_large.xml	NULL	2016-04-04	[map.value totals.payable]
+
+query T
+SELECT warnings[1].message FROM read_invoice('test/data/edge/cii_amount_comma.xml');
+----
+'1.234,56' is not a decimal number (expected digits with a '.' as decimal separator); totals.payable is NULL
+
+query T
+SELECT warnings[1].message FROM read_invoice('test/data/edge/ubl_amount_too_large.xml');
+----
+'1234567890123456.78' is too large for totals.payable (at most 15 digits before the decimal point); totals.payable is NULL
+
+# --- NULLs are NULL for every operator, whichever columns are selected (DuckDB 2.0 vector sizes) ----
+query TT
+SELECT issue_date IS NULL, project_reference IS NULL FROM read_invoice('test/data/edge/cii_date_feb30.xml');
+----
+true	true
+
+query T
+SELECT location IS NULL FROM validate_document('test/data/hostile/pdf/plain.pdf');
+----
+true
+
+# --- an empty inbox ---------------------------------------------------------------------------------
+statement error
+SELECT * FROM read_invoice('test/data/no_such_folder/*.xml');
+----
+read_invoice: no files match 'test/data/no_such_folder/*.xml' [read.no_files] (pass allow_empty := true to get no rows instead)
+
+query I
+SELECT count(*) FROM read_invoice('test/data/no_such_folder/*.xml', allow_empty := true);
+----
+0
+
+# one empty pattern in a list does not lose the others
+query I
+SELECT count(*) FROM read_invoice(['test/data/edge/*.xml', 'test/data/no_such_folder/*.pdf'], allow_empty := true);
+----
+4
+
+query I
+SELECT count(*) FROM validate_document('test/data/no_such_folder/*.xml', allow_empty := true);
+----
+0
+
+# --- usage mistakes: the function, the argument and the fix, never internals or a bug-report link ---
+statement error
+SELECT * FROM read_invoice('test/data/committed/kosit');
+----
+read_invoice: 'test/data/committed/kosit' is a folder; to read the files in it use 'test/data/committed/kosit/*', or 'test/data/committed/kosit/**' to include subfolders [read.directory]
+
+statement error
+SELECT * FROM read_invoice('test/data/edge/*.xml', ignore_error := true);
+----
+<REGEX>:.*Invalid named parameter "ignore_error" for function read_invoice.*ignore_errors.*
+
+statement error
+SELECT * FROM read_invoice(NULL);
+----
+read_invoice: files is NULL; pass a path, a glob such as 'inbox/**' or a list of paths [read.files]
+
+statement error
+SELECT * FROM read_document('test/data/edge/*.xml', format := 'xrechnungg');
+----
+read_document: unknown format 'xrechnungg' (use one of: auto, zugferd, xrechnung, peppol, order-x, ksef, cii, ubl) [read.option]
+
+statement error
+SELECT * FROM read_invoice('test/data/edge/*.xml', maximum_object_size := 0);
+----
+read_invoice: maximum_object_size must be a positive number of bytes, got 0 [read.option]
+
+statement error
+SELECT * FROM read_invoice('x{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}.xml');
+----
+[read.pattern_limit]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf', format := 'peppol');
+----
+read_invoice: test/data/committed/akretion/pdf/invoice_EN16931.pdf: format := 'peppol' was requested, but the file holds a zugferd document; format := insists on a format, to filter use WHERE format = 'peppol' [detect.format_mismatch] (use ignore_errors := true to get an error row instead)
+
+# no internal names, no issue link on any of them
+statement error
+SELECT * FROM read_invoice(123);
+----
+<!REGEX>:.*(__erpl_edi|Please report).*
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/kosit');
+----
+<!REGEX>:.*Please report.*
+
+statement error
+SELECT * FROM validate_document('test/data/edge/*.xml', schema := 'cii-en16932');
+----
+<!REGEX>:.*Please report.*
+
+# --- braces: only {a,b} alternatives expand; duplicates once; literal {x} stays literal ---------------
+query I
+SELECT count(*) FROM read_invoice('test/data/edge/{cii_amount_comma,cii_amount_comma,ubl_amount_rounded}.xml');
+----
+2
+
+statement error
+SELECT * FROM read_invoice('test/data/edge/rechnung{2024}.xml');
+----
+<REGEX>:.*rechnung\{2024\}\.xml.*\[read\.io\].*
+
+# --- validate_document honours maximum_object_size for the parse as well as for the file ----------
+statement ok
+COPY (SELECT '<?xml version="1.0"?><x>' || repeat('a', 70 * 1024 * 1024) || '</x>' AS s)
+TO '__TEST_DIR__/big.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT kind, rule FROM validate_document('__TEST_DIR__/big.xml', maximum_object_size := 100000000);
+----
+scope	xsd.no_schema
+
+query TT
+SELECT kind, rule FROM validate_document('__TEST_DIR__/big.xml');
+----
+limit	limit.input_bytes
+
+# the file-level row has no document index
+query T
+SELECT document_index IS NULL FROM validate_document('__TEST_DIR__/big.xml');
+----
+true
+
+# --- raw: a column only with include_raw (never a silently NULL column); built only when selected ----
+query TT
+SELECT raw IS NOT NULL, status FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
+----
+true	ok
+
+query T
+SELECT raw IS NOT NULL FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', include_raw := true);
+----
+true
+
+statement error
+SELECT raw FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
+----
+Referenced column "raw" not found
+
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', include_raw := false)) WHERE column_name = 'raw';
+----
+0
+
+# --- crew re-review fixes ---------------------------------------------------------------------------
+
+# trailing zeros beyond the column's scale are exact, not "rounded" (KoSIT 03.06a has 10.000000000000000000)
+query TI
+SELECT status, len([w FOR w IN warnings IF w.rule = 'map.value'])
+FROM read_invoice('test/data/committed/kosit/standard/03.06a-INVOICE_uncefact.xml');
+----
+ok	0
+
+# 336.90005 still warns: a dropped digit is not 0
+query T
+SELECT warnings[1].message FROM read_invoice('test/data/edge/ubl_amount_rounded.xml');
+----
+'336.90005' has more than 4 decimal places; totals.payable is rounded to 336.9001
+
+# one file, one status: read_document runs the same value checks as read_invoice
+query TTT
+SELECT d.status, i.status, d.warnings[1].location
+FROM read_document('test/data/edge/cii_amount_comma.xml') d, read_invoice('test/data/edge/cii_amount_comma.xml') i;
+----
+warning	warning	totals.payable
+
+# schema := NULL is the default (a nullable job parameter must not fail the job)
+query I
+SELECT count(*) FROM (
+  SELECT rule, location FROM validate_document('test/data/edge/*.xml', schema := NULL)
+  EXCEPT ALL
+  SELECT rule, location FROM validate_document('test/data/edge/*.xml'));
+----
+0
+
+# a pathological pattern is a usage error, not a stack overflow
+statement error
+SELECT * FROM read_invoice(repeat('{}', 100000));
+----
+[read.pattern_limit]
+
+# ---- inbox debris: every file says what it is (test/data/debris, generated by scripts/gen_edge_fixtures.py)
+
+query TTTT
+SELECT parse_filename(filename), status, error.rule, error.message
+FROM read_invoice('test/data/debris/*.{xml,pdf}', ignore_errors := true)
+WHERE status = 'error' ORDER BY 1;
+----
+empty.xml	error	read.empty	the file is empty (0 bytes)
+header_only.pdf	error	pdf.malformed	the file starts like a PDF but contains no PDF objects (an empty or cut-off PDF); get a complete copy of the file
+login_page.xml	error	detect.unknown	not a supported business document: an HTML page (starts with <!DOCTYPE html); expected an e-invoice PDF or XML
+truncated_invoice.pdf	error	pdf.damaged	the PDF is damaged: no startxref marker at the end of the file (truncated?); no embedded e-invoice could be found in what is left; get a complete copy of the file
+truncated_invoice.xml	error	xml.malformed	the XML ends unexpectedly at byte 4810 (truncated file?)
+xhtml_page.xml	error	detect.unknown	not a supported business document: an HTML page (starts with <!DOCTYPE html); expected an e-invoice PDF or XML
+
+# foreign XML names its root; a PDF missing only its tail still gives the invoice, with a warning
+query TTTT
+SELECT parse_filename(filename), status, warnings[1].rule, warnings[1].message
+FROM read_invoice('test/data/debris/*.{xml,pdf}', ignore_errors := true)
+WHERE status <> 'error' ORDER BY 1;
+----
+catalog.xml	unrecognised	read.not_an_invoice	well-formed XML, but not a supported business document (root element <catalog> in namespace 'urn:example:books'); invoice columns are NULL
+truncated_tail.pdf	warning	pdf.damaged	the PDF is damaged: no startxref marker at the end of the file (truncated?); the embedded invoice was recovered
+
+# the recovered invoice is the whole invoice: identical to the intact PDF's
+query I
+SELECT count(*) FROM (
+  SELECT * EXCLUDE (filename, status, warnings) FROM read_invoice('test/data/debris/truncated_tail.pdf')
+  EXCEPT
+  SELECT * EXCLUDE (filename, status, warnings) FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf'));
+----
+0
+
+# without ignore_errors the query error names the file, the rule and the way out
+statement error
+SELECT * FROM read_invoice('test/data/debris/empty.xml');
+----
+read_invoice: test/data/debris/empty.xml: the file is empty (0 bytes) [read.empty] (use ignore_errors := true to get an error row instead)
+
+# document_parse names the root of foreign XML
+statement error
+SELECT document_parse(content) FROM read_blob('test/data/debris/catalog.xml');
+----
+document_parse: well-formed XML, but not a supported business document (root element <catalog> in namespace 'urn:example:books') [detect.unknown]
+
+# a recognised document without a mapping says where its data is
+query TT
+SELECT status, [w.message FOR w IN warnings IF w.rule = 'map.not_yet'][1]
+FROM read_invoice('test/data/committed/akretion/xml/order-x-basic.xml');
+----
+not_an_invoice	no mapping to the order class for order-x 1.0 yet; its source tree is in the raw column (read_document, or read_invoice with include_raw := true)

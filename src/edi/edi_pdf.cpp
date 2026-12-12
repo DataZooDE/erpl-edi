@@ -303,6 +303,12 @@ private:
 	size_t base_ = 0; // offset of "%PDF-"
 	std::unordered_map<uint32_t, Entry> xref_, scan_;
 	uint32_t hybrid_overrides_ = 0; // free table entries replaced by /XRefStm entries (R-S15)
+	std::string damaged_reason_;    // set when the xref could not be used and objects were recovered by scanning
+	void MarkDamaged(const char *reason) {
+		if (damaged_reason_.empty()) {
+			damaged_reason_ = reason;
+		}
+	}
 	std::unordered_map<uint32_t, std::unique_ptr<Obj>> cache_;
 	std::unordered_set<uint32_t> in_progress_;
 	std::unordered_map<uint32_t, std::unique_ptr<ObjStm>> objstms_;
@@ -1067,11 +1073,13 @@ bool Doc::LoadXref() {
 		p = f + 1;
 	}
 	if (sx == NPOS) {
+		MarkDamaged("no startxref marker at the end of the file (truncated?)");
 		return false;
 	}
 	Lex lx {d_, n_, sx + 9};
 	int64_t start = 0;
 	if (!lx.ReadInt(start)) {
+		MarkDamaged("the startxref offset at the end of the file is unreadable");
 		return false;
 	}
 	try {
@@ -1119,9 +1127,21 @@ bool Doc::LoadXref() {
 		if (e.diag.kind == DiagKind::Pdf && e.diag.rule == "pdf.malformed") {
 			xref_.clear();
 			have_root_ = false;
+			// A file that still ends in %%EOF is complete; only its index is wrong (a generator bug that
+			// viewers repair silently). Say that rather than "truncated".
+			bool complete = false;
+			for (size_t k = n_ > 1024 ? n_ - 1024 : 0; k + 5 <= n_ && !complete; k++) {
+				complete = std::memcmp(d_ + k, "%%EOF", 5) == 0;
+			}
+			MarkDamaged(complete ? "the file is complete, but its cross-reference offsets are wrong; the objects "
+			                       "were recovered by scanning"
+			                     : "the cross-reference table is damaged");
 			return false;
 		}
 		throw;
+	}
+	if (xref_.empty()) {
+		MarkDamaged("the cross-reference table is empty");
 	}
 	return !xref_.empty();
 }
@@ -1747,6 +1767,7 @@ PdfInfo Doc::Run(const PdfSelection &sel) {
 	};
 	const Val *root = resolve_root();
 	if (!root && !scanned_) {
+		MarkDamaged("the document catalogue cannot be found through the cross-reference table");
 		EnsureScan();
 		root = resolve_root();
 	}
@@ -1754,8 +1775,10 @@ PdfInfo Doc::Run(const PdfSelection &sel) {
 		root = FindCatalogue();
 	}
 	if (xref_.empty() && scan_.empty()) {
-		Fail("pdf.malformed", "no PDF objects found", ByteLoc(h));
+		Fail("pdf.malformed", "the file starts like a PDF but contains no PDF objects (an empty or cut-off PDF); get a complete copy of the file", ByteLoc(h));
 	}
+	info.damaged = !damaged_reason_.empty();
+	info.damaged_reason = damaged_reason_;
 	if (!root) {
 		return info; // a PDF without a readable catalogue: no attachments
 	}

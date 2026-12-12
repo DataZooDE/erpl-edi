@@ -105,11 +105,12 @@ void DetectFun(DataChunk &args, ExpressionState &state, Vector &result) {
 			auto ctx = ScalarContext(state);
 			edi::ParseOptions opt;
 			opt.include_raw = false;
+			opt.map = false; // detection only
 			auto docs = edi::ParseDocuments(edi::ByteView(bytes), ctx, opt);
 			auto &d = docs.at(0).detection;
 			// Well-formed but not a business document we know: say so, as for non-XML input.
 			auto error = d.format == "unknown"
-			                 ? Value("well-formed XML, but not a supported business document [detect.unknown]")
+			                 ? Value(edi::DescribeUnknownXml(d) + " [detect.unknown]")
 			                 : Value(LogicalType::VARCHAR);
 			s = {{"format", Str(d.format)},           {"syntax", Str(d.syntax)},
 			     {"container", Str(d.container)},     {"version", Str(d.version)},
@@ -143,12 +144,17 @@ void ParseJsonFun(DataChunk &args, ExpressionState &state, Vector &result) {
 			auto &doc = docs.at(0);
 			if (doc.document_json.empty()) {
 				auto &d = doc.detection;
-				auto what = d.format == "none" ? string("a PDF without an embedded e-invoice")
-				                               : "a " + (d.document_class.empty() ? d.format : d.document_class) +
-				                                     " (" + d.format + ")";
-				throw InvalidInputException("document_parse: no canonical model for %s yet [document.unmapped] "
-				                            "(read_document returns its source tree as raw)",
-				                            what);
+				if (d.format == "none") {
+					throw InvalidInputException("document_parse: the PDF has no embedded e-invoice [detect.unknown]");
+				}
+				if (d.document_class.empty()) {
+					throw InvalidInputException("document_parse: %s [detect.unknown]", edi::DescribeUnknownXml(d));
+				}
+				auto cls = d.document_class;
+				auto article = string("aeiou").find(cls[0]) != string::npos ? "an " : "a ";
+				throw InvalidInputException("document_parse: no canonical model yet for %s%s (%s%s) [map.not_yet]; "
+				                            "read_document returns its source tree in the raw column",
+				                            article, cls, d.format, d.version.empty() ? "" : " " + d.version);
 			}
 			return Str(doc.document_json);
 		} catch (edi::EdiError &e) {
@@ -242,7 +248,7 @@ void ModelFun(ClientContext &, TableFunctionInput &input, DataChunk &output) {
 		output.SetValue(1, n, Value(s.rows[s.pos].path));
 		output.SetValue(2, n, Value(s.rows[s.pos].type));
 	}
-	output.SetCardinality(n);
+	output.SetChildCardinality(n);
 }
 
 } // namespace

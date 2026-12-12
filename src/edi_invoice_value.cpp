@@ -1,0 +1,430 @@
+#include "edi_invoice_value.hpp"
+
+#include "duckdb/main/client_context.hpp"
+#include "edi_files.hpp"
+
+namespace duckdb {
+
+namespace {
+
+using edi::Diagnostic;
+
+//! Builds STRUCT and LIST values against the edi_invoice type, by field name, so the C++ code
+//! below and the SQL type text in edi_types.cpp cannot drift apart silently.
+class Builder {
+public:
+	explicit Builder(std::vector<Diagnostic> &warnings) : warnings_(warnings) {
+	}
+
+	using Fields = std::vector<std::pair<const char *, Value>>;
+
+	//! A STRUCT of `type` from named fields; NULL when every field is NULL. An unknown name is a bug.
+	static Value Struct(const LogicalType &type, Fields fields) {
+		auto &children = StructType::GetChildTypes(type);
+		vector<Value> values;
+		values.reserve(children.size());
+		for (auto &c : children) {
+			values.emplace_back(c.second);
+		}
+		bool any = false;
+		for (auto &f : fields) {
+			bool found = false;
+			for (idx_t i = 0; i < children.size(); i++) {
+				if (children[i].first == f.first) {
+					any |= !f.second.IsNull();
+					values[i] = std::move(f.second);
+					found = true;
+					break;
+				}
+			}
+			if (!found) {
+				throw InternalException("edi_invoice has no field '%s'", f.first);
+			}
+		}
+		if (!any) {
+			return Value(type);
+		}
+		return Value::STRUCT(type, std::move(values));
+	}
+
+	static const LogicalType &Child(const LogicalType &struct_type, const char *name) {
+		for (auto &c : StructType::GetChildTypes(struct_type)) {
+			if (c.first == name) {
+				return c.second;
+			}
+		}
+		throw InternalException("edi_invoice has no field '%s'", name);
+	}
+
+	static Value List(const LogicalType &list_type, vector<Value> items) {
+		if (items.empty()) {
+			return Value(list_type);
+		}
+		return Value::LIST(ListType::GetChildType(list_type), std::move(items));
+	}
+
+	static Value Str(const std::string &s) {
+		return s.empty() ? Value(LogicalType::VARCHAR) : Value(ValidUtf8(s));
+	}
+
+	static Value Strings(const std::vector<std::string> &items) {
+		vector<Value> v;
+		for (auto &s : items) {
+			v.push_back(Str(s));
+		}
+		return List(LogicalType::LIST(LogicalType::VARCHAR), std::move(v));
+	}
+
+	//! An exact decimal string into DECIMAL(w,s): shape and range are checked here so a bad value is
+	//! a warning naming the column, never a silent NULL.
+	Value Dec(const std::string &text, const LogicalType &type, const std::string &path) {
+		if (text.empty()) {
+			return Value(type);
+		}
+		size_t i = 0;
+		if (text[i] == '+' || text[i] == '-') {
+			i++;
+		}
+		size_t int_digits = 0, frac_digits = 0, significant_int = 0;
+		bool dot = false, ok = i < text.size(), leading = true, dropped_nonzero = false;
+		const auto max_frac = DecimalType::GetScale(type);
+		for (; i < text.size() && ok; i++) {
+			char c = text[i];
+			if (c >= '0' && c <= '9') {
+				if (dot) {
+					frac_digits++;
+					if (frac_digits > max_frac && c != '0') {
+						dropped_nonzero = true; // 10.000000 fits exactly; 336.90005 is rounded
+					}
+				} else {
+					int_digits++;
+					if (c != '0' || !leading) {
+						leading = false;
+						significant_int++;
+					}
+				}
+			} else if (c == '.' && !dot) {
+				dot = true;
+			} else {
+				ok = false;
+			}
+		}
+		ok = ok && (int_digits + frac_digits) > 0;
+		if (!ok) {
+			Warn(path, "'" + Snippet(text) + "' is not a decimal number (expected digits with a '.' as decimal "
+			                                 "separator); " + path + " is NULL");
+			return Value(type);
+		}
+		auto width = DecimalType::GetWidth(type);
+		auto scale = DecimalType::GetScale(type);
+		if (significant_int > static_cast<size_t>(width - scale)) {
+			Warn(path, "'" + Snippet(text) + "' is too large for " + path + " (at most " +
+			               std::to_string(width - scale) + " digits before the decimal point); " + path +
+			               " is NULL");
+			return Value(type);
+		}
+		auto cast = Value(text).DefaultTryCastAs(type);
+		if (!cast) {
+			Warn(path, "'" + Snippet(text) + "' cannot be converted to " + type.ToString() + "; " + path + " is NULL");
+			return Value(type);
+		}
+		if (dropped_nonzero) {
+			Warn(path, "'" + Snippet(text) + "' has more than " + std::to_string(scale) + " decimal places; " + path +
+			               " is rounded to " + cast->ToString());
+		}
+		return std::move(*cast);
+	}
+
+	//! "YYYY-MM-DD" (the mappers' canonical form) into DATE; an impossible date (2024-02-30) warns.
+	Value Date(const std::string &text, const std::string &path) {
+		if (text.empty()) {
+			return Value(LogicalType::DATE);
+		}
+		bool shape = text.size() == 10 && text[4] == '-' && text[7] == '-';
+		for (size_t i = 0; shape && i < text.size(); i++) {
+			shape = (i == 4 || i == 7) || (text[i] >= '0' && text[i] <= '9');
+		}
+		optional<Value> cast;
+		if (shape) {
+			cast = Value(text).DefaultTryCastAs(LogicalType::DATE);
+		}
+		if (!cast) {
+			Warn(path, "'" + Snippet(text) + "' is not a valid calendar date; " + path + " is NULL");
+			return Value(LogicalType::DATE);
+		}
+		return std::move(*cast);
+	}
+
+	Value Timestamp(const std::string &text, const std::string &path) {
+		if (text.empty()) {
+			return Value(LogicalType::TIMESTAMP);
+		}
+		auto cast = Value(text).DefaultTryCastAs(LogicalType::TIMESTAMP);
+		if (!cast) {
+			Warn(path, "'" + Snippet(text) + "' is not a valid timestamp; " + path + " is NULL");
+			return Value(LogicalType::TIMESTAMP);
+		}
+		return std::move(*cast);
+	}
+
+private:
+	static std::string Snippet(const std::string &text) {
+		auto s = ValidUtf8(text.size() > 40 ? text.substr(0, 40) + "..." : text);
+		return s;
+	}
+
+	void Warn(const std::string &path, std::string message) {
+		Diagnostic d;
+		d.kind = edi::DiagKind::Mapping;
+		d.severity = edi::Severity::Warning;
+		d.rule = "map.value";
+		d.location = path;
+		d.message = std::move(message);
+		warnings_.push_back(std::move(d));
+	}
+
+	std::vector<Diagnostic> &warnings_;
+};
+
+std::string Idx(const std::string &path, size_t i) {
+	return path + "[" + std::to_string(i + 1) + "]";
+}
+
+Value SchemeValue(const LogicalType &type, const edi::SchemeId &s) {
+	return Builder::Struct(type, {{"scheme", Builder::Str(s.scheme)}, {"id", Builder::Str(s.id)}});
+}
+
+Value SchemeList(const LogicalType &list_type, const std::vector<edi::SchemeId> &items) {
+	vector<Value> v;
+	for (auto &s : items) {
+		v.push_back(SchemeValue(ListType::GetChildType(list_type), s));
+	}
+	return Builder::List(list_type, std::move(v));
+}
+
+Value PartyValue(const LogicalType &t, const edi::Party &p) {
+	using B = Builder;
+	auto &addr = B::Child(t, "address");
+	auto &contact = B::Child(t, "contact");
+	return B::Struct(
+	    t, {{"name", B::Str(p.name)},
+	        {"trading_name", B::Str(p.trading_name)},
+	        {"ids", SchemeList(B::Child(t, "ids"), p.ids)},
+	        {"legal_id", SchemeValue(B::Child(t, "legal_id"), p.legal_id)},
+	        {"vat_id", B::Str(p.vat_id)},
+	        {"tax_number", B::Str(p.tax_number)},
+	        {"electronic_address", SchemeValue(B::Child(t, "electronic_address"), p.electronic_address)},
+	        {"address", B::Struct(addr, {{"lines", B::Strings(p.address.lines)},
+	                                     {"city", B::Str(p.address.city)},
+	                                     {"postcode", B::Str(p.address.postcode)},
+	                                     {"subdivision", B::Str(p.address.subdivision)},
+	                                     {"country", B::Str(p.address.country)}})},
+	        {"contact", B::Struct(contact, {{"name", B::Str(p.contact.name)},
+	                                        {"phone", B::Str(p.contact.phone)},
+	                                        {"email", B::Str(p.contact.email)}})}});
+}
+
+Value AllowanceCharges(Builder &b, const LogicalType &list_type, const std::vector<edi::AllowanceCharge> &acs,
+                       const std::string &path) {
+	auto &t = ListType::GetChildType(list_type);
+	vector<Value> v;
+	for (size_t i = 0; i < acs.size(); i++) {
+		auto &a = acs[i];
+		auto p = Idx(path, i);
+		v.push_back(Builder::Struct(
+		    t, {{"is_charge", Value::BOOLEAN(a.is_charge)},
+		        {"amount", b.Dec(a.amount, Builder::Child(t, "amount"), p + ".amount")},
+		        {"base_amount", b.Dec(a.base_amount, Builder::Child(t, "base_amount"), p + ".base_amount")},
+		        {"percent", b.Dec(a.percent, Builder::Child(t, "percent"), p + ".percent")},
+		        {"reason", Builder::Str(a.reason)},
+		        {"reason_code", Builder::Str(a.reason_code)},
+		        {"vat_category", Builder::Str(a.vat_category)},
+		        {"vat_rate", b.Dec(a.vat_rate, Builder::Child(t, "vat_rate"), p + ".vat_rate")}}));
+	}
+	return Builder::List(list_type, std::move(v));
+}
+
+} // namespace
+
+Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<edi::Diagnostic> &warnings,
+                     ClientContext *context) {
+	using B = Builder;
+	Builder b(warnings);
+
+	auto &meta_t = B::Child(T, "meta");
+	auto meta = B::Struct(meta_t, {{"sender", B::Str(inv.meta.sender)},
+	                               {"receiver", B::Str(inv.meta.receiver)},
+	                               {"control_ref", B::Str(inv.meta.control_ref)},
+	                               {"prepared_at", b.Timestamp(inv.meta.prepared_at, "meta.prepared_at")},
+	                               {"test", inv.meta.test ? Value::BOOLEAN(true) : Value(LogicalType::BOOLEAN)}});
+
+	auto &prec_t = B::Child(T, "preceding_invoices");
+	vector<Value> preceding;
+	for (size_t i = 0; i < inv.preceding_invoices.size(); i++) {
+		auto &p = inv.preceding_invoices[i];
+		preceding.push_back(B::Struct(ListType::GetChildType(prec_t),
+		                              {{"number", B::Str(p.number)},
+		                               {"issue_date", b.Date(p.issue_date, Idx("preceding_invoices", i) + ".issue_date")}}));
+	}
+
+	auto &notes_t = B::Child(T, "notes");
+	vector<Value> notes;
+	for (auto &n : inv.notes) {
+		notes.push_back(B::Struct(ListType::GetChildType(notes_t), {{"subject", B::Str(n.subject)}, {"text", B::Str(n.text)}}));
+	}
+
+	auto &del_t = B::Child(T, "delivery");
+	auto delivery = B::Struct(del_t, {{"party", PartyValue(B::Child(del_t, "party"), inv.delivery.party)},
+	                                  {"date", b.Date(inv.delivery.date, "delivery.date")},
+	                                  {"period_start", b.Date(inv.delivery.period_start, "delivery.period_start")},
+	                                  {"period_end", b.Date(inv.delivery.period_end, "delivery.period_end")}});
+
+	auto &pay_t = B::Child(T, "payment");
+	auto &acc_t = B::Child(pay_t, "accounts");
+	vector<Value> accounts;
+	for (auto &a : inv.payment.accounts) {
+		accounts.push_back(B::Struct(ListType::GetChildType(acc_t),
+		                             {{"iban", B::Str(a.iban)}, {"bic", B::Str(a.bic)}, {"name", B::Str(a.name)}}));
+	}
+	auto payment = B::Struct(
+	    pay_t, {{"means_code", B::Str(inv.payment.means_code)},
+	            {"remittance", B::Str(inv.payment.remittance)},
+	            {"accounts", B::List(acc_t, std::move(accounts))},
+	            {"card", B::Struct(B::Child(pay_t, "card"), {{"pan_last4", B::Str(inv.payment.card_pan_last4)},
+	                                                         {"holder", B::Str(inv.payment.card_holder)}})},
+	            {"mandate", B::Struct(B::Child(pay_t, "mandate"),
+	                                  {{"reference", B::Str(inv.payment.mandate_reference)},
+	                                   {"creditor_id", B::Str(inv.payment.creditor_id)},
+	                                   {"debtor_iban", B::Str(inv.payment.debtor_iban)}})},
+	            {"terms", B::Str(inv.payment.terms)}});
+
+	auto &vat_t = B::Child(T, "vat_breakdown");
+	auto &vat_e = ListType::GetChildType(vat_t);
+	vector<Value> vat;
+	for (size_t i = 0; i < inv.vat_breakdown.size(); i++) {
+		auto &v = inv.vat_breakdown[i];
+		auto p = Idx("vat_breakdown", i);
+		vat.push_back(B::Struct(vat_e, {{"category", B::Str(v.category)},
+		                                {"rate", b.Dec(v.rate, B::Child(vat_e, "rate"), p + ".rate")},
+		                                {"taxable", b.Dec(v.taxable, B::Child(vat_e, "taxable"), p + ".taxable")},
+		                                {"tax", b.Dec(v.tax, B::Child(vat_e, "tax"), p + ".tax")},
+		                                {"exemption_reason", B::Str(v.exemption_reason)},
+		                                {"exemption_code", B::Str(v.exemption_code)}}));
+	}
+
+	auto &tot_t = B::Child(T, "totals");
+	auto &tt = inv.totals;
+	auto dec_total = [&](const std::string &s, const char *name) {
+		return b.Dec(s, B::Child(tot_t, name), std::string("totals.") + name);
+	};
+	auto totals = B::Struct(tot_t, {{"line_net", dec_total(tt.line_net, "line_net")},
+	                                {"allowances", dec_total(tt.allowances, "allowances")},
+	                                {"charges", dec_total(tt.charges, "charges")},
+	                                {"tax_exclusive", dec_total(tt.tax_exclusive, "tax_exclusive")},
+	                                {"tax", dec_total(tt.tax, "tax")},
+	                                {"tax_in_tax_currency", dec_total(tt.tax_in_tax_currency, "tax_in_tax_currency")},
+	                                {"tax_inclusive", dec_total(tt.tax_inclusive, "tax_inclusive")},
+	                                {"prepaid", dec_total(tt.prepaid, "prepaid")},
+	                                {"rounding", dec_total(tt.rounding, "rounding")},
+	                                {"payable", dec_total(tt.payable, "payable")}});
+
+	auto &lines_t = B::Child(T, "lines");
+	auto &line_t = ListType::GetChildType(lines_t);
+	auto &price_t = B::Child(line_t, "price");
+	auto &lvat_t = B::Child(line_t, "vat");
+	auto &item_t = B::Child(line_t, "item");
+	auto &attr_t = B::Child(item_t, "attributes");
+	vector<Value> lines;
+	for (size_t i = 0; i < inv.lines.size(); i++) {
+		if (context && (i & 0xFF) == 0xFF && context->IsInterrupted()) {
+			throw InterruptException();
+		}
+		auto &l = inv.lines[i];
+		auto p = Idx("lines", i);
+		vector<Value> attrs;
+		for (auto &a : l.item.attributes) {
+			attrs.push_back(B::Struct(ListType::GetChildType(attr_t), {{"name", B::Str(a.name)}, {"value", B::Str(a.value)}}));
+		}
+		lines.push_back(B::Struct(
+		    line_t,
+		    {{"id", B::Str(l.id)},
+		     {"parent_line_id", B::Str(l.parent_line_id)},
+		     {"note", B::Str(l.note)},
+		     {"quantity", b.Dec(l.quantity, B::Child(line_t, "quantity"), p + ".quantity")},
+		     {"unit", B::Str(l.unit)},
+		     {"net_amount", b.Dec(l.net_amount, B::Child(line_t, "net_amount"), p + ".net_amount")},
+		     {"order_line_reference", B::Str(l.order_line_reference)},
+		     {"period_start", b.Date(l.period_start, p + ".period_start")},
+		     {"period_end", b.Date(l.period_end, p + ".period_end")},
+		     {"price", B::Struct(price_t, {{"net", b.Dec(l.price.net, B::Child(price_t, "net"), p + ".price.net")},
+		                                   {"gross", b.Dec(l.price.gross, B::Child(price_t, "gross"), p + ".price.gross")},
+		                                   {"base_quantity", b.Dec(l.price.base_quantity, B::Child(price_t, "base_quantity"),
+		                                                           p + ".price.base_quantity")},
+		                                   {"base_unit", B::Str(l.price.base_unit)}})},
+		     {"vat", B::Struct(lvat_t, {{"category", B::Str(l.vat.category)},
+		                                {"rate", b.Dec(l.vat.rate, B::Child(lvat_t, "rate"), p + ".vat.rate")}})},
+		     {"item", B::Struct(item_t, {{"name", B::Str(l.item.name)},
+		                                 {"description", B::Str(l.item.description)},
+		                                 {"seller_id", B::Str(l.item.seller_id)},
+		                                 {"buyer_id", B::Str(l.item.buyer_id)},
+		                                 {"standard_id", SchemeValue(B::Child(item_t, "standard_id"), l.item.standard_id)},
+		                                 {"origin_country", B::Str(l.item.origin_country)},
+		                                 {"classifications", SchemeList(B::Child(item_t, "classifications"), l.item.classifications)},
+		                                 {"attributes", B::List(attr_t, std::move(attrs))}})},
+		     {"allowances_charges", AllowanceCharges(b, B::Child(line_t, "allowances_charges"), l.allowances_charges,
+		                                             p + ".allowances_charges")},
+		     {"sub_lines", B::Strings(l.sub_lines)}}));
+	}
+
+	auto &att_t = B::Child(T, "attachments");
+	vector<Value> attachments;
+	for (auto &a : inv.attachments) {
+		attachments.push_back(B::Struct(
+		    ListType::GetChildType(att_t),
+		    {{"id", B::Str(a.id)},
+		     {"description", B::Str(a.description)},
+		     {"mime", B::Str(a.mime)},
+		     {"filename", B::Str(a.filename)},
+		     {"uri", B::Str(a.uri)},
+		     {"content", a.content.empty() ? Value(LogicalType::BLOB)
+		                                   : Value::BLOB(const_data_ptr_cast(a.content.data()), a.content.size())}}));
+	}
+
+	auto result = B::Struct(
+	    T, {{"meta", std::move(meta)},
+	        {"type_code", B::Str(inv.type_code)},
+	        {"number", B::Str(inv.number)},
+	        {"issue_date", b.Date(inv.issue_date, "issue_date")},
+	        {"due_date", b.Date(inv.due_date, "due_date")},
+	        {"currency", B::Str(inv.currency)},
+	        {"tax_currency", B::Str(inv.tax_currency)},
+	        {"buyer_reference", B::Str(inv.buyer_reference)},
+	        {"order_reference", B::Str(inv.order_reference)},
+	        {"contract_reference", B::Str(inv.contract_reference)},
+	        {"project_reference", B::Str(inv.project_reference)},
+	        {"preceding_invoices", B::List(prec_t, std::move(preceding))},
+	        {"notes", B::List(notes_t, std::move(notes))},
+	        {"seller", PartyValue(B::Child(T, "seller"), inv.seller)},
+	        {"buyer", PartyValue(B::Child(T, "buyer"), inv.buyer)},
+	        {"payee", PartyValue(B::Child(T, "payee"), inv.payee)},
+	        {"tax_representative", PartyValue(B::Child(T, "tax_representative"), inv.tax_representative)},
+	        {"delivery", std::move(delivery)},
+	        {"payment", std::move(payment)},
+	        {"allowances_charges", AllowanceCharges(b, B::Child(T, "allowances_charges"), inv.allowances_charges,
+	                                                "allowances_charges")},
+	        {"vat_breakdown", B::List(vat_t, std::move(vat))},
+	        {"totals", std::move(totals)},
+	        {"lines", B::List(lines_t, std::move(lines))},
+	        {"attachments", B::List(att_t, std::move(attachments))}});
+	if (result.IsNull()) {
+		// An invoice row always has its columns; an all-empty invoice is a struct of NULLs.
+		vector<Value> nulls;
+		for (auto &c : StructType::GetChildTypes(T)) {
+			nulls.emplace_back(c.second);
+		}
+		return Value::STRUCT(T, std::move(nulls));
+	}
+	return result;
+}
+
+} // namespace duckdb

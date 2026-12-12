@@ -71,7 +71,7 @@ INSERT INTO expected VALUES
 statement ok
 CREATE TABLE got AS
 SELECT replace(filename, 'test/data/hostile/', '') AS file,
-       regexp_extract(error, '\[([a-z_.]+)\]', 1) AS rule, format, error
+       error.rule AS rule, format, error.message AS error
 FROM read_document('test/data/hostile/**/*.{pdf,xml}', ignore_errors := true, include_raw := false);
 
 # every file is covered, and every outcome is exactly the expected one
@@ -129,9 +129,9 @@ ORDER BY 1;
 factur-x.xml	false	false
 supplement.xml	true	true
 
-# every failure names its rule exactly once
+# the rule is its own field: the message never repeats it
 query I
-SELECT count(*) FROM got WHERE len(regexp_extract_all(error, '\[' || rule || '\]')) > 1;
+SELECT count(*) FROM got WHERE error LIKE '%[' || rule || ']%';
 ----
 0
 

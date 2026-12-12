@@ -22,6 +22,7 @@ const char *const CALLER = "validate_document";
 
 struct ValidateBindData : public TableFunctionData {
 	vector<string> files;
+	bool allow_empty = false;
 	string schema;
 	idx_t maximum_object_size = 16 * 1024 * 1024;
 	idx_t max_violations = 1000;
@@ -36,7 +37,7 @@ struct ValidateGlobalState : public GlobalTableFunctionState {
 };
 
 struct ValidateOut {
-	int64_t document_index;
+	int64_t document_index; // -1: a file-level row (NULL in SQL)
 	string schema;
 	edi::ValidationRow row;
 };
@@ -47,29 +48,35 @@ struct ValidateLocalState : public LocalTableFunctionState {
 	idx_t pos = 0;
 };
 
-[[noreturn]] void ThrowRuleError(const edi::EdiError &e) {
-	throw InvalidInputException("%s: %s [%s]", CALLER, e.diag.message, e.diag.rule);
+[[noreturn]] void ThrowRuleError(const string &path, const edi::EdiError &e) {
+	throw InvalidInputException("%s: %s: %s [%s]", CALLER, path, e.diag.message, e.diag.rule);
 }
 
 unique_ptr<FunctionData> ValidateBind(ClientContext &context, TableFunctionBindInput &input,
                                       vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto bind = make_uniq<ValidateBindData>();
-	bind->files = ResolvePaths(context, input.inputs[0], CALLER);
 	for (auto &kv : input.named_parameters) {
-		if (kv.second.IsNull()) {
-			continue;
-		}
 		auto key = StringUtil::Lower(kv.first.GetIdentifierName());
-		if (key == "schema") {
+		if (kv.second.IsNull()) {
+			if (key == "schema") {
+				continue; // schema := NULL is the default: pick the schema per document
+			}
+			throw BinderException("%s: %s must not be NULL [read.option]", CALLER, key);
+		}
+		if (key == "allow_empty") {
+			bind->allow_empty = BooleanValue::Get(kv.second);
+		} else if (key == "schema") {
 			bind->schema = StringUtil::Lower(kv.second.ToString());
 		} else if (key == "maximum_object_size" || key == "max_violations") {
 			auto v = kv.second.GetValue<int64_t>();
 			if (v <= 0) {
-				throw BinderException("%s: %s must be positive, got %lld", CALLER, key, (long long)v);
+				throw BinderException("%s: %s must be a positive number, got %lld [read.option]", CALLER, key,
+				                      (long long)v);
 			}
 			(key == "max_violations" ? bind->max_violations : bind->maximum_object_size) = static_cast<idx_t>(v);
 		}
 	}
+	bind->files = ResolvePaths(context, input.inputs[0], CALLER, bind->allow_empty);
 	if (!bind->schema.empty()) {
 		// fail at bind time, not per file: a typo in schema := is a usage error
 		if (!edi::xsd::FindSchema(bind->schema)) {
@@ -106,33 +113,32 @@ void ValidateFile(ClientContext &context, const ValidateBindData &bind, const st
 	if (context.IsInterrupted()) {
 		throw InterruptException();
 	}
-	edi::ParseContext ctx;
+	// The same input limit as read_document: maximum_object_size bounds the file and the parse.
+	edi::Limits limits;
+	limits.max_input_bytes = bind.maximum_object_size;
+	edi::ParseContext ctx(limits);
 	ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
 	try {
 		string bytes;
 		try {
-			bytes = ReadWholeFile(context, path, bind.maximum_object_size, CALLER);
+			bytes = ReadWholeFile(context, path, bind.maximum_object_size);
 		} catch (const edi::EdiError &e) {
-			// a file over maximum_object_size is a finding about that file
-			out.rows.push_back({0, "", edi::FindingFor(e.diag)});
-			return;
-		} catch (IOException &e) {
-			// so is a file that cannot be opened or read: one bad path must not end the batch
-			string msg = ErrorData(e).RawMessage();
-			auto rule_at = msg.rfind(" [read.io]");
-			out.rows.push_back({0, "", {"io", "error", "", "read.io", rule_at == string::npos ? msg : msg.substr(0, rule_at)}});
+			// a file that cannot be read, or is over maximum_object_size, is a finding about that file:
+			// one bad path must not end the batch
+			out.rows.push_back({-1, "", edi::FindingFor(e.diag)});
 			return;
 		}
 		for (auto &doc : edi::ValidateDocuments(edi::ByteView(bytes), ctx, bind.schema, bind.max_violations)) {
 			for (auto &r : doc.rows) {
-				out.rows.push_back({static_cast<int64_t>(doc.document_index), doc.schema, std::move(r)});
+				out.rows.push_back(
+				    {doc.file_level ? -1 : static_cast<int64_t>(doc.document_index), doc.schema, std::move(r)});
 			}
 		}
 	} catch (const edi::EdiError &e) {
 		if (e.diag.rule == "limit.cancelled") {
 			throw InterruptException();
 		}
-		ThrowRuleError(e);
+		ThrowRuleError(path, e);
 	} catch (std::bad_alloc &) {
 		throw OutOfMemoryException("%s: %s: out of memory while validating [limit.memory]", CALLER, path);
 	}
@@ -158,7 +164,7 @@ void ValidateFunction(ClientContext &context, TableFunctionInput &input, DataChu
 		}
 		auto &o = local.rows[local.pos++];
 		output.SetValue(0, count, Value(local.filename));
-		output.SetValue(1, count, Value::BIGINT(o.document_index));
+		output.SetValue(1, count, o.document_index < 0 ? Value(LogicalType::BIGINT) : Value::BIGINT(o.document_index));
 		output.SetValue(2, count, StrOrNull(o.schema));
 		output.SetValue(3, count, Value(o.row.kind));
 		output.SetValue(4, count, Value(o.row.severity));
@@ -168,7 +174,7 @@ void ValidateFunction(ClientContext &context, TableFunctionInput &input, DataChu
 		output.SetValue(8, count, Value("structural"));
 		count++;
 	}
-	output.SetCardinality(count);
+	output.SetChildCardinality(count);
 }
 
 TableFunctionSet ValidateSet() {
@@ -181,6 +187,7 @@ TableFunctionSet ValidateSet() {
 			kwargs.Add(Identifier("schema"), LogicalType::VARCHAR);
 			kwargs.Add(Identifier("maximum_object_size"), LogicalType::BIGINT);
 			kwargs.Add(Identifier("max_violations"), LogicalType::BIGINT);
+			kwargs.Add(Identifier("allow_empty"), LogicalType::BOOLEAN);
 		});
 		set.AddFunction(std::move(f));
 	}
@@ -252,7 +259,7 @@ void RegisterValidateFunctions(ExtensionLoader &loader) {
 	RegisterDocTableFunctionSet(
 	    loader, ValidateSet(), description,
 	    {"SELECT filename, rule, location, message FROM validate_document('inbox/*.{pdf,xml}')"},
-	    {"files", "schema", "maximum_object_size", "max_violations"});
+	    {"files", "schema", "maximum_object_size", "max_violations", "allow_empty"});
 	vector<ScalarFunction> valid;
 	for (auto &in : {LogicalType::BLOB, LogicalType::VARCHAR}) {
 		valid.push_back(ScalarFunction({in}, LogicalType::BOOLEAN, EDI_GUARD(DocumentValidFun)));

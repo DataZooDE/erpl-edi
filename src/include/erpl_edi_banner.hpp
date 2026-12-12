@@ -35,6 +35,27 @@ inline bool IsExpectedInputError(const std::string &msg) {
 	return false;
 }
 
+//! Errors about the query or the input (a wrong argument, an unreadable file, a cancelled query, a
+//! memory limit) are never bugs of the extension: no issue link, whatever their text.
+inline bool IsUserErrorType(ExceptionType type) {
+	switch (type) {
+	case ExceptionType::BINDER:
+	case ExceptionType::INVALID_INPUT:
+	case ExceptionType::CONVERSION:
+	case ExceptionType::OUT_OF_RANGE:
+	case ExceptionType::IO:
+	case ExceptionType::HTTP:
+	case ExceptionType::INTERRUPT:
+	case ExceptionType::OUT_OF_MEMORY:
+	case ExceptionType::PERMISSION:
+	case ExceptionType::PARAMETER_NOT_RESOLVED:
+	case ExceptionType::CATALOG:
+		return true;
+	default:
+		return false;
+	}
+}
+
 template <class SIGNATURE, SIGNATURE *FN>
 struct Guarded;
 
@@ -45,7 +66,7 @@ struct Guarded<RETURN(ARGS...), FN> {
 			return FN(std::forward<ARGS>(args)...);
 		} catch (const std::exception &caught) {
 			ErrorData error(caught);
-			if (error.HasError() && IsExpectedInputError(error.RawMessage())) {
+			if (error.HasError() && (IsUserErrorType(error.Type()) || IsExpectedInputError(error.RawMessage()))) {
 				throw;
 			}
 			::datazoo::banner_detail::RethrowWithHint(caught, ERPL_EDI_BANNER);
