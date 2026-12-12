@@ -37,6 +37,10 @@ struct PdfInfo {
 	//! Objects a hybrid-reference file lists as free in its table but as in use in the same section's
 	//! /XRefStm; the stream wins (ADR 0002), and readers that ignore /XRefStm see a different file.
 	uint32_t hybrid_overrides = 0;
+	//! The trailer/startxref/xref could not be used and the objects were recovered by scanning the bytes
+	//! (typically a truncated download). `damaged_reason` is a short plain-English clause, no trailing dot.
+	bool damaged = false;
+	std::string damaged_reason;
 };
 
 //! Attachment selection for ReadPdf. All callbacks see metadata only (content empty, decoded false).

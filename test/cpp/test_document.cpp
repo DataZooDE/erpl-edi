@@ -157,7 +157,8 @@ static std::vector<Diagnostic> WarningsNamed(const ParsedDocument &d, const std:
 
 TEST_CASE("a ZUGFeRD PDF truncated early is an error pdf.damaged, not format none", "[document][pdf][damaged]") {
 	auto full = SlurpFile(ZF_PDF);
-	for (size_t keep : {size_t(2000), full.size() / 2, full.size() - 60000}) {
+	// the catalogue (and so the file specs) sits at byte 36354 of this file; the two embedded streams are earlier
+	for (size_t keep : {size_t(2000), size_t(5000), size_t(30000)}) {
 		INFO("kept bytes: " << keep);
 		auto cut = full.substr(0, keep);
 		ParseContext ctx;

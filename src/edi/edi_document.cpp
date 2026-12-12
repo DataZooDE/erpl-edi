@@ -134,6 +134,17 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 				}
 			}
 		}
+		if (!chosen && pdf.damaged) {
+			// no readable invoice in a file that is itself broken: say that, not "no invoice" or a stream error
+			Diagnostic d;
+			d.kind = DiagKind::Pdf;
+			d.severity = Severity::Error;
+			d.rule = "pdf.damaged";
+			d.location = "pdf:";
+			d.message = "the PDF is damaged or truncated (" + pdf.damaged_reason +
+			            ") and no embedded e-invoice could be found in what is left; get a complete copy of the file";
+			throw EdiError(std::move(d));
+		}
 		if (!chosen && !failed.empty()) {
 			// every candidate failed: report the best-ranked one's failure, never "no invoice"
 			const auto &msg = failed.front()->decode_error; // "[rule] message"
@@ -179,6 +190,15 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 				            "', the XML says '" + BoundedSnippet(doc.detection.profile) + "'";
 				doc.warnings.push_back(std::move(w));
 			}
+		}
+		if (pdf.damaged) {
+			Diagnostic w;
+			w.kind = DiagKind::Pdf;
+			w.severity = Severity::Warning;
+			w.rule = "pdf.damaged";
+			w.location = "pdf:";
+			w.message = "the PDF is damaged or truncated (" + pdf.damaged_reason + "); the embedded invoice was recovered";
+			doc.warnings.push_back(std::move(w));
 		}
 		if (pdf.hybrid_overrides > 0) {
 			Diagnostic w;
