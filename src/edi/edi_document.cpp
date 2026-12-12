@@ -41,7 +41,7 @@ bool LooksLikeXml(ByteView b) {
 	throw EdiError(std::move(d));
 }
 
-ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options) {
+ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const ParseContext &ctx) {
 	ParsedDocument out;
 	auto tree = std::make_shared<const XmlDocument>(std::move(parsed));
 	const XmlDocument &doc = *tree;
@@ -59,9 +59,9 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options) {
 	if (d.document_class == "invoice") {
 		// CII D16B+ only: ZUGFeRD 1.0 (root CrossIndustryDocument, ram :12) is another schema.
 		if (d.syntax == "cii" && doc.root.name == "CrossIndustryInvoice") {
-			out.invoice = std::make_shared<const Invoice>(MapCiiInvoice(doc, out.warnings));
+			out.invoice = std::make_shared<const Invoice>(MapCiiInvoice(doc, out.warnings, &ctx));
 		} else if (d.syntax == "ubl") {
-			out.invoice = std::make_shared<const Invoice>(MapUblInvoice(doc, out.warnings));
+			out.invoice = std::make_shared<const Invoice>(MapUblInvoice(doc, out.warnings, &ctx));
 		}
 		if (out.invoice && options.document_json) {
 			out.document_json = InvoiceToJson(*out.invoice);
@@ -158,7 +158,7 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 			docs.push_back(std::move(none));
 			return docs;
 		}
-		auto doc = FromXml(ParseXml(ByteView(chosen->content), ctx), options);
+		auto doc = FromXml(ParseXml(ByteView(chosen->content), ctx), options, ctx);
 		doc.detection.container = "pdf";
 		// In a PDF, a CII invoice is ZUGFeRD/Factur-X whatever its profile (incl. XRECHNUNG).
 		if (doc.detection.syntax == "cii" && doc.detection.document_class == "invoice") {
@@ -205,7 +205,7 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 		return docs;
 	}
 	if (LooksLikeXml(bytes)) {
-		docs.push_back(FromXml(ParseXml(bytes, ctx), options));
+		docs.push_back(FromXml(ParseXml(bytes, ctx), options, ctx));
 		return docs;
 	}
 	ThrowUnknown();

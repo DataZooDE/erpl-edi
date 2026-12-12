@@ -7,6 +7,7 @@
 #include "edi_xml.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -818,4 +819,23 @@ TEST_CASE("CII sub-line resolution is linear: 50,000 lines", "[map][cii][subline
 	CHECK(with_subs == expected);
 	INFO("mapping took " << ms << " ms");
 	CHECK(ms < 500);
+}
+
+TEST_CASE("CII line mapping polls cancellation", "[map][cii][sublines]") {
+	std::string lines;
+	for (int i = 0; i < 1000; i++) {
+		lines += LineXml("L" + std::to_string(i), "");
+	}
+	auto xml = WithLines(lines);
+	ParseContext pctx;
+	auto doc = ParseXml(ByteView(xml), pctx);
+	std::atomic<bool> cancel(true);
+	ParseContext cancelled(Limits(), &cancel);
+	std::vector<Diagnostic> w;
+	try {
+		MapCiiInvoice(doc, w, &cancelled);
+		FAIL("expected the mapping to be cancelled");
+	} catch (const EdiError &e) {
+		CHECK(e.diag.rule == "limit.cancelled");
+	}
 }
