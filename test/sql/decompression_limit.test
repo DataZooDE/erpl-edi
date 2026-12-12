@@ -5,10 +5,28 @@
 
 require erpl_edi
 
+# NULL: automatic, a few times the file size plus maximum_object_size, at most 256 MiB
 query I
 SELECT current_setting('erpl_edi_max_decompressed_size');
 ----
-268435456
+NULL
+
+# a value that is set is the limit, also 256 MiB (the automatic limit of this 1 MiB file is lower)
+statement ok
+SET erpl_edi_max_decompressed_size = 268435456;
+
+query I
+SELECT contains(error.message, 'exceeds 268435456 bytes') FROM read_invoice('test/data/hostile/pdf/flate_bomb.pdf', ignore_errors := true);
+----
+true
+
+statement ok
+SET erpl_edi_max_decompressed_size = NULL;
+
+query I
+SELECT contains(error.message, 'exceeds 268435456 bytes') FROM read_invoice('test/data/hostile/pdf/flate_bomb.pdf', ignore_errors := true);
+----
+false
 
 # a normal ZUGFeRD PDF is far below the default
 query TT

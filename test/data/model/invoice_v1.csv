@@ -198,7 +198,7 @@ payment.card.holder,VARCHAR
 payment.mandate,STRUCT
 payment.mandate.reference,VARCHAR
 payment.mandate.creditor_id,VARCHAR
-payment.mandate.debtor_iban,VARCHAR
+payment.mandate.debtor_account,VARCHAR
 payment.terms,VARCHAR
 allowances_charges[],STRUCT[]
 allowances_charges[].is_charge,BOOLEAN

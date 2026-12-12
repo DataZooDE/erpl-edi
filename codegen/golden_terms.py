@@ -8,7 +8,7 @@ TERMS below says, for each path of the edi_invoice model, which EN 16931 term it
 sits in CII and in UBL (the syntax bindings CEN/TS 16931-3-2 and -3-3 and the Factur-X specification).
 Written from those bindings, not from the C++ mappers. One output row per value:
 
-    path (file), field (model path), n (1-based position in document order), value (the XML text, stripped)
+    path (file), field (model path), idx (1-based position in each list of the path, "3.1" = second level), value (text)
 
 Dates are YYYY-MM-DD. A list path is written with [] (lines[].item.name).
 
@@ -16,7 +16,9 @@ Dates are YYYY-MM-DD. A list path is written with [] (lines[].item.name).
     uv run --script codegen/golden_terms.py --check-coverage     # every BT is in TERMS or LEFT_OUT
 """
 import argparse
+import base64
 import csv
+import hashlib
 import os
 import re
 import sys
@@ -163,7 +165,7 @@ T("payment.card.holder", "BT-88", CPM + "/ram:ApplicableTradeSettlementFinancial
 T("payment.mandate.reference", "BT-89", SET + "/ram:SpecifiedTradePaymentTerms/ram:DirectDebitMandateID", UPM + "/cac:PaymentMandate/cbc:ID", "first")
 T("payment.mandate.creditor_id", "BT-90", SET + "/ram:CreditorReferenceID",
   R + "/*[self::cac:AccountingSupplierParty/cac:Party or self::cac:PayeeParty]/descendant-or-self::*/cac:PartyIdentification/cbc:ID[@schemeID='SEPA']", "first")
-T("payment.mandate.debtor_iban", "BT-91", CPM + "/ram:PayerPartyDebtorFinancialAccount/ram:IBANID", UPM + "/cac:PaymentMandate/cac:PayerFinancialAccount/cbc:ID", "first")
+T("payment.mandate.debtor_account", "BT-91", CPM + "/ram:PayerPartyDebtorFinancialAccount/ram:IBANID", UPM + "/cac:PaymentMandate/cac:PayerFinancialAccount/cbc:ID", "first")
 T("payment.terms", "BT-20", SET + "/ram:SpecifiedTradePaymentTerms/ram:Description", R + "/cac:PaymentTerms/cbc:Note", "join")
 
 
@@ -266,10 +268,6 @@ LEFT_OUT = {"BT-4": "not assigned in EN 16931-1"}
 VATCODE = {"5": "3", "29": "35", "72": "432"}  # CII uses UNTDID 2475, EN 16931 and UBL UNTDID 2005
 
 
-def is_list(path):
-    return "[]" in path or path.endswith(".lines")
-
-
 def text(v):
     return (v if isinstance(v, str) else (v.text or "")).strip()
 
@@ -282,67 +280,101 @@ def note_parts(t):
     return "", t
 
 
+# The element that is one item of each list, per syntax. A value belongs to the nearest item above it.
+OTHER_ORDER = ["InvoicerTradeParty", "InvoiceeTradeParty", "PayerTradeParty"]
+ITEMS = {
+    "notes[]": (DOC + "/ram:IncludedNote", R + "/cbc:Note"),
+    "preceding_invoices[]": (SET + "/ram:InvoiceReferencedDocument", R + "/cac:BillingReference"),
+    "other_parties[]": (OTHER, None),
+    "payment.accounts[]": (CPM, UPM + "/cac:PayeeFinancialAccount"),
+    "allowances_charges[]": (SET + "/ram:SpecifiedTradeAllowanceCharge", R + "/cac:AllowanceCharge"),
+    "vat_breakdown[]": (CV, UV),
+    "attachments[]": (CA, UA),
+    "lines[]": (LIN, UL),
+    "lines[].notes[]": (LIN + "/ram:AssociatedDocumentLineDocument/ram:IncludedNote", UL + "/cbc:Note"),
+    "lines[].allowances_charges[]": (LSET + "/ram:SpecifiedTradeAllowanceCharge", UL + "/cac:AllowanceCharge"),
+    "lines[].item.classifications[]": (PROD + "/ram:DesignatedProductClassification", UI + "/cac:CommodityClassification"),
+    "lines[].item.attributes[]": (PROD + "/ram:ApplicableProductCharacteristic", UI + "/cac:AdditionalItemProperty"),
+}
+
+
+def levels(path):
+    """The list prefixes of a model path: lines[].notes[].text -> lines[], lines[].notes[]; an address's lines count too."""
+    out = [path[:m.end()] for m in re.finditer(r"\[\]", path)]
+    return out + [path] if path.endswith("address.lines") else out
+
+
+def item_path(level, xp, cii):
+    if level in ITEMS:
+        return ITEMS[level][0 if cii else 1]
+    return xp.replace("/@schemeID", "")  # ids[] and address.lines: the value's own element is the item
+
+
+def above(node):
+    while node is not None:
+        yield node
+        node = node.getparent()
+
+
+def local(n):
+    return G.etree.QName(n).localname
+
+
+ADDRESS_ORDER = {"StreetName": 0, "AdditionalStreetName": 1, "Line": 2}
+
+
 def values(root, syntax, path, xp, how):
+    """[(element the value comes from, text)]"""
     cii = syntax == "cii"
-    x = lambda p, n=root: G.X(n, p)  # noqa: E731
     flags = how.split()
     if "due_date" in flags:
-        r = (G.extract_cii(root) if cii else G.extract_ubl(root, G.etree.QName(root).localname == "CreditNote"))["due_date"]
-        return [r]
+        return [(root, (G.extract_cii(root) if cii else G.extract_ubl(root, local(root) == "CreditNote"))["due_date"])]
+    nodes = G.X(root, xp)
+    owner = lambda n: n.getparent() if isinstance(n, str) else n  # noqa: E731  an attribute belongs to its element
     if "note_subject" in flags and not cii:
-        return [note_parts(text(n))[0] for n in x(xp)]
+        return [(n, note_parts(text(n))[0]) for n in nodes]
     if "note_text" in flags and not cii:
-        return [note_parts(text(n))[1] for n in x(xp)]
+        return [(n, note_parts(text(n))[1]) for n in nodes]
     if "ubl_name" in flags and not cii:
-        return [G.txt(p, "cac:PartyLegalEntity/cbc:RegistrationName") or G.txt(p, "cac:PartyName/cbc:Name") for p in x(xp)]
+        return [(p, G.txt(p, "cac:PartyLegalEntity/cbc:RegistrationName") or G.txt(p, "cac:PartyName/cbc:Name")) for p in nodes]
     if "ubl_trading" in flags and not cii:
-        return [G.txt(p, "cac:PartyName/cbc:Name") if G.txt(p, "cac:PartyLegalEntity/cbc:RegistrationName") else "" for p in x(xp)]
+        return [(p, G.txt(p, "cac:PartyName/cbc:Name") if G.txt(p, "cac:PartyLegalEntity/cbc:RegistrationName") else "") for p in nodes]
     if "cii_contact" in flags and cii:
-        return [G.txt(p, "ram:PersonName") or G.txt(p, "ram:DepartmentName") for p in x(xp)]
-    if "ubl_iban" in flags or "ubl_not_iban" in flags:
-        vals = [text(n) for n in x(xp)]
-        if cii:
-            return vals
+        return [(p, G.txt(p, "ram:PersonName") or G.txt(p, "ram:DepartmentName")) for p in nodes]
+    if ("ubl_iban" in flags or "ubl_not_iban" in flags) and not cii:
         iban = re.compile(r"[A-Za-z]{2}[0-9]{2}[A-Za-z0-9]{11,30}")
-        return [v for v in vals if bool(iban.fullmatch(v.replace(" ", ""))) == ("ubl_iban" in flags)]
+        return [(n, text(n)) for n in nodes if bool(iban.fullmatch(re.sub(r"[ \u00a0\u202f-]", "", text(n)))) == ("ubl_iban" in flags)]
     if "role" in flags:
-        roles = {"InvoicerTradeParty": "II", "InvoiceeTradeParty": "IV", "PayerTradeParty": "PR"}
-        return [roles[G.etree.QName(n).localname] for n in sorted(x(xp), key=lambda n: list(roles).index(G.etree.QName(n).localname))]
+        roles = dict(zip(OTHER_ORDER, ("II", "IV", "PR")))
+        return [(n, roles[local(n)]) for n in nodes]
     if cii and flags and flags[0] in ("cii_base", "cii_base_unit"):
         out = []
-        for a in x(xp):
+        for a in nodes:
             q = G.first(a, "ram:NetPriceProductTradePrice/ram:BasisQuantity")
             q = q if q is not None else G.first(a, "ram:GrossPriceProductTradePrice/ram:BasisQuantity")
-            out.append("" if q is None else text(q) if flags[0] == "cii_base" else q.get("unitCode", "").strip())
+            out.append((a, "" if q is None else text(q) if flags[0] == "cii_base" else q.get("unitCode", "").strip()))
         return out
     if "document_currency" in flags or "tax_currency" in flags:
         cur = G.txt(root, (SET + "/ram:InvoiceCurrencyCode") if cii else R + "/cbc:DocumentCurrencyCode")
-        own = [text(n) for n in x(xp) if n.get("currencyID", cur) == cur]
-        other = [text(n) for n in x(xp) if n.get("currencyID", cur) != cur]
-        return (own if "document_currency" in flags else other)[:1]
-    if "address_lines" in flags and not cii:
-        order = {"StreetName": 0, "AdditionalStreetName": 1, "Line": 2}
-        return [text(n) for n in sorted(x(xp), key=lambda n: order[G.etree.QName(n).localname])]
-    nodes = x(xp)
+        own = "document_currency" in flags
+        return [(n, text(n)) for n in nodes if (n.get("currencyID", cur) == cur) == own][:1]
     if "date" in flags:
-        out = [G.cii_date(n) if cii else text(n)[:10] for n in nodes]
+        out = [(n, G.cii_date(n) if cii else text(n)[:10]) for n in nodes]
     elif "bytes" in flags:
-        import base64
-        import hashlib
         out = []
         for n in nodes:
             b = base64.b64decode("".join((n.text or "").split()))
-            out.append(hashlib.sha256(b).hexdigest() if b else "")
+            out.append((n, hashlib.sha256(b).hexdigest() if b else ""))
     else:
-        out = [text(n) for n in nodes]
+        out = [(owner(n), text(n)) for n in nodes]
     if "bool" in flags:
-        out = ["true" if v in ("true", "1") else "false" for v in out]
+        out = [(n, "true" if v in ("true", "1") else "false") for n, v in out]
     if "vatcode" in flags and cii:
-        out = [VATCODE.get(v, v) for v in out]
+        out = [(n, VATCODE.get(v, v)) for n, v in out]
     if "join" in flags:
-        return ["\n".join(v for v in out if v)]
+        return [(root, "\n".join(v for _, v in out if v))]
     if "first" in flags:
-        return [v for v in out if v][:1]
+        return [(n, v) for n, v in out if v][:1]
     return out
 
 
@@ -360,15 +392,42 @@ def terms_of(path):
     syntax = "cii" if ns == G.NS["rsm"] else "ubl" if ns in (G.NS["inv"], G.NS["cn"]) else None
     if syntax is None:
         raise G.ParseRefused(f"unsupported root element {root.tag}")
-    rows = []
-    for field, _, cii, ubl, how in TERMS:
-        if (cii if syntax == "cii" else ubl) is None and how != "due_date":
+    cii = syntax == "cii"
+    found, used = [], {}  # used: level -> the elements that carry at least one value
+    for field, _, cxp, uxp, how in TERMS:
+        xp = cxp if cii else uxp
+        if xp is None and how != "due_date":
             continue
-        vals = [v for v in values(root, syntax, field, cii if syntax == "cii" else ubl, how) if v]
-        if not is_list(field) and len(vals) > 1:
+        vals = [(n, v) for n, v in values(root, syntax, field, xp, how) if v]
+        if not levels(field) and len(vals) > 1:
             raise SystemExit(f"{path}: {field} has {len(vals)} values but the model holds one: {vals[:4]}")
-        rows += [{"path": G.rel(Path(path)), "field": field, "n": i, "value": v} for i, v in enumerate(vals, 1)]
+        for node, v in vals:
+            chain = []
+            for level in levels(field):
+                items = used.setdefault((level, item_path(level, xp, cii)), [G.X(root, item_path(level, xp, cii)), set()])
+                if len(items) == 2:
+                    items.append({id(e): n for n, e in enumerate(items[0])})
+                item = next(a for a in above(node) if id(a) in items[2])
+                items[1].add(id(item))
+                chain.append((items, item))
+            found.append((field, chain, v))
+    rows = []
+    for field, chain, v in found:
+        idx = []
+        for depth, (items, item) in enumerate(chain):
+            parent = chain[depth - 1][1] if depth else None
+            peers = [e for e in items[0] if id(e) in items[1] and (parent is None or owner_item(e, chain[depth - 1][0]) is parent)]
+            if field.startswith("other_parties") and depth == 0:
+                peers.sort(key=lambda e: OTHER_ORDER.index(local(e)))
+            if field.endswith("address.lines") and not cii:
+                peers.sort(key=lambda e: ADDRESS_ORDER[local(e)])
+            idx.append(str(next(n for n, e in enumerate(peers, 1) if e is item)))
+        rows.append({"path": G.rel(Path(path)), "field": field, "idx": ".".join(idx), "value": v})
     return rows
+
+
+def owner_item(node, items):
+    return next((a for a in above(node) if id(a) in items[2]), None)
 
 
 def coverage():
@@ -395,7 +454,7 @@ def main():
     for p in G.expand(a.files, None):
         rows += terms_of(p)
     with open(a.out, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=["path", "field", "n", "value"], lineterminator="\n")
+        w = csv.DictWriter(f, fieldnames=["path", "field", "idx", "value"], lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
     print(f"wrote {len(rows)} rows to {a.out}", file=sys.stderr)

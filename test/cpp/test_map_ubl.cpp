@@ -585,3 +585,109 @@ TEST_CASE("base64: only complete groups with proper padding", "[map][base64]") {
 		CHECK_FALSE(DecodeBase64(bad, out));
 	}
 }
+
+namespace {
+long CountRule(const std::vector<Diagnostic> &w, const std::string &rule) {
+	return std::count_if(w.begin(), w.end(), [&](const Diagnostic &d) { return d.rule == rule; });
+}
+
+std::string UblDoc(const std::string &root, const std::string &body) {
+	return "<" + root + " xmlns=\"urn:oasis:names:specification:ubl:schema:xsd:" + root + "-2\" "
+	       "xmlns:cac=\"urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2\" "
+	       "xmlns:cbc=\"urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2\"><cbc:ID>1</cbc:ID>" + body +
+	       "</" + root + ">";
+}
+} // namespace
+
+TEST_CASE("UBL: a second, different value of a term EN 16931 allows once always warns", "[map][ubl][repeated]") {
+	auto ref = [](const std::string &code, const std::string &id) {
+		return "<cac:AdditionalDocumentReference><cbc:ID>" + id + "</cbc:ID><cbc:DocumentTypeCode>" + code +
+		       "</cbc:DocumentTypeCode></cac:AdditionalDocumentReference>";
+	};
+	auto sepa = [](const std::string &id) {
+		return "<cac:PartyIdentification><cbc:ID schemeID=\"SEPA\">" + id + "</cbc:ID></cac:PartyIdentification>";
+	};
+	std::vector<Diagnostic> w;
+	auto inv = MapString(UblDoc("Invoice", ref("130", "A") + ref("130", "B")), &w);
+	CHECK(inv.invoiced_object.id == "A");
+	CHECK(CountRule(w, "map.repeated") == 1);
+
+	w.clear();
+	inv = MapString(UblDoc("CreditNote", ref("50", "P1") + ref("50", "P2")), &w);
+	CHECK(inv.project_reference == "P1");
+	CHECK(CountRule(w, "map.repeated") == 1);
+
+	w.clear();
+	auto seller = "<cac:AccountingSupplierParty><cac:Party>" + sepa("DE01") + "</cac:Party></cac:AccountingSupplierParty>";
+	inv = MapString(UblDoc("Invoice", seller + "<cac:PayeeParty>" + sepa("DE02") + "</cac:PayeeParty>"), &w);
+	CHECK(inv.payment.creditor_id == "DE01");
+	CHECK(CountRule(w, "map.repeated") == 1);
+
+	w.clear();
+	inv = MapString(UblDoc("Invoice", ref("130", "A") + ref("130", "A") + seller + "<cac:PayeeParty>" + sepa("DE01") + "</cac:PayeeParty>"), &w);
+	CHECK(CountRule(w, "map.repeated") == 0); // the same value twice is no contradiction
+}
+
+TEST_CASE("UBL: a tax that is not VAT never looks like VAT", "[map][ubl][tax]") {
+	auto category = [](const std::string &tag, const std::string &scheme) {
+		return "<cac:" + tag + "><cbc:ID>S</cbc:ID><cbc:Percent>7</cbc:Percent>" +
+		       (scheme.empty() ? "" : "<cac:TaxScheme><cbc:ID>" + scheme + "</cbc:ID></cac:TaxScheme>") + "</cac:" + tag + ">";
+	};
+	auto doc = [&](const std::string &scheme) {
+		return UblDoc("Invoice", "<cac:AllowanceCharge><cbc:ChargeIndicator>true</cbc:ChargeIndicator><cbc:Amount>1</cbc:Amount>" +
+		                             category("TaxCategory", scheme) +
+		                             "</cac:AllowanceCharge><cac:TaxTotal><cbc:TaxAmount>7</cbc:TaxAmount><cac:TaxSubtotal>"
+		                             "<cbc:TaxableAmount>100</cbc:TaxableAmount><cbc:TaxAmount>7</cbc:TaxAmount>" +
+		                             category("TaxCategory", scheme) +
+		                             "</cac:TaxSubtotal></cac:TaxTotal><cac:InvoiceLine><cbc:ID>1</cbc:ID><cac:Item>" +
+		                             category("ClassifiedTaxCategory", scheme) + "</cac:Item></cac:InvoiceLine>");
+	};
+	for (auto *scheme : {"VAT", ""}) { // a missing scheme is VAT
+		INFO(scheme);
+		std::vector<Diagnostic> w;
+		auto inv = MapString(doc(scheme), &w);
+		CHECK(inv.vat_breakdown.size() == 1);
+		CHECK(inv.lines.at(0).vat.rate == "7");
+		CHECK(inv.allowances_charges.at(0).vat_rate == "7");
+		CHECK(CountRule(w, "map.other_tax") == 0);
+	}
+	std::vector<Diagnostic> w;
+	auto inv = MapString(doc("EXC"), &w);
+	CHECK(inv.vat_breakdown.empty());
+	CHECK(inv.lines.at(0).vat.rate.empty());
+	CHECK(inv.allowances_charges.at(0).vat_rate.empty());
+	CHECK(inv.allowances_charges.at(0).amount == "1");
+	CHECK(CountRule(w, "map.other_tax") == 3);
+}
+
+TEST_CASE("card numbers: other digits than ASCII do not get past the masking", "[map][card]") {
+	auto mask = [](std::string pan) {
+		bool cut = MaskCardNumber(pan);
+		return std::make_pair(cut, pan);
+	};
+	using R = std::pair<bool, std::string>;
+	CHECK(mask("41234") == R(false, "41234"));
+	CHECK(mask("4970xx0265") == R(false, "4970xx0265"));
+	CHECK(mask("4111 1111 1111 1234") == R(true, "1234"));
+	CHECK(mask("41111111****1234") == R(true, "1234")); // more than first 6 and last 4
+	std::string wide; // 16 full-width digits
+	for (int i = 0; i < 16; i++) {
+		wide += "\xEF\xBC\x91";
+	}
+	CHECK(mask(wide) == R(true, ""));
+	CHECK(mask(wide + "1234") == R(true, "1234"));
+	CHECK(mask("\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2 1234") == R(true, "1234")); // bullets as mask characters
+}
+
+TEST_CASE("an IBAN is recognised with the separators people type", "[map][iban]") {
+	for (auto *iban : {"DE79000000001234567890", "DE79 0000 0000 1234 5678 90", "DE79-0000-0000-1234-5678-90",
+	                   "DE79\xC2\xA0" "0000\xC2\xA0" "0000\xC2\xA0" "1234\xC2\xA0" "5678\xC2\xA0" "90",
+	                   "DE79\xE2\x80\xAF" "0000\xE2\x80\xAF" "0000123456\xE2\x80\xAF" "7890"}) {
+		INFO(iban);
+		CHECK(LooksLikeIban(iban));
+	}
+	for (auto *other : {"12345678", "IBAN32423940", "DE79", "", "DE79\xC3\xA4" "0000000001234567890", "----"}) {
+		INFO(other);
+		CHECK_FALSE(LooksLikeIban(other));
+	}
+}

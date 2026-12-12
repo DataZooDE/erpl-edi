@@ -142,7 +142,7 @@ TEST_CASE("CII EN16931 profile: factur-x-en16931.xml", "[map][cii]") {
 	CHECK(inv.payment.card_holder == "MON NOM MA CARTE");
 	CHECK(inv.payment.mandate_reference == "MANDATE PT");      // SpecifiedTradePaymentTerms/DirectDebitMandateID
 	CHECK(inv.payment.creditor_id == "CREDID");                // ApplicableHeaderTradeSettlement/CreditorReferenceID
-	CHECK(inv.payment.debtor_iban == "FRDEBIT");
+	CHECK(inv.payment.debtor_account == "FRDEBIT");
 
 	// preceding invoice (qdt:DateTimeString)
 	REQUIRE(inv.preceding_invoices.size() == 1);
@@ -759,4 +759,83 @@ TEST_CASE("CII line mapping polls cancellation", "[map][cii][sublines]") {
 	} catch (const EdiError &e) {
 		CHECK(e.diag.rule == "limit.cancelled");
 	}
+}
+
+namespace {
+std::string Replaced(std::string s, const std::string &from, const std::string &to, bool all = false) {
+	auto at = s.find(from);
+	REQUIRE(at != std::string::npos);
+	do {
+		s.replace(at, from.size(), to);
+		at = s.find(from, at + to.size());
+	} while (all && at != std::string::npos);
+	return s;
+}
+
+long CiiCount(const std::vector<Diagnostic> &w, const std::string &rule) {
+	return std::count_if(w.begin(), w.end(), [&](const Diagnostic &d) { return d.rule == rule; });
+}
+} // namespace
+
+TEST_CASE("CII: dated payment terms, repeated references and mandates", "[map][cii][repeated]") {
+	const std::string xml = Slurp(FX + "factur-x-en16931.xml");
+	const std::string close = "</ram:SpecifiedTradePaymentTerms>";
+	auto term = [](const std::string &date, const std::string &mandate) {
+		return "<ram:SpecifiedTradePaymentTerms><ram:Description>x</ram:Description><ram:DueDateDateTime><udt:DateTimeString format=\"102\">" +
+		       date + "</udt:DateTimeString></ram:DueDateDateTime>" +
+		       (mandate.empty() ? "" : "<ram:DirectDebitMandateID>" + mandate + "</ram:DirectDebitMandateID>") + close;
+	};
+	std::vector<Diagnostic> w;
+	auto base = MapString(xml, w);
+	REQUIRE(!base.due_date.empty());
+	CHECK(CiiCount(w, "map.due_date") == 0);
+	CHECK(CiiCount(w, "map.repeated") == 0);
+
+	w.clear(); // another date: the first is kept, with a warning
+	auto inv = MapString(Replaced(xml, close, close + term("20990101", "")), w);
+	CHECK(inv.due_date == base.due_date);
+	CHECK(CiiCount(w, "map.due_date") == 1);
+
+	w.clear(); // the same date again is no contradiction
+	std::string same = base.due_date;
+	same.erase(std::remove(same.begin(), same.end(), '-'), same.end());
+	MapString(Replaced(xml, close, close + term(same, "")), w);
+	CHECK(CiiCount(w, "map.due_date") == 0);
+
+	w.clear();
+	MapString(Replaced(xml, close, close + term(same, "M-1") + term(same, "M-2")), w);
+	CHECK(CiiCount(w, "map.repeated") >= 1);
+
+	for (auto *type : {"50", "130"}) {
+		INFO(type);
+		auto ref = [&](const std::string &id) {
+			return "<ram:AdditionalReferencedDocument><ram:IssuerAssignedID>" + id + "</ram:IssuerAssignedID><ram:TypeCode>" + type +
+			       "</ram:TypeCode></ram:AdditionalReferencedDocument>";
+		};
+		const std::string at = "</ram:ApplicableHeaderTradeAgreement>";
+		w.clear();
+		MapString(Replaced(xml, at, ref("X-1") + ref("X-2") + at), w);
+		CHECK(CiiCount(w, "map.repeated") >= 1);
+	}
+}
+
+TEST_CASE("CII: a tax that is not VAT never looks like VAT", "[map][cii][tax]") {
+	std::vector<Diagnostic> w;
+	const std::string xml = Slurp(FX + "factur-x-en16931.xml");
+	auto inv = MapString(Replaced(xml, "<ram:TypeCode>VAT</ram:TypeCode>", "<ram:TypeCode>EXC</ram:TypeCode>", true), w);
+	CHECK(inv.vat_breakdown.empty());
+	REQUIRE(!inv.lines.empty());
+	for (auto &l : inv.lines) {
+		CHECK(l.vat.category.empty());
+		CHECK(l.vat.rate.empty());
+	}
+	for (auto &a : inv.allowances_charges) {
+		CHECK(a.vat_category.empty());
+	}
+	CHECK(CiiCount(w, "map.other_tax") >= 1);
+
+	w.clear(); // no type at all: VAT, the only tax EN 16931 has
+	inv = MapString(Replaced(xml, "<ram:TypeCode>VAT</ram:TypeCode>", "", true), w);
+	CHECK(inv.vat_breakdown.size() == 4);
+	CHECK(CiiCount(w, "map.other_tax") == 0);
 }

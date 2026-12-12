@@ -86,3 +86,59 @@ SELECT DISTINCT rejection LIKE '%Abholung 3%' FROM invoice_to_invoic02_fields('c
 WHERE segnam = 'E1EDP02' AND rejection IS NOT NULL;
 ----
 true
+
+# story: the line's own order and its item reference disagree. Order 4500000999 with item 1 of order 6171175 would book the
+# wrong item: never combined, always a rejection that names both.
+statement ok
+CREATE TABLE po AS FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml');
+
+statement ok
+CREATE TABLE po_map AS SELECT * FROM (VALUES ('vendor', '*', '0000100001', ''), ('buyer_partner', '*', '1000', ''), ('unit', '*', 'PCE', ''),
+  ('po_number', '*|*', '*', ''), ('po_item_rule', '*', 'as_is,po_dot_item', '')) t(kind, source, target, note);
+
+query TT
+SELECT lines[1].purchase_order_line_reference, purchase_order_reference FROM po;
+----
+6171175.1	NULL
+
+query TTTT
+SELECT field_name, "value", code, rejection FROM invoice_to_invoic02_fields(
+  '(SELECT * REPLACE ([struct_update(lines[1], purchase_order_reference := ''4500000999'')] AS lines) FROM po)', mapping := 'po_map')
+WHERE segnam = 'E1EDP02' AND field_name IN ('BELNR', 'ZEILE') ORDER BY field_name;
+----
+BELNR	4500000999	NULL	NULL
+ZEILE	NULL	invoice.po_conflict	order line reference '6171175.1' names PO 6171175, the line's order reference is '4500000999': the item belongs to another purchase order
+
+# they agree: item 1 of order 6171175, also when the header names another order
+query TTT
+SELECT field_name, "value", rejection FROM invoice_to_invoic02_fields(
+  '(SELECT * REPLACE (''4500000999'' AS purchase_order_reference, [struct_update(lines[1], purchase_order_reference := ''6171175'')] AS lines) FROM po)', mapping := 'po_map')
+WHERE segnam = 'E1EDP02' AND field_name IN ('BELNR', 'ZEILE') ORDER BY field_name;
+----
+BELNR	6171175	NULL
+ZEILE	1	NULL
+
+# two spellings of one SAP order are no conflict
+query TTT
+SELECT field_name, "value", rejection FROM invoice_to_invoic02_fields(
+  '(SELECT * REPLACE ([struct_update(lines[1], purchase_order_reference := ''PO 6171175'')] AS lines) FROM po)',
+  mapping := '(FROM po_map UNION ALL VALUES (''po_number'', ''*|PO 6171175'', ''4500000777'', ), (po_number, *|6171175, 4500000777, ))')
+WHERE segnam = 'E1EDP02' AND field_name IN ('BELNR', 'ZEILE') ORDER BY field_name;
+----
+BELNR	4500000777	NULL
+ZEILE	1	NULL
+
+# the header's order still counts when the line names none
+query T
+SELECT code FROM invoice_to_invoic02_fields('(SELECT * REPLACE (''4500000999'' AS purchase_order_reference) FROM po)', mapping := 'po_map')
+WHERE segnam = 'E1EDP02' AND field_name = 'ZEILE';
+----
+invoice.po_conflict
+
+# story: two payment terms, 31 December without and 14 December with cash discount, told apart only by their text.
+# The first is kept, and the invoice is marked: a payment run must not trust the date blindly.
+query TTT
+SELECT due_date, status, list_filter(warnings, lambda w: w.rule = 'map.due_date')[1].message
+FROM read_invoice('test/data/external/mustang-zf252/4. EXTENDED/X07_Fremdwaehrung/X07_01_Fremdwaehrung.xml');
+----
+2025-12-31	warning	the payment terms name different dates (2025-12-31, 2025-12-14), e.g. a cash discount or instalments; the first is kept, see payment.terms

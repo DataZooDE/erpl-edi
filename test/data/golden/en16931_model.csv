@@ -125,7 +125,7 @@ payment.card.masked_number,BT-87
 payment.card.holder,BT-88
 payment.mandate.reference,BT-89
 payment.mandate.creditor_id,BT-90
-payment.mandate.debtor_iban,BT-91
+payment.mandate.debtor_account,BT-91
 payment.terms,BT-20
 allowances_charges[].is_charge,
 allowances_charges[].amount,BT-92 BT-99
