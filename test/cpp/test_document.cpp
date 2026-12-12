@@ -217,3 +217,92 @@ TEST_CASE("a complete PDF without an invoice is format none, no error, no warnin
 	CHECK(docs[0].detection.format == "none");
 	CHECK(docs[0].warnings.empty());
 }
+
+// ---- encoding: invalid UTF-8 is repaired, but never silently (xml.encoding) ----------------------------------
+
+static const char *const FX_MIN = "test/data/committed/akretion/xml/factur-x-minimum.xml";
+
+// The Factur-X MINIMUM fixture with the seller name "LE FOURNISSEUR" followed by `tail` (raw bytes).
+static std::string MinimumWithSellerTail(const std::string &tail) {
+	auto xml = SlurpFile(FX_MIN);
+	auto at = xml.find("LE FOURNISSEUR</ram:Name>");
+	REQUIRE(at != std::string::npos);
+	xml.insert(at + std::string("LE FOURNISSEUR").size(), tail);
+	return xml;
+}
+
+TEST_CASE("invalid UTF-8 in a file that declares UTF-8 gives an xml.encoding warning", "[document][xml][encoding]") {
+	auto xml = MinimumWithSellerTail("\xFC");
+	size_t at = xml.find('\xFC');
+	REQUIRE(at != std::string::npos);
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(xml), ctx, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	REQUIRE(docs[0].invoice);
+	CHECK(docs[0].invoice->seller.name == "LE FOURNISSEUR\xEF\xBF\xBD");
+	auto w = WarningsNamed(docs[0], "xml.encoding");
+	REQUIRE(w.size() == 1);
+	CHECK(w[0].severity == Severity::Warning);
+	CHECK(w[0].message == "1 invalid UTF-8 byte sequence(s) replaced by U+FFFD; the file declares UTF-8 but is "
+	                      "probably Latin-1 or Windows-1252 (first at byte " + std::to_string(at) + ")");
+}
+
+TEST_CASE("xml.encoding counts every replaced sequence and reports the first", "[document][xml][encoding]") {
+	auto xml = MinimumWithSellerTail("\xFC\xE4 \xF6");
+	size_t at = xml.find('\xFC');
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(xml), ctx, ParseOptions());
+	auto w = WarningsNamed(docs.at(0), "xml.encoding");
+	REQUIRE(w.size() == 1);
+	CHECK(w[0].message.find("3 invalid UTF-8 byte sequence(s) replaced by U+FFFD") == 0);
+	CHECK(w[0].message.find("(first at byte " + std::to_string(at) + ")") != std::string::npos);
+}
+
+TEST_CASE("a Latin-1 file that declares ISO-8859-1 decodes correctly and gives no warning", "[document][xml][encoding]") {
+	auto xml = MinimumWithSellerTail("\xFC");
+	// no BOM, declared Latin-1
+	REQUIRE(xml.compare(0, 3, "\xEF\xBB\xBF") == 0);
+	xml.erase(0, 3);
+	auto d = xml.find("encoding='UTF-8'");
+	REQUIRE(d != std::string::npos);
+	xml.replace(d, std::string("encoding='UTF-8'").size(), "encoding=\"ISO-8859-1\"");
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(xml), ctx, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	REQUIRE(docs[0].invoice);
+	CHECK(docs[0].invoice->seller.name == "LE FOURNISSEUR\xC3\xBC"); // u-umlaut
+	CHECK(WarningsNamed(docs[0], "xml.encoding").empty());
+}
+
+TEST_CASE("windows-1252 maps its 0x80-0x9F range", "[document][xml][encoding]") {
+	auto xml = MinimumWithSellerTail("\x80");
+	xml.erase(0, 3);
+	auto d = xml.find("encoding='UTF-8'");
+	REQUIRE(d != std::string::npos);
+	xml.replace(d, std::string("encoding='UTF-8'").size(), "encoding=\"windows-1252\"");
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(xml), ctx, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	REQUIRE(docs[0].invoice);
+	CHECK(docs[0].invoice->seller.name == "LE FOURNISSEUR\xE2\x82\xAC"); // euro sign
+	CHECK(WarningsNamed(docs[0], "xml.encoding").empty());
+}
+
+TEST_CASE("a file with valid UTF-8 (umlauts) has no xml.encoding warning", "[document][xml][encoding]") {
+	auto xml = MinimumWithSellerTail("\xC3\xBC");
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(xml), ctx, ParseOptions());
+	REQUIRE(docs.at(0).invoice);
+	CHECK(docs[0].invoice->seller.name == "LE FOURNISSEUR\xC3\xBC");
+	CHECK(WarningsNamed(docs[0], "xml.encoding").empty());
+}
+
+TEST_CASE("xml.encoding is reported with map and raw switched off too", "[document][xml][encoding]") {
+	auto xml = MinimumWithSellerTail("\xFC");
+	ParseOptions opts;
+	opts.map = false;
+	opts.include_raw = false;
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(xml), ctx, opts);
+	CHECK(WarningsNamed(docs.at(0), "xml.encoding").size() == 1);
+}

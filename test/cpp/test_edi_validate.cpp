@@ -7,6 +7,8 @@
 #include "edi_xsd.hpp"
 
 #include <algorithm>
+#include <fstream>
+#include <sstream>
 
 using namespace edi;
 
@@ -37,5 +39,65 @@ TEST_CASE("validate: every schema the profile mapping chooses exists", "[validat
 	for (auto *s : xsd::AllSchemas()) {
 		INFO(s->id);
 		CHECK(std::find(chosen.begin(), chosen.end(), std::string(s->id)) != chosen.end());
+	}
+}
+
+// ---- invalid UTF-8 makes the document invalid (libxml2 / xmllint reject it) ---------------------------------
+
+static std::string SlurpV(const std::string &path) {
+	std::ifstream f(path, std::ios::binary);
+	REQUIRE(f.good());
+	std::stringstream ss;
+	ss << f.rdbuf();
+	return ss.str();
+}
+
+static std::string MinimumWithSellerTailV(const std::string &tail) {
+	auto xml = SlurpV("test/data/committed/akretion/xml/factur-x-minimum.xml");
+	auto at = xml.find("LE FOURNISSEUR</ram:Name>");
+	REQUIRE(at != std::string::npos);
+	xml.insert(at + std::string("LE FOURNISSEUR").size(), tail);
+	return xml;
+}
+
+TEST_CASE("validate: invalid UTF-8 is an xml.encoding error row", "[validate][xml][encoding]") {
+	auto xml = MinimumWithSellerTailV("\xFC");
+	ParseContext ctx;
+	auto res = ValidateDocuments(ByteView(xml), ctx);
+	REQUIRE(res.size() == 1);
+	size_t n = 0;
+	for (auto &r : res[0].rows) {
+		if (r.rule == "xml.encoding") {
+			n++;
+			CHECK(r.severity == "error");
+			CHECK(r.kind == "syntax");
+			CHECK(r.message.find("1 invalid UTF-8 byte sequence(s) replaced by U+FFFD") == 0);
+		}
+	}
+	CHECK(n == 1);
+	CHECK(res[0].schema == "cii-minimum"); // the XSD still ran
+}
+
+TEST_CASE("validate: a valid UTF-8 file has no xml.encoding row", "[validate][xml][encoding]") {
+	auto xml = MinimumWithSellerTailV("\xC3\xBC");
+	ParseContext ctx;
+	auto res = ValidateDocuments(ByteView(xml), ctx);
+	REQUIRE(res.size() == 1);
+	for (auto &r : res[0].rows) {
+		CHECK(r.rule != "xml.encoding");
+	}
+}
+
+TEST_CASE("validate: a correctly declared Latin-1 file has no xml.encoding row", "[validate][xml][encoding]") {
+	auto xml = MinimumWithSellerTailV("\xFC");
+	xml.erase(0, 3);
+	auto d = xml.find("encoding='UTF-8'");
+	REQUIRE(d != std::string::npos);
+	xml.replace(d, std::string("encoding='UTF-8'").size(), "encoding=\"ISO-8859-1\"");
+	ParseContext ctx;
+	auto res = ValidateDocuments(ByteView(xml), ctx);
+	REQUIRE(res.size() == 1);
+	for (auto &r : res[0].rows) {
+		CHECK(r.rule != "xml.encoding");
 	}
 }
