@@ -1,5 +1,5 @@
 idoctyp,cimtyp,release,segnam,segdef,nr,parseg,hlevel,mandatory,occmin,occmax
-INVOIC02,"",750,E1EDK01,E2EDK01005,1,"",2,true,1,1
+INVOIC02,"",750,E1EDK01,E2EDK01005,1,"",1,true,1,1
 INVOIC02,"",750,E1EDKA1,E2EDKA1003,2,"",2,false,1,99
 INVOIC02,"",750,E1EDK02,E2EDK02,3,"",2,false,1,20
 INVOIC02,"",750,E1EDK03,E2EDK03,4,"",2,false,1,20

@@ -111,6 +111,14 @@ Release-750 additions:
 | X6 | erpl-idoc `test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.dict.csv` / `.structure.csv` (a real SAP export) | E1IDOCENHANCEMENT fields and placement |
 | X7 | https://ecosio.com/en/blog/idocs-in-s4hana/ | candidate list of S/4 additions |
 
+**Correction 2026-12-12, `invoic02.structure.csv` column `hlevel`:** E1EDK01 2 → 1. The transcription
+derived the level as "top segment = 2, child = parent + 1"; SAP stores a top segment that occurs once
+(occmax 1) at level 1 and only repeating top segments at 2 (IDOCTYPE_CREATE refused level 2 for E1EDK01 on
+a4h, message EA 762). E1EDK01 is the only top segment with occmax 1, so it is the only row that changed.
+Verified for every segment in the real release-750 sample X5 (E2EDK01005 at HLEVEL 01, the other top
+segments at 02, children at 03, E1EDPT2 at 04) and against a4h's ZINVOIC02 read with `sap_idoc_structure`
+(all 29 levels equal). `sap_idoc_validate` could not catch this: it checks records against the same tree.
+
 Known gaps (from the transcription notes): 132 baseline fields and the 8 added fields have no data
 element; `mandatory` is false for every field by convention; E1IDOCENHANCEMENT's position and occmax in
 INVOIC02 are unsourced; E1EDP01 REQ_SEG_LONG, STK_SEG_LONG, EXPECTED_VALUE and LIMIT_AMOUNT (later
