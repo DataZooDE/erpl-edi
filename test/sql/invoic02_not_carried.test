@@ -73,6 +73,15 @@ a AS (SELECT file, regexp_extract(rejection, 'not_carried ''([a-z_]+)''', 1) AS 
 (SELECT parse_filename(path) AS file, what FROM o EXCEPT FROM a) UNION ALL (FROM a EXCEPT SELECT parse_filename(path), what FROM o);
 ----
 
+# a payee known only by an identifier (no name) is a payee too
+statement ok
+CREATE TABLE payee_id AS SELECT * REPLACE (struct_update(payee, name := NULL) AS payee) FROM inv WHERE filename LIKE '%AbweichenderZahlungsempf%';
+
+query T
+SELECT DISTINCT rejection FROM invoice_to_invoic02_fields('payee_id', mapping := 'open_map') WHERE rejection IS NOT NULL;
+----
+payee 'ID:4711' other than the seller 'Lieferant GmbH': not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'payee' = 'reject'
+
 # --- accepting content is a customer's decision, per kind --------------------------------------------------
 statement ok
 CREATE TABLE accept_map AS SELECT kind, source, CASE WHEN kind = 'not_carried' AND source = 'payee' THEN 'accept' ELSE target END AS target, note FROM open_map;

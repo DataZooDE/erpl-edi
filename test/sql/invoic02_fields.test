@@ -67,9 +67,11 @@ query TT
 SELECT DISTINCT replace(filename, 'test/data/committed/', ''), rejection
 FROM invoice_to_invoic02_fields('inv') WHERE rejection IS NOT NULL ORDER BY ALL;
 ----
+akretion/pdf/invoice_EN16931.pdf	document-level allowances 9 and charges 14: not taken over by SAP's INVOIC02 invoice inbound; mapping invoic02_default_mapping() has not_carried 'allowance_charge' = 'reject'
 akretion/pdf/invoice_EN16931.pdf	mapping invoic02_default_mapping() has no buyer_partner for the buyer (VAT:FR 05 987 654 321, 0002:987654321, 0088:3654789851)
 akretion/pdf/invoice_EN16931.pdf	mapping invoic02_default_mapping() has no po_number for the order reference 'PO201925478' of vendor (unmapped); a quoted reference is never sent as the PO number
 akretion/pdf/invoice_EN16931.pdf	mapping invoic02_default_mapping() has no vendor for the seller (VAT:FR11123456782, 0002:123456782, ID:123, 0088:587451236587, 0009:12345678200077, 0060:DUNS1235487, 0177:ODETTE254879)
+akretion/pdf/invoice_EN16931.pdf	payee 'PAYEE NAME' other than the seller 'LE FOURNISSEUR': not taken over by SAP's INVOIC02 invoice inbound; mapping invoic02_default_mapping() has not_carried 'payee' = 'reject'
 kosit/standard/01.01a-INVOICE_uncefact.xml	mapping invoic02_default_mapping() has no buyer_partner for the buyer (ID:[Buyer identifier])
 kosit/standard/01.01a-INVOICE_uncefact.xml	mapping invoic02_default_mapping() has no unit for 'XPP'
 kosit/standard/01.01a-INVOICE_uncefact.xml	mapping invoic02_default_mapping() has no vendor for the seller (VAT:DE 123456789, LEGAL:[HRA-Eintrag])
@@ -78,6 +80,7 @@ kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no 
 kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no po_number for the order reference 'Dummywert' of vendor (unmapped); a quoted reference is never sent as the PO number
 kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no unit for 'XPP'
 kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no vendor for the seller (VAT:DE123456789, LEGAL:[HRB-Eintrag])
+kosit/standard/01.02a-INVOICE_ubl.xml	payee 'VSB - Verlagsservice Braunschweig GmbH' other than the seller '[Seller name]': not taken over by SAP's INVOIC02 invoice inbound; mapping invoic02_default_mapping() has not_carried 'payee' = 'reject'
 
 # --- a customer's mapping: its vendors, its company code, its reading of XPP and of KoSIT's PO lines -
 # The akretion seller is found by its GLN (0088), the second of its ids with a row; VAT comes first but has none.
@@ -268,7 +271,7 @@ ORDER BY ALL;
 query I
 SELECT count(*) FROM expected;
 ----
-123
+125
 
 # lines without a buyer item id get no E1EDP19 001; a line with neither seller id nor name gets no 002
 query TI
