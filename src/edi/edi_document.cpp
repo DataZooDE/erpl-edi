@@ -229,6 +229,7 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 		auto pdf = ReadPdf(bytes, ctx, sel);
 		const PdfAttachment *chosen = nullptr;
 		std::vector<const PdfAttachment *> failed; // candidates that failed to decode, best rank first
+		std::vector<const PdfAttachment *> usable; // candidates that decoded, best rank first
 		{
 			std::vector<const PdfAttachment *> cands;
 			for (auto &a : pdf.attachments) {
@@ -240,6 +241,7 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 			                 [&](const PdfAttachment *x, const PdfAttachment *y) { return rank(*x) < rank(*y); });
 			for (auto *a : cands) {
 				if (a->decoded) {
+					usable.push_back(a);
 					chosen = chosen ? chosen : a;
 				} else if (!a->decode_error.empty()) {
 					failed.push_back(a);
@@ -321,6 +323,23 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 			w.message = std::to_string(pdf.hybrid_overrides) +
 			            " object(s) are free in the xref table but in use in its /XRefStm; read from the stream, "
 			            "as PDF 1.5 readers do (readers that ignore /XRefStm see a different file)";
+			doc.warnings.push_back(std::move(w));
+		}
+		if (usable.size() > 1) {
+			Diagnostic w;
+			w.kind = DiagKind::Pdf;
+			w.severity = Severity::Warning;
+			w.rule = "pdf.multiple_candidates";
+			w.location = "pdf:attachments";
+			std::string ignored;
+			for (size_t i = 1; i < usable.size() && i <= 5; i++) {
+				ignored += (i > 1 ? ", '" : "'") + BoundedSnippet(usable[i]->name) + "'";
+			}
+			if (usable.size() > 6) {
+				ignored += " and " + std::to_string(usable.size() - 6) + " more";
+			}
+			w.message = "the PDF carries " + std::to_string(usable.size()) + " e-invoice attachments; read '" +
+			            BoundedSnippet(chosen->name) + "', ignored " + ignored + " (see pdf_attachments() for all)";
 			doc.warnings.push_back(std::move(w));
 		}
 		for (auto *f : failed) {
