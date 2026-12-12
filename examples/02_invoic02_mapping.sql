@@ -12,15 +12,17 @@ SELECT CASE WHEN count(DISTINCT document_key) FILTER (WHERE rejection LIKE '%has
             THEN 'PASS unknown vendors are rejections' ELSE error('FAIL vendor rejections') END
 FROM invoice_to_invoic02_fields('inv');
 
--- your mapping: vendor numbers by seller id, the company-code partner, XPP, and how KoSIT's seller
--- writes its PO lines ('6171175.1' = PO 6171175, item 1)
+-- your mapping: vendor numbers by seller id, the company-code partner, XPP, how KoSIT's seller writes its PO
+-- lines ('6171175.1' = PO 6171175, item 1), and that both vendors quote your own PO numbers
 CREATE TABLE my_map AS FROM invoic02_default_mapping();
 INSERT INTO my_map VALUES
   ('vendor', '0088:587451236587', '0000100042', 'akretion seller, by GLN'),
   ('vendor', 'VAT:DE 123456789', '0000100001', 'KoSIT seller'),
   ('buyer_partner', '*', '1000', 'one company code'),
   ('unit', 'XPP', 'PCE', 'piece'),
-  ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'writes <PO>.<item>');
+  ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'writes <PO>.<item>'),
+  ('po_number', '0000100042|*', '*', 'quotes our PO numbers'),
+  ('po_number', '0000100001|*', '*', 'quotes our PO numbers');
 
 CREATE TABLE f AS SELECT * FROM invoice_to_invoic02_fields('inv', mapping := 'my_map');
 
@@ -55,3 +57,12 @@ DELETE FROM my_map WHERE kind = 'po_item_rule' AND source = '0000100001';
 SELECT CASE WHEN count(*) = 1 THEN 'PASS an unresolvable PO line is a rejection' ELSE error('FAIL PO line rejection') END
 FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
 WHERE rejection LIKE 'order line reference ''6171175.1'' gives no PO item%';
+
+-- a vendor that quotes its customer's own reference: KoSIT 01.10a's 'Dummywert' becomes your PO 4500000123
+CREATE TABLE inv10 AS SELECT * FROM read_invoice('test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml');
+INSERT INTO my_map VALUES
+  ('vendor', 'VAT:DE123456789', '0000100002', 'KoSIT 01.10a seller'),
+  ('po_number', '0000100002|Dummywert', '4500000123', 'their reference for our PO 4500000123');
+SELECT CASE WHEN list_sort(list(DISTINCT value)) = ['4500000123'] AND count(*) = 2
+            THEN 'PASS quoted reference Dummywert -> PO 4500000123' ELSE error('FAIL po_number') END
+FROM invoice_to_invoic02_fields('inv10', mapping := 'my_map') WHERE field_name = 'BELNR' AND qualifier = '001';

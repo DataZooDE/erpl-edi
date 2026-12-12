@@ -142,7 +142,8 @@ WHERE error IS NOT NULL;
 processing. It composes the separate [`erpl_idoc`](https://github.com/DataZooDE/erpl-idoc) extension:
 erpl_edi maps, erpl_idoc encodes, numbers, validates and writes the file. Qualifiers and code
 conversions (partner roles, reference and date qualifiers, document types, units, tax codes) and your
-partners (seller id → vendor number, buyer → company-code partner, how a vendor writes PO line references)
+partners (seller id → vendor number, buyer → company-code partner, a quoted order reference → your PO
+number, how a vendor writes PO line references)
 come from a **mapping table**, not from the macro: start from `invoic02_default_mapping()` and add rows.
 A value without a row rejects the invoice with the reason; nothing is guessed or sent raw.
 
@@ -152,7 +153,8 @@ What will be written, field by field, before anything is encoded (needs no erpl_
 CREATE TABLE inv AS FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf');
 CREATE TABLE my_map AS FROM invoic02_default_mapping();
 INSERT INTO my_map VALUES ('vendor', '0088:587451236587', '0000100042', 'supplier by GLN'),
-                          ('buyer_partner', '*', '1000', 'our company code');
+                          ('buyer_partner', '*', '1000', 'our company code'),
+                          ('po_number', '0000100042|*', '*', 'this supplier quotes our PO numbers');
 SELECT segnam, qualifier, seg_index, field_name, value, rejection
 FROM invoice_to_invoic02_fields('inv', mapping := 'my_map') WHERE segnam IN ('E1EDKA1', 'E1EDS01') ORDER BY ALL;
 ```

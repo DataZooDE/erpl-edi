@@ -199,6 +199,18 @@ const DefaultMacro HELPER_MACROS[] = {
      "WHEN 'po_dot_item' THEN nullif(regexp_extract(ref, '^(.+)\\.([0-9]{1,6})$', 2), '') "
      "WHEN 'lookup' THEN CASE WHEN map_contains(mp, 'po_item' || chr(31) || ref) THEN mp['po_item' || chr(31) || ref] END "
      "END), lambda v: v IS NOT NULL AND v <> '')[1]"},
+    // the SAP PO number for an order reference the sender quotes: rows po_number '<vendor>|<reference>', then
+    // '*|<reference>', '<vendor>|*', '*|*'; a target of '*' keeps the reference (this vendor quotes our numbers).
+    // NULL when no row matches: the quoted reference is never sent as the PO number by default.
+    {DEFAULT_SCHEMA, "__erpl_edi_po_number",
+     "(mp, vendor, ref) AS CASE WHEN ref IS NOT NULL THEN list_transform(list_transform(list_filter("
+     "[coalesce(vendor, '') || '|' || ref, '*|' || ref, coalesce(vendor, '') || '|*', '*|*'], "
+     "lambda k: map_contains(mp, 'po_number' || chr(31) || k)), lambda k: mp['po_number' || chr(31) || k]), "
+     "lambda t: CASE WHEN t = '*' THEN ref ELSE t END)[1] END"},
+    {DEFAULT_SCHEMA, "__erpl_edi_po_unmapped",
+     "(mp, vendor, ref, mname) AS CASE WHEN ref IS NOT NULL AND __erpl_edi_po_number(mp, vendor, ref) IS NULL "
+     "THEN 'mapping ' || mname || ' has no po_number for the order reference ''' || ref || ''' of vendor ' || "
+     "coalesce(nullif(vendor, ''), '(unmapped)') || '; a quoted reference is never sent as the PO number' END"},
     // ISO date text -> the YYYYMMDD a CHAR date field of an IDoc holds
     {DEFAULT_SCHEMA, "__erpl_edi_d8", "(x) AS strftime(CAST(x AS DATE), '%Y%m%d')"},
     {nullptr, nullptr, nullptr}};
@@ -211,7 +223,8 @@ const char *DEFAULT_MAPPING_SQL = R"SQL(
 SELECT * FROM (VALUES
   ('document_type', '380', 'INVO', 'E1EDK01-BSART. Documented: LIV inbound, INVO = invoice'),
   ('document_type', '381', 'CRME', 'E1EDK01-BSART. Documented: LIV inbound, CRME = credit memo'),
-  -- no vendor and buyer_partner rows: every customer maps its own partners; a party without a row is a rejection
+  -- no vendor, buyer_partner and po_number rows: every customer maps its own partners and how each quotes PO
+  -- numbers; a party or a quoted order reference without a row is a rejection
   ('partner_role', 'seller', 'RS', 'E1EDKA1-PARVW. Documented: LIV inbound uses LF/RS/RE; RS = invoicing party (domain EDIF3035). Assumption: RS rather than LF identifies the vendor'),
   ('partner_role', 'buyer', 'RE', 'E1EDKA1-PARVW. Documented: LIV inbound uses RE = invoice recipient (domain EDIF3035)'),
   ('po_item_rule', '*', 'as_is', 'E1EDP02-ZEILE. Choice: an order line reference that is 1-6 digits is the PO item; add rules per vendor (as_is, po_dot_item, lookup)'),
@@ -258,19 +271,24 @@ ok AS (SELECT *,
                                    coalesce(__erpl_edi_party_lookup(__mp, 'vendor', __erpl_edi_party_keys(seller)), '')),
                  ''), ' ', ''), ',') AS __rules,
              coalesce(__erpl_edi_lookup(__mp, 'po_item_rule',
-                 coalesce(__erpl_edi_party_lookup(__mp, 'vendor', __erpl_edi_party_keys(seller)), '')), '') AS __rule_text
+                 coalesce(__erpl_edi_party_lookup(__mp, 'vendor', __erpl_edi_party_keys(seller)), '')), '') AS __rule_text,
+             coalesce(__erpl_edi_party_lookup(__mp, 'vendor', __erpl_edi_party_keys(seller)), '') AS __vendor
       FROM d WHERE d.error IS NULL AND d.number IS NOT NULL),
 vats AS (SELECT document_key, __mp, __mname, unnest(vat_breakdown) AS v, generate_subscripts(vat_breakdown, 1) AS n
          FROM ok),
-lns AS (SELECT document_key, __mp, __mname, order_reference, __rules, __rule_text, l,
-               row_number() OVER (PARTITION BY document_key ORDER BY idx) AS n,
-               __erpl_edi_po_item(__mp, __rules, l.order_line_reference) AS po_item,
-               coalesce(order_reference,
-                        CASE WHEN list_contains(__rules, 'po_dot_item')
-                             THEN nullif(regexp_extract(l.order_line_reference, '^(.+)\.[0-9]{1,6}$', 1), '') END) AS po_number
-        FROM (SELECT document_key, __mp, __mname, order_reference, __rules, __rule_text, unnest(lines) AS l,
-                     generate_subscripts(lines, 1) AS idx FROM ok)
-        WHERE l.parent_line_id IS NULL),
+-- the PO number as the sender quotes it: the header's order reference (BT-13), else the <PO> part of a
+-- <PO>.<item> line reference when the vendor's rules include po_dot_item. It reaches BELNR only through po_number.
+lns0 AS (SELECT document_key, __mp, __mname, __vendor, order_reference, __rules, __rule_text, l,
+                row_number() OVER (PARTITION BY document_key ORDER BY idx) AS n,
+                __erpl_edi_po_item(__mp, __rules, l.order_line_reference) AS po_item,
+                coalesce(order_reference,
+                         CASE WHEN list_contains(__rules, 'po_dot_item')
+                              THEN nullif(regexp_extract(l.order_line_reference, '^(.+)\.[0-9]{1,6}$', 1), '') END) AS quoted_po
+         FROM (SELECT document_key, __mp, __mname, __vendor, order_reference, __rules, __rule_text, unnest(lines) AS l,
+                      generate_subscripts(lines, 1) AS idx FROM ok)
+         WHERE l.parent_line_id IS NULL),
+lns AS (SELECT *, __erpl_edi_po_number(__mp, __vendor, quoted_po) AS po_number,
+               __erpl_edi_po_unmapped(__mp, __vendor, quoted_po, __mname) AS po_reason FROM lns0),
 seg AS (
   SELECT document_key, 'E1EDK01' AS segnam, '' AS qualifier, false AS qualified, 1::BIGINT AS seg_index,
          NULL::BIGINT AS parent_index,
@@ -294,10 +312,12 @@ seg AS (
   UNION ALL
   SELECT document_key, 'E1EDK02', __erpl_edi_lookup(__mp, 'reference_qualifier', x.k), true, 1, NULL,
          [__erpl_edi_mfld('QUALF', __mp, 'reference_qualifier', x.k, __mname),
-          __erpl_edi_fld('BELNR', x.v, NULL), __erpl_edi_fld('DATUM', x.dt, NULL)]
-  FROM ok, UNNEST([{'k': 'invoice_number', 'v': number, 'dt': issue_date},
-                   {'k': 'order_reference', 'v': order_reference, 'dt': NULL::DATE}]) AS t(x)
-  WHERE x.v IS NOT NULL
+          __erpl_edi_fld('BELNR', x.v, x.r), __erpl_edi_fld('DATUM', x.dt, NULL)]
+  FROM ok, UNNEST([{'k': 'invoice_number', 'q': number, 'v': number, 'r': NULL::VARCHAR, 'dt': issue_date},
+                   {'k': 'order_reference', 'q': order_reference,
+                    'v': __erpl_edi_po_number(__mp, __vendor, order_reference),
+                    'r': __erpl_edi_po_unmapped(__mp, __vendor, order_reference, __mname), 'dt': NULL::DATE}]) AS t(x)
+  WHERE x.q IS NOT NULL
   UNION ALL
   SELECT document_key, 'E1EDK03', __erpl_edi_lookup(__mp, 'date_qualifier', 'issue_date'), true, 1, NULL,
          [__erpl_edi_mfld('IDDAT', __mp, 'date_qualifier', 'issue_date', __mname),
@@ -318,7 +338,7 @@ seg AS (
   UNION ALL
   SELECT document_key, 'E1EDP02', __erpl_edi_lookup(__mp, 'item_reference_qualifier', 'order_reference'), true, n, n,
          [__erpl_edi_mfld('QUALF', __mp, 'item_reference_qualifier', 'order_reference', __mname),
-          __erpl_edi_fld('BELNR', po_number, NULL),
+          __erpl_edi_fld('BELNR', po_number, po_reason),
           __erpl_edi_fld('ZEILE', po_item,
               CASE WHEN l.order_line_reference IS NOT NULL AND list_filter(__rules, lambda r: r NOT IN ('as_is', 'po_dot_item', 'lookup')) <> []
                    THEN 'mapping ' || __mname || ' has an unknown po_item_rule ''' || __rule_text || ''' (rules: as_is, po_dot_item, lookup)'
@@ -326,7 +346,7 @@ seg AS (
                    THEN 'order line reference ''' || l.order_line_reference || ''' gives no PO item by the po_item_rule '''
                         || __rule_text || ''' of mapping ' || __mname || '; it needs matching against the purchase '
                         || 'order''s items (material, quantity), which reads SAP and is not done by erpl_edi' END)]
-  FROM lns WHERE po_number IS NOT NULL OR l.order_line_reference IS NOT NULL
+  FROM lns WHERE quoted_po IS NOT NULL OR l.order_line_reference IS NOT NULL
   UNION ALL
   SELECT document_key, 'E1EDP04', '', false, n, n,
          [__erpl_edi_mfld('MWSKZ', __mp, 'tax_code', l.vat.category || '/' || __erpl_edi_num(l.vat.rate), __mname),

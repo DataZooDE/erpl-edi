@@ -164,6 +164,24 @@ CTEs on use (checked on 2.0.1), so this error comes before any "function does no
   matching against the purchase order's items by material and quantity. That matching reads SAP (EKPO) and
   belongs to the gateway runtime; erpl_edi does not do it.
 
+- **po_number** (E1EDK02 QUALF 001 and E1EDP02-BELNR; user decision 2026-12-12 after the a4h end-to-end run,
+  where KoSIT 01.10a quoted its customer's reference `Dummywert`). The *quoted* PO number is the invoice's
+  order reference (BT-13), else the `<PO>` part `po_dot_item` takes from a `<PO>.<item>` line reference
+  (BT-132; EN 16931 has no line-level PO number). Source: `<vendor>|<quoted>`, tried as vendor|quoted,
+  `*`|quoted, vendor|`*`, `*`|`*`. Target: the SAP PO number, or `*` to keep the quoted value (the vendor
+  quotes the customer's own numbers). No row: rejection; the quoted reference is never written as BELNR by
+  default. The default mapping has no rows.
+
+  Interplay:
+  - `po_dot_item` splits a line reference into a quoted PO and an item; the PO part then goes through
+    `po_number` like a header reference, the item through `po_item_rule` as before. A header reference wins
+    over the PO part of a line reference.
+  - BELNR and ZEILE are resolved independently: an unmapped PO number rejects the invoice even when the item
+    resolves, and an unresolved line reference rejects it even when the PO number is mapped.
+  - No line reference (01.10a): E1EDP02 carries the mapped PO with an empty ZEILE. Finding the item (material,
+    quantity against EKPO) is left to SAP's inbound processing or the gateway runtime.
+  - A `lookup` item without any quoted PO gives an E1EDP02 with ZEILE and no BELNR.
+
 **Why `po_dot_item` for KoSIT 01.01a.** Its line 1 refers to order line `6171175.1` (BT-132) and the invoice
 has no header order reference (BT-13). The value reads as PO `6171175`, item `1`: a document number, a dot,
 a short position number, the common shape of a "PO.line" reference. Splitting at the *last* dot keeps PO
@@ -178,6 +196,8 @@ that shape does not match by accident. It is a per-vendor rule in the test mappi
   (vendor via RS or LF, company code via RE's PARTN, tax code from MSATZ or from a mapped MWSKZ, PCE as the
   ISO code of the piece unit).
 - Whether an E1EDP02 with ZEILE but no BELNR (a `lookup` item without a PO number) is accepted.
+- Whether the inbound function finds the PO item when ZEILE is empty (01.10a end to end: the a4h test set
+  item 10 by hand; with po_number only the BELNR patch is gone).
 - PO line matching by material and quantity (gateway runtime, reads SAP).
 - POSEX is the line position 1..n (EN 16931 line ids are free text that does not fit 6 characters).
 - E1IDOCENHANCEMENT and the S/4 additions to E1EDP01/02/19 are not written.

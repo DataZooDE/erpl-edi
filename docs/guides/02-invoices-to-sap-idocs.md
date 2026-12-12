@@ -65,6 +65,7 @@ The default knows none of your partners, so with it every invoice is rejected un
 | `vendor` | a seller identifier as `<scheme>:<id>`: `VAT:<VAT id>`, `<scheme>:<legal id>` (`LEGAL:` without a scheme), `<scheme>:<id>` for further ids such as a GLN `0088:…` (`ID:` without a scheme), `TAX:<tax number>`; tried in that order | the SAP vendor number for E1EDKA1-PARTN of the invoicing party (RS) |
 | `buyer_partner` | the same for the buyer, or `*` | the partner number for the bill-to party (RE), from which SAP finds the company code |
 | `unit` | a UN/ECE Rec 20 unit (`C62`, `H87`, `XPP`, …) | the SAP ISO unit code; only C62 and H87 have defaults (PCE) |
+| `po_number` | `<vendor>\|<quoted order reference>`, tried as vendor\|ref, `*`\|ref, vendor\|`*`, `*`\|`*` | your SAP PO number for E1EDK02 (QUALF 001) and E1EDP02-BELNR, or `*` to keep the reference when this vendor quotes your own PO numbers |
 | `po_item_rule` | the SAP vendor number, or `*` | a comma-separated rule list for the line's order reference (E1EDP02-ZEILE), tried in order: `as_is` (1-6 digits), `po_dot_item` (`<PO>.<item>`: PO number before the last dot, item after it), `lookup` (a `po_item` row for the reference) |
 
 The raw seller id is never sent as the vendor number: no row is a rejection.
@@ -77,15 +78,24 @@ INSERT INTO my_map VALUES
   ('vendor', 'VAT:DE123456789', '0000100002', 'KoSIT 01.02a seller'),
   ('buyer_partner', '*', '1000', 'one company code receives every invoice'),
   ('unit', 'XPP', 'PCE', 'we book XPP as piece'),
-  ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'this vendor writes <PO>.<item>');
+  ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'this vendor writes <PO>.<item>'),
+  ('po_number', '0000100042|*', '*', 'akretion quotes our PO numbers'),
+  ('po_number', '0000100001|*', '*', 'the KoSIT 01.01a seller quotes our PO numbers'),
+  ('po_number', '0000100002|Dummywert', '4500000123', 'their reference for our PO 4500000123');
 
 SELECT number, segnam, qualifier, field_name, value FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
 WHERE field_name IN ('PARTN', 'MENEE', 'BELNR', 'ZEILE') AND segnam <> 'E1EDK01'
 ORDER BY number, segnam, qualifier, field_name;
 ```
 
+The PO number in E1EDP02-BELNR (and E1EDK02, QUALF 001) is the reference the sender quotes: the header's
+order reference, else the `<PO>` part that `po_dot_item` takes from a `<PO>.<item>` line reference. It is
+written only through a `po_number` row, so a supplier's own or foreign reference never arrives in SAP as a
+PO number. KoSIT 01.02a and 01.10a quote `Dummywert`; the row above makes it PO `4500000123`. 01.10a has no
+order line reference, so E1EDP02 carries the PO with an empty item (ZEILE): SAP has to find the item.
+
 KoSIT 01.01a refers to order line `6171175.1` and has no PO number in its header. With `po_dot_item` it
-becomes PO `6171175`, item `1`. An order line reference that no rule turns into an item is a rejection:
+becomes PO `6171175` (kept by the `0000100001|*` row), item `1`. An order line reference that no rule turns into an item is a rejection:
 the line has to be matched against the purchase order's items by material and quantity, which needs reads
 from SAP. erpl_edi does not do that; it belongs to the runtime that talks to SAP.
 

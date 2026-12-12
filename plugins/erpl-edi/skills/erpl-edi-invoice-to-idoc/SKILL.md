@@ -54,7 +54,8 @@ CREATE TABLE my_map AS FROM invoic02_default_mapping();
 INSERT INTO my_map VALUES
   ('vendor', '0088:587451236587', '0000100042', 'supplier by GLN'),
   ('buyer_partner', '*', '1000', 'our company code'),
-  ('po_item_rule', '0000100042', 'as_is', 'order line ids are the PO items');
+  ('po_item_rule', '0000100042', 'as_is', 'order line ids are the PO items'),
+  ('po_number', '0000100042|*', '*', 'this supplier quotes our PO numbers');
 SELECT field_name, value, rejection FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
 WHERE field_name IN ('PARVW', 'PARTN', 'ZEILE') ORDER BY ALL;
 ```
@@ -79,7 +80,9 @@ COPY (SELECT raw_record FROM recs ORDER BY document_key, record_index)
 Columns `kind, source, target, note`. Kinds: `document_type` (E1EDK01-BSART), `partner_role`
 (E1EDKA1-PARVW, sources `seller`/`buyer`), `vendor` and `buyer_partner` (E1EDKA1-PARTN of RS and RE; source
 = a party id as `VAT:<id>`, `<scheme>:<legal id>` or `LEGAL:<id>`, `<scheme>:<id>` or `ID:<id>`, `TAX:<id>`,
-tried in that order; `buyer_partner` may use `*`), `po_item_rule` (source = vendor number or `*`; target =
+tried in that order; `buyer_partner` may use `*`), `po_number` (E1EDK02/E1EDP02-BELNR; source = `<vendor>|<quoted reference>`, tried as vendor|ref, \*|ref,
+vendor|\*, \*|\*; target = your PO number, or `*` to keep the reference when the vendor quotes your numbers),
+`po_item_rule` (source = vendor number or `*`; target =
 rules tried in order: `as_is` for 1-6 digits, `po_dot_item` for `<PO>.<item>`, `lookup` for `po_item`
 rows with source = the reference),
 `reference_qualifier` (E1EDK02), `date_qualifier` (E1EDK03), `item_reference_qualifier` (E1EDP02),
@@ -102,6 +105,7 @@ rows with source = the reference),
 | `mapping … has no <kind> for '<value>'` | the mapping table lacks a row | insert the row (or a `*` fallback) |
 | `mapping … has no vendor for the seller (VAT:…, 0088:…)` | the seller is not mapped to a vendor number | add a `vendor` row for one of the listed ids; the raw id is never sent |
 | `order line reference '…' gives no PO item by the po_item_rule …` | no rule turns the reference into a PO item | add a rule for the vendor (`po_dot_item`, `lookup` with `po_item` rows); otherwise the line must be matched against the PO's items in SAP (material, quantity) — not done by erpl_edi |
+| `has no po_number for the order reference '…' of vendor …` | the vendor quoted a reference you have not mapped | add `po_number` `<vendor>\|<reference>` → your PO number, or `<vendor>\|*` → `*` if the vendor quotes your own numbers |
 | `has an unknown po_item_rule` | a typo in the rule list | use `as_is`, `po_dot_item`, `lookup` |
 | `… is N characters, the field holds M` | a value too long for its segment field (never cut) | shorten at the source or send the invoice back |
 | `not an invoice (read.not_an_invoice)` | a file of the inbox is not an invoice | leave it out; see erpl-edi-read-inbox |
