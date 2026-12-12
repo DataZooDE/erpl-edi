@@ -1,0 +1,32 @@
+path,grp,idx,field,value
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,header,0,number,Rechnungsnummer
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,header,0,type_code,380
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,header,0,issue_date,2016-06-27
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,header,0,currency,EUR
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,header,0,order_reference,Dummywert
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,seller,0,name,[Seller name]
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,seller,0,street,[Seller address line 1]
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,seller,0,city,[Seller city]
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,seller,0,postcode,12345
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,seller,0,country,DE
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,seller,0,vat_id,DE123456789
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,buyer,0,name,[Buyer name]
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,buyer,0,street,[Buyer address line 1]
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,buyer,0,city,[Buyer city]
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,buyer,0,postcode,12345
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,buyer,0,country,DE
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,vat,1,category,S
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,vat,1,rate,19
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,vat,1,tax,414.2
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,totals,0,tax,414.2
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,totals,0,tax_exclusive,2180
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,totals,0,tax_inclusive,2594.2
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,totals,0,payable,2594.2
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,id,1
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,quantity,10
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,unit,XPP
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,net,2180
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,price,218
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,name,Drehstuhl
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,seller_id,AL281982
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,vat_rate,19

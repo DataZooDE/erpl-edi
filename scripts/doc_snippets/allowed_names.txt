@@ -16,3 +16,10 @@ erpl_edi_rust_abi	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2
 erpl-edi-rs	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2
 edi_xsd_gen_	file name prefix of the generated XSD rule tables (src/edi/edi_xsd_gen_*.cpp), not a SQL name
 edi_invoice_value	source file name (src/edi_invoice_value.cpp), not a function
+document_to_idoc_records	planned generic IDoc dispatcher (HLD §12, docs/adr/0003), not registered yet
+edi_order	planned document class (HLD §3.2), not registered yet
+document_key	a column of the erpl_idoc record relations and invoice_to_invoic02_* (docs/adr/0003)
+invoic02_detail	golden file name (test/data/golden/invoic02_detail.csv)
+document_type	a kind of the INVOIC02 mapping table (invoic02_default_mapping)
+invoic02_fields	sqllogictest file name (test/sql/invoic02_fields.test)
+invoic02_records	sqllogictest file name (test/sql/invoic02_records.test)
