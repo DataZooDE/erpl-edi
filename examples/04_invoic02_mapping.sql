@@ -1,4 +1,4 @@
--- 02: map e-invoices to SAP INVOIC02 segment fields and check the mapping (no erpl_idoc needed).
+-- 04: map e-invoices to SAP INVOIC02 segment fields and check the mapping (no erpl_idoc needed).
 -- Run: scripts/run_examples.sh examples/04_invoic02_mapping.sql   (from the repository root)
 -- Expected values come from the files themselves (akretion Factur-X sample, KoSIT 01.01a).
 -- Encoding, validation and the IDoc file need erpl_idoc: see docs/guides/04-invoices-to-sap-idocs.md.
@@ -23,6 +23,16 @@ INSERT INTO my_map VALUES
   ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'writes <PO>.<item>'),
   ('po_number', '0000100042|*', '*', 'quotes our PO numbers'),
   ('po_number', '0000100001|*', '*', 'quotes our PO numbers');
+
+-- the PDF has allowances and charges on the whole invoice and names another payee. SAP's INVOIC02 inbound reads
+-- neither, so they are rejections, never silently lost
+SELECT CASE WHEN list_sort(list(DISTINCT regexp_extract(rejection, 'not_carried ''([a-z_]+)''', 1))) = ['allowance_charge', 'payee']
+            THEN 'PASS content INVOIC02 cannot carry is a rejection' ELSE error('FAIL not_carried') END
+FROM invoice_to_invoic02_fields('inv', mapping := 'my_map') WHERE rejection IS NOT NULL;
+
+-- accept it only when somebody handles it outside the IDoc; here: the clerk
+UPDATE my_map SET target = 'accept', note = 'the clerk books charges and sets the payee'
+WHERE kind = 'not_carried' AND source IN ('allowance_charge', 'payee');
 
 CREATE TABLE f AS SELECT * FROM invoice_to_invoic02_fields('inv', mapping := 'my_map');
 

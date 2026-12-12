@@ -65,7 +65,8 @@ The design is in the HLD and BRD at
 ## Workflow
 
 - The P0 scaffold went straight to main. After that there is **one PR per phase**, on a branch
-  `phase/pN-...`. Ask the user before merging a phase PR and before tagging or releasing.
+  `phase/pN-...`. Merge a PR when its CI is green (user decision
+  2026-12-12). Ask the user before tagging or releasing.
 - Conventional commits (`feat:`, `fix:`, `test:`, `docs:`, `build:`, `ci:`).
 - CI: `ci.yml` is the fast lane (core + linux sqllogictest). The platform matrix
   (`MainDistributionPipeline.yml`) runs only on tags, on the `full-ci` label, or when started by hand.
