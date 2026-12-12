@@ -1,0 +1,77 @@
+# name: test/sql/en16931_terms.test
+# description: no EN 16931 term is lost. Every value of every business term in every committed CII/UBL/PDF invoice, found by the
+#   independent lxml oracle (codegen/golden_terms.py -> test/data/golden/en16931_terms.csv), is in read_invoice, at the
+#   model path erpl_edi_model() documents for that term, and read_invoice has nothing the source does not have.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+CREATE TABLE golden AS SELECT path, field, n::BIGINT AS n, "value" FROM read_csv('test/data/golden/en16931_terms.csv', all_varchar := true, nullstr := '\N');
+
+statement ok
+SET VARIABLE files = (SELECT list(DISTINCT path ORDER BY path) FROM golden);
+
+statement ok
+CREATE TABLE inv AS FROM read_invoice(getvariable('files'));
+
+query II
+SELECT count(*) = len(getvariable('files')), count(error) FROM inv;
+----
+true	0
+
+# every leaf of the typed columns as (file, model path, position, value); a list index becomes []
+statement ok
+CREATE TABLE ours AS
+WITH leaves AS (
+  SELECT i.filename AS path, t.id AS tree_id, t.atom,
+         regexp_replace(regexp_replace(replace(t.fullkey, '$.', ''), '\[\d+\]', '[]', 'g'), 'address\.lines\[\]$', 'address.lines') AS field
+  FROM (SELECT r.filename, to_json(r)::JSON AS j FROM (SELECT * EXCLUDE (document_index, container, format, syntax, version, profile, status, error, warnings, attachments) FROM inv) r) i,
+       LATERAL (SELECT * FROM json_tree(i.j)) t
+  WHERE t.atom IS NOT NULL AND t.type <> 'NULL'
+)
+SELECT path, field, row_number() OVER (PARTITION BY path, field ORDER BY tree_id) AS n, atom ->> '$' AS "value"
+FROM leaves
+-- the link of a sub-line to its parent is not an EN 16931 term and tested in read_invoice_golden.test
+WHERE field NOT IN ('filename', 'lines[].parent_line_id');
+
+# Decimals compare as numbers (the source writes 1 and 1.00), everything else as text. The one difference: line 1 of the
+# EXTENDED invoice names two objects, EQUIPE_A and S1 (TypeCode 130). EN 16931 allows one per line (CII-SR-474): S1 is
+# not taken over, so the object of line 2, TARIF_2022, is our second one.
+query TTITT
+WITH g AS (SELECT * FROM golden WHERE field NOT LIKE 'attachments%'),
+     d AS (SELECT path, field, n, g."value" AS source, o."value" AS ours FROM g FULL JOIN ours o USING (path, field, n))
+SELECT replace(path, 'test/data/committed/', ''), field, n, source[:60], ours[:60] FROM d
+WHERE source IS NULL OR ours IS NULL
+   OR (source <> ours AND NOT coalesce(try_cast(source AS DECIMAL(38,12)) = try_cast(ours AS DECIMAL(38,12)), false))
+ORDER BY ALL;
+----
+akretion/xml/factur-x-extended.xml	lines[].invoiced_object.id	2	S1	TARIF_2022
+akretion/xml/factur-x-extended.xml	lines[].invoiced_object.id	3	TARIF_2022	NULL
+akretion/xml/factur-x-extended.xml	lines[].invoiced_object.scheme	2	AVV	AFG
+akretion/xml/factur-x-extended.xml	lines[].invoiced_object.scheme	3	AFG	NULL
+
+# and that is not silent
+query TTT
+SELECT w.rule, w.location, w.message FROM inv, UNNEST(warnings) AS t(w) WHERE filename LIKE '%factur-x-extended.xml' AND w.rule = 'map.repeated';
+----
+map.repeated	/rsm:CrossIndustryInvoice/rsm:SupplyChainTradeTransaction/ram:IncludedSupplyChainTradeLineItem[1]/ram:SpecifiedLineTradeSettlement/ram:AdditionalReferencedDocument	line object identifier (BT-128) occurs more than once with different values; EN 16931 allows one, the first is kept
+
+# attachments: names and descriptions as text, the content by its SHA-256
+query TTTT
+WITH a AS (SELECT filename AS path, unnest(attachments) AS a, generate_subscripts(attachments, 1) AS i FROM inv),
+     o AS (SELECT path, u.field, u."value", i FROM a, LATERAL (VALUES ('attachments[].id', a.id), ('attachments[].description', a.description),
+             ('attachments[].uri', a.uri), ('attachments[].mime', a.mime), ('attachments[].filename', a.filename),
+             ('attachments[].content', CASE WHEN octet_length(a.content) > 0 THEN sha256(a.content) END)) u(field, "value") WHERE u."value" IS NOT NULL),
+     n AS (SELECT path, field, "value", row_number() OVER (PARTITION BY path, field ORDER BY i) AS n FROM o)
+SELECT path, field, g."value", n."value" FROM (FROM golden WHERE field LIKE 'attachments%') g FULL JOIN n USING (path, field, n)
+WHERE g."value" IS DISTINCT FROM n."value";
+----
+
+# and every EN 16931 term occurs in at least one of the files, so none is compared with nothing
+query T
+SELECT path FROM read_csv('test/data/golden/en16931_model.csv', nullstr := '\N')
+WHERE terms <> '' AND path NOT IN (SELECT field FROM golden) AND path <> 'payment.accounts[].account_number';
+----

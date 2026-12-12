@@ -3,7 +3,7 @@ test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,header,0,number,Rechnu
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,header,0,type_code,380
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,header,0,issue_date,2016-06-27
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,header,0,currency,EUR
-test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,header,0,order_reference,Dummywert
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,header,0,purchase_order_reference,Dummywert
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,seller,0,name,[Seller name]
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,seller,0,street,[Seller address line 1]
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,seller,0,city,[Seller city]
@@ -29,5 +29,5 @@ test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,unit,XPP
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,net,2180
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,price,218
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,name,Drehstuhl
-test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,seller_id,AL281982
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,seller_item_id,AL281982
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,vat_rate,19

@@ -1,0 +1,61 @@
+# name: test/sql/decompression_limit.test
+# description: erpl_edi_max_decompressed_size (R-S11): an administrator can lower the decompression limit for untrusted mail, or
+#   raise it for a file that is known to be good. The error names the limit and the setting.
+# group: [erpl_edi]
+
+require erpl_edi
+
+query I
+SELECT current_setting('erpl_edi_max_decompressed_size');
+----
+268435456
+
+# a normal ZUGFeRD PDF is far below the default
+query TT
+SELECT number, error FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf');
+----
+F20260023	NULL
+
+statement ok
+SET erpl_edi_max_decompressed_size = 1000;
+
+query TI
+SELECT error.rule, contains(error.message, 'exceeds 1000 bytes') AND contains(error.message, 'SET erpl_edi_max_decompressed_size')
+FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf', ignore_errors := true);
+----
+limit.decoded_bytes	true
+
+# the same limit holds for the functions on file content
+statement error
+SELECT pdf_attachments(content) FROM read_blob('test/data/committed/akretion/pdf/invoice_EN16931.pdf');
+----
+limit.decoded_bytes
+
+query T
+SELECT rule FROM validate_document('test/data/committed/akretion/pdf/invoice_EN16931.pdf') WHERE rule LIKE 'limit.%';
+----
+limit.decoded_bytes
+
+# XML is not compressed: no limit applies
+query I
+SELECT count(*) FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml');
+----
+1
+
+statement ok
+RESET erpl_edi_max_decompressed_size;
+
+query T
+SELECT number FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf');
+----
+F20260023
+
+statement error
+SET erpl_edi_max_decompressed_size = 0;
+----
+erpl_edi_max_decompressed_size must be a positive number of bytes
+
+statement error
+SET erpl_edi_max_decompressed_size = -1;
+----
+out of range

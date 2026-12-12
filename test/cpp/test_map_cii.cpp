@@ -78,15 +78,15 @@ TEST_CASE("CII EN16931 profile: factur-x-en16931.xml", "[map][cii]") {
 	// ApplicableHeaderTradeAgreement/ram:BuyerReference, BuyerOrderReferencedDocument, ContractReferencedDocument,
 	// SpecifiedProcuringProject/ID
 	CHECK(inv.buyer_reference == "SERVEXEC");
-	CHECK(inv.order_reference == "PO201925478");
+	CHECK(inv.purchase_order_reference == "PO201925478");
 	CHECK(inv.contract_reference == "CT2018120802");
 	CHECK(inv.project_reference == "PROJET2547");
 
 	// ExchangedDocument/ram:IncludedNote (6x: Content + SubjectCode)
 	REQUIRE(inv.notes.size() == 6);
-	CHECK(inv.notes[0].subject == "REG");
+	CHECK(inv.notes[0].subject_code == "REG");
 	CHECK(inv.notes[0].text == "FOURNISSEUR F SARL au capital de 50 000 EUR");
-	CHECK(inv.notes[1].subject == "ABL");
+	CHECK(inv.notes[1].subject_code == "ABL");
 
 	// SellerTradeParty
 	CHECK(inv.seller.name == "LE FOURNISSEUR");
@@ -126,19 +126,19 @@ TEST_CASE("CII EN16931 profile: factur-x-en16931.xml", "[map][cii]") {
 	CHECK(inv.delivery.party.address.city == "NICE");
 	CHECK(inv.delivery.date == "2026-01-28");
 	// ApplicableHeaderTradeSettlement/BillingSpecifiedPeriod
-	CHECK(inv.delivery.period_start == "2026-01-01");
-	CHECK(inv.delivery.period_end == "2026-12-31");
+	CHECK(inv.period_start == "2026-01-01");
+	CHECK(inv.period_end == "2026-12-31");
 
 	// payment
 	CHECK(inv.due_date == "2026-03-02");                       // SpecifiedTradePaymentTerms/DueDateDateTime
 	CHECK(inv.payment.terms == "PAIEMENT 30 JOURS NET");
 	CHECK(inv.payment.means_code == "30");
-	CHECK(inv.payment.remittance == "F20260023BUYER");         // ram:PaymentReference
+	CHECK(inv.payment.reference == "F20260023BUYER");         // ram:PaymentReference
 	REQUIRE(inv.payment.accounts.size() == 1);
 	CHECK(inv.payment.accounts[0].iban == "FR20 1254 2547 2569 8542 5874 698");
 	CHECK(inv.payment.accounts[0].name == "MON COMPTE BANCAIRE");
 	CHECK(inv.payment.accounts[0].bic == "BIC_MONCOMPTE");
-	CHECK(inv.payment.card_pan_last4 == "0265");               // ApplicableTradeSettlementFinancialCard/ID = 4970xx0265
+	CHECK(inv.payment.card_number == "4970xx0265");         // masked by the sender, kept as written; ApplicableTradeSettlementFinancialCard/ID = 4970xx0265
 	CHECK(inv.payment.card_holder == "MON NOM MA CARTE");
 	CHECK(inv.payment.mandate_reference == "MANDATE PT");      // SpecifiedTradePaymentTerms/DirectDebitMandateID
 	CHECK(inv.payment.creditor_id == "CREDID");                // ApplicableHeaderTradeSettlement/CreditorReferenceID
@@ -217,14 +217,14 @@ TEST_CASE("CII EN16931 profile: factur-x-en16931.xml", "[map][cii]") {
 	REQUIRE(inv.lines.size() == 3);
 	auto &l = inv.lines[0];
 	CHECK(l.id == "1");                                      // AssociatedDocumentLineDocument/LineID
-	CHECK(l.note == "DONT 0,50 EUR de DEEE");
+	CHECK(l.notes[0].text == "DONT 0,50 EUR de DEEE");
 	CHECK(l.quantity == "1.0000");                           // SpecifiedLineTradeDelivery/BilledQuantity
 	CHECK(l.unit == "C62");
 	CHECK(l.net_amount == "60.00");                          // SpecifiedTradeSettlementLineMonetarySummation/LineTotalAmount
 	CHECK(l.item.name == "PRESTATION SUPPORT");
 	CHECK(l.item.description == "Description");
-	CHECK(l.item.seller_id == "ART_1254");
-	CHECK(l.item.buyer_id == "REF5487");
+	CHECK(l.item.seller_item_id == "ART_1254");
+	CHECK(l.item.buyer_item_id == "REF5487");
 	CHECK(l.item.standard_id.scheme == "0160");
 	CHECK(l.item.standard_id.id == "598785412598745");
 	REQUIRE(l.item.classifications.size() == 1);
@@ -239,7 +239,7 @@ TEST_CASE("CII EN16931 profile: factur-x-en16931.xml", "[map][cii]") {
 	CHECK(l.price.gross == "65.0000");                       // GrossPriceProductTradePrice/ChargeAmount
 	CHECK(l.price.base_quantity == "1.0000");
 	CHECK(l.price.base_unit == "C62");
-	CHECK(l.order_line_reference == "1");                    // SpecifiedLineTradeAgreement/BuyerOrderReferencedDocument/LineID
+	CHECK(l.purchase_order_line_reference == "1");                    // SpecifiedLineTradeAgreement/BuyerOrderReferencedDocument/LineID
 	CHECK(l.period_start == "2026-01-01");
 	CHECK(l.period_end == "2026-01-31");
 	// line 1 has 8 SpecifiedTradeAllowanceCharge (4 allowances, 4 charges)
@@ -278,7 +278,7 @@ TEST_CASE("CII MINIMUM profile: header and totals, no lines", "[map][cii]") {
 	CHECK(inv.issue_date == "2026-01-31");
 	CHECK(inv.currency == "EUR");
 	CHECK(inv.buyer_reference == "SERVEXEC");
-	CHECK(inv.order_reference == "PO201925478");
+	CHECK(inv.purchase_order_reference == "PO201925478");
 	CHECK(inv.seller.name == "LE FOURNISSEUR");
 	CHECK(inv.seller.vat_id == "FR11123456782");
 	CHECK(inv.seller.address.country == "FR");
@@ -355,7 +355,7 @@ TEST_CASE("CII XRechnung 01.01a: Leitweg-ID, electronic address, SEPA transfer",
 	CHECK(inv.payment.terms == "Zahlbar sofort ohne Abzug.");
 	CHECK(inv.due_date.empty());
 	REQUIRE(inv.notes.size() == 1);
-	CHECK(inv.notes[0].subject == "ADU");
+	CHECK(inv.notes[0].subject_code == "ADU");
 	REQUIRE(inv.vat_breakdown.size() == 1);
 	CHECK(inv.vat_breakdown[0].rate == "7");                 // as written, no normalisation to 7.00
 	CHECK(inv.vat_breakdown[0].taxable == "314.86");
@@ -371,10 +371,10 @@ TEST_CASE("CII XRechnung 01.01a: Leitweg-ID, electronic address, SEPA transfer",
 	CHECK(inv.lines[0].unit == "XPP");
 	CHECK(inv.lines[0].net_amount == "288.79");
 	CHECK(inv.lines[0].price.net == "288.79");
-	CHECK(inv.lines[0].item.seller_id == "246");
+	CHECK(inv.lines[0].item.seller_item_id == "246");
 	CHECK(inv.lines[0].item.classifications.at(0).scheme == "IB");
 	CHECK(inv.lines[0].item.classifications.at(0).id == "0721-880X");
-	CHECK(inv.lines[0].order_line_reference == "6171175.1");
+	CHECK(inv.lines[0].purchase_order_line_reference == "6171175.1");
 	CHECK(inv.lines[0].period_start == "2016-01-01");
 	CHECK(inv.lines[0].period_end == "2016-12-31");
 	CHECK(inv.lines[1].id == "Porto + Versandkosten");
@@ -399,9 +399,9 @@ TEST_CASE("CII credit note (type 389 self-billed) keeps amounts positive", "[map
 	CHECK(inv.totals.tax_inclusive == "529.87");
 	CHECK(inv.totals.payable == "529.87");                   // not negated
 	REQUIRE(inv.notes.size() == 2);
-	CHECK(inv.notes[0].subject.empty());
+	CHECK(inv.notes[0].subject_code.empty());
 	CHECK(inv.notes[0].text == "Rechnung gemäß Bestellung vom 01.03.2018.");
-	CHECK(inv.notes[1].subject == "REG");
+	CHECK(inv.notes[1].subject_code == "REG");
 	CHECK(inv.notes[1].text.rfind("Lieferant GmbH", 0) == 0);
 	// trailing whitespace is trimmed
 	CHECK(inv.notes[1].text.find_last_of(" \t\r\n") != inv.notes[1].text.size() - 1);
@@ -481,10 +481,7 @@ TEST_CASE("CII EXTENDED sub-lines: parent/child linking", "[map][cii][extended]"
 	CHECK(inv.lines[3].parent_line_id.empty());
 	CHECK(inv.lines[3].item.name == "Subtotal hardware");
 	CHECK(inv.lines[3].net_amount == "1000.00");
-	CHECK(inv.lines[3].sub_lines == std::vector<std::string> {"0101", "0102", "0103"});
 	CHECK(inv.lines[7].id == "02");
-	CHECK(inv.lines[7].sub_lines == std::vector<std::string> {"0201", "0202", "0203"});
-	CHECK(inv.lines[1].sub_lines.empty());
 	// header: ExchangedDocument/IssueDateTime 20260530; totals
 	CHECK(inv.issue_date == "2026-05-30");
 	CHECK(inv.totals.line_net == "1405.00");
@@ -526,7 +523,7 @@ TEST_CASE("CII attachment with binary content is decoded", "[map][cii]") {
 	CHECK(a.content.rfind("%PDF-1.5", 0) == 0);              // "JVBERi0xLjU" decodes to "%PDF-1.5"
 	CHECK(inv.number == "0000123456");
 	CHECK(inv.project_reference == "Entwicklung System");    // SpecifiedProcuringProject/ID
-	CHECK(inv.order_reference == "10520");
+	CHECK(inv.purchase_order_reference == "10520");
 	CHECK(inv.contract_reference == "0000000752");
 }
 
@@ -708,7 +705,7 @@ TEST_CASE("CII robustness: wrong root and missing structure", "[map][cii][hostil
 }
 
 // ---------------------------------------------------------------------------
-// Sub-line resolution (parent_line_id -> sub_lines) is one linear pass.
+// Sub-lines.
 // ---------------------------------------------------------------------------
 namespace {
 
@@ -734,111 +731,15 @@ std::string LineXml(const std::string &id, const std::string &parent) {
 
 } // namespace
 
-TEST_CASE("CII sub-line resolution semantics", "[map][cii][sublines]") {
-	SECTION("a child may precede its parent") {
-		auto xml = WithLines(LineXml("2", "1") + LineXml("1", ""));
-		std::vector<Diagnostic> w;
-		auto inv = MapString(xml, w);
-		REQUIRE(inv.lines.size() == 2);
-		CHECK(inv.lines[0].sub_lines.empty());
-		REQUIRE(inv.lines[1].sub_lines.size() == 1);
-		CHECK(inv.lines[1].sub_lines[0] == "2");
-	}
-	SECTION("duplicate ids: the child goes to the first line with that id") {
-		auto xml = WithLines(LineXml("1", "") + LineXml("1", "") + LineXml("3", "1"));
-		std::vector<Diagnostic> w;
-		auto inv = MapString(xml, w);
-		REQUIRE(inv.lines.size() == 3);
-		REQUIRE(inv.lines[0].sub_lines.size() == 1);
-		CHECK(inv.lines[0].sub_lines[0] == "3");
-		CHECK(inv.lines[1].sub_lines.empty());
-	}
-	SECTION("a line that is its own parent is not its own child") {
-		auto xml = WithLines(LineXml("1", "1") + LineXml("2", ""));
-		std::vector<Diagnostic> w;
-		auto inv = MapString(xml, w);
-		REQUIRE(inv.lines.size() == 2);
-		CHECK(inv.lines[0].sub_lines.empty());
-		CHECK(inv.lines[1].sub_lines.empty());
-	}
-	SECTION("self-reference with a duplicate id: the next match is used") {
-		// line 0 (id 1, parent 1) is its own first match; the next line with id 1 takes it.
-		auto xml = WithLines(LineXml("1", "1") + LineXml("1", ""));
-		std::vector<Diagnostic> w;
-		auto inv = MapString(xml, w);
-		REQUIRE(inv.lines.size() == 2);
-		CHECK(inv.lines[0].sub_lines.empty());
-		REQUIRE(inv.lines[1].sub_lines.size() == 1);
-		CHECK(inv.lines[1].sub_lines[0] == "1");
-	}
-	SECTION("a parent that does not exist is ignored") {
-		auto xml = WithLines(LineXml("1", "99"));
-		std::vector<Diagnostic> w;
-		auto inv = MapString(xml, w);
-		REQUIRE(inv.lines.size() == 1);
-		CHECK(inv.lines[0].sub_lines.empty());
-	}
-}
-
-TEST_CASE("CII sub-line resolution is linear: 50,000 lines", "[map][cii][sublines]") {
-	auto build = [](size_t n) {
-		std::string lines;
-		for (size_t i = 0; i < n; i++) {
-			std::string parent;
-			if (i % 3 == 0) {
-				parent = "L" + std::to_string(i + 1); // child before its parent
-			} else if (i % 3 == 1) {
-				parent = "ABSENT" + std::to_string(i); // parent does not exist
-			}
-			lines += LineXml("L" + std::to_string(i), parent);
-		}
-		return WithLines(lines);
-	};
-	// Best of three, in microseconds: the time to map a document of n lines.
-	auto time_us = [](const XmlDocument &doc) {
-		long long best = -1;
-		for (int run = 0; run < 3; run++) {
-			std::vector<Diagnostic> w;
-			auto t0 = std::chrono::steady_clock::now();
-			auto inv = MapCiiInvoice(doc, w);
-			auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
-			best = best < 0 || us < best ? us : best;
-		}
-		return best;
-	};
-	const size_t N = 50000;
-	auto xml = build(N);
-	auto small_xml = build(N / 4);
-	ParseContext pctx;
-	auto doc = ParseXml(ByteView(xml), pctx);
-	ParseContext pctx_small;
-	auto small_doc = ParseXml(ByteView(small_xml), pctx_small);
-
+TEST_CASE("CII sub-lines keep the source order and the id of their parent", "[map][cii][sublines]") {
+	auto xml = WithLines(LineXml("2", "1") + LineXml("1", "") + LineXml("3", "99"));
 	std::vector<Diagnostic> w;
-	auto inv = MapCiiInvoice(doc, w);
-	REQUIRE(inv.lines.size() == N);
-	size_t with_subs = 0;
-	for (size_t i = 0; i < N; i++) {
-		if (!inv.lines[i].sub_lines.empty()) {
-			with_subs++;
-			// line i (i % 3 == 1) is the parent of the child line i - 1 (i % 3 == 0)
-			REQUIRE(i % 3 == 1);
-			REQUIRE(inv.lines[i].sub_lines.size() == 1);
-			CHECK(inv.lines[i].sub_lines[0] == "L" + std::to_string(i - 1));
-		}
-	}
-	size_t expected = 0;
-	for (size_t i = 0; i + 1 < N; i += 3) {
-		expected++;
-	}
-	CHECK(with_subs == expected);
-
-	// Linear: four times the lines take about four times as long (quadratic: sixteen times). A ratio,
-	// not a wall-clock limit, so sanitizer and debug builds measure the same thing.
-	auto t_small = time_us(small_doc), t_big = time_us(doc);
-	double ratio = static_cast<double>(t_big) / static_cast<double>(t_small > 0 ? t_small : 1);
-	INFO("12,500 lines: " << t_small << " us, 50,000 lines: " << t_big << " us, ratio " << ratio);
-	CHECK(ratio < 8.0);
+	auto inv = MapString(xml, w);
+	REQUIRE(inv.lines.size() == 3);
+	CHECK(inv.lines[0].id == "2"); // a child may precede its parent
+	CHECK(inv.lines[0].parent_line_id == "1");
+	CHECK(inv.lines[1].parent_line_id.empty());
+	CHECK(inv.lines[2].parent_line_id == "99"); // as written, even when there is no such line
 }
 
 TEST_CASE("CII line mapping polls cancellation", "[map][cii][sublines]") {

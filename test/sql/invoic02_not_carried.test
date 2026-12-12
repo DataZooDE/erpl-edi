@@ -55,10 +55,22 @@ SELECT file, rejection FROM r ORDER BY ALL;
 01.21a-INVOICE_ubl.xml	document-level allowances 0 and charges 25: not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'allowance_charge' = 'reject'
 02.05a-INVOICE_uncefact.xml	document-level allowances 100.29 and charges 920: not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'allowance_charge' = 'reject'
 03.01a-INVOICE_ubl.xml	prepaid amount 1030 (payable -225.14, gross 804.86): not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'prepaid' = 'reject'
-03.05a-INVOICE_uncefact.xml	the reader warned at lines[3].price.net: '0.061232374' has more than 6 decimal places; lines[3].price.net is rounded to 0.061232 [map.value]; mapping open_map has not_carried 'reader_warning' = 'reject'
 EN16931_AbweichenderZahlungsempf.cii.xml	payee 'Factoring GmbH' other than the seller 'Lieferant GmbH': not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'payee' = 'reject'
 EN16931_Rechnungskorrektur.cii.xml	document-level allowances -0.23 and charges 0: not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'allowance_charge' = 'reject'
 EN16931_Rechnungskorrektur.cii.xml	negative amounts (gross -8.79, 2 of 2 lines): not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'negative_amount' = 'reject'
+
+# a warning of the reader means that something of the source is not in the invoice: line 1 names two objects
+query T
+SELECT DISTINCT rejection FROM invoice_to_invoic02_fields('(FROM read_invoice(''test/data/committed/akretion/xml/factur-x-extended.xml''))', mapping := 'open_map')
+WHERE rejection LIKE 'the reader warned%';
+----
+the reader warned at /rsm:CrossIndustryInvoice/rsm:SupplyChainTradeTransaction/ram:IncludedSupplyChainTradeLineItem[1]/ram:SpecifiedLineTradeSettlement/ram:AdditionalReferencedDocument: line object identifier (BT-128) occurs more than once with different values; EN 16931 allows one, the first is kept [map.repeated]; mapping open_map has not_carried 'reader_warning' = 'reject'
+
+# a price with 9 decimals (KoSIT 03.05a) reaches SAP unrounded
+query T
+SELECT "value" FROM invoice_to_invoic02_fields('inv', mapping := 'open_map') WHERE filename LIKE '%03.05a%' AND field_name = 'VPREI' AND "value" LIKE '0.06%';
+----
+0.061232374
 
 # it is a verdict on the invoice, not on a segment field
 query I

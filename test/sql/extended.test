@@ -1,0 +1,88 @@
+# name: test/sql/extended.test
+# description: what an EXTENDED ZUGFeRD invoice says beyond EN 16931 and accounts payable needs: the order and delivery note of each
+#   line of a collective invoice, an invoice recipient who is not the buyer, an account number beside the IBAN.
+#   Real files (FeRD samples, Mustang); expected values read by hand from the XML.
+# group: [erpl_edi]
+
+require erpl_edi
+
+# needs the fetched fixtures (make fixtures)
+require-env ERPL_EDI_REQUIRE_FIXTURES
+
+# story: one invoice over three pick-ups: which line belongs to which order and delivery note?
+query TTTT
+SELECT l.id, l.purchase_order_reference, l.despatch_advice_reference, l.net_amount
+FROM read_invoice('test/data/external/mustang-zf252/4. EXTENDED/X04_Sammelrechnung_3_Bestellungen/X04_01_Sammelrechnung_3_Bestellungen.xml'),
+     UNNEST(lines) AS t(l) ORDER BY ALL;
+----
+000001	Abholung 1	8408230045	51.5000
+000002	Abholung 1	8408230045	73.9400
+000003	Abholung 2	8408230046	131.0400
+000004	Abholung 2	8408230046	45.8000
+000005	Abholung 2	8408230046	66.6000
+000006	Abholung 3	8408230047	147.8700
+000007	Abholung 3	8408230047	37.8000
+
+# story: the goods went to a store, the invoice is addressed to the head office
+query TTTT
+SELECT delivery.party.name, p.role, p.party.name, p.party.address.city
+FROM read_invoice('test/data/external/mustang-zf252/4. EXTENDED/X11_Kostenrechnung/X11_01_Kostenrechnung.xml'), UNNEST(other_parties) AS t(p);
+----
+MUSTER-MARKT	IV	MUSTER-KUNDE GMBH	DUESSELDORF
+
+query III
+SELECT p.role, p.party.name, p.party.address.country
+FROM read_invoice('test/data/external/corpus-zf2/correct/Mustangproject/EXTENDED_comprehensive.xml'), UNNEST(other_parties) AS t(p);
+----
+II	Name BT-X-207	DE
+IV	Name BT-X-226	DE
+PR	Name BT-X-476	DE
+
+# an account number does not push the IBAN out, or the other way round
+query TT
+SELECT a.iban, a.account_number
+FROM read_invoice('test/data/external/corpus-zf2/correct/Mustangproject/EXTENDED_comprehensive.xml'), UNNEST(payment.accounts) AS t(a);
+----
+DE02120300000000202051	ID-BT-84-0
+
+# its only payment term has a date and a cash discount: the date may be the discount deadline, and the reader says so
+query TT
+SELECT due_date, list_filter(warnings, lambda w: w.rule = 'map.due_date')[1].message
+FROM read_invoice('test/data/external/corpus-zf2/correct/Mustangproject/EXTENDED_comprehensive.xml');
+----
+2026-11-07	the only payment term with a date also grants a cash discount: 2026-11-07 may be the discount deadline rather than the due date; see payment.terms
+
+# story: the collective invoice goes to SAP: every item names its own purchase order, also when the header has another one
+statement ok
+CREATE TABLE collective AS FROM read_invoice('test/data/external/mustang-zf252/4. EXTENDED/X04_Sammelrechnung_3_Bestellungen/X04_01_Sammelrechnung_3_Bestellungen.xml');
+
+statement ok
+CREATE TABLE my_map AS SELECT * FROM (VALUES ('vendor', '*', '0000100001', ''), ('buyer_partner', '*', '1000', ''), ('unit', '*', 'PCE', ''),
+  ('po_number', '*|Abholung 1', '4500000001', ''), ('po_number', '*|Abholung 2', '4500000002', ''),
+  ('po_number', '*|Abholung 3', '4500000003', '')) t(kind, source, target, note);
+
+query IT
+SELECT seg_index, "value" FROM invoice_to_invoic02_fields('collective', mapping := 'my_map')
+WHERE segnam = 'E1EDP02' AND field_name = 'BELNR' ORDER BY seg_index;
+----
+1	4500000001
+2	4500000001
+3	4500000002
+4	4500000002
+5	4500000002
+6	4500000003
+7	4500000003
+
+query IT
+SELECT seg_index, "value" FROM invoice_to_invoic02_fields('(SELECT * REPLACE (''Abholung 1'' AS purchase_order_reference) FROM collective)', mapping := 'my_map')
+WHERE segnam = 'E1EDP02' AND field_name = 'BELNR' AND seg_index IN (2, 3) ORDER BY seg_index;
+----
+2	4500000001
+3	4500000002
+
+# an order the mapping does not know is a rejection that names it
+query T
+SELECT DISTINCT rejection LIKE '%Abholung 3%' FROM invoice_to_invoic02_fields('collective', mapping := '(FROM my_map WHERE source <> ''*|Abholung 3'')')
+WHERE segnam = 'E1EDP02' AND rejection IS NOT NULL;
+----
+true

@@ -1,0 +1,61 @@
+# name: test/sql/model.test
+# description: erpl_edi_model() is the reference of the invoice model. Every EN 16931 term has a field, the term numbers agree with
+#   the independent list in codegen/golden_terms.py, and the published shape only ever grows at the end of a struct.
+# group: [erpl_edi]
+
+require erpl_edi
+
+statement ok
+CREATE TABLE m AS FROM erpl_edi_model() WHERE "class" = 'invoice';
+
+# what a user sees
+query TTTTT
+SELECT path, type, business_terms, cardinality, description FROM m
+WHERE path IN ('buyer_reference', 'lines[]', 'lines[].price.net', 'allowances_charges[].amount') ORDER BY path;
+----
+allowances_charges[].amount	DECIMAL(19,4)	[BT-92, BT-99]	1..1	Amount without VAT, always positive
+buyer_reference	VARCHAR	[BT-10]	0..1	Reference the buyer asked for; for German public buyers the Leitweg-ID
+lines[]	STRUCT[]	[BG-25]	1..n	Invoice lines
+lines[].price.net	DECIMAL(28,10)	[BT-146]	1..1	Price after the discount, for base_quantity units
+
+# every field is described, once, and lists have a list's cardinality
+query IIII
+SELECT count(*) - count(DISTINCT path), count(*) FILTER (description = ''), count(*) FILTER (cardinality NOT SIMILAR TO '[01]\.\.([13n])'),
+       count(*) FILTER (type = 'STRUCT[]' AND cardinality LIKE '%..1' AND path NOT LIKE '%.ids[]')
+FROM m;
+----
+0	0	0	0
+
+# EN 16931-1 numbers its terms BT-1 to BT-165 (BT-4 was never assigned): none is missing
+query I
+SELECT 'BT-' || n FROM range(1, 166) r(n) WHERE 'BT-' || n NOT IN (SELECT unnest(business_terms) FROM m);
+----
+BT-4
+
+# its groups BG-1 to BG-32: process control, billing period and line period are plain columns here
+query I
+SELECT 'BG-' || n FROM range(1, 33) r(n) WHERE 'BG-' || n NOT IN (SELECT unnest(business_terms) FROM m) ORDER BY n;
+----
+BG-2
+BG-14
+BG-26
+
+# field by field the same terms as the oracle that also says where each term sits in the XML
+query TTT
+SELECT path, g.terms, array_to_string(m.business_terms, ' ')
+FROM read_csv('test/data/golden/en16931_model.csv', nullstr := '\N') g FULL JOIN m USING (path)
+WHERE (g.path IS NOT NULL AND g.terms IS DISTINCT FROM array_to_string(m.business_terms, ' '))
+   OR (g.path IS NULL AND len(m.business_terms) > 0 AND m.type NOT LIKE 'STRUCT%');
+----
+
+# The published shape (test/data/model/invoice_v1.csv). Users store these columns: a renamed or narrowed nested field loses
+# data silently on INSERT, a new top-level column breaks INSERT ... SELECT *. After the first release only new nested
+# fields may be added to that file; everything in it must stay.
+query TTT
+SELECT v1.path, v1.type, m.type FROM read_csv('test/data/model/invoice_v1.csv') v1 LEFT JOIN m USING (path)
+WHERE m.type IS DISTINCT FROM v1.type;
+----
+
+query T
+SELECT path FROM m WHERE path NOT IN (SELECT path FROM read_csv('test/data/model/invoice_v1.csv'));
+----
