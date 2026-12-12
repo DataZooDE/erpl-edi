@@ -96,6 +96,12 @@ vector<string> ResolvePaths(ClientContext &context, const Value &arg, const stri
 		if (p.empty()) {
 			throw BinderException("%s: empty file name [read.files]", caller);
 		}
+		// Bounds the recursion and rescans of the expansion: no file name needs more than this.
+		if (p.size() > 4096 || std::count(p.begin(), p.end(), '{') > 64) {
+			throw BinderException("%s: the pattern is longer than 4096 characters or has more than 64 '{' "
+			                      "groups; pass a list of paths [read.pattern_limit]",
+			                      caller);
+		}
 		vector<string> expanded;
 		if (!ExpandBraces(p, 0, expanded)) {
 			throw BinderException("%s: the pattern '%s' expands to more than %llu paths; simplify the {a,b} "
@@ -161,6 +167,18 @@ namespace {
 	d.message = std::move(message);
 	throw edi::EdiError(std::move(d));
 }
+//! An open/read failure that is about the input (missing, no permission, HTTP 404/403/5xx, a deleted
+//! S3 key): an EdiError, so ignore_errors turns it into a row. Interrupts and out-of-memory propagate.
+bool IsInputFailure(const Exception &e) {
+	switch (ErrorData(e).Type()) {
+	case ExceptionType::IO:
+	case ExceptionType::HTTP:
+	case ExceptionType::PERMISSION:
+		return true;
+	default:
+		return false;
+	}
+}
 } // namespace
 
 string ReadWholeFile(ClientContext &context, const string &path, idx_t max_size) {
@@ -170,10 +188,10 @@ string ReadWholeFile(ClientContext &context, const string &path, idx_t max_size)
 	try {
 		handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
 		size = static_cast<idx_t>(handle->GetFileSize());
-	} catch (InterruptException &) {
-		throw;
-	} catch (IOException &e) {
-		// An unreadable file is about the input: an EdiError, so it is an error row under ignore_errors.
+	} catch (Exception &e) {
+		if (!IsInputFailure(e)) {
+			throw;
+		}
 		ThrowIo(ErrorData(e).RawMessage());
 	}
 	if (size > max_size) {
@@ -199,7 +217,10 @@ string ReadWholeFile(ClientContext &context, const string &path, idx_t max_size)
 			}
 			total += static_cast<idx_t>(n);
 		}
-	} catch (IOException &e) {
+	} catch (Exception &e) {
+		if (!IsInputFailure(e)) {
+			throw;
+		}
 		ThrowIo("reading failed after " + std::to_string(total) + " of " + std::to_string(size) +
 		        " bytes: " + ErrorData(e).RawMessage());
 	}

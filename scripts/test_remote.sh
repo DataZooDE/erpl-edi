@@ -39,3 +39,25 @@ if [ "$out" = "$expected" ]; then
 else
 	echo "FAIL remote read over http:"; echo "$out"; exit 1
 fi
+
+# A missing object (HTTP 404) in a list is an error row under ignore_errors, never a failed job, and a
+# row with kind io in validate_document.
+out=$("$DUCKDB" -unsigned -csv -noheader :memory: <<SQL 2>&1
+LOAD '$EXT'; LOAD json; INSTALL httpfs; LOAD httpfs;
+SELECT status, error.rule
+FROM read_invoice(['$base/kosit/standard/01.01a-INVOICE_ubl.xml', '$base/kosit/no_such_invoice.xml'],
+                  ignore_errors := true)
+ORDER BY filename;
+SELECT kind, rule, document_index IS NULL
+FROM validate_document(['$base/kosit/standard/01.01a-INVOICE_ubl.xml', '$base/kosit/no_such_invoice.xml'])
+WHERE kind = 'io';
+SQL
+) || true
+expected="error,read.io
+ok,NULL
+io,read.io,true"
+if [ "$out" = "$expected" ]; then
+	echo "ok   remote 404 is an error row (read_invoice) and an io row (validate_document)"
+else
+	echo "FAIL remote 404:"; echo "$out"; exit 1
+fi

@@ -783,24 +783,41 @@ TEST_CASE("CII sub-line resolution semantics", "[map][cii][sublines]") {
 }
 
 TEST_CASE("CII sub-line resolution is linear: 50,000 lines", "[map][cii][sublines]") {
-	const size_t N = 50000;
-	std::string lines;
-	for (size_t i = 0; i < N; i++) {
-		std::string parent;
-		if (i % 3 == 0) {
-			parent = "L" + std::to_string(i + 1); // child before its parent
-		} else if (i % 3 == 1) {
-			parent = "ABSENT" + std::to_string(i); // parent does not exist
+	auto build = [](size_t n) {
+		std::string lines;
+		for (size_t i = 0; i < n; i++) {
+			std::string parent;
+			if (i % 3 == 0) {
+				parent = "L" + std::to_string(i + 1); // child before its parent
+			} else if (i % 3 == 1) {
+				parent = "ABSENT" + std::to_string(i); // parent does not exist
+			}
+			lines += LineXml("L" + std::to_string(i), parent);
 		}
-		lines += LineXml("L" + std::to_string(i), parent);
-	}
-	auto xml = WithLines(lines);
+		return WithLines(lines);
+	};
+	// Best of three, in microseconds: the time to map a document of n lines.
+	auto time_us = [](const XmlDocument &doc) {
+		long long best = -1;
+		for (int run = 0; run < 3; run++) {
+			std::vector<Diagnostic> w;
+			auto t0 = std::chrono::steady_clock::now();
+			auto inv = MapCiiInvoice(doc, w);
+			auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+			best = best < 0 || us < best ? us : best;
+		}
+		return best;
+	};
+	const size_t N = 50000;
+	auto xml = build(N);
+	auto small_xml = build(N / 4);
 	ParseContext pctx;
 	auto doc = ParseXml(ByteView(xml), pctx);
+	ParseContext pctx_small;
+	auto small_doc = ParseXml(ByteView(small_xml), pctx_small);
+
 	std::vector<Diagnostic> w;
-	auto t0 = std::chrono::steady_clock::now();
 	auto inv = MapCiiInvoice(doc, w);
-	auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
 	REQUIRE(inv.lines.size() == N);
 	size_t with_subs = 0;
 	for (size_t i = 0; i < N; i++) {
@@ -817,8 +834,13 @@ TEST_CASE("CII sub-line resolution is linear: 50,000 lines", "[map][cii][subline
 		expected++;
 	}
 	CHECK(with_subs == expected);
-	INFO("mapping took " << ms << " ms");
-	CHECK(ms < 500);
+
+	// Linear: four times the lines take about four times as long (quadratic: sixteen times). A ratio,
+	// not a wall-clock limit, so sanitizer and debug builds measure the same thing.
+	auto t_small = time_us(small_doc), t_big = time_us(doc);
+	double ratio = static_cast<double>(t_big) / static_cast<double>(t_small > 0 ? t_small : 1);
+	INFO("12,500 lines: " << t_small << " us, 50,000 lines: " << t_big << " us, ratio " << ratio);
+	CHECK(ratio < 8.0);
 }
 
 TEST_CASE("CII line mapping polls cancellation", "[map][cii][sublines]") {

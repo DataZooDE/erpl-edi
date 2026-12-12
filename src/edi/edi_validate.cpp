@@ -107,7 +107,7 @@ std::vector<DocumentValidation> ValidateDocuments(ByteView bytes, ParseContext &
 		DocumentValidation v;
 		v.document_index = i;
 		for (auto &w : docs[i].warnings) {
-			if (w.rule == "xml.encoding") {
+			if (w.rule == "xml.encoding" && (!docs[i].xml || docs[i].xml->invalid_utf8 > 0)) {
 				// libxml2/xmllint reject invalid UTF-8; reading repairs it, validation must not
 				v.rows.push_back(ErrorRowFor(w));
 			}

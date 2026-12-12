@@ -58,6 +58,9 @@ unique_ptr<FunctionData> ValidateBind(ClientContext &context, TableFunctionBindI
 	for (auto &kv : input.named_parameters) {
 		auto key = StringUtil::Lower(kv.first.GetIdentifierName());
 		if (kv.second.IsNull()) {
+			if (key == "schema") {
+				continue; // schema := NULL is the default: pick the schema per document
+			}
 			throw BinderException("%s: %s must not be NULL [read.option]", CALLER, key);
 		}
 		if (key == "allow_empty") {

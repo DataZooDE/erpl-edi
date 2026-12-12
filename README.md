@@ -183,8 +183,8 @@ results.
 
 | Function | Returns |
 |---|---|
-| `read_document(files, format := 'auto', ignore_errors := false, allow_empty := false, maximum_object_size := 16777216, include_raw := true)` | one row per business document. Columns: `filename`, `document_index`, `status`, `format`, `syntax`, `container`, `version`, `profile`, `class`, `specification_id`, `document` (VARIANT), `raw` (VARIANT), `warnings`, `error`. `document` and `raw` are only built when the query selects them. |
-| `read_invoice(files, …)` | the same arguments (`include_raw` defaults to false). One row per document: `filename`, `document_index`, `status`, `format`, `syntax`, `container`, `version`, `profile`, every field of `edi_invoice`, then `raw`, `warnings` and `error`. A file that is not an invoice (a PDF without embedded XML, an order) is still a row, with NULL invoice columns and the warning `read.not_an_invoice`. |
+| `read_document(files, format := 'auto', ignore_errors := false, allow_empty := false, maximum_object_size := 16777216, include_raw := true)` | one row per business document. Columns: `filename`, `document_index`, `status`, `format`, `syntax`, `container`, `version`, `profile`, `class`, `specification_id`, `document` (VARIANT), `raw` (VARIANT; no such column with `include_raw := false`), `warnings`, `error`. `document` and `raw` are only built when the query selects them. `status` and `warnings` include the same value checks as `read_invoice`. |
+| `read_invoice(files, …)` | the same arguments; `include_raw` defaults to false, so `SELECT *` stays narrow. One row per document: `filename`, `document_index`, `status`, `format`, `syntax`, `container`, `version`, `profile`, every field of `edi_invoice`, then `raw` (only with `include_raw := true`), `warnings` and `error`. A file that is not an invoice (a PDF without embedded XML, an order) is still a row, with NULL invoice columns and the warning `read.not_an_invoice`. |
 | `document_detect(content)` | what a BLOB or XML text is: STRUCT(format, syntax, container, version, profile, class, specification_id, error). Unknown or hostile input never fails it; it gives `format = 'unknown'` and the reason in `error` (`[detect.unknown]` and others). |
 | `document_parse(content)` | the canonical document of a BLOB or XML text as VARIANT. Fails with the rule: `[detect.unknown]` for input that is not a supported document, `[map.not_yet]` for a document without a model yet. |
 | `pdf_attachments(content)` | the embedded files of a PDF BLOB: LIST(STRUCT(name, mime, relationship, description, size, content)). An attachment that cannot be decoded has NULL size and content; input that is not a PDF gives NULL. |
@@ -203,8 +203,8 @@ results.
 - `format` insists on a format and fails otherwise (`detect.format_mismatch`); it never overrides
   detection and is not a filter. To filter, use `WHERE format = '…'`. A PDF with an XRechnung-profile
   CII invoice reports `format = 'zugferd'` and `profile = 'XRECHNUNG'`.
-- **`status`**: `ok`, `warning` (see `warnings`), `unmapped` (recognised, not mapped yet; `raw` is
-  there), `not_an_invoice` (read_invoice), `unrecognised` (no business document in the file), `error`.
+- **`status`**: `ok`, `warning` (see `warnings`), `unmapped` (recognised, not mapped yet; read it
+  from `raw`), `not_an_invoice` (read_invoice), `unrecognised` (no business document in the file), `error`.
 - **`error` and `warnings`** are STRUCT(kind, severity, rule, location, message) and a list of them.
 - **Types.** `edi_invoice`, `edi_party` and `edi_allowance_charge` are registered types.
   `DESCRIBE SELECT * FROM read_invoice(...)` shows the full shape.

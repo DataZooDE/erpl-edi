@@ -1073,7 +1073,7 @@ bool Doc::LoadXref() {
 		p = f + 1;
 	}
 	if (sx == NPOS) {
-		MarkDamaged("no startxref marker at the end of the file");
+		MarkDamaged("no startxref marker at the end of the file (truncated?)");
 		return false;
 	}
 	Lex lx {d_, n_, sx + 9};
@@ -1127,7 +1127,15 @@ bool Doc::LoadXref() {
 		if (e.diag.kind == DiagKind::Pdf && e.diag.rule == "pdf.malformed") {
 			xref_.clear();
 			have_root_ = false;
-			MarkDamaged("the cross-reference table is damaged");
+			// A file that still ends in %%EOF is complete; only its index is wrong (a generator bug that
+			// viewers repair silently). Say that rather than "truncated".
+			bool complete = false;
+			for (size_t k = n_ > 1024 ? n_ - 1024 : 0; k + 5 <= n_ && !complete; k++) {
+				complete = std::memcmp(d_ + k, "%%EOF", 5) == 0;
+			}
+			MarkDamaged(complete ? "the file is complete, but its cross-reference offsets are wrong; the objects "
+			                       "were recovered by scanning"
+			                     : "the cross-reference table is damaged");
 			return false;
 		}
 		throw;

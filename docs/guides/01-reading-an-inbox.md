@@ -72,7 +72,7 @@ Every file is a row, and `status` says in one word what happened to it:
 |---|---|---|
 | `ok` | an invoice, read and mapped, no warnings | filled |
 | `warning` | an invoice, read and mapped, with warnings (see `warnings`) | filled; a value that did not fit its column is NULL |
-| `unmapped` | a document we recognise but cannot map yet (ZUGFeRD 1.0, KSeF; in `read_document` also orders) | NULL; `raw` is there |
+| `unmapped` | a document we recognise but cannot map yet (ZUGFeRD 1.0, KSeF; in `read_document` also orders) | NULL; read it from `raw` (§7) |
 | `not_an_invoice` | `read_invoice` only: a recognised document of another class (an Order-X order) | NULL |
 | `unrecognised` | readable, but no business document we know: a PDF without an e-invoice, other XML | NULL |
 | `error` | the file could not be read; `error` says why | NULL |
@@ -200,7 +200,10 @@ TO '/tmp/inbox_export.csv' (HEADER);
 ## 7. Fields outside the model
 
 The EN 16931 model covers the core invoice. Anything else is in `raw`, the source tree as VARIANT. It
-includes EXTENDED-profile fields, national extensions and the guideline itself:
+includes EXTENDED-profile fields, national extensions and the guideline itself. `read_document` has the
+`raw` column by default; `read_invoice` only with `include_raw := true`, so its `SELECT *` stays narrow
+(without it, selecting `raw` is a binder error, never a silent NULL). Either way, `raw` is only built
+when the query selects it:
 
 ```sql
 SELECT raw."rsm:CrossIndustryInvoice"."rsm:ExchangedDocumentContext"."ram:GuidelineSpecifiedDocumentContextParameter"."ram:ID"::VARCHAR AS guideline

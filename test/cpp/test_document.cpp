@@ -142,6 +142,21 @@ TEST_CASE("flate_bomb.pdf through ParseDocuments is still limit.decoded_bytes", 
 	}
 }
 
+TEST_CASE("a flate bomb with its tail cut off is still limit.decoded_bytes, not pdf.damaged", "[document][hostile][damaged]") {
+	auto bytes = SlurpFile("test/data/hostile/pdf/flate_bomb.pdf");
+	REQUIRE(bytes.size() > 25);
+	bytes.resize(bytes.size() - 25); // no startxref: the file is "damaged"
+	ParseContext ctx;
+	try {
+		ParseDocuments(ByteView(bytes), ctx, ParseOptions());
+		FAIL("expected EdiError");
+	} catch (EdiError &e) {
+		CHECK(e.diag.rule == "limit.decoded_bytes");
+		CHECK(e.diag.kind == DiagKind::Limit);
+		CHECK(e.diag.message.find("(the PDF is also damaged: ") != std::string::npos);
+	}
+}
+
 // ---- damaged / truncated PDFs (pdf.damaged) -----------------------------------------------------------------
 
 static const char *const ZF_PDF = "test/data/committed/akretion/pdf/invoice_EN16931.pdf";
@@ -169,7 +184,7 @@ TEST_CASE("a ZUGFeRD PDF truncated early is an error pdf.damaged, not format non
 		} catch (const EdiError &e) {
 			CHECK(e.diag.rule == "pdf.damaged");
 			CHECK(e.diag.severity == Severity::Error);
-			CHECK(e.diag.message.find("the PDF is damaged or truncated (") == 0);
+			CHECK(e.diag.message.find("the PDF is damaged: ") == 0);
 			CHECK(e.diag.message.find("no embedded e-invoice could be found in what is left") != std::string::npos);
 			CHECK(e.diag.message.find("[") == std::string::npos); // the rule is appended by the DuckDB layer
 		}
@@ -187,7 +202,7 @@ TEST_CASE("a PDF that lost only its trailer still gives the invoice, with a pdf.
 	auto w = WarningsNamed(docs[0], "pdf.damaged");
 	REQUIRE(w.size() == 1);
 	CHECK(w[0].severity == Severity::Warning);
-	CHECK(w[0].message.find("the PDF is damaged or truncated (") == 0);
+	CHECK(w[0].message.find("the PDF is damaged: ") == 0);
 	CHECK(w[0].message.find("the embedded invoice was recovered") != std::string::npos);
 }
 
@@ -275,6 +290,54 @@ TEST_CASE("a Latin-1 file that declares ISO-8859-1 decodes correctly and gives n
 	CHECK(WarningsNamed(docs[0], "xml.encoding").empty());
 }
 
+TEST_CASE("every Latin-1 alias decodes the same way, without a warning", "[document][xml][encoding]") {
+	for (const char *alias : {"latin-1", "LATIN1", "l1", "iso_8859-1", "ISO8859-1", "IBM819"}) {
+		auto xml = MinimumWithSellerTail("\xFC");
+		xml.erase(0, 3);
+		auto d = xml.find("encoding='UTF-8'");
+		REQUIRE(d != std::string::npos);
+		xml.replace(d, std::string("encoding='UTF-8'").size(), std::string("encoding=\"") + alias + "\"");
+		ParseContext ctx;
+		auto docs = ParseDocuments(ByteView(xml), ctx, ParseOptions());
+		INFO(alias);
+		REQUIRE(docs.size() == 1);
+		REQUIRE(docs[0].invoice);
+		CHECK(docs[0].invoice->seller.name == "LE FOURNISSEUR\xC3\xBC");
+		CHECK(WarningsNamed(docs[0], "xml.encoding").empty());
+	}
+}
+
+TEST_CASE("an unsupported declared encoding is always an xml.encoding warning", "[document][xml][encoding]") {
+	// windows-1251: 0xD0 0xB0 happens to be valid UTF-8 (Cyrillic small a), so no byte is invalid
+	auto xml = MinimumWithSellerTail("\xD0\xB0");
+	xml.erase(0, 3);
+	auto d = xml.find("encoding='UTF-8'");
+	REQUIRE(d != std::string::npos);
+	xml.replace(d, std::string("encoding='UTF-8'").size(), "encoding=\"windows-1251\"");
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(xml), ctx, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	auto w = WarningsNamed(docs[0], "xml.encoding");
+	REQUIRE(w.size() == 1);
+	CHECK(w[0].message == "the file declares the encoding 'windows-1251', which is not supported; it was read as "
+	                      "UTF-8, so non-ASCII characters may be wrong");
+}
+
+TEST_CASE("a Windows-1252 file is charged to the decoded budget, not the input size", "[document][xml][encoding]") {
+	// 3 bytes of UTF-8 per euro sign: the converted text is ~3x the file
+	auto xml = MinimumWithSellerTail(std::string(20000, '\x80'));
+	xml.erase(0, 3);
+	auto d = xml.find("encoding='UTF-8'");
+	REQUIRE(d != std::string::npos);
+	xml.replace(d, std::string("encoding='UTF-8'").size(), "encoding=\"windows-1252\"");
+	Limits limits;
+	limits.max_input_bytes = xml.size() + 10; // the file fits; its UTF-8 form would not
+	ParseContext ctx(limits);
+	auto docs = ParseDocuments(ByteView(xml), ctx, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	CHECK(WarningsNamed(docs[0], "xml.encoding").empty());
+}
+
 TEST_CASE("windows-1252 maps its 0x80-0x9F range", "[document][xml][encoding]") {
 	auto xml = MinimumWithSellerTail("\x80");
 	xml.erase(0, 3);
@@ -351,13 +414,13 @@ TEST_CASE("images, archives and plain text are named", "[document][unknown]") {
 	CHECK(msg(std::string("PK\x03\x04\x14\x00\x06\x00", 8)) ==
 	      "not a supported business document: a ZIP archive or Office document (starts with PK)" + TAIL);
 	CHECK(msg("Apache License\nVersion 2.0") ==
-	      "not a supported business document: looks like plain text (starts with 'Apache License?Version 2.0')" + TAIL);
+	      "not a supported business document: looks like plain text (starts with 'Apache License?V...')" + TAIL);
 }
 
-TEST_CASE("plain text and binary echo at most about 40 characters", "[document][unknown]") {
+TEST_CASE("plain text and binary echo at most 16 characters", "[document][unknown]") {
 	std::string text(5000, 'a');
 	auto m = CatchUnknown(text).diag.message;
-	CHECK(m.find(std::string(33, 'a')) == std::string::npos);
+	CHECK(m.find(std::string(17, 'a')) == std::string::npos);
 	CHECK(m.size() < 160);
 	std::string bin("\x1F\x8B\x08\x00\x00\x00\x00\x00\x02\xFF\x03\x04\x05", 13);
 	m = CatchUnknown(bin).diag.message;

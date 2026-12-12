@@ -56,7 +56,7 @@ ORDER BY file;
 | `read.directory` | the path is a folder | read what is in it: `'folder/*'`, or `'folder/**'` with subfolders |
 | `read.files` | `files` is NULL, contains a NULL, or is an empty name | pass a path, a glob or a list of paths |
 | `read.glob` | the file system cannot list the pattern (HTTP has no directory listing) | over `https://` pass the URLs as a list |
-| `read.pattern_limit` | the `{a,b}` alternatives expand to more than 4096 patterns | simplify the pattern or pass a list |
+| `read.pattern_limit` | the `{a,b}` alternatives expand to more than 4096 patterns, or the pattern is longer than 4096 characters or has more than 64 `{` groups | simplify the pattern or pass a list |
 | `read.option` | an option is NULL, out of range or unknown (`format := 'xrechnungg'`) | the message lists the allowed values |
 | `read.json` | the `document`/`raw` columns need DuckDB's json extension, which could not be loaded | `INSTALL json; LOAD json;`, or leave those columns out |
 | `validate.schema` | `schema :=` names no known schema | the message lists the schema ids |
@@ -70,14 +70,14 @@ A misspelt parameter name is reported by DuckDB with a suggestion:
 |---|---|---|
 | `read.io` | the file cannot be opened or read (missing, no permission, connection lost) | check the path and the credentials; for remote files retry |
 | `read.empty` | the file is empty (0 bytes) | usually an upload or a copy that failed: fetch it again |
-| `detect.unknown` | not an e-invoice PDF or XML (the message says what it looks like: an HTML page, a JPEG, plain text …) | nothing to read; filter these out with `status = 'error'` |
+| `detect.unknown` | not an e-invoice PDF or XML (the message says what it looks like: an HTML or XHTML page, a JPEG, a ZIP, plain text with its first 16 characters …) | nothing to read; filter these out with `status = 'error'` |
 | `detect.format_mismatch` | `format :=` insists on a format, and the file has another | `format :=` is an assertion, not a filter: use `WHERE format = '…'` to filter |
 | `xml.malformed` | not well-formed XML; "ends unexpectedly" means a truncated file | ask the sender for the file again |
 | `xml.doctype` | the XML has a DOCTYPE; refused, because a DTD can carry entity bombs and external entities (XXE) | e-invoices never need one: reject the file |
 | `xml.namespace` | an element uses a namespace prefix that is not declared | the file is broken: ask the sender |
 | `xml.encoding` | in `validate_document`: the bytes are not valid in the declared encoding (typically Latin-1 bytes in a file that says UTF-8) | ask the sender to fix the encoding declaration (`read_invoice` still reads the file, with a warning) |
 | `pdf.malformed` | the PDF structure is broken (bad cross-reference table, truncated stream, …) | ask the sender for the file again |
-| `pdf.damaged` | the PDF is truncated or damaged, and no embedded e-invoice could be found in what is left | almost always an incomplete download or upload: fetch it again |
+| `pdf.damaged` | the PDF is truncated or damaged, and no embedded e-invoice could be found in what is left | almost always an incomplete download or upload: fetch it again. A limit or encryption found in a damaged file keeps its own rule (`limit.*`, `pdf.encrypted`), with the damage noted in the message |
 | `pdf.encrypted` | the PDF is encrypted | e-invoice PDFs must not be encrypted (PDF/A-3): ask for an unencrypted one |
 | `pdf.cycle` | the PDF's object references loop | the file is broken or hostile: reject it |
 | `pdf.unsupported_filter` | a stream uses a compression filter the reader does not decode (e.g. a TIFF predictor) | report it with the file if it is a genuine e-invoice |
@@ -108,13 +108,13 @@ error row (`limit.cancelled` is the core's internal name for it).
 
 | Rule | Means | What to do |
 |---|---|---|
-| `map.value` | a value does not fit its column (not a number, too many digits, an impossible date); the column is NULL. Also: more decimal places than the column has, rounded | the `location` names the column and the message the text found; fix the source, or read it from `raw` |
+| `map.value` | a value does not fit its column (not a number, too many digits, an impossible date); the column is NULL. Also: more decimal places than the column has, rounded (trailing zeros such as `10.000000` are exact and give no warning) | the `location` names the column and the message the text found; fix the source, or read it from `raw` |
 | `map.date` | a CII date does not match its format (`102` = `YYYYMMDD`); `issue_date` etc. is NULL | as `map.value` |
 | `map.base64` | an embedded attachment is not valid base64; its `content` is NULL | ask the sender |
 | `map.not_yet` | a format we detect but cannot map yet (ZUGFeRD 1.0, KSeF, orders); `status` is `unmapped`, the source tree is in `raw` | read the fields you need from `raw` |
 | `read.not_an_invoice` | `read_invoice` read a document that is not an invoice (a PDF without an e-invoice, an order) | nothing: it is in the inbox, but not an invoice |
-| `xml.encoding` | invalid bytes for the declared encoding were replaced by `�` (U+FFFD) | names may be garbled: ask the sender to fix the encoding declaration |
-| `pdf.damaged` | the PDF is truncated or damaged, but the embedded invoice was recovered | the invoice is complete; consider fetching the PDF again |
+| `xml.encoding` | invalid bytes for the declared encoding were replaced by `�` (U+FFFD); or the file declares an encoding the reader does not decode (anything but UTF-8/16/32, ASCII, Latin-1 and Windows-1252), so it was read as UTF-8 | names may be garbled: ask the sender to fix the encoding declaration |
+| `pdf.damaged` | the PDF is truncated or damaged (or complete, with wrong cross-reference offsets: the message says which), but the embedded invoice was recovered | the invoice is complete; consider fetching the PDF again |
 | `pdf.attachment_skipped` | an e-invoice attachment could not be decoded; another one was used | check which was used (`pdf_attachments()`) |
 | `pdf.multiple_candidates` | the PDF carries more than one e-invoice attachment; the best-ranked one was read | `pdf_attachments()` lists them all |
 | `pdf.xmp_profile` | the PDF's XMP metadata names another profile than the XML | the XML wins; tell the sender their PDF metadata is inconsistent |

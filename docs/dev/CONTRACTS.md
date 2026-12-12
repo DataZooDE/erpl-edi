@@ -45,8 +45,9 @@ Every other rule, with what it means for a user and what to do, is in
 [docs/guides/03-errors.md](../guides/03-errors.md). `make check_docs` fails when a rule id written in
 `src/` is missing there (or, for `xsd.*`, in guide 02).
 
-Memory: a scan chunk stops taking new files once 64 MiB of input were parsed for it, so a thread
-holds at most about one chunk of rows plus one file's parse. DuckDB's `memory_limit` does not account
+Memory: a scan chunk stops taking new files once its files' input bytes plus what their rows keep
+(the document/raw JSON, an estimate of the invoice value) reach 64 MiB, so a thread holds at most
+about one chunk of rows plus one file's parse. DuckDB's `memory_limit` does not account
 for the parser's own allocations (`limit.memory` is the safety net when one fails).
 
 Validation rules (rows of `validate_document`, never errors): `xsd.root`, `xsd.unexpected_element`,
@@ -69,8 +70,9 @@ the fetched XSDs (`make xsd_diff` checks it and compares every corpus file with 
 ## 4. Errors
 
 `EdiError` carries a `Diagnostic` (kind, severity, location, rule, message). Messages
-never contain document content beyond a location (bounded snippets of a bad value are allowed in
-`map.value`). The message never contains the rule; the DuckDB layer adds it once.
+never contain document content beyond a location, with two bounded exceptions: the bad value in
+`map.value` (32 characters) and the first 16 characters of a text file in `detect.unknown`, so a user can
+tell which stray file it is. The message never contains the rule; the DuckDB layer adds it once.
 
 The SQL surface has two shapes, nothing else:
 - **Query error**: `<function>: <path>: <message> [rule][ at <location>] (hint)` for a file, and

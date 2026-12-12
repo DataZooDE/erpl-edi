@@ -103,8 +103,8 @@ Parquet keeps the nested types, CSV needs flat columns.
 
 ## Fields outside the model: `raw`
 
-`raw` is the source tree as VARIANT (built only when selected; in `read_invoice` with
-`include_raw := true`):
+`raw` is the source tree as VARIANT, built only when selected. `read_document` has the column by
+default; `read_invoice` only with `include_raw := true` (otherwise selecting `raw` is a binder error):
 - keys are `prefix:Name`, with the canonical prefixes `rsm`, `ram`, `udt`, `qdt` for CII and `ubl` (the
   document root), `cac`, `cbc` for UBL;
 - an attribute becomes `@name`; an element with attributes keeps its text as `#text`;

@@ -56,9 +56,28 @@ size_t SkipLead(ByteView b) {
 	return i;
 }
 
-//! "<!DOCTYPE html" or "<html" at the start: an HTML page (a login wall, an error page), not XML to parse.
+//! "<!DOCTYPE html" or "<html" at the start, also after an XML declaration and comments (XHTML): an HTML page
+//! (a login wall, an error page), not XML to parse.
 const char *HtmlStart(ByteView b) {
 	size_t i = SkipLead(b);
+	for (int guard = 0; guard < 16 && i + 4 <= b.size; guard++) {
+		const char *end = nullptr;
+		if (std::memcmp(b.data + i, "<?xm", 4) == 0) {
+			end = "?>";
+		} else if (std::memcmp(b.data + i, "<!--", 4) == 0) {
+			end = "-->";
+		} else {
+			break;
+		}
+		auto *hit = std::search(b.data + i, b.data + std::min<size_t>(b.size, i + 4096), end, end + std::strlen(end));
+		if (hit == b.data + std::min<size_t>(b.size, i + 4096)) {
+			return nullptr;
+		}
+		i = static_cast<size_t>(hit - b.data) + std::strlen(end);
+		while (i < b.size && (b.data[i] == ' ' || b.data[i] == '\t' || b.data[i] == '\r' || b.data[i] == '\n')) {
+			i++;
+		}
+	}
 	if (EqualsNoCase(b.data + i, b.size - i, "<!doctype html")) {
 		return "<!DOCTYPE html";
 	}
@@ -99,7 +118,9 @@ std::string DescribeBytes(ByteView b) {
 		return "a ZIP archive or Office document (starts with PK)";
 	}
 	if (LooksLikeText(b)) {
-		return "looks like plain text (starts with '" + BoundedSnippet(std::string(reinterpret_cast<const char *>(p), std::min<size_t>(n, 33))) + "')";
+		// a short prefix only: enough to recognise a CSV header or a note, not to copy its data into logs
+		return "looks like plain text (starts with '" +
+		       BoundedSnippet(std::string(reinterpret_cast<const char *>(p), std::min<size_t>(n, 17)), 16) + "')";
 	}
 	static const char HEX[] = "0123456789ABCDEF";
 	std::string hex;
@@ -127,6 +148,13 @@ Diagnostic EncodingWarning(const XmlDocument &doc) {
 	w.kind = DiagKind::Parse;
 	w.severity = Severity::Warning;
 	w.rule = "xml.encoding";
+	if (doc.invalid_utf8 == 0) {
+		// declared in an encoding we do not decode, but every byte happened to be valid UTF-8
+		w.location = "/";
+		w.message = "the file declares the encoding '" + BoundedSnippet(doc.declared_encoding) +
+		            "', which is not supported; it was read as UTF-8, so non-ASCII characters may be wrong";
+		return w;
+	}
 	w.location = "byte " + std::to_string(doc.first_invalid_byte);
 	std::string what;
 	const auto &enc = doc.declared_encoding;
@@ -151,7 +179,7 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 		out.xml = tree;
 	}
 	out.detection = DetectXml(doc);
-	if (doc.invalid_utf8 > 0) {
+	if (doc.invalid_utf8 > 0 || doc.unsupported_encoding) {
 		out.warnings.push_back(EncodingWarning(doc));
 	}
 	if (options.include_raw) {
@@ -248,19 +276,22 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 				}
 			}
 		}
-		if (!chosen && pdf.damaged) {
-			// no readable invoice in a file that is itself broken: say that, not "no invoice" or a stream error
-			Diagnostic d;
-			d.kind = DiagKind::Pdf;
-			d.severity = Severity::Error;
-			d.rule = "pdf.damaged";
-			d.location = "pdf:";
-			d.message = "the PDF is damaged or truncated (" + pdf.damaged_reason +
-			            ") and no embedded e-invoice could be found in what is left; get a complete copy of the file";
-			throw EdiError(std::move(d));
+		// In a damaged file a failed attachment is usually the truncation itself (pdf.damaged says "fetch it
+		// again"), but a limit, an encryption or an unsupported filter is about the content: it keeps its rule,
+		// so cutting a file's tail never turns a decompression bomb into an "incomplete download".
+		auto failure_rule = [](const PdfAttachment *a) {
+			const auto &m = a->decode_error;
+			auto close = m.find(']');
+			return m.size() > 2 && m[0] == '[' && close != std::string::npos ? m.substr(1, close - 1) : std::string();
+		};
+		bool content_failure = false;
+		for (auto *f : failed) {
+			auto r = failure_rule(f);
+			content_failure |= r.compare(0, 6, "limit.") == 0 || r == "pdf.encrypted" || r == "pdf.unsupported_filter";
 		}
-		if (!chosen && !failed.empty()) {
-			// every candidate failed: report the best-ranked one's failure, never "no invoice"
+		if (!chosen && !failed.empty() && (!pdf.damaged || content_failure)) {
+			// every candidate failed: report the best-ranked one's failure (its own rule, e.g. limit.decoded_bytes,
+			// also in a damaged file), never "no invoice"
 			const auto &msg = failed.front()->decode_error; // "[rule] message"
 			Diagnostic d;
 			d.kind = DiagKind::Pdf;
@@ -271,9 +302,23 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 			// the rule goes into d.rule (the DuckDB layer appends it once), the message keeps the text after it
 			auto text = close != std::string::npos && close + 2 <= msg.size() ? msg.substr(close + 2) : msg;
 			d.message = "invoice attachment '" + BoundedSnippet(failed.front()->name) + "' cannot be read: " + text;
+			if (pdf.damaged) {
+				d.message += " (the PDF is also damaged: " + pdf.damaged_reason + ")";
+			}
 			if (d.rule.compare(0, 6, "limit.") == 0) {
 				d.kind = DiagKind::Limit;
 			}
+			throw EdiError(std::move(d));
+		}
+		if (!chosen && pdf.damaged) {
+			// no readable invoice in a file that is itself broken: say that, not "no invoice" or a stream error
+			Diagnostic d;
+			d.kind = DiagKind::Pdf;
+			d.severity = Severity::Error;
+			d.rule = "pdf.damaged";
+			d.location = "pdf:";
+			d.message = "the PDF is damaged: " + pdf.damaged_reason +
+			            "; no embedded e-invoice could be found in what is left; get a complete copy of the file";
 			throw EdiError(std::move(d));
 		}
 		if (!chosen) {
@@ -311,7 +356,7 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 			w.severity = Severity::Warning;
 			w.rule = "pdf.damaged";
 			w.location = "pdf:";
-			w.message = "the PDF is damaged or truncated (" + pdf.damaged_reason + "); the embedded invoice was recovered";
+			w.message = "the PDF is damaged: " + pdf.damaged_reason + "; the embedded invoice was recovered";
 			doc.warnings.push_back(std::move(w));
 		}
 		if (pdf.hybrid_overrides > 0) {

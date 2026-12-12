@@ -339,7 +339,7 @@ void PreCountMarkup(ByteView bytes, ParseContext &ctx) {
 
 namespace {
 
-enum class EncKind { Utf8Scan, Latin1, Cp1252, Skip };
+enum class EncKind { Utf8Scan, Latin1, Cp1252, Skip, Unsupported };
 
 struct EncInfo {
 	EncKind kind = EncKind::Utf8Scan;
@@ -404,13 +404,16 @@ EncInfo InspectEncoding(ByteView bytes) {
 		shown += (c >= 0x20 && c < 0x7F) ? c : '?';
 	}
 	info.declared = shown;
-	if (name == "iso-8859-1" || name == "iso_8859-1" || name == "latin1" || name == "latin-1" || name == "l1") {
+	if (name == "iso-8859-1" || name == "iso_8859-1" || name == "iso8859-1" || name == "iso_8859-1:1987" ||
+	    name == "latin1" || name == "latin-1" || name == "l1" || name == "ibm819" || name == "cp819") {
 		info.kind = EncKind::Latin1;
 	} else if (name == "windows-1252" || name == "cp1252" || name == "cp-1252") {
 		info.kind = EncKind::Cp1252;
 	} else if (StartsWith(name, "utf-16") || StartsWith(name, "utf16") || StartsWith(name, "utf-32") ||
 	           StartsWith(name, "utf32") || StartsWith(name, "ucs-")) {
 		info.kind = EncKind::Skip;
+	} else if (name != "utf-8" && name != "utf8" && name != "us-ascii" && name != "ascii") {
+		info.kind = EncKind::Unsupported; // read as UTF-8, and always said so
 	}
 	return info;
 }
@@ -433,7 +436,8 @@ void AppendUtf8(std::string &out, uint32_t cp) {
 	}
 }
 
-std::string Cp1252ToUtf8(ByteView bytes, ParseContext &ctx) {
+//! A single-byte encoding to UTF-8: Latin-1 maps byte to code point, Windows-1252 differs in 0x80..0x9F.
+std::string SingleByteToUtf8(ByteView bytes, ParseContext &ctx, bool cp1252) {
 	std::string out;
 	out.reserve(bytes.size + bytes.size / 8);
 	for (size_t i = 0; i < bytes.size; i++) {
@@ -441,7 +445,7 @@ std::string Cp1252ToUtf8(ByteView bytes, ParseContext &ctx) {
 			ctx.CheckCancel();
 		}
 		unsigned char c = bytes.data[i];
-		AppendUtf8(out, c >= 0x80 && c < 0xA0 ? CP1252_HIGH[c - 0x80] : c);
+		AppendUtf8(out, cp1252 && c >= 0x80 && c < 0xA0 ? CP1252_HIGH[c - 0x80] : c);
 	}
 	return out;
 }
@@ -456,12 +460,14 @@ XmlDocument ParseXml(ByteView bytes, ParseContext &ctx) {
 		uint64_t invalid = 0, first_invalid = 0;
 		std::string converted;
 		pugi::xml_encoding penc = pugi::encoding_auto;
-		if (enc.kind == EncKind::Utf8Scan) {
+		if (enc.kind == EncKind::Utf8Scan || enc.kind == EncKind::Unsupported) {
 			invalid = CountInvalidUtf8(bytes.data, bytes.size, first_invalid, &ctx);
-		} else if (enc.kind == EncKind::Cp1252) {
-			// pugixml does not know Windows-1252: decode it here and hand over UTF-8
-			converted = Cp1252ToUtf8(bytes, ctx);
-			ctx.CheckInput(converted.size());
+		} else if (enc.kind == EncKind::Cp1252 || enc.kind == EncKind::Latin1) {
+			// pugixml knows neither Windows-1252 nor every Latin-1 alias: decode here and hand over UTF-8. The
+			// UTF-8 text (up to twice, for Windows-1252 three times, the file) is charged to the decoded
+			// budget, not to the file size limit.
+			converted = SingleByteToUtf8(bytes, ctx, enc.kind == EncKind::Cp1252);
+			ctx.ChargeDecoded(converted.size());
 			bytes = ByteView(converted);
 			penc = pugi::encoding_utf8;
 		}
@@ -477,7 +483,7 @@ XmlDocument ParseXml(ByteView bytes, ParseContext &ctx) {
 			}
 			// An error at (or within a few bytes of) the end of the input is a cut-off file, not a typo.
 			// Offsets are in the buffer pugixml saw, so only byte-for-byte encodings are compared.
-			bool byte_exact = enc.kind == EncKind::Utf8Scan || enc.kind == EncKind::Cp1252;
+			bool byte_exact = enc.kind != EncKind::Skip;
 			bool structural = res.status != pugi::status_no_document_element && res.status != pugi::status_file_not_found &&
 			                  res.status != pugi::status_io_error && res.status != pugi::status_internal_error &&
 			                  res.status != pugi::status_append_invalid_root;
@@ -511,6 +517,7 @@ XmlDocument ParseXml(ByteView bytes, ParseContext &ctx) {
 		out.invalid_utf8 = invalid;
 		out.first_invalid_byte = first_invalid;
 		out.declared_encoding = enc.declared;
+		out.unsupported_encoding = enc.kind == EncKind::Unsupported;
 		return out;
 	} catch (const EdiError &) {
 		throw;

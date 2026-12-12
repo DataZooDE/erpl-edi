@@ -39,7 +39,7 @@ enum class Col { Filename, DocumentIndex, Status, Format, Syntax, Container, Ver
 const char *const FORMATS[] = {"auto", "zugferd", "xrechnung", "peppol", "order-x", "ksef", "cii", "ubl", nullptr};
 
 constexpr idx_t DEFAULT_MAXIMUM_OBJECT_SIZE = 16 * 1024 * 1024;
-//! A chunk stops taking new files once this many input bytes were parsed for it (memory is bounded by
+//! A chunk stops taking new files once its files read and its rows keep this many bytes (memory is bounded by
 //! bytes, not only by rows: 2048 rows of 16 MiB documents would be 32 GiB).
 constexpr idx_t CHUNK_BYTE_BUDGET = 64 * 1024 * 1024;
 
@@ -60,6 +60,9 @@ struct ReadGlobalState : public GlobalTableFunctionState {
 	idx_t max_threads = 1;
 	vector<column_t> column_ids;
 	bool need_document = false, need_raw = false;
+	//! read_document runs read_invoice's value checks (map.value) when status or warnings is selected, so
+	//! one file has one status in both functions.
+	bool need_value_checks = false;
 	idx_t MaxThreads() const override {
 		return max_threads;
 	}
@@ -111,8 +114,9 @@ unique_ptr<FunctionData> ReadBind(ClientContext &context, TableFunctionBindInput
 	auto bind = make_uniq<ReadBindData>();
 	bind->invoice = invoice;
 	bind->caller = invoice ? "read_invoice" : "read_document";
-	// raw is built only when the query selects it; read_document includes it by default, read_invoice
-	// (wide rows, typically SELECT *) only with include_raw := true.
+	// The raw column exists only with include_raw (never a silently NULL column): read_document has it by
+	// default, read_invoice (wide rows, typically SELECT *) only with include_raw := true. It is built only
+	// when the query selects it.
 	bind->include_raw = !invoice;
 	bool allow_empty = false;
 	for (auto &kv : input.named_parameters) {
@@ -163,8 +167,8 @@ unique_ptr<FunctionData> ReadBind(ClientContext &context, TableFunctionBindInput
 	add("container", Col::Container, LogicalType::VARCHAR);
 	add("version", Col::Version, LogicalType::VARCHAR);
 	add("profile", Col::Profile, LogicalType::VARCHAR);
+	bind->invoice_type = ParseEdiType(EdiInvoiceTypeSql());
 	if (invoice) {
-		bind->invoice_type = ParseEdiType(EdiInvoiceTypeSql());
 		auto &children = StructType::GetChildTypes(bind->invoice_type);
 		for (idx_t i = 0; i < children.size(); i++) {
 			names.emplace_back(Identifier(children[i].first));
@@ -176,16 +180,11 @@ unique_ptr<FunctionData> ReadBind(ClientContext &context, TableFunctionBindInput
 		add("specification_id", Col::SpecificationId, LogicalType::VARCHAR);
 		add("document", Col::Document, LogicalType::VARIANT());
 	}
-	add("raw", Col::Raw, LogicalType::VARIANT());
+	if (bind->include_raw) {
+		add("raw", Col::Raw, LogicalType::VARIANT());
+	}
 	add("warnings", Col::Warnings, LogicalType::LIST(DiagnosticType()));
 	add("error", Col::Error, DiagnosticType());
-
-	// document and raw are VARIANT built from JSON: the JSON -> VARIANT cast comes with the json
-	// extension (autoloadable, and statically linked in the release builds).
-	auto &db = DatabaseInstance::GetDatabase(context);
-	if (!db.ExtensionIsLoaded("json")) {
-		ExtensionHelper::TryAutoLoadExtension(context, "json");
-	}
 	return std::move(bind);
 }
 
@@ -207,10 +206,18 @@ unique_ptr<GlobalTableFunctionState> ReadInitGlobal(ClientContext &context, Tabl
 	for (auto id : state->column_ids) {
 		if (id < bind.columns.size()) {
 			state->need_document |= bind.columns[id].first == Col::Document;
-			state->need_raw |= bind.columns[id].first == Col::Raw && bind.include_raw;
+			state->need_raw |= bind.columns[id].first == Col::Raw;
+			state->need_value_checks |= !bind.invoice && (bind.columns[id].first == Col::Status ||
+			                                               bind.columns[id].first == Col::Warnings);
 		}
 	}
-	if ((state->need_document || state->need_raw) && !DatabaseInstance::GetDatabase(context).ExtensionIsLoaded("json")) {
+	// document and raw are VARIANT built from JSON: the JSON -> VARIANT cast comes with the json extension
+	// (statically linked in the release builds; autoloaded only when these columns are selected).
+	auto &db = DatabaseInstance::GetDatabase(context);
+	if ((state->need_document || state->need_raw) && !db.ExtensionIsLoaded("json")) {
+		ExtensionHelper::TryAutoLoadExtension(context, "json");
+	}
+	if ((state->need_document || state->need_raw) && !db.ExtensionIsLoaded("json")) {
 		throw InvalidInputException("%s: the document and raw columns need DuckDB's json extension; run INSTALL "
 		                            "json; LOAD json; or leave these columns out [read.json]",
 		                            bind.caller);
@@ -285,7 +292,7 @@ void ErrorRow(const ReadBindData &bind, const string &path, edi::Diagnostic d, v
 	rows.push_back(std::move(row));
 }
 
-//! Parse one file into rows; returns the number of input bytes it read (for the chunk budget).
+//! Parse one file into rows; returns its input bytes plus what its rows keep (for the chunk budget).
 idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlobalState &global, const string &path,
                 vector<ReadRow> &rows) {
 	// Cancellation stops the query: never an error row, never the next (possibly remote) file.
@@ -329,7 +336,7 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 			bool mapped = doc.invoice != nullptr;
 			if (bind.invoice) {
 				if (row.detection.document_class == "invoice" && doc.invoice) {
-					row.invoice = InvoiceToValue(*doc.invoice, bind.invoice_type, row.warnings);
+					row.invoice = InvoiceToValue(*doc.invoice, bind.invoice_type, row.warnings, &context);
 				} else {
 					row.invoice = Value(bind.invoice_type);
 					if (row.detection.document_class != "invoice") {
@@ -343,8 +350,15 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 						w.severity = edi::Severity::Warning;
 					}
 				}
+			} else if (global.need_value_checks && doc.invoice) {
+				InvoiceToValue(*doc.invoice, bind.invoice_type, row.warnings, &context); // the warnings, not the value
 			}
 			row.status = Status(bind, row, mapped);
+			// What the row keeps until the chunk is emitted: the JSON texts and, roughly, the invoice Value.
+			size += row.raw_json.size() + row.document_json.size();
+			if (doc.invoice && (bind.invoice || global.need_value_checks)) {
+				size += 4096 + 1024 * doc.invoice->lines.size();
+			}
 			parsed.push_back(std::move(row));
 		}
 		for (auto &r : parsed) {
@@ -531,7 +545,7 @@ void RegisterReadFunctions(ExtensionLoader &loader) {
 	    "formats detected but not mapped yet) from a path, a glob (with {a,b} alternatives) or a list of paths, "
 	    "through DuckDB's file system (local, s3://, https://, ...). One row per business document: status "
 	    "(ok, warning, unmapped, unrecognised, error), the detected format, syntax, container, version, profile "
-	    "and class, the canonical document as VARIANT, the raw source tree as VARIANT (include_raw := true), "
+	    "and class, the canonical document as VARIANT, the raw source tree as VARIANT (a column unless include_raw := false), "
 	    "warnings, and with ignore_errors := true an error row instead of a failed query. The format is detected "
 	    "from the content, never from the file name.",
 	    {"SELECT filename, status, format, profile, document.number::VARCHAR FROM read_document('inbox/**', "
@@ -543,7 +557,7 @@ void RegisterReadFunctions(ExtensionLoader &loader) {
 	    "warning, unmapped, not_an_invoice, unrecognised, error) and typed columns (number, issue_date, seller, "
 	    "buyer, totals, lines, ...) of the edi_invoice type, from ZUGFeRD/Factur-X PDFs and XML, XRechnung CII "
 	    "and UBL, and Peppol BIS Billing 3 alike. Same arguments as read_document; include_raw := true adds the "
-	    "raw source tree.",
+	    "raw column (the source tree as VARIANT).",
 	    {"SELECT filename, status, number, seller.name, totals.payable FROM read_invoice('inbox/**', "
 	     "ignore_errors := true)"},
 	    params);

@@ -1,4 +1,6 @@
 #include "edi_invoice_value.hpp"
+
+#include "duckdb/main/client_context.hpp"
 #include "edi_files.hpp"
 
 namespace duckdb {
@@ -84,12 +86,16 @@ public:
 			i++;
 		}
 		size_t int_digits = 0, frac_digits = 0, significant_int = 0;
-		bool dot = false, ok = i < text.size(), leading = true;
+		bool dot = false, ok = i < text.size(), leading = true, dropped_nonzero = false;
+		const auto max_frac = DecimalType::GetScale(type);
 		for (; i < text.size() && ok; i++) {
 			char c = text[i];
 			if (c >= '0' && c <= '9') {
 				if (dot) {
 					frac_digits++;
+					if (frac_digits > max_frac && c != '0') {
+						dropped_nonzero = true; // 10.000000 fits exactly; 336.90005 is rounded
+					}
 				} else {
 					int_digits++;
 					if (c != '0' || !leading) {
@@ -122,7 +128,7 @@ public:
 			Warn(path, "'" + Snippet(text) + "' cannot be converted to " + type.ToString() + "; " + path + " is NULL");
 			return Value(type);
 		}
-		if (frac_digits > scale) {
+		if (dropped_nonzero) {
 			Warn(path, "'" + Snippet(text) + "' has more than " + std::to_string(scale) + " decimal places; " + path +
 			               " is rounded to " + cast->ToString());
 		}
@@ -240,7 +246,8 @@ Value AllowanceCharges(Builder &b, const LogicalType &list_type, const std::vect
 
 } // namespace
 
-Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<edi::Diagnostic> &warnings) {
+Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<edi::Diagnostic> &warnings,
+                     ClientContext *context) {
 	using B = Builder;
 	Builder b(warnings);
 
@@ -329,6 +336,9 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 	auto &attr_t = B::Child(item_t, "attributes");
 	vector<Value> lines;
 	for (size_t i = 0; i < inv.lines.size(); i++) {
+		if (context && (i & 0xFF) == 0xFF && context->IsInterrupted()) {
+			throw InterruptException();
+		}
 		auto &l = inv.lines[i];
 		auto p = Idx("lines", i);
 		vector<Value> attrs;

@@ -55,8 +55,8 @@ FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', i
 ----
 123456XX
 
-# include_raw := false gives NULL raw
-query T
-SELECT raw IS NULL FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', include_raw := false);
+# include_raw := false: no raw column
+statement error
+SELECT raw FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', include_raw := false);
 ----
-true
+Referenced column "raw" not found

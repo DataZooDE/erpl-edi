@@ -95,6 +95,9 @@ struct XmlDocument {
 	uint64_t invalid_utf8 = 0;
 	uint64_t first_invalid_byte = 0;
 	std::string declared_encoding;
+	//! The declaration names an encoding the reader does not decode (not UTF-8/16/32, ASCII, Latin-1 or
+	//! Windows-1252): the file was read as UTF-8, so its text may be wrong even without invalid bytes.
+	bool unsupported_encoding = false;
 };
 
 //! Parse an XML document. Throws EdiError (Parse for malformed XML or a DOCTYPE,

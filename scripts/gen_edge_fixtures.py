@@ -76,6 +76,9 @@ def debris() -> None:
         "empty.xml": b"",
         # a portal's login page saved instead of the invoice
         "login_page.xml": b"<!DOCTYPE html>\n<html><head><title>Sign in</title></head><body>Session expired</body></html>\n",
+        # the same as XHTML, behind an XML declaration
+        "xhtml_page.xml": b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" '
+        b'"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">\n<html xmlns="http://www.w3.org/1999/xhtml"><body>Error 503</body></html>\n',
         # an XML that is no business document
         "catalog.xml": b'<?xml version="1.0"?>\n<catalog xmlns="urn:example:books"><book id="1"/></catalog>\n',
         # a download cut off half-way: the XML ends inside an element
