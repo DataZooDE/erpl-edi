@@ -99,46 +99,54 @@ void ParseContext::CheckCancel() const {
 
 //! Valid UTF-8 out of arbitrary bytes: every maximal invalid subpart becomes one U+FFFD (same rule as
 //! WHATWG/Unicode "best practice"); overlongs, surrogates and values above U+10FFFF are invalid.
+namespace {
+//! One step of the UTF-8 decoder at s[i]: `len` is the length of the valid sequence there (0 if invalid);
+//! for an invalid position `consumed` is the length of the maximal invalid subpart (replaced by one U+FFFD).
+void Utf8Step(const uint8_t *s, size_t n, size_t i, size_t &len, size_t &consumed) {
+	auto cont = [&](size_t k) { return k < n && (s[k] & 0xC0) == 0x80; };
+	uint8_t c = s[i];
+	len = 0;
+	consumed = 1;
+	if (c < 0x80) {
+		len = 1;
+	} else if (c >= 0xC2 && c <= 0xDF) {
+		if (cont(i + 1)) {
+			len = 2;
+		}
+	} else if (c >= 0xE0 && c <= 0xEF) {
+		uint8_t lo = c == 0xE0 ? 0xA0 : 0x80, hi = c == 0xED ? 0x9F : 0xBF;
+		if (i + 1 < n && s[i + 1] >= lo && s[i + 1] <= hi) {
+			if (cont(i + 2)) {
+				len = 3;
+			} else {
+				consumed = 2;
+			}
+		}
+	} else if (c >= 0xF0 && c <= 0xF4) {
+		uint8_t lo = c == 0xF0 ? 0x90 : 0x80, hi = c == 0xF4 ? 0x8F : 0xBF;
+		if (i + 1 < n && s[i + 1] >= lo && s[i + 1] <= hi) {
+			if (cont(i + 2)) {
+				if (cont(i + 3)) {
+					len = 4;
+				} else {
+					consumed = 3;
+				}
+			} else {
+				consumed = 2;
+			}
+		}
+	}
+}
+} // namespace
+
 std::string ToValidUtf8(const std::string &s) {
-	auto cont = [&](size_t i) { return i < s.size() && (static_cast<uint8_t>(s[i]) & 0xC0) == 0x80; };
+	const uint8_t *p = reinterpret_cast<const uint8_t *>(s.data());
 	const size_t kNone = static_cast<size_t>(-1);
 	size_t i = 0, bad = kNone; // bad: first invalid position; until then nothing is copied
 	std::string out;
 	while (i < s.size()) {
-		uint8_t c = static_cast<uint8_t>(s[i]);
-		size_t len = 0; // length of the valid sequence at i, 0 if invalid
-		size_t consumed = 1;
-		if (c < 0x80) {
-			len = 1;
-		} else if (c >= 0xC2 && c <= 0xDF) {
-			if (cont(i + 1)) {
-				len = 2;
-			} else {
-				consumed = 1;
-			}
-		} else if (c >= 0xE0 && c <= 0xEF) {
-			uint8_t lo = c == 0xE0 ? 0xA0 : 0x80, hi = c == 0xED ? 0x9F : 0xBF;
-			if (i + 1 < s.size() && static_cast<uint8_t>(s[i + 1]) >= lo && static_cast<uint8_t>(s[i + 1]) <= hi) {
-				if (cont(i + 2)) {
-					len = 3;
-				} else {
-					consumed = 2;
-				}
-			}
-		} else if (c >= 0xF0 && c <= 0xF4) {
-			uint8_t lo = c == 0xF0 ? 0x90 : 0x80, hi = c == 0xF4 ? 0x8F : 0xBF;
-			if (i + 1 < s.size() && static_cast<uint8_t>(s[i + 1]) >= lo && static_cast<uint8_t>(s[i + 1]) <= hi) {
-				if (cont(i + 2)) {
-					if (cont(i + 3)) {
-						len = 4;
-					} else {
-						consumed = 3;
-					}
-				} else {
-					consumed = 2;
-				}
-			}
-		}
+		size_t len = 0, consumed = 1;
+		Utf8Step(p, s.size(), i, len, consumed);
 		if (len) {
 			if (bad != kNone) {
 				out.append(s, i, len);
@@ -154,6 +162,35 @@ std::string ToValidUtf8(const std::string &s) {
 		}
 	}
 	return bad == kNone ? s : out;
+}
+
+uint64_t CountInvalidUtf8(const uint8_t *s, size_t n, uint64_t &first_byte, const ParseContext *ctx) {
+	uint64_t count = 0;
+	size_t i = 0, next_poll = 1u << 20;
+	while (i < n) {
+		if (i >= next_poll) {
+			next_poll = i + (1u << 20);
+			if (ctx) {
+				ctx->CheckCancel();
+			}
+		}
+		if (s[i] < 0x80) { // fast path for ASCII runs
+			i++;
+			continue;
+		}
+		size_t len = 0, consumed = 1;
+		Utf8Step(s, n, i, len, consumed);
+		if (len) {
+			i += len;
+		} else {
+			if (count == 0) {
+				first_byte = i;
+			}
+			count++;
+			i += consumed;
+		}
+	}
+	return count;
 }
 
 } // namespace edi

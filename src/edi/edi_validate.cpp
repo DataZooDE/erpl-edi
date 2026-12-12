@@ -56,6 +56,18 @@ ValidationRow FromDiagnostic(const Diagnostic &d) {
 }
 } // namespace
 
+namespace {
+ValidationRow ErrorRowFor(const Diagnostic &w) {
+	ValidationRow r;
+	r.kind = "syntax";
+	r.severity = "error";
+	r.location = w.location;
+	r.rule = w.rule;
+	r.message = w.message;
+	return r;
+}
+} // namespace
+
 ValidationRow FindingFor(const Diagnostic &d) {
 	return FromDiagnostic(d);
 }
@@ -93,6 +105,12 @@ std::vector<DocumentValidation> ValidateDocuments(ByteView bytes, ParseContext &
 	for (size_t i = 0; i < docs.size(); i++) {
 		DocumentValidation v;
 		v.document_index = i;
+		for (auto &w : docs[i].warnings) {
+			if (w.rule == "xml.encoding") {
+				// libxml2/xmllint reject invalid UTF-8; reading repairs it, validation must not
+				v.rows.push_back(ErrorRowFor(w));
+			}
+		}
 		const auto &d = docs[i].detection;
 		const xsd::Schema *s = forced;
 		if (!s && docs[i].xml) {

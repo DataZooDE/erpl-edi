@@ -41,6 +41,28 @@ bool LooksLikeXml(ByteView b) {
 	throw EdiError(std::move(d));
 }
 
+// The warning for bytes that were not valid UTF-8 (they became U+FFFD). Plain English, no rule in the text.
+Diagnostic EncodingWarning(const XmlDocument &doc) {
+	Diagnostic w;
+	w.kind = DiagKind::Parse;
+	w.severity = Severity::Warning;
+	w.rule = "xml.encoding";
+	w.location = "byte " + std::to_string(doc.first_invalid_byte);
+	std::string what;
+	const auto &enc = doc.declared_encoding;
+	if (enc.empty()) {
+		what = "the file has no encoding declaration, so UTF-8 is assumed, but it is probably Latin-1 or Windows-1252";
+	} else if (enc == "utf-8" || enc == "utf8") {
+		what = "the file declares UTF-8 but is probably Latin-1 or Windows-1252";
+	} else {
+		what = "the file declares the encoding '" + BoundedSnippet(enc) +
+		       "', which is not supported, so it was read as UTF-8; it is probably Latin-1 or Windows-1252";
+	}
+	w.message = std::to_string(doc.invalid_utf8) + " invalid UTF-8 byte sequence(s) replaced by U+FFFD; " + what +
+	            " (first at byte " + std::to_string(doc.first_invalid_byte) + ")";
+	return w;
+}
+
 ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const ParseContext &ctx) {
 	ParsedDocument out;
 	auto tree = std::make_shared<const XmlDocument>(std::move(parsed));
@@ -49,6 +71,9 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 		out.xml = tree;
 	}
 	out.detection = DetectXml(doc);
+	if (doc.invalid_utf8 > 0) {
+		out.warnings.push_back(EncodingWarning(doc));
+	}
 	if (options.include_raw) {
 		out.raw_json = RawJson(doc);
 	}
