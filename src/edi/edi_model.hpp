@@ -30,12 +30,13 @@ struct Party {
 	std::vector<SchemeId> ids;
 	SchemeId legal_id;
 	std::string vat_id, tax_number;
+	std::string legal_info; // BT-33 (seller): legal form, register court, share capital, ...
 	SchemeId electronic_address;
 	Address address;
 	Contact contact;
 	bool empty() const {
 		return name.empty() && trading_name.empty() && ids.empty() && legal_id.id.empty() && vat_id.empty() &&
-		       tax_number.empty() && electronic_address.id.empty() && address.lines.empty() && address.city.empty() &&
+		       tax_number.empty() && legal_info.empty() && electronic_address.id.empty() && address.lines.empty() && address.city.empty() &&
 		       address.postcode.empty() && address.subdivision.empty() && address.country.empty() &&
 		       contact.name.empty() && contact.phone.empty() && contact.email.empty();
 	}
@@ -51,24 +52,30 @@ struct PrecedingInvoice {
 };
 
 struct Note {
-	std::string subject, text;
+	std::string subject_code, text;
 };
 
 struct PaymentAccount {
-	std::string iban, bic, name;
+	std::string iban, account_number, bic, name; // BT-84: an IBAN, or any other account number
 };
 
 struct Payment {
-	std::string means_code, remittance;
+	std::string means_code, means_text, reference; // reference = BT-83 remittance information
 	std::vector<PaymentAccount> accounts;
-	std::string card_pan_last4, card_holder;
+	std::string card_number, card_holder;
 	std::string mandate_reference, creditor_id, debtor_iban;
 	std::string terms;
 };
 
+//! A party in a role EN 16931 does not have (EXTENDED, EDIFACT NAD, KSeF Podmiot3). role is a UNTDID 3035 code.
+struct OtherParty {
+	std::string role;
+	Party party;
+};
+
 struct Delivery {
 	Party party;
-	std::string date, period_start, period_end;
+	std::string date;
 };
 
 struct VatBreakdown {
@@ -84,16 +91,20 @@ struct ItemAttribute {
 	std::string name, value;
 };
 
+struct Classification {
+	std::string scheme, version, id;
+};
+
 struct Item {
-	std::string name, description, seller_id, buyer_id;
+	std::string name, description, seller_item_id, buyer_item_id;
 	SchemeId standard_id;
 	std::string origin_country;
-	std::vector<SchemeId> classifications;
+	std::vector<Classification> classifications;
 	std::vector<ItemAttribute> attributes;
 };
 
 struct Price {
-	std::string net, gross, base_quantity, base_unit;
+	std::string net, gross, discount, base_quantity, base_unit; // net = gross - discount
 };
 
 struct LineVat {
@@ -101,12 +112,15 @@ struct LineVat {
 };
 
 struct InvoiceLine {
-	std::string id, note, quantity, unit, net_amount, order_line_reference, period_start, period_end;
+	std::string id, quantity, unit, net_amount, purchase_order_line_reference, purchase_order_reference,
+	    despatch_advice_reference, buyer_accounting_reference, period_start,
+	    period_end;
+	std::vector<Note> notes;
+	SchemeId invoiced_object; // BT-128
 	Price price;
 	LineVat vat;
 	Item item;
 	std::vector<AllowanceCharge> allowances_charges;
-	std::vector<std::string> sub_lines;
 	std::string parent_line_id; // ZUGFeRD 2.4+ sub-lines (BT-X-304)
 };
 
@@ -115,18 +129,28 @@ struct Attachment {
 	std::string content; // binary
 };
 
-struct Meta {
-	std::string sender, receiver, control_ref, prepared_at;
+//! Who sent the file and how (EDIFACT UNB, X12 ISA). XML invoices have none.
+struct Envelope {
+	SchemeId sender, receiver;
+	std::string control_reference, prepared_at;
 	bool test = false;
 };
 
 struct Invoice {
-	Meta meta;
+	Envelope envelope;
 	std::string type_code, number, issue_date, due_date, currency, tax_currency, buyer_reference;
-	std::string order_reference, contract_reference, project_reference;
+	// BT-24 and BT-23: which rules the document says it follows
+	std::string specification_id, business_process;
+	std::string tax_point_date;
+	std::string period_start, period_end; // BT-73, BT-74
+	std::string tax_point_code; // BT-8 as UNTDID 2005 (3, 35, 432), also from CII, which writes UNTDID 2475
+	std::string purchase_order_reference, sales_order_reference, contract_reference, project_reference, tender_reference,
+	    despatch_advice_reference, receiving_advice_reference, buyer_accounting_reference;
+	SchemeId invoiced_object; // BT-18
 	std::vector<PrecedingInvoice> preceding_invoices;
 	std::vector<Note> notes;
 	Party seller, buyer, payee, tax_representative;
+	std::vector<OtherParty> other_parties;
 	Delivery delivery;
 	Payment payment;
 	std::vector<AllowanceCharge> allowances_charges;

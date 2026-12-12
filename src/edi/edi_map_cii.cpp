@@ -76,6 +76,10 @@ struct Ctx {
 		d.message = message;
 		warnings.push_back(std::move(d));
 	}
+	void Once(std::string &field, const std::string &value, const char *name, const std::string &path) {
+		if (!TakeOnce(field, value))
+			Warn(path, "map.repeated", std::string(name) + REPEATED);
+	}
 };
 
 // ---------------------------------------------------------------------------
@@ -95,6 +99,9 @@ std::string ParseDate(V holder, const std::string &location, Ctx &ctx) {
 	if (!holder)
 		return std::string();
 	V dts = holder.any("DateTimeString");
+	if (!dts) {
+		dts = holder.any("DateString"); // udt:DateType (ram:TaxPointDate)
+	}
 	if (dts) {
 		std::string val = dts.text();
 		if (val.empty())
@@ -120,44 +127,6 @@ std::string ParseDate(V holder, const std::string &location, Ctx &ctx) {
 		return val;
 	}
 	return std::string();
-}
-
-// ---------------------------------------------------------------------------
-// Base64 (whitespace tolerated). Returns false on invalid input.
-// ---------------------------------------------------------------------------
-bool DecodeBase64(const std::string &in, std::string &out) {
-	out.clear();
-	uint32_t acc = 0;
-	int bits = 0, pad = 0;
-	for (char c : in) {
-		if (std::isspace(static_cast<unsigned char>(c)))
-			continue;
-		int v;
-		if (c >= 'A' && c <= 'Z')
-			v = c - 'A';
-		else if (c >= 'a' && c <= 'z')
-			v = c - 'a' + 26;
-		else if (c >= '0' && c <= '9')
-			v = c - '0' + 52;
-		else if (c == '+')
-			v = 62;
-		else if (c == '/')
-			v = 63;
-		else if (c == '=') {
-			pad++;
-			continue;
-		} else
-			return false;
-		if (pad)
-			return false; // data after padding
-		acc = (acc << 6) | static_cast<uint32_t>(v);
-		bits += 6;
-		if (bits >= 8) {
-			bits -= 8;
-			out.push_back(static_cast<char>((acc >> bits) & 0xFF));
-		}
-	}
-	return pad <= 2;
 }
 
 // ---------------------------------------------------------------------------
@@ -193,6 +162,7 @@ Party MapParty(V p) {
 		else if (scheme == "FC" && party.tax_number.empty())
 			party.tax_number = id.text();
 	}
+	party.legal_info = p.ram("Description").text();
 	V uri = p.ram({"URIUniversalCommunication", "URIID"});
 	party.electronic_address.id = uri.text();
 	party.electronic_address.scheme = uri.attr("schemeID");
@@ -241,17 +211,22 @@ void MapPeriod(V period, const std::string &location, Ctx &ctx, std::string &sta
 	end = ParseDate(period.ram("EndDateTime"), location + "/ram:EndDateTime", ctx);
 }
 
-std::string JoinNotes(V holder) {
-	std::string out;
+//! BT-16: the despatch advice. EXTENDED invoices usually name the delivery note instead, its paper form.
+std::string DeliveryNote(V delivery) {
+	auto id = delivery.ram({"DespatchAdviceReferencedDocument", "IssuerAssignedID"}).text();
+	return id.empty() ? delivery.ram({"DeliveryNoteReferencedDocument", "IssuerAssignedID"}).text() : id;
+}
+
+std::vector<Note> MapNotes(V holder) {
+	std::vector<Note> notes;
 	for (auto note : holder.all_ram("IncludedNote")) {
-		std::string t = note.ram("Content").text();
-		if (t.empty())
-			continue;
-		if (!out.empty())
-			out += "\n";
-		out += t;
+		Note n;
+		n.subject_code = note.ram("SubjectCode").text();
+		n.text = note.ram("Content").text();
+		if (!n.subject_code.empty() || !n.text.empty())
+			notes.push_back(std::move(n));
 	}
-	return out;
+	return notes;
 }
 
 // ---------------------------------------------------------------------------
@@ -262,30 +237,33 @@ InvoiceLine MapLine(V li, const std::string &loc, Ctx &ctx) {
 	V doc = li.ram("AssociatedDocumentLineDocument");
 	line.id = doc.ram("LineID").text();
 	line.parent_line_id = doc.ram("ParentLineID").text();
-	line.note = JoinNotes(doc);
+	line.notes = MapNotes(doc);
 
 	V prod = li.ram("SpecifiedTradeProduct");
 	line.item.name = prod.ram("Name").text();
 	line.item.description = prod.ram("Description").text();
-	line.item.seller_id = prod.ram("SellerAssignedID").text();
-	line.item.buyer_id = prod.ram("BuyerAssignedID").text();
+	line.item.seller_item_id = prod.ram("SellerAssignedID").text();
+	line.item.buyer_item_id = prod.ram("BuyerAssignedID").text();
 	line.item.standard_id.id = prod.ram("GlobalID").text();
 	line.item.standard_id.scheme = prod.ram("GlobalID").attr("schemeID");
 	line.item.origin_country = prod.ram({"OriginTradeCountry", "ID"}).text();
 	for (auto cl : prod.all_ram("DesignatedProductClassification")) {
 		V code = cl.ram("ClassCode");
 		if (!code.text().empty())
-			line.item.classifications.push_back({code.attr("listID"), code.text()});
+			line.item.classifications.push_back({code.attr("listID"), code.attr("listVersionID"), code.text()});
 	}
 	for (auto ch : prod.all_ram("ApplicableProductCharacteristic"))
 		line.item.attributes.push_back({ch.ram("Description").text(), ch.ram("Value").text()});
 
 	V agr = li.ram("SpecifiedLineTradeAgreement");
-	line.order_line_reference = agr.ram({"BuyerOrderReferencedDocument", "LineID"}).text();
+	line.purchase_order_reference = agr.ram({"BuyerOrderReferencedDocument", "IssuerAssignedID"}).text();
+	line.despatch_advice_reference = DeliveryNote(li.ram("SpecifiedLineTradeDelivery"));
+	line.purchase_order_line_reference = agr.ram({"BuyerOrderReferencedDocument", "LineID"}).text();
 	V net = agr.ram("NetPriceProductTradePrice");
 	V gross = agr.ram("GrossPriceProductTradePrice");
 	line.price.net = net.ram("ChargeAmount").text();
 	line.price.gross = gross.ram("ChargeAmount").text();
+	line.price.discount = gross.ram({"AppliedTradeAllowanceCharge", "ActualAmount"}).text();
 	V bq = net.ram("BasisQuantity");
 	if (!bq)
 		bq = gross.ram("BasisQuantity");
@@ -305,8 +283,22 @@ InvoiceLine MapLine(V li, const std::string &loc, Ctx &ctx) {
 	          line.period_end);
 	for (auto ac : st.all_ram("SpecifiedTradeAllowanceCharge"))
 		line.allowances_charges.push_back(MapAllowanceCharge(ac));
+	line.buyer_accounting_reference = st.ram({"ReceivableSpecifiedTradeAccountingAccount", "ID"}).text();
+	for (auto ref : st.all_ram("AdditionalReferencedDocument")) {
+		if (ref.ram("TypeCode").text() != "130")
+			continue;
+		if (line.invoiced_object.id.empty())
+			line.invoiced_object = {ref.ram("ReferenceTypeCode").text(), ref.ram("IssuerAssignedID").text()};
+		else
+			ctx.Once(line.invoiced_object.id, ref.ram("IssuerAssignedID").text(), "line object identifier (BT-128)", loc + "/ram:SpecifiedLineTradeSettlement/ram:AdditionalReferencedDocument");
+	}
 	line.net_amount = st.ram({"SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount"}).text();
 	return line;
+}
+
+//! BT-8: CII writes UNTDID 2475, EN 16931 and UBL use UNTDID 2005. Any other code is kept as written.
+std::string TaxPointCode(const std::string &code) {
+	return code == "5" ? "3" : code == "29" ? "35" : code == "72" ? "432" : code;
 }
 
 const char *const ROOT = "/rsm:CrossIndustryInvoice";
@@ -333,18 +325,18 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 	V rv(&root);
 	Invoice inv;
 
+	// ---- context
+	V context = rv.rsm("ExchangedDocumentContext");
+	inv.business_process = context.ram({"BusinessProcessSpecifiedDocumentContextParameter", "ID"}).text();
+	inv.specification_id = context.ram({"GuidelineSpecifiedDocumentContextParameter", "ID"}).text();
+
 	// ---- header: rsm:ExchangedDocument
 	V ed = rv.rsm("ExchangedDocument");
 	inv.number = ed.ram("ID").text();
 	inv.type_code = ed.ram("TypeCode").text();
 	inv.issue_date = ParseDate(ed.ram("IssueDateTime"), R + "/rsm:ExchangedDocument/ram:IssueDateTime", ctx);
-	for (auto note : ed.all_ram("IncludedNote")) {
-		Note n;
-		n.subject = note.ram("SubjectCode").text();
-		n.text = note.ram("Content").text();
-		if (!n.subject.empty() || !n.text.empty())
-			inv.notes.push_back(n);
-	}
+	inv.notes = MapNotes(ed);
+
 
 	V tx = rv.rsm("SupplyChainTradeTransaction");
 	V agr = tx.ram("ApplicableHeaderTradeAgreement");
@@ -354,16 +346,22 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 
 	// ---- agreement
 	inv.buyer_reference = agr.ram("BuyerReference").text();
-	inv.order_reference = agr.ram({"BuyerOrderReferencedDocument", "IssuerAssignedID"}).text();
+	inv.purchase_order_reference = agr.ram({"BuyerOrderReferencedDocument", "IssuerAssignedID"}).text();
+	inv.sales_order_reference = agr.ram({"SellerOrderReferencedDocument", "IssuerAssignedID"}).text();
 	inv.contract_reference = agr.ram({"ContractReferencedDocument", "IssuerAssignedID"}).text();
 	inv.project_reference = agr.ram({"SpecifiedProcuringProject", "ID"}).text();
 	inv.seller = MapParty(agr.ram("SellerTradeParty"));
 	inv.buyer = MapParty(agr.ram("BuyerTradeParty"));
 	inv.tax_representative = MapParty(agr.ram("SellerTaxRepresentativeTradeParty"));
 
-	// ---- attachments BG-24
+	// ---- BT-17 (type 50), BT-18 (type 130), attachments BG-24 (type 916)
 	for (auto ref : agr.all_ram("AdditionalReferencedDocument")) {
-		if (ref.ram("TypeCode").text() != "916")
+		auto type = ref.ram("TypeCode").text();
+		if (type == "50" && inv.tender_reference.empty())
+			inv.tender_reference = ref.ram("IssuerAssignedID").text();
+		if (type == "130" && inv.invoiced_object.id.empty())
+			inv.invoiced_object = {ref.ram("ReferenceTypeCode").text(), ref.ram("IssuerAssignedID").text()};
+		if (type != "916")
 			continue;
 		Attachment a;
 		a.id = ref.ram("IssuerAssignedID").text();
@@ -390,13 +388,24 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 	                                   "ram:OccurrenceDateTime",
 	                              ctx);
 
+	inv.despatch_advice_reference = DeliveryNote(dlv);
+	inv.receiving_advice_reference = dlv.ram({"ReceivingAdviceReferencedDocument", "IssuerAssignedID"}).text();
+
 	// ---- settlement
 	const std::string SET = TX + "/ram:ApplicableHeaderTradeSettlement";
 	inv.currency = set.ram("InvoiceCurrencyCode").text();
 	inv.tax_currency = set.ram("TaxCurrencyCode").text();
+	inv.buyer_accounting_reference = set.ram({"ReceivableSpecifiedTradeAccountingAccount", "ID"}).text();
 	inv.payee = MapParty(set.ram("PayeeTradeParty"));
-	MapPeriod(set.ram("BillingSpecifiedPeriod"), SET + "/ram:BillingSpecifiedPeriod", ctx, inv.delivery.period_start,
-	          inv.delivery.period_end);
+	// UNTDID 3035: II issuer of the invoice, IV invoice recipient, PR payer
+	for (auto &r : {std::make_pair("InvoicerTradeParty", "II"), std::make_pair("InvoiceeTradeParty", "IV"),
+	                std::make_pair("PayerTradeParty", "PR")}) {
+		for (auto p : set.all_ram(r.first)) {
+			inv.other_parties.push_back({r.second, MapParty(p)});
+		}
+	}
+	MapPeriod(set.ram("BillingSpecifiedPeriod"), SET + "/ram:BillingSpecifiedPeriod", ctx, inv.period_start,
+	          inv.period_end);
 
 	for (auto ref : set.all_ram("InvoiceReferencedDocument")) {
 		PrecedingInvoice p;
@@ -428,30 +437,36 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 		if (inv.payment.mandate_reference.empty())
 			inv.payment.mandate_reference = terms.ram("DirectDebitMandateID").text();
 	}
-	if (inv.due_date.empty())
+	if (inv.due_date.empty() && !discount_due.empty()) {
 		inv.due_date = discount_due;
-	inv.payment.remittance = set.ram("PaymentReference").text();
+		ctx.Warn(SET + "/ram:SpecifiedTradePaymentTerms/ram:DueDateDateTime", "map.due_date",
+		         "the only payment term with a date also grants a cash discount: " + discount_due +
+		             " may be the discount deadline rather than the due date; see payment.terms");
+	}
+	inv.payment.reference = set.ram("PaymentReference").text();
 	inv.payment.creditor_id = set.ram("CreditorReferenceID").text();
 	for (auto pm : set.all_ram("SpecifiedTradeSettlementPaymentMeans")) {
-		if (inv.payment.means_code.empty())
-			inv.payment.means_code = pm.ram("TypeCode").text();
+		const std::string PM = SET + "/ram:SpecifiedTradeSettlementPaymentMeans";
+		ctx.Once(inv.payment.means_code, pm.ram("TypeCode").text(), "payment means code (BT-81)", PM + "/ram:TypeCode");
+		ctx.Once(inv.payment.means_text, pm.ram("Information").text(), "payment means text (BT-82)", PM + "/ram:Information");
 		V acct = pm.ram("PayeePartyCreditorFinancialAccount");
 		PaymentAccount a;
 		a.iban = acct.ram("IBANID").text();
-		if (a.iban.empty())
-			a.iban = acct.ram("ProprietaryID").text();
+		a.account_number = acct.ram("ProprietaryID").text();
 		a.name = acct.ram("AccountName").text();
 		a.bic = pm.ram({"PayeeSpecifiedCreditorFinancialInstitution", "BICID"}).text();
-		if (!a.iban.empty() || !a.name.empty() || !a.bic.empty())
+		if (!a.iban.empty() || !a.account_number.empty() || !a.name.empty() || !a.bic.empty())
 			inv.payment.accounts.push_back(a);
 		V card = pm.ram("ApplicableTradeSettlementFinancialCard");
-		if (card && inv.payment.card_pan_last4.empty()) {
+		if (card) {
+			const std::string CARD = PM + "/ram:ApplicableTradeSettlementFinancialCard";
 			std::string pan = card.ram("ID").text();
-			inv.payment.card_pan_last4 = pan.size() > 4 ? pan.substr(pan.size() - 4) : pan;
-			inv.payment.card_holder = card.ram("CardholderName").text();
+			if (MaskCardNumber(pan))
+				ctx.Warn(CARD + "/ram:ID", "map.card_number", FULL_CARD_NUMBER);
+			ctx.Once(inv.payment.card_number, pan, "card number (BT-87)", CARD + "/ram:ID");
+			ctx.Once(inv.payment.card_holder, card.ram("CardholderName").text(), "card holder (BT-88)", CARD + "/ram:CardholderName");
 		}
-		if (inv.payment.debtor_iban.empty())
-			inv.payment.debtor_iban = pm.ram({"PayerPartyDebtorFinancialAccount", "IBANID"}).text();
+		ctx.Once(inv.payment.debtor_iban, pm.ram({"PayerPartyDebtorFinancialAccount", "IBANID"}).text(), "debited account (BT-91)", PM + "/ram:PayerPartyDebtorFinancialAccount/ram:IBANID");
 	}
 
 	for (auto ac : set.all_ram("SpecifiedTradeAllowanceCharge"))
@@ -466,6 +481,12 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 		b.exemption_reason = t.ram("ExemptionReason").text();
 		b.exemption_code = t.ram("ExemptionReasonCode").text();
 		inv.vat_breakdown.push_back(b);
+		// BT-7 and BT-8 are one value per invoice; CII repeats them in each breakdown row
+		const std::string VAT = SET + "/ram:ApplicableTradeTax";
+		ctx.Once(inv.tax_point_date, ParseDate(t.ram("TaxPointDate"), VAT + "/ram:TaxPointDate", ctx), "tax point date (BT-7)",
+		         VAT + "/ram:TaxPointDate");
+		ctx.Once(inv.tax_point_code, TaxPointCode(t.ram("DueDateTypeCode").text()), "tax point code (BT-8)",
+		         VAT + "/ram:DueDateTypeCode");
 	}
 
 	V sum = set.ram("SpecifiedTradeSettlementHeaderMonetarySummation");
@@ -490,11 +511,15 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 	for (auto tt : others) {
 		if (T.tax.empty() && inv.currency.empty())
 			T.tax = tt.text();
+		else if (!inv.tax_currency.empty() && tt.attr("currencyID") != inv.tax_currency)
+			ctx.Warn(SET + "/ram:SpecifiedTradeSettlementHeaderMonetarySummation/ram:TaxTotalAmount", "map.value",
+			         "tax total in " + tt.attr("currencyID") + " matches neither the invoice currency nor the tax currency " +
+			             inv.tax_currency);
 		else if (T.tax_in_tax_currency.empty())
 			T.tax_in_tax_currency = tt.text();
 	}
 
-	// ---- lines (order kept; sub_lines resolved afterwards, children may precede parents)
+	// ---- lines (order kept; a child may precede its parent)
 	int idx = 0;
 	for (auto li : tx.all_ram("IncludedSupplyChainTradeLineItem")) {
 		idx++;
@@ -502,35 +527,6 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 			cancel->CheckCancel();
 		}
 		inv.lines.push_back(MapLine(li, TX + "/ram:IncludedSupplyChainTradeLineItem[" + std::to_string(idx) + "]", ctx));
-	}
-	// One pass: line id -> indexes of the lines carrying it (document order). A child goes to the first line
-	// with its parent id that is not the child itself.
-	std::unordered_map<std::string, std::vector<size_t>> by_id;
-	by_id.reserve(inv.lines.size());
-	for (size_t i = 0; i < inv.lines.size(); i++) {
-		if ((i & 0xFFF) == 0 && cancel) {
-			cancel->CheckCancel();
-		}
-		auto &v = by_id[inv.lines[i].id];
-		if (v.size() < 2) { // only the first two matches can ever be used (the first may be the child itself)
-			v.push_back(i);
-		}
-	}
-	for (size_t i = 0; i < inv.lines.size(); i++) {
-		if ((i & 0xFFF) == 0 && cancel) {
-			cancel->CheckCancel();
-		}
-		auto &child = inv.lines[i];
-		if (child.parent_line_id.empty())
-			continue;
-		auto it = by_id.find(child.parent_line_id);
-		if (it == by_id.end())
-			continue;
-		for (size_t j : it->second)
-			if (j != i) {
-				inv.lines[j].sub_lines.push_back(child.id);
-				break;
-			}
 	}
 	return inv;
 }

@@ -240,11 +240,19 @@ string ReadWholeFile(ClientContext &context, const string &path, idx_t max_size)
 	return buffer;
 }
 
-edi::Limits FileLimits(idx_t maximum_object_size, idx_t file_size) {
+edi::Limits FileLimits(ClientContext &context, idx_t maximum_object_size, idx_t file_size) {
 	edi::Limits limits;
 	limits.max_input_bytes = maximum_object_size;
 	uint64_t need = 4ull * file_size + maximum_object_size;
-	limits.max_decoded_bytes = MinValue<uint64_t>(limits.max_decoded_bytes, need);
+	Value setting;
+	const auto fallback = limits.max_decoded_bytes;
+	if (context.TryGetCurrentSetting(MAX_DECOMPRESSED_SETTING, setting) && !setting.IsNull() &&
+	    setting.GetValue<uint64_t>() != fallback) {
+		limits.max_decoded_bytes = setting.GetValue<uint64_t>();
+	} else {
+		limits.max_decoded_bytes = MinValue<uint64_t>(fallback, need);
+	}
+	limits.decoded_hint = string("for a file you trust, raise it with SET ") + MAX_DECOMPRESSED_SETTING + " = <bytes>";
 	return limits;
 }
 

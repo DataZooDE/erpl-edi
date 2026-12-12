@@ -3,6 +3,7 @@
 #include "erpl_edi_extension.hpp"
 #include "erpl_edi_banner.hpp"
 #include "erpl_edi_functions.hpp"
+#include "edi_files.hpp"
 #include "duckdb.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -31,11 +32,20 @@ static void OnTelemetryKey(ClientContext &, SetScope, Value &parameter) {
 	PostHogTelemetry::Instance().SetAPIKey(parameter.GetValue<std::string>());
 }
 
+static void OnMaxDecompressed(ClientContext &, SetScope, Value &parameter) {
+	if (parameter.IsNull() || parameter.GetValue<uint64_t>() == 0) {
+		throw InvalidInputException("%s must be a positive number of bytes", MAX_DECOMPRESSED_SETTING);
+	}
+}
+
 static void RegisterConfiguration(DatabaseInstance &instance) {
 	auto &config = DBConfig::GetConfig(instance);
 	config.AddExtensionOption("erpl_telemetry_enabled",
 	                          "Enable anonymous ERPL telemetry (opt-out); see https://erpl.io/telemetry.",
 	                          LogicalTypeId::BOOLEAN, Value(true), OnTelemetryEnabled);
+	config.AddExtensionOption(MAX_DECOMPRESSED_SETTING,
+	                          "Most bytes erpl_edi decompresses from one document (protection against decompression bombs).",
+	                          LogicalType::UBIGINT, Value::UBIGINT(edi::Limits().max_decoded_bytes), OnMaxDecompressed);
 	config.AddExtensionOption("erpl_telemetry_key", "PostHog project key for ERPL telemetry.",
 	                          LogicalTypeId::VARCHAR, Value(ERPL_TELEMETRY_KEY), OnTelemetryKey);
 }

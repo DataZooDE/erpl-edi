@@ -75,7 +75,7 @@ Value Str(string s) {
 //! The parse context of one scalar call: the core's input limit (64 MiB), a decode budget that follows the
 //! input size (as for files), and the query's interrupt state.
 edi::ParseContext ScalarContext(ExpressionState &state, idx_t size) {
-	auto limits = FileLimits(edi::Limits().max_input_bytes, size);
+	auto limits = FileLimits(state.GetContext(), edi::Limits().max_input_bytes, size);
 	limits.input_hint = "the document_* and pdf_* functions take at most 64 MiB; read a larger file with "
 	                    "read_document(path, maximum_object_size := ...)";
 	edi::ParseContext ctx(limits);
@@ -213,17 +213,22 @@ void AttachmentsFun(DataChunk &args, ExpressionState &state, Vector &result) {
 
 struct ModelRow {
 	string cls, path, type;
+	EdiModelEntry entry;
 };
 
-void Flatten(const string &cls, const string &prefix, const LogicalType &t, vector<ModelRow> &out) {
-	if (t.id() == LogicalTypeId::STRUCT) {
-		for (auto &c : StructType::GetChildTypes(t)) {
-			Flatten(cls, prefix.empty() ? string(c.first) : prefix + "." + string(c.first), c.second, out);
-		}
-	} else if (t.id() == LogicalTypeId::LIST && ListType::GetChildType(t).id() == LogicalTypeId::STRUCT) {
-		Flatten(cls, prefix + "[]", ListType::GetChildType(t), out);
-	} else {
-		out.push_back({cls, prefix, t.ToString()});
+//! One row per group (STRUCT, STRUCT[]) and per field, in the order of the type.
+void Flatten(const string &cls, const string &path, const LogicalType &t, vector<ModelRow> &out) {
+	bool list = t.id() == LogicalTypeId::LIST && ListType::GetChildType(t).id() == LogicalTypeId::STRUCT;
+	if (t.id() != LogicalTypeId::STRUCT && !list) {
+		out.push_back({cls, path, t.ToString(), {}});
+		return;
+	}
+	auto self = list ? path + "[]" : path;
+	if (!path.empty()) {
+		out.push_back({cls, self, list ? "STRUCT[]" : "STRUCT", {}});
+	}
+	for (auto &c : StructType::GetChildTypes(list ? ListType::GetChildType(t) : t)) {
+		Flatten(cls, self.empty() ? string(c.first) : self + "." + string(c.first), c.second, out);
 	}
 }
 
@@ -234,14 +239,34 @@ struct ModelState : public GlobalTableFunctionState {
 
 unique_ptr<FunctionData> ModelBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
                                    vector<Identifier> &names) {
-	names = {Identifier("class"), Identifier("path"), Identifier("type")};
-	types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR};
+	names = {Identifier("class"), Identifier("path"), Identifier("type"), Identifier("business_terms"), Identifier("cardinality"),
+	         Identifier("description")};
+	types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR),
+	         LogicalType::VARCHAR, LogicalType::VARCHAR};
 	return make_uniq<TableFunctionData>();
 }
 
 unique_ptr<GlobalTableFunctionState> ModelInit(ClientContext &, TableFunctionInitInput &) {
 	auto s = make_uniq<ModelState>();
 	Flatten("invoice", "", ParseEdiType(EdiInvoiceTypeSql()), s->rows);
+	unordered_map<string, EdiModelEntry> entries;
+	for (auto &e : EdiInvoiceModelEntries()) {
+		auto path = e.path;
+		if (!entries.emplace(path, std::move(e)).second) {
+			throw InternalException("erpl_edi_model: '%s' is described twice", path);
+		}
+	}
+	for (auto &r : s->rows) {
+		auto it = entries.find(r.path);
+		if (it == entries.end()) {
+			throw InternalException("erpl_edi_model: '%s' has no description", r.path);
+		}
+		r.entry = std::move(it->second);
+		entries.erase(it);
+	}
+	if (!entries.empty()) {
+		throw InternalException("erpl_edi_model: '%s' is described but not a field", entries.begin()->first);
+	}
 	return std::move(s);
 }
 
@@ -249,9 +274,17 @@ void ModelFun(ClientContext &, TableFunctionInput &input, DataChunk &output) {
 	auto &s = input.global_state->Cast<ModelState>();
 	idx_t n = 0;
 	for (; s.pos < s.rows.size() && n < STANDARD_VECTOR_SIZE; s.pos++, n++) {
-		output.SetValue(0, n, Value(s.rows[s.pos].cls));
-		output.SetValue(1, n, Value(s.rows[s.pos].path));
-		output.SetValue(2, n, Value(s.rows[s.pos].type));
+		auto &r = s.rows[s.pos];
+		vector<Value> terms;
+		for (auto &t : r.entry.terms) {
+			terms.emplace_back(t);
+		}
+		output.SetValue(0, n, Value(r.cls));
+		output.SetValue(1, n, Value(r.path));
+		output.SetValue(2, n, Value(r.type));
+		output.SetValue(3, n, Value::LIST(LogicalType::VARCHAR, std::move(terms)));
+		output.SetValue(4, n, Value(r.entry.cardinality));
+		output.SetValue(5, n, Value(r.entry.description));
 	}
 	output.SetChildCardinality(n);
 }
@@ -295,8 +328,9 @@ void RegisterScalarFunctions(ExtensionLoader &loader) {
 	RegisterDocTableFunction(loader,
 	                         TableFunction(Identifier("erpl_edi_model"), vector<LogicalType> {},
 	                                       EDI_GUARD(ModelFun), ModelBind, ModelInit),
-	                         "The canonical class models: one row per field with its class, dotted path ([] marks "
-	                         "a list) and SQL type.",
+	                         "The canonical class models: one row per field and group with its class, dotted path ([] marks "
+	                         "a list), SQL type, EN 16931 business terms (empty: not in EN 16931), cardinality and "
+	                         "description.",
 	                         {"SELECT * FROM erpl_edi_model() WHERE class = 'invoice'"}, {});
 }
 

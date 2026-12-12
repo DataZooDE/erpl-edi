@@ -65,6 +65,7 @@ struct Limits {
 	uint64_t max_decoded_bytes = 256ull << 20; // total after decompression (PDF streams, gzip)
 	//! What a user can do about limit.input_bytes, appended to its message (the caller knows its knobs).
 	std::string input_hint = "raise maximum_object_size to read it";
+	std::string decoded_hint; // how the caller can raise max_decoded_bytes; empty = not at all
 	uint64_t max_nodes = 5'000'000;            // XML elements+attributes, PDF objects, EDI segments
 	uint32_t max_depth = 256;                  // XML nesting, PDF object nesting
 	uint32_t max_attachments = 64;             // PDF embedded files considered

@@ -97,7 +97,7 @@ does not come near these limits, except the file size.
 | Rule | Means | What to do |
 |---|---|---|
 | `limit.input_bytes` | the file is larger than `maximum_object_size` (16 MiB by default) | raise `maximum_object_size` if the file is genuine (scanned ZUGFeRD PDFs can be large) |
-| `limit.decoded_bytes` | the decompressed content exceeds 256 MiB (a decompression bomb) | reject the file |
+| `limit.decoded_bytes` | the decompressed content is larger than allowed: a few times the file size plus `maximum_object_size`, at most 256 MiB (typically a decompression bomb) | reject the file. For a file you trust, `SET erpl_edi_max_decompressed_size = <bytes>`; the value you set is then the limit |
 | `limit.nodes` | more than 5 million XML nodes or PDF objects | reject the file |
 | `limit.depth` | nesting deeper than 256 levels | reject the file |
 | `limit.namespaces` | more than 256 namespace declarations in scope | reject the file |
@@ -114,6 +114,9 @@ error row (`limit.cancelled` is the core's internal name for it).
 |---|---|---|
 | `map.missing` | the invoice has no number, issue date, currency or amount due (the core fields needed to book it); the `location` names the column | ask the sender; the row is `warning`, not `ok` |
 | `map.value` | a value does not fit its column (not a number, too many digits, an impossible date or a year outside 1900-2999, a CII date in another format than `102`); the column is NULL. One warning per value, `location` is the column. Also: more decimal places than the column has, rounded (trailing zeros such as `10.000000` are exact and give no warning) | the `location` names the column and the message the text found; fix the source, or read it from `raw` |
+| `map.repeated` | a value EN 16931 allows once (payment means code, payment reference, card, mandate, object of a line …) occurs again with a different value; the first is kept, `location` is the XPath | check the others in `raw`; the sender's file breaks the standard |
+| `map.due_date` | the only payment term with a date also grants a cash discount, so `due_date` may be the discount deadline | read `payment.terms` before you schedule the payment |
+| `map.card_number` | the invoice contains a full card number; `payment.card.masked_number` keeps the last four digits (`raw` still has the source text) | tell the sender: an invoice must not contain it |
 | `map.base64` | an embedded attachment is not valid base64; its `content` is NULL | ask the sender |
 | `map.not_yet` | a format we detect but cannot map yet (ZUGFeRD 1.0, KSeF, orders); `status` is `unmapped`, the source tree is in `raw` | read the fields you need from `raw` |
 | `read.not_an_invoice` | `read_invoice` read a document that is not an invoice (a PDF without an e-invoice, an order) | nothing: it is in the inbox, but not an invoice |

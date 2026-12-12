@@ -303,7 +303,7 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 	try {
 		auto bytes = ReadWholeFile(context, path, bind.maximum_object_size);
 		size = bytes.size();
-		edi::ParseContext ctx(FileLimits(bind.maximum_object_size, bytes.size()));
+		edi::ParseContext ctx(FileLimits(context, bind.maximum_object_size, bytes.size()));
 		ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
 		edi::ParseOptions options;
 		options.format = bind.format;

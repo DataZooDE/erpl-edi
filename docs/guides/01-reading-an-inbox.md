@@ -190,6 +190,28 @@ Run it twice and the second run reads nothing. `filename` is the path as you pas
 `x.xml` are different strings), so build the list the same way every night. Rows come back in no fixed
 order: `ORDER BY filename, document_index` when the order matters.
 
+**After an update of the extension.** A new version can read more fields. A table you created before does not
+have them, and DuckDB does not always say so: a new column makes the `INSERT` fail, but a new field *inside*
+`payment` or `lines` is left out silently. Check after an update; no rows means the table is up to date:
+
+```sql
+SELECT column_name
+FROM (DESCRIBE ingested) old
+FULL JOIN (DESCRIBE SELECT * FROM read_invoice([]::VARCHAR[], allow_empty := true)) new USING (column_name)
+WHERE old.column_type IS DISTINCT FROM new.column_type;
+```
+
+If there are rows, rebuild the table once. Your rows stay, the new fields are NULL in them:
+
+```sql
+CREATE OR REPLACE TABLE ingested AS
+SELECT * FROM read_invoice([]::VARCHAR[], allow_empty := true)
+UNION ALL BY NAME
+SELECT * FROM ingested;
+```
+
+From the first release on, fields are only added, never renamed or retyped.
+
 **Pre-booking checks.** Before an invoice is paid it should be read cleanly, structurally valid, add up,
 and not be a duplicate. Each check is a column, so a person sees why an invoice is held:
 
@@ -245,7 +267,8 @@ GROUP BY ALL ORDER BY seller, currency;
 A corrected invoice (`384`) carries its own signs: take its amounts as they are.
 
 **Due dates.** Many invoices state the due date only as text in `payment.terms` ("netto bis
-04.07.2018"); `due_date` is then NULL. A payment run should not drop them silently:
+04.07.2018"); `due_date` is then NULL. With the warning `map.due_date` the date may be the cash discount
+deadline. A payment run should not drop them silently:
 
 ```sql
 SELECT CASE WHEN due_date IS NULL THEN 'review terms'
@@ -272,15 +295,17 @@ TO '/tmp/inbox_export.csv' (HEADER);
 
 ## 7. Fields outside the model
 
-The EN 16931 model covers the core invoice. Anything else is in `raw`, the source tree as VARIANT. It
-includes EXTENDED-profile fields, national extensions and the guideline itself. `read_document` has the
+The columns hold every EN 16931 term and a few fields beyond it. Anything else is in `raw`, the source tree
+as VARIANT: most EXTENDED-profile fields and national extensions. `read_document` has the
 `raw` column by default; `read_invoice` only with `include_raw := true`, so its `SELECT *` stays narrow
 (without it, selecting `raw` is a binder error, never a silent NULL). Either way, `raw` is only built
 when the query selects it:
 
 ```sql
-SELECT raw."rsm:CrossIndustryInvoice"."rsm:ExchangedDocumentContext"."ram:GuidelineSpecifiedDocumentContextParameter"."ram:ID"::VARCHAR AS guideline
-FROM read_document('test/data/committed/akretion/xml/factur-x-extended.xml');
+-- third-party payments of the XRechnung extension: part of the amount due, but not of EN 16931
+SELECT number, totals.payable, p."cbc:InstructionID"::VARCHAR AS what, p."cbc:PaidAmount"."#text"::DECIMAL(19,4) AS amount
+FROM (SELECT number, totals, unnest(raw."ubl:Invoice"."cac:PrepaidPayment"::VARIANT[]) AS p
+      FROM read_invoice('test/data/committed/kosit/extension/05.01a-INVOICE_ubl.xml', include_raw := true));
 ```
 
 The tree follows these rules:
@@ -337,11 +362,17 @@ FROM (SELECT unnest(pdf_attachments(content)) AS a
 WHERE a.name = 'factur-x.xml';
 ```
 
-Every field of the model, with its type:
+Which field holds what? `erpl_edi_model()` is the data dictionary: every field with its type, its EN 16931
+business terms and a description. Search it by word or by term:
 
 ```sql
-SELECT path, type FROM erpl_edi_model() WHERE "class" = 'invoice' AND path LIKE 'totals.%';
+SELECT path, type, business_terms, description FROM erpl_edi_model()
+WHERE description ILIKE '%delivery note%' OR list_contains(business_terms, 'BT-10');
 ```
+
+All EN 16931 terms have a field. Fields with empty `business_terms` hold what EXTENDED invoices add:
+the order and delivery note of each line (collective invoices) and `other_parties` (an invoice recipient
+who is not the buyer, for example).
 
 ## 9. Remote files
 

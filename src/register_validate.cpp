@@ -124,7 +124,7 @@ void ValidateFile(ClientContext &context, const ValidateBindData &bind, const st
 			return;
 		}
 		// The same limits as read_document: maximum_object_size bounds the file and the parse.
-		edi::ParseContext ctx(FileLimits(bind.maximum_object_size, bytes.size()));
+		edi::ParseContext ctx(FileLimits(context, bind.maximum_object_size, bytes.size()));
 		ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
 		for (auto &doc : edi::ValidateDocuments(edi::ByteView(bytes), ctx, bind.schema, bind.max_violations)) {
 			for (auto &r : doc.rows) {
@@ -229,7 +229,7 @@ Value Validity(const vector<edi::DocumentValidation> &docs) {
 void DocumentValidFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &context = state.GetContext();
 	ForEachRow(args, result, [&](const string &bytes, const string &schema) {
-		edi::ParseContext ctx;
+		edi::ParseContext ctx(FileLimits(context, edi::Limits().max_input_bytes, bytes.size()));
 		ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
 		try {
 			return Validity(edi::ValidateDocuments(edi::ByteView(bytes), ctx, StringUtil::Lower(schema)));

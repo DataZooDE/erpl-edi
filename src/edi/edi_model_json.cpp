@@ -115,6 +115,7 @@ void PartyObj(Obj &o, const char *key, const Party &p) {
 		SchemeObj(x, "legal_id", p.legal_id);
 		x.str("vat_id", p.vat_id);
 		x.str("tax_number", p.tax_number);
+		x.str("legal_info", p.legal_info);
 		SchemeObj(x, "electronic_address", p.electronic_address);
 		x.obj("address", [&](Obj &a) {
 			a.strings("lines", p.address.lines);
@@ -150,53 +151,69 @@ std::string InvoiceToJson(const Invoice &inv) {
 	std::string out;
 	{
 		Obj o(out);
-		o.obj("meta", [&](Obj &m) {
-			m.str("sender", inv.meta.sender);
-			m.str("receiver", inv.meta.receiver);
-			m.str("control_ref", inv.meta.control_ref);
-			m.str("prepared_at", inv.meta.prepared_at);
-			if (inv.meta.test) {
+		o.obj("envelope", [&](Obj &m) {
+			SchemeObj(m, "sender", inv.envelope.sender);
+			SchemeObj(m, "receiver", inv.envelope.receiver);
+			m.str("control_reference", inv.envelope.control_reference);
+			m.str("prepared_at", inv.envelope.prepared_at);
+			if (inv.envelope.test) {
 				m.boolean("test", true);
 			}
 		});
+		o.str("specification_id", inv.specification_id);
+		o.str("business_process", inv.business_process);
 		o.str("type_code", inv.type_code);
 		o.str("number", inv.number);
 		o.str("issue_date", inv.issue_date);
 		o.str("due_date", inv.due_date);
+		o.str("tax_point_date", inv.tax_point_date);
+		o.str("tax_point_code", inv.tax_point_code);
+		o.str("period_start", inv.period_start);
+		o.str("period_end", inv.period_end);
 		o.str("currency", inv.currency);
 		o.str("tax_currency", inv.tax_currency);
 		o.str("buyer_reference", inv.buyer_reference);
-		o.str("order_reference", inv.order_reference);
+		o.str("purchase_order_reference", inv.purchase_order_reference);
+		o.str("sales_order_reference", inv.sales_order_reference);
 		o.str("contract_reference", inv.contract_reference);
 		o.str("project_reference", inv.project_reference);
+		o.str("tender_reference", inv.tender_reference);
+		o.str("despatch_advice_reference", inv.despatch_advice_reference);
+		o.str("receiving_advice_reference", inv.receiving_advice_reference);
+		o.str("buyer_accounting_reference", inv.buyer_accounting_reference);
+		SchemeObj(o, "invoiced_object", inv.invoiced_object);
 		o.list("preceding_invoices", inv.preceding_invoices, [](Obj &x, const PrecedingInvoice &p) {
 			x.str("number", p.number);
 			x.str("issue_date", p.issue_date);
 		});
 		o.list("notes", inv.notes, [](Obj &x, const Note &n) {
-			x.str("subject", n.subject);
+			x.str("subject_code", n.subject_code);
 			x.str("text", n.text);
 		});
 		PartyObj(o, "seller", inv.seller);
 		PartyObj(o, "buyer", inv.buyer);
 		PartyObj(o, "payee", inv.payee);
 		PartyObj(o, "tax_representative", inv.tax_representative);
+		o.list("other_parties", inv.other_parties, [](Obj &x, const OtherParty &p) {
+			x.str("role", p.role);
+			PartyObj(x, "party", p.party);
+		});
 		o.obj("delivery", [&](Obj &d) {
 			PartyObj(d, "party", inv.delivery.party);
 			d.str("date", inv.delivery.date);
-			d.str("period_start", inv.delivery.period_start);
-			d.str("period_end", inv.delivery.period_end);
 		});
 		o.obj("payment", [&](Obj &p) {
 			p.str("means_code", inv.payment.means_code);
-			p.str("remittance", inv.payment.remittance);
+			p.str("means_text", inv.payment.means_text);
+			p.str("reference", inv.payment.reference);
 			p.list("accounts", inv.payment.accounts, [](Obj &x, const PaymentAccount &a) {
 				x.str("iban", a.iban);
+				x.str("account_number", a.account_number);
 				x.str("bic", a.bic);
 				x.str("name", a.name);
 			});
 			p.obj("card", [&](Obj &c) {
-				c.str("pan_last4", inv.payment.card_pan_last4);
+				c.str("masked_number", inv.payment.card_number);
 				c.str("holder", inv.payment.card_holder);
 			});
 			p.obj("mandate", [&](Obj &m) {
@@ -230,16 +247,24 @@ std::string InvoiceToJson(const Invoice &inv) {
 		o.list("lines", inv.lines, [](Obj &x, const InvoiceLine &l) {
 			x.str("id", l.id);
 			x.str("parent_line_id", l.parent_line_id);
-			x.str("note", l.note);
+			x.list("notes", l.notes, [](Obj &y, const Note &n) {
+				y.str("subject_code", n.subject_code);
+				y.str("text", n.text);
+			});
 			x.str("quantity", l.quantity);
 			x.str("unit", l.unit);
 			x.str("net_amount", l.net_amount);
-			x.str("order_line_reference", l.order_line_reference);
+			x.str("purchase_order_reference", l.purchase_order_reference);
+			x.str("purchase_order_line_reference", l.purchase_order_line_reference);
+			x.str("despatch_advice_reference", l.despatch_advice_reference);
+			x.str("buyer_accounting_reference", l.buyer_accounting_reference);
+			SchemeObj(x, "invoiced_object", l.invoiced_object);
 			x.str("period_start", l.period_start);
 			x.str("period_end", l.period_end);
 			x.obj("price", [&](Obj &p) {
 				p.str("net", l.price.net);
 				p.str("gross", l.price.gross);
+				p.str("discount", l.price.discount);
 				p.str("base_quantity", l.price.base_quantity);
 				p.str("base_unit", l.price.base_unit);
 			});
@@ -250,12 +275,13 @@ std::string InvoiceToJson(const Invoice &inv) {
 			x.obj("item", [&](Obj &i) {
 				i.str("name", l.item.name);
 				i.str("description", l.item.description);
-				i.str("seller_id", l.item.seller_id);
-				i.str("buyer_id", l.item.buyer_id);
+				i.str("seller_item_id", l.item.seller_item_id);
+				i.str("buyer_item_id", l.item.buyer_item_id);
 				SchemeObj(i, "standard_id", l.item.standard_id);
 				i.str("origin_country", l.item.origin_country);
-				i.list("classifications", l.item.classifications, [](Obj &y, const SchemeId &s) {
+				i.list("classifications", l.item.classifications, [](Obj &y, const Classification &s) {
 					y.str("scheme", s.scheme);
+					y.str("version", s.version);
 					y.str("id", s.id);
 				});
 				i.list("attributes", l.item.attributes, [](Obj &y, const ItemAttribute &a) {
@@ -264,7 +290,6 @@ std::string InvoiceToJson(const Invoice &inv) {
 				});
 			});
 			AllowanceCharges(x, l.allowances_charges);
-			x.strings("sub_lines", l.sub_lines);
 		});
 		o.list("attachments", inv.attachments, [](Obj &x, const Attachment &a) {
 			x.str("id", a.id);

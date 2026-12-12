@@ -201,6 +201,15 @@ Value SchemeValue(const LogicalType &type, const edi::SchemeId &s) {
 	return Builder::Struct(type, {{"scheme", Builder::Str(s.scheme)}, {"id", Builder::Str(s.id)}});
 }
 
+Value NoteList(const LogicalType &list_type, const std::vector<edi::Note> &items) {
+	vector<Value> v;
+	for (auto &n : items) {
+		v.push_back(Builder::Struct(ListType::GetChildType(list_type),
+		                            {{"subject_code", Builder::Str(n.subject_code)}, {"text", Builder::Str(n.text)}}));
+	}
+	return Builder::List(list_type, std::move(v));
+}
+
 Value SchemeList(const LogicalType &list_type, const std::vector<edi::SchemeId> &items) {
 	vector<Value> v;
 	for (auto &s : items) {
@@ -220,6 +229,7 @@ Value PartyValue(const LogicalType &t, const edi::Party &p) {
 	        {"legal_id", SchemeValue(B::Child(t, "legal_id"), p.legal_id)},
 	        {"vat_id", B::Str(p.vat_id)},
 	        {"tax_number", B::Str(p.tax_number)},
+	        {"legal_info", B::Str(p.legal_info)},
 	        {"electronic_address", SchemeValue(B::Child(t, "electronic_address"), p.electronic_address)},
 	        {"address", B::Struct(addr, {{"lines", B::Strings(p.address.lines)},
 	                                     {"city", B::Str(p.address.city)},
@@ -312,12 +322,12 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 	using B = Builder;
 	Builder b(warnings);
 
-	auto &meta_t = B::Child(T, "meta");
-	auto meta = B::Struct(meta_t, {{"sender", B::Str(inv.meta.sender)},
-	                               {"receiver", B::Str(inv.meta.receiver)},
-	                               {"control_ref", B::Str(inv.meta.control_ref)},
-	                               {"prepared_at", b.Timestamp(inv.meta.prepared_at, "meta.prepared_at")},
-	                               {"test", inv.meta.test ? Value::BOOLEAN(true) : Value(LogicalType::BOOLEAN)}});
+	auto &env_t = B::Child(T, "envelope");
+	auto envelope = B::Struct(env_t, {{"sender", SchemeValue(B::Child(env_t, "sender"), inv.envelope.sender)},
+	                               {"receiver", SchemeValue(B::Child(env_t, "receiver"), inv.envelope.receiver)},
+	                               {"control_reference", B::Str(inv.envelope.control_reference)},
+	                               {"prepared_at", b.Timestamp(inv.envelope.prepared_at, "envelope.prepared_at")},
+	                               {"test", inv.envelope.test ? Value::BOOLEAN(true) : Value(LogicalType::BOOLEAN)}});
 
 	auto &prec_t = B::Child(T, "preceding_invoices");
 	vector<Value> preceding;
@@ -329,29 +339,32 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 	}
 
 	auto &notes_t = B::Child(T, "notes");
-	vector<Value> notes;
-	for (auto &n : inv.notes) {
-		notes.push_back(B::Struct(ListType::GetChildType(notes_t), {{"subject", B::Str(n.subject)}, {"text", B::Str(n.text)}}));
-	}
+
 
 	auto &del_t = B::Child(T, "delivery");
 	auto delivery = B::Struct(del_t, {{"party", PartyValue(B::Child(del_t, "party"), inv.delivery.party)},
-	                                  {"date", b.Date(inv.delivery.date, "delivery.date")},
-	                                  {"period_start", b.Date(inv.delivery.period_start, "delivery.period_start")},
-	                                  {"period_end", b.Date(inv.delivery.period_end, "delivery.period_end")}});
+	                                  {"date", b.Date(inv.delivery.date, "delivery.date")}});
+
+	auto &other_t = B::Child(T, "other_parties");
+	vector<Value> others;
+	for (auto &o : inv.other_parties) {
+		auto &t = ListType::GetChildType(other_t);
+		others.push_back(B::Struct(t, {{"role", B::Str(o.role)}, {"party", PartyValue(B::Child(t, "party"), o.party)}}));
+	}
 
 	auto &pay_t = B::Child(T, "payment");
 	auto &acc_t = B::Child(pay_t, "accounts");
 	vector<Value> accounts;
 	for (auto &a : inv.payment.accounts) {
 		accounts.push_back(B::Struct(ListType::GetChildType(acc_t),
-		                             {{"iban", B::Str(a.iban)}, {"bic", B::Str(a.bic)}, {"name", B::Str(a.name)}}));
+		                             {{"iban", B::Str(a.iban)}, {"account_number", B::Str(a.account_number)}, {"bic", B::Str(a.bic)}, {"name", B::Str(a.name)}}));
 	}
 	auto payment = B::Struct(
 	    pay_t, {{"means_code", B::Str(inv.payment.means_code)},
-	            {"remittance", B::Str(inv.payment.remittance)},
+	            {"means_text", B::Str(inv.payment.means_text)},
+	            {"reference", B::Str(inv.payment.reference)},
 	            {"accounts", B::List(acc_t, std::move(accounts))},
-	            {"card", B::Struct(B::Child(pay_t, "card"), {{"pan_last4", B::Str(inv.payment.card_pan_last4)},
+	            {"card", B::Struct(B::Child(pay_t, "card"), {{"masked_number", B::Str(inv.payment.card_number)},
 	                                                         {"holder", B::Str(inv.payment.card_holder)}})},
 	            {"mandate", B::Struct(B::Child(pay_t, "mandate"),
 	                                  {{"reference", B::Str(inv.payment.mandate_reference)},
@@ -406,19 +419,30 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 		for (auto &a : l.item.attributes) {
 			attrs.push_back(B::Struct(ListType::GetChildType(attr_t), {{"name", B::Str(a.name)}, {"value", B::Str(a.value)}}));
 		}
+		auto &class_t = B::Child(item_t, "classifications");
+		vector<Value> classes;
+		for (auto &c : l.item.classifications) {
+			classes.push_back(B::Struct(ListType::GetChildType(class_t),
+			                            {{"scheme", B::Str(c.scheme)}, {"version", B::Str(c.version)}, {"id", B::Str(c.id)}}));
+		}
 		lines.push_back(B::Struct(
 		    line_t,
 		    {{"id", B::Str(l.id)},
 		     {"parent_line_id", B::Str(l.parent_line_id)},
-		     {"note", B::Str(l.note)},
+		     {"notes", NoteList(B::Child(line_t, "notes"), l.notes)},
 		     {"quantity", b.Dec(l.quantity, B::Child(line_t, "quantity"), p + ".quantity")},
 		     {"unit", B::Str(l.unit)},
 		     {"net_amount", b.Dec(l.net_amount, B::Child(line_t, "net_amount"), p + ".net_amount")},
-		     {"order_line_reference", B::Str(l.order_line_reference)},
+		     {"purchase_order_reference", B::Str(l.purchase_order_reference)},
+		     {"despatch_advice_reference", B::Str(l.despatch_advice_reference)},
+		     {"purchase_order_line_reference", B::Str(l.purchase_order_line_reference)},
+		     {"buyer_accounting_reference", B::Str(l.buyer_accounting_reference)},
+		     {"invoiced_object", SchemeValue(B::Child(line_t, "invoiced_object"), l.invoiced_object)},
 		     {"period_start", b.Date(l.period_start, p + ".period_start")},
 		     {"period_end", b.Date(l.period_end, p + ".period_end")},
 		     {"price", B::Struct(price_t, {{"net", b.Dec(l.price.net, B::Child(price_t, "net"), p + ".price.net")},
 		                                   {"gross", b.Dec(l.price.gross, B::Child(price_t, "gross"), p + ".price.gross")},
+		                                   {"discount", b.Dec(l.price.discount, B::Child(price_t, "discount"), p + ".price.discount")},
 		                                   {"base_quantity", b.Dec(l.price.base_quantity, B::Child(price_t, "base_quantity"),
 		                                                           p + ".price.base_quantity")},
 		                                   {"base_unit", B::Str(l.price.base_unit)}})},
@@ -426,15 +450,14 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 		                                {"rate", b.Dec(l.vat.rate, B::Child(lvat_t, "rate"), p + ".vat.rate")}})},
 		     {"item", B::Struct(item_t, {{"name", B::Str(l.item.name)},
 		                                 {"description", B::Str(l.item.description)},
-		                                 {"seller_id", B::Str(l.item.seller_id)},
-		                                 {"buyer_id", B::Str(l.item.buyer_id)},
+		                                 {"seller_item_id", B::Str(l.item.seller_item_id)},
+		                                 {"buyer_item_id", B::Str(l.item.buyer_item_id)},
 		                                 {"standard_id", SchemeValue(B::Child(item_t, "standard_id"), l.item.standard_id)},
 		                                 {"origin_country", B::Str(l.item.origin_country)},
-		                                 {"classifications", SchemeList(B::Child(item_t, "classifications"), l.item.classifications)},
+		                                 {"classifications", B::List(class_t, std::move(classes))},
 		                                 {"attributes", B::List(attr_t, std::move(attrs))}})},
 		     {"allowances_charges", AllowanceCharges(b, B::Child(line_t, "allowances_charges"), l.allowances_charges,
-		                                             p + ".allowances_charges")},
-		     {"sub_lines", B::Strings(l.sub_lines)}}));
+		                                             p + ".allowances_charges")}}));
 	}
 
 	auto &att_t = B::Child(T, "attachments");
@@ -452,23 +475,36 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 	}
 
 	auto result = B::Struct(
-	    T, {{"meta", std::move(meta)},
+	    T, {{"envelope", std::move(envelope)},
+	        {"specification_id", B::Str(inv.specification_id)},
+	        {"business_process", B::Str(inv.business_process)},
 	        {"type_code", B::Str(inv.type_code)},
 	        {"number", B::Str(inv.number)},
 	        {"issue_date", b.Date(inv.issue_date, "issue_date")},
 	        {"due_date", b.Date(inv.due_date, "due_date")},
+	        {"tax_point_date", b.Date(inv.tax_point_date, "tax_point_date")},
+	        {"tax_point_code", B::Str(inv.tax_point_code)},
+	        {"period_start", b.Date(inv.period_start, "period_start")},
+	        {"period_end", b.Date(inv.period_end, "period_end")},
 	        {"currency", B::Str(inv.currency)},
 	        {"tax_currency", B::Str(inv.tax_currency)},
 	        {"buyer_reference", B::Str(inv.buyer_reference)},
-	        {"order_reference", B::Str(inv.order_reference)},
+	        {"purchase_order_reference", B::Str(inv.purchase_order_reference)},
+	        {"sales_order_reference", B::Str(inv.sales_order_reference)},
 	        {"contract_reference", B::Str(inv.contract_reference)},
 	        {"project_reference", B::Str(inv.project_reference)},
+	        {"tender_reference", B::Str(inv.tender_reference)},
+	        {"despatch_advice_reference", B::Str(inv.despatch_advice_reference)},
+	        {"receiving_advice_reference", B::Str(inv.receiving_advice_reference)},
+	        {"buyer_accounting_reference", B::Str(inv.buyer_accounting_reference)},
+	        {"invoiced_object", SchemeValue(B::Child(T, "invoiced_object"), inv.invoiced_object)},
 	        {"preceding_invoices", B::List(prec_t, std::move(preceding))},
-	        {"notes", B::List(notes_t, std::move(notes))},
+	        {"notes", NoteList(notes_t, inv.notes)},
 	        {"seller", PartyValue(B::Child(T, "seller"), inv.seller)},
 	        {"buyer", PartyValue(B::Child(T, "buyer"), inv.buyer)},
 	        {"payee", PartyValue(B::Child(T, "payee"), inv.payee)},
 	        {"tax_representative", PartyValue(B::Child(T, "tax_representative"), inv.tax_representative)},
+	        {"other_parties", B::List(other_t, std::move(others))},
 	        {"delivery", std::move(delivery)},
 	        {"payment", std::move(payment)},
 	        {"allowances_charges", AllowanceCharges(b, B::Child(T, "allowances_charges"), inv.allowances_charges,
