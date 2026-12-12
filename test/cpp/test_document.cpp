@@ -3,6 +3,7 @@
 #include "edi_pdf.hpp"
 
 #include <fstream>
+#include <map>
 #include <sstream>
 
 using namespace edi;
@@ -449,4 +450,94 @@ TEST_CASE("an error in the middle of the file keeps the byte-offset message", "[
 	CHECK(e.diag.rule == "xml.malformed");
 	CHECK(e.diag.message.find("malformed XML: ") == 0);
 	CHECK(e.diag.message.find("truncated") == std::string::npos);
+}
+
+// ---- several invoice candidates in one PDF (pdf.multiple_candidates) ------------------------------------------
+
+namespace {
+
+struct EmbeddedXml {
+	std::string name;
+	std::string xml;
+	std::string relationship; // "" = none
+};
+
+// A classic-xref PDF whose /AF array lists one filespec per embedded XML (uncompressed streams).
+std::string PdfWithAttachments(const std::vector<EmbeddedXml> &files) {
+	std::map<int, std::string> objs;
+	std::string af;
+	for (size_t i = 0; i < files.size(); i++) {
+		int spec = 10 + 2 * static_cast<int>(i), stream = spec + 1;
+		af += std::to_string(spec) + " 0 R ";
+		objs[spec] = "<< /Type /Filespec /UF (" + files[i].name + ") " +
+		             (files[i].relationship.empty() ? "" : "/AFRelationship /" + files[i].relationship + " ") +
+		             "/EF << /F " + std::to_string(stream) + " 0 R >> >>";
+		objs[stream] = "<< /Type /EmbeddedFile /Subtype /text#2Fxml /Length " + std::to_string(files[i].xml.size()) +
+		               " >>\nstream\n" + files[i].xml + "\nendstream";
+	}
+	objs[1] = "<< /Type /Catalog /Pages 2 0 R /AF [" + af + "] >>";
+	objs[2] = "<< /Type /Pages /Kids [] /Count 0 >>";
+	std::string out = "%PDF-1.7\n";
+	std::map<int, size_t> off;
+	for (auto &kv : objs) {
+		off[kv.first] = out.size();
+		out += std::to_string(kv.first) + " 0 obj\n" + kv.second + "\nendobj\n";
+	}
+	size_t xpos = out.size();
+	int size = objs.rbegin()->first + 1;
+	out += "xref\n0 " + std::to_string(size) + "\n";
+	for (int i = 0; i < size; i++) {
+		char line[40];
+		if (off.count(i)) {
+			snprintf(line, sizeof(line), "%010zu 00000 n \n", off[i]);
+		} else {
+			snprintf(line, sizeof(line), "0000000000 65535 f \n");
+		}
+		out += line;
+	}
+	out += "trailer\n<< /Size " + std::to_string(size) + " /Root 1 0 R >>\nstartxref\n" + std::to_string(xpos) + "\n%%EOF\n";
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("two invoice attachments: the best-ranked is read, the other is named in a warning", "[document][pdf][multiple]") {
+	auto minimum = SlurpFile("test/data/committed/akretion/xml/factur-x-minimum.xml");
+	auto basic = SlurpFile("test/data/committed/akretion/xml/factur-x-basic.xml");
+	// xrechnung.xml is listed first in the file, factur-x.xml ranks higher
+	auto pdf = PdfWithAttachments({{"xrechnung.xml", basic, "Alternative"}, {"factur-x.xml", minimum, "Alternative"}});
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(pdf), ctx, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	CHECK(docs[0].detection.profile == "MINIMUM");
+	auto w = WarningsNamed(docs[0], "pdf.multiple_candidates");
+	REQUIRE(w.size() == 1);
+	CHECK(w[0].severity == Severity::Warning);
+	CHECK(w[0].message == "the PDF carries 2 e-invoice attachments; read 'factur-x.xml', ignored 'xrechnung.xml' "
+	                      "(see pdf_attachments() for all)");
+}
+
+TEST_CASE("one invoice attachment next to unrelated files gives no pdf.multiple_candidates", "[document][pdf][multiple]") {
+	auto minimum = SlurpFile("test/data/committed/akretion/xml/factur-x-minimum.xml");
+	auto pdf = PdfWithAttachments({{"factur-x.xml", minimum, "Alternative"}, {"notes.xml", "<n/>", "Supplement"}});
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(pdf), ctx, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	CHECK(WarningsNamed(docs[0], "pdf.multiple_candidates").empty());
+}
+
+TEST_CASE("pdf.multiple_candidates lists at most five ignored names", "[document][pdf][multiple]") {
+	auto minimum = SlurpFile("test/data/committed/akretion/xml/factur-x-minimum.xml");
+	std::vector<EmbeddedXml> files {{"factur-x.xml", minimum, "Alternative"}};
+	for (int i = 1; i <= 7; i++) {
+		files.push_back({"extra" + std::to_string(i) + ".xml", minimum, "Data"});
+	}
+	auto pdf = PdfWithAttachments(files);
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(pdf), ctx, ParseOptions());
+	auto w = WarningsNamed(docs.at(0), "pdf.multiple_candidates");
+	REQUIRE(w.size() == 1);
+	CHECK(w[0].message == "the PDF carries 8 e-invoice attachments; read 'factur-x.xml', ignored 'extra1.xml', "
+	                      "'extra2.xml', 'extra3.xml', 'extra4.xml', 'extra5.xml' and 2 more "
+	                      "(see pdf_attachments() for all)");
 }
