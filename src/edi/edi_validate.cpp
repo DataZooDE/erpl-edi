@@ -47,7 +47,7 @@ std::string KnownSchemas() {
 namespace {
 ValidationRow FromDiagnostic(const Diagnostic &d) {
 	ValidationRow r;
-	r.kind = d.kind == DiagKind::Limit ? "limit" : d.kind == DiagKind::Pdf ? "pdf" : "syntax";
+	r.kind = d.kind == DiagKind::Limit ? "limit" : d.kind == DiagKind::Pdf ? "pdf" : d.kind == DiagKind::Io ? "io" : "syntax";
 	r.severity = "error";
 	r.location = d.location;
 	r.rule = d.rule;
@@ -86,6 +86,7 @@ std::vector<DocumentValidation> ValidateDocuments(ByteView bytes, ParseContext &
 			throw;
 		}
 		DocumentValidation v;
+		v.file_level = true;
 		v.rows.push_back(FromDiagnostic(e.diag));
 		out.push_back(std::move(v));
 		return out;

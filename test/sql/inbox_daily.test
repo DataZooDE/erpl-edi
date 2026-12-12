@@ -1,0 +1,200 @@
+# name: test/sql/inbox_daily.test
+# description: The daily inbox job (release hardening): every file is a row with a status, errors are
+#   structured, an empty inbox is not a failure when asked, bad values never turn NULL silently, and
+#   every usage mistake names the function, the argument and the fix.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+# --- status: one word per file, for WHERE and GROUP BY ---------------------------------------------
+statement ok
+CREATE TABLE inbox AS
+SELECT replace(filename, 'test/data/', '') AS file, status, error.rule AS error_rule
+FROM read_invoice(['LICENSE',
+                   'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml',
+                   'test/data/committed/akretion/xml/order-x-basic.xml',
+                   'test/data/hostile/pdf/plain.pdf',
+                   'test/data/edge/ubl_amount_too_large.xml'], ignore_errors := true);
+
+query TTT
+SELECT * FROM inbox ORDER BY file;
+----
+LICENSE	error	detect.unknown
+committed/akretion/xml/order-x-basic.xml	not_an_invoice	NULL
+committed/kosit/standard/01.01a-INVOICE_ubl.xml	ok	NULL
+edge/ubl_amount_too_large.xml	warning	NULL
+hostile/pdf/plain.pdf	unrecognised	NULL
+
+# read_document has the same status column (an order is recognised but not mapped yet)
+query TT
+SELECT replace(filename, 'test/data/', ''), status
+FROM read_document(['test/data/committed/akretion/xml/order-x-basic.xml', 'test/data/hostile/pdf/plain.pdf'])
+ORDER BY 1;
+----
+committed/akretion/xml/order-x-basic.xml	unmapped
+hostile/pdf/plain.pdf	unrecognised
+
+# --- error is a struct like a warning: rule, kind, location, message -------------------------------
+query TTTT
+SELECT error.kind, error.severity, error.rule, error.message
+FROM read_invoice('LICENSE', ignore_errors := true);
+----
+parse	error	detect.unknown	not a supported business document (expected an e-invoice PDF or XML)
+
+# an error row has no document: document_index is NULL, like the detection columns
+query TT
+SELECT document_index IS NULL, format IS NULL FROM read_invoice('LICENSE', ignore_errors := true);
+----
+true	true
+
+# --- a value that does not fit its column: NULL plus a map.value warning that names the column -----
+query TTTT
+SELECT replace(filename, 'test/data/edge/', ''), totals.payable::VARCHAR, issue_date::VARCHAR,
+       [w.rule || ' ' || w.location FOR w IN warnings]
+FROM read_invoice('test/data/edge/*.xml') ORDER BY 1;
+----
+cii_amount_comma.xml	NULL	2016-04-04	[map.value totals.payable]
+cii_date_feb30.xml	336.9000	NULL	[map.value issue_date]
+ubl_amount_rounded.xml	336.9001	2016-04-04	[map.value totals.payable]
+ubl_amount_too_large.xml	NULL	2016-04-04	[map.value totals.payable]
+
+query T
+SELECT warnings[1].message FROM read_invoice('test/data/edge/cii_amount_comma.xml');
+----
+'1.234,56' is not a decimal number (expected digits with a '.' as decimal separator); totals.payable is NULL
+
+query T
+SELECT warnings[1].message FROM read_invoice('test/data/edge/ubl_amount_too_large.xml');
+----
+'1234567890123456.78' is too large for totals.payable (at most 15 digits before the decimal point); totals.payable is NULL
+
+# --- NULLs are NULL for every operator, whichever columns are selected (DuckDB 2.0 vector sizes) ----
+query TT
+SELECT issue_date IS NULL, project_reference IS NULL FROM read_invoice('test/data/edge/cii_date_feb30.xml');
+----
+true	true
+
+query T
+SELECT location IS NULL FROM validate_document('test/data/hostile/pdf/plain.pdf');
+----
+true
+
+# --- an empty inbox ---------------------------------------------------------------------------------
+statement error
+SELECT * FROM read_invoice('test/data/no_such_folder/*.xml');
+----
+read_invoice: no files match 'test/data/no_such_folder/*.xml' [read.no_files] (pass allow_empty := true to get no rows instead)
+
+query I
+SELECT count(*) FROM read_invoice('test/data/no_such_folder/*.xml', allow_empty := true);
+----
+0
+
+# one empty pattern in a list does not lose the others
+query I
+SELECT count(*) FROM read_invoice(['test/data/edge/*.xml', 'test/data/no_such_folder/*.pdf'], allow_empty := true);
+----
+4
+
+query I
+SELECT count(*) FROM validate_document('test/data/no_such_folder/*.xml', allow_empty := true);
+----
+0
+
+# --- usage mistakes: the function, the argument and the fix, never internals or a bug-report link ---
+statement error
+SELECT * FROM read_invoice('test/data/committed/kosit');
+----
+read_invoice: 'test/data/committed/kosit' is a folder; to read the files in it use 'test/data/committed/kosit/*', or 'test/data/committed/kosit/**' to include subfolders [read.directory]
+
+statement error
+SELECT * FROM read_invoice('test/data/edge/*.xml', ignore_error := true);
+----
+<REGEX>:.*Invalid named parameter "ignore_error" for function read_invoice.*ignore_errors.*
+
+statement error
+SELECT * FROM read_invoice(NULL);
+----
+read_invoice: files is NULL; pass a path, a glob such as 'inbox/**' or a list of paths [read.files]
+
+statement error
+SELECT * FROM read_document('test/data/edge/*.xml', format := 'xrechnungg');
+----
+read_document: unknown format 'xrechnungg' (use one of: auto, zugferd, xrechnung, peppol, order-x, ksef, cii, ubl) [read.option]
+
+statement error
+SELECT * FROM read_invoice('test/data/edge/*.xml', maximum_object_size := 0);
+----
+read_invoice: maximum_object_size must be a positive number of bytes, got 0 [read.option]
+
+statement error
+SELECT * FROM read_invoice('x{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}.xml');
+----
+[read.pattern_limit]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf', format := 'peppol');
+----
+read_invoice: test/data/committed/akretion/pdf/invoice_EN16931.pdf: format := 'peppol' was requested, but the file holds a zugferd document; format := insists on a format, to filter use WHERE format = 'peppol' [detect.format_mismatch] (use ignore_errors := true to get an error row instead)
+
+# no internal names, no issue link on any of them
+statement error
+SELECT * FROM read_invoice(123);
+----
+<!REGEX>:.*(__erpl_edi|Please report).*
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/kosit');
+----
+<!REGEX>:.*Please report.*
+
+statement error
+SELECT * FROM validate_document('test/data/edge/*.xml', schema := 'cii-en16932');
+----
+<!REGEX>:.*Please report.*
+
+# --- braces: only {a,b} alternatives expand; duplicates once; literal {x} stays literal ---------------
+query I
+SELECT count(*) FROM read_invoice('test/data/edge/{cii_amount_comma,cii_amount_comma,ubl_amount_rounded}.xml');
+----
+2
+
+statement error
+SELECT * FROM read_invoice('test/data/edge/rechnung{2024}.xml');
+----
+<REGEX>:.*rechnung\{2024\}\.xml.*\[read\.io\].*
+
+# --- validate_document honours maximum_object_size for the parse as well as for the file ----------
+statement ok
+COPY (SELECT '<?xml version="1.0"?><x>' || repeat('a', 70 * 1024 * 1024) || '</x>' AS s)
+TO '__TEST_DIR__/big.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '');
+
+query TT
+SELECT kind, rule FROM validate_document('__TEST_DIR__/big.xml', maximum_object_size := 100000000);
+----
+scope	xsd.no_schema
+
+query TT
+SELECT kind, rule FROM validate_document('__TEST_DIR__/big.xml');
+----
+limit	limit.input_bytes
+
+# the file-level row has no document index
+query T
+SELECT document_index IS NULL FROM validate_document('__TEST_DIR__/big.xml');
+----
+true
+
+# --- raw: built when selected; read_document includes it by default, read_invoice on request -------
+query TT
+SELECT raw IS NOT NULL, status FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
+----
+true	ok
+
+query TT
+SELECT (SELECT raw IS NULL FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml')),
+       (SELECT raw IS NOT NULL FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', include_raw := true));
+----
+true	true

@@ -41,7 +41,7 @@ FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.x
 
 # one error row: a file that is not a business document, with ignore_errors
 query TTT
-SELECT format IS NULL, error LIKE '%not a supported business document%', document_index IS NULL
+SELECT format IS NULL, error.message LIKE '%not a supported business document%', document_index IS NULL
 FROM read_document('test/data/committed/kosit/LICENSE', ignore_errors := true);
 ----
 true	true	true

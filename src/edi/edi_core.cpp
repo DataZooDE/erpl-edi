@@ -27,6 +27,8 @@ const char *ToString(DiagKind kind) {
 		return "edi-structure";
 	case DiagKind::Mapping:
 		return "mapping";
+	case DiagKind::Io:
+		return "io";
 	}
 	return "unknown";
 }

@@ -169,7 +169,7 @@ unknown schema 'cii-full' (known: cii-minimum, cii-basic-wl, cii-basic, cii-en16
 # the same rule (kind syntax/limit/pdf), and no hostile file is reported valid by accident
 statement ok
 CREATE TABLE hostile_read AS
-SELECT filename, regexp_extract(error, '\[([a-z_.]+)\]', 1) AS rule
+SELECT filename, error.rule AS rule
 FROM read_document('test/data/hostile/**/*.{pdf,xml}', ignore_errors := true, include_raw := false)
 WHERE error IS NOT NULL;
 

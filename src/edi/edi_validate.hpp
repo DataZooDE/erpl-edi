@@ -22,6 +22,7 @@ struct ValidationRow {
 
 struct DocumentValidation {
 	size_t document_index = 0;
+	bool file_level = false; // the file could not be read at all: no document, document_index is NULL in SQL
 	std::string schema; // schema id used, "" if none applied
 	std::vector<ValidationRow> rows;
 };

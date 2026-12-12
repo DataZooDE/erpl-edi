@@ -33,7 +33,7 @@ struct ByteView {
 // ---------------------------------------------------------------------------
 // Diagnostics: one shape for parse errors, limit hits and validation findings.
 // ---------------------------------------------------------------------------
-enum class DiagKind { Parse, Limit, Pdf, Xsd, Codelist, EdiSyntax, EdiStructure, Mapping };
+enum class DiagKind { Parse, Limit, Pdf, Xsd, Codelist, EdiSyntax, EdiStructure, Mapping, Io };
 enum class Severity { Error, Warning, Info };
 
 const char *ToString(DiagKind kind);

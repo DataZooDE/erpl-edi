@@ -8,11 +8,14 @@
 namespace duckdb {
 
 //! Expand a path, glob or list of them into sorted, de-duplicated files. Throws BinderException
-//! "<caller>: no files match '<pattern>' [read.no_files]" when a pattern matches nothing.
-vector<string> ResolvePaths(ClientContext &context, const Value &arg, const string &caller);
+//! "<caller>: no files match '<pattern>' [read.no_files] (...)" when a pattern matches nothing and
+//! allow_empty is false; a folder, a NULL, an empty name and an over-long {a,b} expansion are
+//! binder errors with their own rules (read.directory, read.files, read.pattern_limit, read.glob).
+vector<string> ResolvePaths(ClientContext &context, const Value &arg, const string &caller, bool allow_empty);
 
-//! Read a whole file; a file larger than max_size throws EdiError limit.input_bytes.
-string ReadWholeFile(ClientContext &context, const string &path, idx_t max_size, const string &caller);
+//! Read a whole file. Every failure is an edi::EdiError: read.io (cannot open, short or failed read)
+//! or limit.input_bytes (larger than max_size), so the callers turn it into an error row.
+string ReadWholeFile(ClientContext &context, const string &path, idx_t max_size);
 
 //! Everything the core returns should be valid UTF-8; this is the last line of defence before
 //! DuckDB's Value. Same repair as the core (one U+FFFD per maximal invalid subpart).
