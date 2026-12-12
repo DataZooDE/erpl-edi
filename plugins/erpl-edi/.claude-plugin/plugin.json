@@ -1,6 +1,6 @@
 {
   "name": "erpl-edi",
-  "description": "E-invoices and EDI in DuckDB from SQL: skills for the erpl_edi extension — reading an accounts-payable inbox of ZUGFeRD/Factur-X PDFs, XRechnung and Peppol UBL/CII into one typed invoice model, finding out why a file does not read, reaching fields outside the model, and checking e-invoices against their XSD.",
+  "description": "E-invoices and EDI in DuckDB from SQL: skills for the erpl_edi extension — reading an accounts-payable inbox of ZUGFeRD/Factur-X PDFs, XRechnung and Peppol UBL/CII into one typed invoice model, finding out why a file does not read, reaching fields outside the model, checking e-invoices against their XSD, and turning invoices into SAP INVOIC02 IDocs with erpl_idoc through a qualifier mapping table.",
   "version": "2026.12.11",
   "author": {
     "name": "DataZoo GmbH",

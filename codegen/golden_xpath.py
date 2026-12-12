@@ -275,6 +275,141 @@ def extract(path):
     return row
 
 
+
+# --- detail mode (--detail): long rows for the INVOIC02 mapping tests --------------------------------
+# One row per (path, grp, idx, field, value). grp is header | seller | buyer | vat | line | totals; idx is
+# the 1-based position of a vat row or line in document order (0 for the others). Values are the XML text
+# as written (stripped); dates are YYYY-MM-DD. Only the fields the INVOIC02 slice maps are extracted.
+DETAIL_COLUMNS = ["path", "grp", "idx", "field", "value"]
+
+
+def _put(rows, grp, idx, field, value):
+    if value is not None and value != "":
+        rows.append({"grp": grp, "idx": str(idx), "field": field, "value": value})
+
+
+def detail_cii(root):
+    rows = []
+    doc = "/rsm:CrossIndustryInvoice/rsm:ExchangedDocument"
+    tx = "/rsm:CrossIndustryInvoice/rsm:SupplyChainTradeTransaction"
+    agr = tx + "/ram:ApplicableHeaderTradeAgreement"
+    stl = tx + "/ram:ApplicableHeaderTradeSettlement"
+    _put(rows, "header", 0, "number", txt(root, doc + "/ram:ID"))
+    _put(rows, "header", 0, "type_code", txt(root, doc + "/ram:TypeCode"))
+    _put(rows, "header", 0, "issue_date", cii_date(first(root, doc + "/ram:IssueDateTime/udt:DateTimeString")))
+    cur = txt(root, stl + "/ram:InvoiceCurrencyCode")
+    _put(rows, "header", 0, "currency", cur)
+    _put(rows, "header", 0, "order_reference", txt(root, agr + "/ram:BuyerOrderReferencedDocument/ram:IssuerAssignedID"))
+    for grp, role in (("seller", "SellerTradeParty"), ("buyer", "BuyerTradeParty")):
+        p = first(root, agr + "/ram:" + role)
+        _put(rows, grp, 0, "name", txt(p, "ram:Name"))
+        _put(rows, grp, 0, "street", txt(p, "ram:PostalTradeAddress/ram:LineOne"))
+        _put(rows, grp, 0, "city", txt(p, "ram:PostalTradeAddress/ram:CityName"))
+        _put(rows, grp, 0, "postcode", txt(p, "ram:PostalTradeAddress/ram:PostcodeCode"))
+        _put(rows, grp, 0, "country", txt(p, "ram:PostalTradeAddress/ram:CountryID"))
+        _put(rows, grp, 0, "vat_id", txt(p, "ram:SpecifiedTaxRegistration/ram:ID[@schemeID='VA']"))
+    for i, t in enumerate(X(root, stl + "/ram:ApplicableTradeTax"), 1):
+        _put(rows, "vat", i, "category", txt(t, "ram:CategoryCode"))
+        _put(rows, "vat", i, "rate", txt(t, "ram:RateApplicablePercent"))
+        _put(rows, "vat", i, "tax", txt(t, "ram:CalculatedAmount"))
+    m = stl + "/ram:SpecifiedTradeSettlementHeaderMonetarySummation"
+    _put(rows, "totals", 0, "tax_exclusive", txt(root, m + "/ram:TaxBasisTotalAmount"))
+    if cur:
+        _put(rows, "totals", 0, "tax", txt(root, m + f"/ram:TaxTotalAmount[@currencyID='{cur}']"))
+    _put(rows, "totals", 0, "tax_inclusive", txt(root, m + "/ram:GrandTotalAmount"))
+    _put(rows, "totals", 0, "payable", txt(root, m + "/ram:DuePayableAmount"))
+    for i, ln in enumerate(X(root, tx + "/ram:IncludedSupplyChainTradeLineItem"), 1):
+        _put(rows, "line", i, "id", txt(ln, "ram:AssociatedDocumentLineDocument/ram:LineID"))
+        q = first(ln, "ram:SpecifiedLineTradeDelivery/ram:BilledQuantity")
+        if q is not None:
+            _put(rows, "line", i, "quantity", (q.text or "").strip())
+            _put(rows, "line", i, "unit", q.get("unitCode", "").strip())
+        _put(rows, "line", i, "net", txt(ln, "ram:SpecifiedLineTradeSettlement/"
+                                            "ram:SpecifiedTradeSettlementLineMonetarySummation/ram:LineTotalAmount"))
+        _put(rows, "line", i, "price", txt(ln, "ram:SpecifiedLineTradeAgreement/ram:NetPriceProductTradePrice/ram:ChargeAmount"))
+        _put(rows, "line", i, "name", txt(ln, "ram:SpecifiedTradeProduct/ram:Name"))
+        _put(rows, "line", i, "seller_id", txt(ln, "ram:SpecifiedTradeProduct/ram:SellerAssignedID"))
+        _put(rows, "line", i, "buyer_id", txt(ln, "ram:SpecifiedTradeProduct/ram:BuyerAssignedID"))
+        _put(rows, "line", i, "order_line_reference",
+             txt(ln, "ram:SpecifiedLineTradeAgreement/ram:BuyerOrderReferencedDocument/ram:LineID"))
+        _put(rows, "line", i, "vat_rate",
+             txt(ln, "ram:SpecifiedLineTradeSettlement/ram:ApplicableTradeTax/ram:RateApplicablePercent"))
+    return rows
+
+
+def detail_ubl(root, is_cn):
+    rows = []
+    p = "/cn:CreditNote" if is_cn else "/inv:Invoice"
+    _put(rows, "header", 0, "number", txt(root, p + "/cbc:ID"))
+    _put(rows, "header", 0, "type_code", txt(root, p + ("/cbc:CreditNoteTypeCode" if is_cn else "/cbc:InvoiceTypeCode")))
+    _put(rows, "header", 0, "issue_date", txt(root, p + "/cbc:IssueDate"))
+    cur = txt(root, p + "/cbc:DocumentCurrencyCode")
+    _put(rows, "header", 0, "currency", cur)
+    _put(rows, "header", 0, "order_reference", txt(root, p + "/cac:OrderReference/cbc:ID"))
+    for grp, role in (("seller", "AccountingSupplierParty"), ("buyer", "AccountingCustomerParty")):
+        pt = ubl_party(root, role)
+        _put(rows, grp, 0, "name", txt(pt, "cac:PartyLegalEntity/cbc:RegistrationName") or txt(pt, "cac:PartyName/cbc:Name"))
+        _put(rows, grp, 0, "street", txt(pt, "cac:PostalAddress/cbc:StreetName"))
+        _put(rows, grp, 0, "city", txt(pt, "cac:PostalAddress/cbc:CityName"))
+        _put(rows, grp, 0, "postcode", txt(pt, "cac:PostalAddress/cbc:PostalZone"))
+        _put(rows, grp, 0, "country", txt(pt, "cac:PostalAddress/cac:Country/cbc:IdentificationCode"))
+        _put(rows, grp, 0, "vat_id", txt(pt, "cac:PartyTaxScheme[cac:TaxScheme/cbc:ID='VAT']/cbc:CompanyID"))
+    tt = first(root, p + f"/cac:TaxTotal[cbc:TaxAmount/@currencyID='{cur}']") if cur else None
+    if tt is not None:
+        for i, st in enumerate(X(tt, "cac:TaxSubtotal"), 1):
+            _put(rows, "vat", i, "category", txt(st, "cac:TaxCategory/cbc:ID"))
+            _put(rows, "vat", i, "rate", txt(st, "cac:TaxCategory/cbc:Percent"))
+            _put(rows, "vat", i, "tax", txt(st, "cbc:TaxAmount"))
+        _put(rows, "totals", 0, "tax", txt(tt, "cbc:TaxAmount"))
+    m = p + "/cac:LegalMonetaryTotal"
+    _put(rows, "totals", 0, "tax_exclusive", txt(root, m + "/cbc:TaxExclusiveAmount"))
+    _put(rows, "totals", 0, "tax_inclusive", txt(root, m + "/cbc:TaxInclusiveAmount"))
+    _put(rows, "totals", 0, "payable", txt(root, m + "/cbc:PayableAmount"))
+    # top-level lines only: the slice maps no sub-lines
+    for i, ln in enumerate(X(root, p + "/cac:CreditNoteLine | " + p + "/cac:InvoiceLine"), 1):
+        _put(rows, "line", i, "id", txt(ln, "cbc:ID"))
+        q = first(ln, "cbc:InvoicedQuantity | cbc:CreditedQuantity")
+        if q is not None:
+            _put(rows, "line", i, "quantity", (q.text or "").strip())
+            _put(rows, "line", i, "unit", q.get("unitCode", "").strip())
+        _put(rows, "line", i, "net", txt(ln, "cbc:LineExtensionAmount"))
+        _put(rows, "line", i, "price", txt(ln, "cac:Price/cbc:PriceAmount"))
+        _put(rows, "line", i, "name", txt(ln, "cac:Item/cbc:Name"))
+        _put(rows, "line", i, "seller_id", txt(ln, "cac:Item/cac:SellersItemIdentification/cbc:ID"))
+        _put(rows, "line", i, "buyer_id", txt(ln, "cac:Item/cac:BuyersItemIdentification/cbc:ID"))
+        _put(rows, "line", i, "order_line_reference", txt(ln, "cac:OrderLineReference/cbc:LineID"))
+        _put(rows, "line", i, "vat_rate", txt(ln, "cac:Item/cac:ClassifiedTaxCategory/cbc:Percent"))
+    return rows
+
+
+def detail_xml_bytes(data: bytes):
+    root = parse_xml(data)
+    q = etree.QName(root)
+    if q.namespace == NS["rsm"] and q.localname == "CrossIndustryInvoice":
+        return detail_cii(root)
+    if q.namespace == NS["inv"] and q.localname == "Invoice":
+        return detail_ubl(root, False)
+    if q.namespace == NS["cn"] and q.localname == "CreditNote":
+        return detail_ubl(root, True)
+    raise ParseRefused(f"unsupported root element {root.tag}")
+
+
+def detail(path):
+    path = Path(path)
+    data = path.read_bytes()
+    rows = []
+    if data[:5] == b"%PDF-":
+        for name, blob in pdf_attachments(data):
+            if name.replace("\\", "/").rsplit("/", 1)[-1].lower() in ATTACHMENT_NAMES:
+                rows = detail_xml_bytes(blob)
+                break
+    else:
+        rows = detail_xml_bytes(data)
+    for r in rows:
+        r["path"] = rel(path)
+    return rows
+
+
 def rel(path: Path) -> str:
     # abspath, not resolve(): test/data/external is a symlink, keep the logical path
     p = Path(os.path.abspath(path))
@@ -306,6 +441,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", required=True)
     ap.add_argument("--list", help="file with one repo-relative path per line")
+    ap.add_argument("--detail", action="store_true",
+                    help="long rows (path, grp, idx, field, value) for the INVOIC02 mapping tests")
     ap.add_argument("files", nargs="*")
     a = ap.parse_args(argv)
     paths = expand(a.files, a.list)
@@ -314,12 +451,15 @@ def main(argv=None):
     rows = []
     for p in paths:
         try:
+            if a.detail:
+                rows.extend(detail(p))
+                continue
             rows.append(extract(p))
         except ParseRefused as e:
             raise SystemExit(f"{p}: refused: {e}")
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     with open(a.out, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=COLUMNS, lineterminator="\n")
+        w = csv.DictWriter(f, fieldnames=DETAIL_COLUMNS if a.detail else COLUMNS, lineterminator="\n")
         w.writeheader()
         w.writerows(rows)
     print(f"wrote {len(rows)} rows to {a.out}", file=sys.stderr)

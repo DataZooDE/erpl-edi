@@ -64,6 +64,7 @@ It is part of the [erpl](https://erpl.io) family, next to
 | Write XRechnung / Peppol / ZUGFeRD PDF/A-3, KSeF, XAdES | planned (P2) |
 | EDIFACT / X12 / VDA, other document classes | planned (P3/P4) |
 | LLM extraction from plain PDFs | planned (P5) |
+| E-invoices → SAP INVOIC02 IDocs, composing [`erpl_idoc`](https://github.com/DataZooDE/erpl-idoc) | preview (P6 slice) |
 
 ---
 
@@ -154,6 +155,51 @@ FROM read_invoice('test/data/committed/**', ignore_errors := true)
 WHERE status = 'error';
 ```
 
+## 🏭 Into SAP: invoices as INVOIC02 IDocs (preview)
+
+`invoice_to_invoic02` turns `read_invoice` rows into INVOIC02 IDoc records for SAP's inbound invoice
+processing. It composes the separate [`erpl_idoc`](https://github.com/DataZooDE/erpl-idoc) extension:
+erpl_edi maps, erpl_idoc encodes, numbers, validates and writes the file. Qualifiers and code
+conversions (partner roles, reference and date qualifiers, document types, units, tax codes) and your
+partners (seller id → vendor number, buyer → company-code partner, a quoted order reference → your PO
+number, how a vendor writes PO line references)
+come from a **mapping table**, not from the macro: start from `invoic02_default_mapping()` and add rows.
+A value without a row rejects the invoice with the reason; nothing is guessed or sent raw.
+
+What will be written, field by field, before anything is encoded (needs no erpl_idoc):
+
+```sql
+CREATE TABLE inv AS FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf');
+CREATE TABLE my_map AS FROM invoic02_default_mapping();
+INSERT INTO my_map VALUES ('vendor', '0088:587451236587', '0000100042', 'supplier by GLN'),
+                          ('buyer_partner', '*', '1000', 'our company code'),
+                          ('po_number', '0000100042|*', '*', 'this supplier quotes our PO numbers');
+SELECT segnam, qualifier, seg_index, field_name, value, rejection
+FROM invoice_to_invoic02_fields('inv', mapping := 'my_map') WHERE segnam IN ('E1EDKA1', 'E1EDS01') ORDER BY ALL;
+```
+
+The IDoc file itself, with erpl_idoc loaded. The INVOIC02 dictionary and segment tree committed under
+`test/data/committed/idoc` are docs-derived (release 750) and not yet confirmed against a live
+S/4HANA system; for production read your own system's with `sap_idoc_dictionary` / `sap_idoc_structure`:
+
+```sql
+INSTALL erpl_idoc FROM community; LOAD erpl_idoc;
+SELECT * FROM invoice_to_invoic02_rejections('inv', 'test/data/committed/idoc/invoic02.dict.csv',
+                                             mapping := 'my_map');                               -- no rows: all encode
+CREATE TABLE recs AS FROM invoice_to_invoic02('inv', 'test/data/committed/idoc/invoic02.dict.csv',
+    'test/data/committed/idoc/invoic02.structure.csv', mapping := 'my_map',
+    control := {mandt: '001', sndpor: 'EINVOICE', sndprt: 'LS', sndprn: 'EINVOICE',
+                rcvpor: 'SAPS4H', rcvprt: 'LS', rcvprn: 'S4HCLNT100'});
+SELECT * FROM sap_idoc_validate('recs', 'test/data/committed/idoc/invoic02.structure.csv',
+                                'test/data/committed/idoc/invoic02.dict.csv');                  -- no rows: sound
+COPY (SELECT raw_record FROM recs ORDER BY document_key, record_index)
+  TO 'invoices.idoc' (FORMAT sap_idoc, framing 'lf', dict 'test/data/committed/idoc/invoic02.dict.csv');
+```
+
+[Guide 04](docs/guides/04-invoices-to-sap-idocs.md) covers the mapping table, rejections and the
+control record; [ADR 0003](docs/adr/0003-invoic02-mapping-macros.md) says which qualifiers are
+documented and which are still assumptions.
+
 ## 📚 Documentation
 
 | Guide | What it covers |
@@ -161,6 +207,7 @@ WHERE status = 'error';
 | [01 Reading an AP inbox](docs/guides/01-reading-an-inbox.md) | `read_invoice` / `read_document`, `status`, formats, profiles, PDFs, globs, the daily job, ready-to-book, export, `raw` |
 | [02 Structural validation](docs/guides/02-validation.md) | `validate_document` / `document_valid`, schema per profile, XPath findings, rules |
 | [03 Errors and warnings](docs/guides/03-errors.md) | every rule: what it means, where it shows up, what to do |
+| [04 Invoices into SAP as INVOIC02 IDocs](docs/guides/04-invoices-to-sap-idocs.md) | `invoice_to_invoic02`, the mapping table, rejections, validating and writing with erpl_idoc |
 | [Contracts (developers)](docs/dev/CONTRACTS.md) | layers, limits, the raw view, errors, network policy |
 | [Fixture sources](docs/dev/FIXTURE-SOURCES.md) | where every test file comes from, and its licence |
 
@@ -173,6 +220,8 @@ results.
 - `erpl-edi-read-inbox` reads a folder of e-invoices, explains formats and profiles, finds what is
   wrong with a file, and reaches fields outside the model.
 - `erpl-edi-validate` checks e-invoices against their XSD and explains each finding.
+- `erpl-edi-invoice-to-idoc` turns invoices into SAP INVOIC02 IDocs with erpl_idoc, with a mapping
+  table for qualifiers and codes.
 
 ```text
 /plugin marketplace add DataZooDE/erpl-edi
@@ -190,6 +239,10 @@ results.
 | `pdf_attachments(content)` | the embedded files of a PDF BLOB: LIST(STRUCT(name, mime, relationship, description, size, content)). An attachment that cannot be decoded has NULL size and content; input that is not a PDF gives NULL. |
 | `validate_document(files, schema := NULL, allow_empty := false, maximum_object_size := 16777216, max_violations := 1000)` | one row per structural (XSD) violation, none for a valid document: `filename`, `document_index` (NULL for a file-level row), `schema`, `kind` (`xsd`; `scope` for a document no schema covers; `io` for a file that cannot be opened, `syntax`/`limit`/`pdf` for one that does not parse), `severity`, `location` (XPath), `rule`, `message`, `scope` (`structural`). The schema follows the detected profile; `schema :=` names one (`cii-minimum`, `cii-basic-wl`, `cii-basic`, `cii-en16931`, `cii-extended`, `ubl-invoice`, `ubl-creditnote`). |
 | `document_valid(content [, schema])` | for a BLOB or XML text: true if it passes structural validation under its profile's schema (or the one named), false for any violation or unreadable input, NULL when no schema covers it |
+| `invoice_to_invoic02_fields(invoices, mapping := NULL)` | what will go into INVOIC02, before encoding: one row per segment field (`document_key`, `filename`, `document_index`, `number`, `segnam`, `qualifier`, `seg_index`, `parent_index`, `field_name`, `value`, `rejection`). `invoices` is a table or view of `read_invoice` rows, or e-invoice paths. Needs no erpl_idoc. |
+| `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL)` | one row per invoice problem (`document_key`, `filename`, `number`, `segnam`, `field_name`, `rejection`): a missing mapping, a value the field cannot hold, a file that is not an invoice. Needs erpl_idoc. |
+| `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | INVOIC02 records (`document_key`, `record_index`, `record_type`, `raw_record`) for `sap_idoc_validate` and `COPY … (FORMAT sap_idoc)`. `control` sets `EDI_DC40` fields by name (`direct` defaults to `'2'`, `mestyp` to `INVOIC`; `idoctyp` and `arckey` = invoice number are set by the macro). Fails when an invoice is rejected, unless `skip_rejected := true`. Needs erpl_idoc. |
+| `invoic02_default_mapping()` | the default mapping table (`kind`, `source`, `target`, `note`). Copy it, add your `vendor`, `buyer_partner`, `unit` and `po_item_rule` rows, pass `mapping := 'my_map'` (a table, a view or a `.csv`). |
 | `erpl_edi_model()` | one row per field of the class models: class, path (`[]` marks a list), SQL type |
 | `erpl_edi_version()` | the extension version: the release tag (`v2026.12.12`), or the commit for a development build |
 

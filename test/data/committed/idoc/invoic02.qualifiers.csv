@@ -1,0 +1,352 @@
+segnam,field_name,value,meaning,source_url
+E1EDK01,BSART,INVO,Invoice,https://help.sap.com/saphelp_sfin100/helpdata/en/30/6fb6531de6b64ce10000000a174cb4/content.htm
+E1EDK01,BSART,CRME,Credit memo,https://help.sap.com/saphelp_sfin100/helpdata/en/30/6fb6531de6b64ce10000000a174cb4/content.htm
+E1EDKA1,PARVW,AA,Customer - Financial document,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,AG,Sold-to party,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,AP,Contact Person,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,AW,Shipped-to party financial document,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,BA,Bank sold-to party,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,BB,Bank beneficiary/partner for debit memo,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,BE,Beneficiary,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,BK,Company code address,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,CC,SPEC2000 customer code,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,CO,Competitors,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,DE,Bank holding account,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,EK,Buyer,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,I1,Sender's correspondent bank,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,I2,Intermediary bank,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,I3,Recipient's correspondent bank,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,I4,External house bank,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,LF,Vendor,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,LFA,Vendor for additionals,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,LFL,Vendor (from vendor view),https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,ME,Declarant,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,OB,Opening bank,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,PA,Partner for debit memo/direct debit/bank collection,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,RE,Invoice recipient,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,RG,Payer,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,RS,Invoicing party,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,SLS,Supplementary logistics service,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,SP,Carrier,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,VR,Substitute,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,WE,Goods recipient,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,ZA,Payer,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,ZE,Payment recipient,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDKA1,PARVW,ZM,Responsible Employee,https://www.sapdatasheet.org/abap/doma/edif3035.html
+E1EDK02,QUALF,001,Customer Purchase Order,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,002,Vendor Order,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,003,Customer Inquiry,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,004,Vendor Quotation,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,005,Customer Contract Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,006,Vendor Contract Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,007,Collective Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,008,Last Purchase Order Number (SPEC2000 Acknowl.),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,009,Invoice Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,010,Internal Number (Document),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,011,Referenced Document Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,012,Delivery Note Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,013,Internal PO Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,014,Accounting Document,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,015,Billing Document Number Used by Presenter of Invoice,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,016,Number of Preceding Document,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,017,Assgmnt. Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,018,Customer Order Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,019,POR Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,020,Invoice List Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,021,ID for Cost Assignment,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,022,Payment Document Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,023,Banker's Acceptance,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,024,Matured Certificate of Deposit (CD),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,025,Loan,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,026,Check Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,027,Foreign Exchange Contract Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,028,Credit Memo,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,029,Payment Advice Note Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,030,Original Purchase Order Number (ALE),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,031,Return Leg Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,032,Reference Bank,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,033,Third-Party Reference Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,034,Reference Number of Beneficiary's Bank,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,035,Message Reference,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,036,Credit Card Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,037,Statement Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,038,Account Statement No. (Deposit No.),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,039,Account Statement No. (Deposit Seq. No.),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,040,Payee Code,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,041,MICR Line,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,042,Imported Line,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,043,Vendor Contract Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,044,Ship-to Party's PO Order,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,045,Cost Center,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,046,Profitability Segment No.,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,047,Work Breakdown Structure Object,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,048,Profit Center,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,049,Business Area,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,050,Delivery Order,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,051,Delivery Order Route Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,052,Sequence Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,053,Scheduling Agreement Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,054,External Transaction,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,055,Promotion Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,056,Customer Quotation Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,057,Customer Buying Group,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,058,Customer Contract Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,059,Check Number from Check Register,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,060,JIT Call Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,061,Internal Delivery Note Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,062,Customer PO No. for Consignment Issue by Ext. Service Agent,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,063,External Delivery Note Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,064,Goods Receipt/Issue Slip Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,065,Repetitive Wire Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,066,External Order Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,067,Quality Notification Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,068,External Inquiry Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,069,Business Partner Reference Key,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,070,Reference Text for Settled Items,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,071,Customer ID No.,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,072,Contract Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,073,Credit Advice Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,074,Transfer Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,075,Check Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,076,Credit Posting Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,077,Transfer Number (Just Transferred),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,078,Delivering Profit Center,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,079,Batch Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,080,Certificate Profile,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,081,Collective Daily Delivery Note,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,082,Summarized JIT Call,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,083,External Supplying Plant,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,101,Resale Invoice No.,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,102,Resale Ship and Debit Agreement No.,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,103,Customer Claim Reference Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,104,Design Registration Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK02,QUALF,105,Debit Memo,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDK03,IDDAT,001,Delivery Date (Supplier),https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,002,Requested Delivery Date (Customer),https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,003,Bidder Registration Deadline,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,004,Deadline for Submission of Quotations,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,005,Quotation/Request for Quotation Valid From,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,006,Binding Period for Quotation (Valid Until),https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,007,Reconciliation Date for Agreed Cumulative Quantity,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,008,Firm Zone (Go-Ahead for Production),https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,009,Trade-Off Zone (Go-Ahead for Materials Procurement),https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,010,Shipping Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,011,Date IDOC Created,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,012,Document Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,013,Quotation Date (Supplier),https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,014,Inquiry Date (Customer),https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,015,Invoice Posting Date (Invoice Tax Point Date),https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,016,Invoice Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,017,Payment Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,018,Date of Product Change,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,019,Start of Validity for Outline Agreement or Inquiry,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,020,End of Validity for Outline Agreement or Inquiry,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,021,Billing Date for Invoice List,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,022,Purchase Order Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,023,Pricing Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,024,Fixed Value Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,025,Created On,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,026,Billing Date for Billing Index and Printout,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,027,Date When Services Rendered,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,028,Due Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,029,Order Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,030,Goods Receipt Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,031,Planned Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,032,Date of Reference Number,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,033,Shipment Start Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,034,Planned Shipment End Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,035,Goods Issue Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,036,Bank Value Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,037,Bank Offsetting Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,038,Posting to Bank,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,039,Ship-to Party's PO Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,040,Pickup Date From (Delivery Order),https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,041,Pickup Date to (Delivery Order),https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,042,Date of Old Balance,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,043,Date of New Balance,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,044,Payment Baseline Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,045,Shelf Life Expiration Data for Batch,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,101,Resale Invoice Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,102,Resale Ship Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,103,Booking From Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,104,Booking to Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,105,Shipping From Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,106,Shipping to Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,107,Billing From Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,108,Billing to Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,109,Exercise From Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDK03,IDDAT,110,Exercise to Date,https://www.sapdatasheet.org/abap/doma/iddat.html
+E1EDP02,QUALF,001,Customer Purchase Order,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,002,Vendor Order,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,003,Customer Inquiry,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,004,Vendor Quotation,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,005,Customer Contract Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,006,Vendor Contract Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,007,Collective Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,008,Last Purchase Order Number (SPEC2000 Acknowl.),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,009,Invoice Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,010,Internal Number (Document),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,011,Referenced Document Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,012,Delivery Note Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,013,Internal PO Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,014,Accounting Document,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,015,Billing Document Number Used by Presenter of Invoice,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,016,Number of Preceding Document,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,017,Assgmnt. Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,018,Customer Order Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,019,POR Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,020,Invoice List Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,021,ID for Cost Assignment,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,022,Payment Document Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,023,Banker's Acceptance,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,024,Matured Certificate of Deposit (CD),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,025,Loan,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,026,Check Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,027,Foreign Exchange Contract Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,028,Credit Memo,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,029,Payment Advice Note Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,030,Original Purchase Order Number (ALE),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,031,Return Leg Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,032,Reference Bank,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,033,Third-Party Reference Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,034,Reference Number of Beneficiary's Bank,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,035,Message Reference,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,036,Credit Card Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,037,Statement Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,038,Account Statement No. (Deposit No.),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,039,Account Statement No. (Deposit Seq. No.),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,040,Payee Code,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,041,MICR Line,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,042,Imported Line,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,043,Vendor Contract Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,044,Ship-to Party's PO Order,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,045,Cost Center,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,046,Profitability Segment No.,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,047,Work Breakdown Structure Object,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,048,Profit Center,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,049,Business Area,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,050,Delivery Order,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,051,Delivery Order Route Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,052,Sequence Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,053,Scheduling Agreement Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,054,External Transaction,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,055,Promotion Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,056,Customer Quotation Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,057,Customer Buying Group,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,058,Customer Contract Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,059,Check Number from Check Register,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,060,JIT Call Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,061,Internal Delivery Note Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,062,Customer PO No. for Consignment Issue by Ext. Service Agent,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,063,External Delivery Note Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,064,Goods Receipt/Issue Slip Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,065,Repetitive Wire Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,066,External Order Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,067,Quality Notification Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,068,External Inquiry Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,069,Business Partner Reference Key,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,070,Reference Text for Settled Items,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,071,Customer ID No.,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,072,Contract Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,073,Credit Advice Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,074,Transfer Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,075,Check Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,076,Credit Posting Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,077,Transfer Number (Just Transferred),https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,078,Delivering Profit Center,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,079,Batch Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,080,Certificate Profile,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,081,Collective Daily Delivery Note,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,082,Summarized JIT Call,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,083,External Supplying Plant,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,101,Resale Invoice No.,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,102,Resale Ship and Debit Agreement No.,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,103,Customer Claim Reference Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,104,Design Registration Number,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP02,QUALF,105,Debit Memo,https://www.sapdatasheet.org/abap/doma/edi_qualfr.html
+E1EDP19,QUALF,001,Customer Material Number,https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,002,Vendor Material Number,https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,003,International Article Number (EAN),https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,004,Manufacturer Part Number,https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,005,Exchanged Manufacturer Part Number,https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,006,Pricing Reference Material,https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,007,Commodity Code,https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,010,Batch Number,https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,011,Material Country of Origin,https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,012,Shipping Unit,https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,013,Original Material Number (ALE),https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,014,Serial Number,https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,015,Manufacturing Plant,https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,016,Revision Level,https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP19,QUALF,017,Additionals,https://www.sapdatasheet.org/abap/doma/edi_qualfi.html
+E1EDP26,QUALF,001,Gross price,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,002,Gross value,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,003,Net value,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,004,Amount qualifying for cash discount,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,005,Absolute net value of item,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,006,Net price,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,007,Cash discount amount,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,009,Statistical value,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,010,Subtotal 1 from calculation procedure,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,011,Subtotal 2 from calculation procedure,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,012,Subtotal 3 from calculation procedure,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,013,Subtotal 4 from calculation procedure,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,014,Subtotal 5 from calculation procedure,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,015,Subtotal 6 from calculation procedure,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,016,"Foreign trade: Net value in company code currency, rounded",https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,017,New valuation: Old settlement value in settlement currency,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,018,New valuation: New settlement value in settlement currency,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDP26,QUALF,019,ERS: Handling surcharge,https://www.sapdatasheet.org/abap/doma/qual_betrg.html
+E1EDS01,SUMID,001,Number of Items (Purchase Order Count),https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,002,Net Document Value (EVT),https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,003,Gross Document Value,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,004,Total of all Quantities (Total Control Quantity),https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,005,Sales Tax Total,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,006,Cum. Order Values,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,007,Value-Added Tax,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,008,Invoice Values,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,009,Target Value for Outline Agreement,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,010,Net Invoice Value,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,011,Invoiced Value,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,012,Amount Qualifying for Cash Discount,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,013,Cash Discount Amount 1,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,014,Cash Discount Amount 2,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,015,Net Values with Sales Tax ID,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,016,Billed Values with Sales Tax ID,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,017,Total Item Net Value,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,018,Invoice List Final Amount,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,019,Net Value Invoice List,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,020,Total Discounts/Surcharges,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,021,Net Weight,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,022,Gross Weight,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,023,Total Weight,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,024,Quantity of Transferred Materials,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,025,Billed Value in EUROs,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,026,End Amount for Invoice List in EUROs,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,027,Billed Value of Invoice List in EUROs,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDS01,SUMID,028,Number of IDocs,https://www.sapdatasheet.org/abap/doma/sumid.html
+E1EDK14,QUALF,001,Business Area,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,002,Sales Area,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,003,Delivering Company Code,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,004,Branch Office in Charge,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,005,Delivering Plant,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,006,Division,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,007,Distribution Channel,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,008,Sales Organization,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,009,Purchasing Group,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,010,Sales Group,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,011,Company Code,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,012,Order Type,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,013,Order Type,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,014,Purchasing Organization,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,015,Billing Type,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,016,Sales Office,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,017,Unloading Point,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,018,Quotation Type,https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK14,QUALF,019,PO Type (SD),https://www.sapdatasheet.org/abap/doma/edi_qualfo.html
+E1EDK17,QUALF,001,INCOTERMS Part 1,https://www.sapdatasheet.org/abap/doma/idoc_qualf.html
+E1EDK17,QUALF,002,INCOTERMS Part 2,https://www.sapdatasheet.org/abap/doma/idoc_qualf.html
+E1EDK18,QUALF,001,Payment Term 1,https://www.sapdatasheet.org/abap/doma/edi_qualfz.html
+E1EDK18,QUALF,002,Payment Term 2,https://www.sapdatasheet.org/abap/doma/edi_qualfz.html
+E1EDK18,QUALF,003,Payment Term 3,https://www.sapdatasheet.org/abap/doma/edi_qualfz.html
+E1EDK18,QUALF,004,Payment Term Stock Transfer,https://www.sapdatasheet.org/abap/doma/edi_qualfz.html
