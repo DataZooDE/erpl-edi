@@ -7,7 +7,8 @@
 #     (ERPL_EDI_IDOC_EXT_DIR, set by the Makefile when it is there);
 #   - the INVOIC02 dictionary and segment tree in test/data/committed/idoc (docs-derived, release 750,
 #     unconfirmed against a live S/4; docs/dev/FIXTURE-SOURCES.md section 9).
-#   Without the extension the file is skipped, so CI does not need it.
+#   Without the extension the file is skipped; CI installs it and sets ERPL_EDI_REQUIRE_IDOC, which makes
+#   `make sql_tests` fail instead.
 # group: [erpl_edi]
 
 require erpl_edi
@@ -41,6 +42,8 @@ statement ok
 INSERT INTO test_map VALUES
   ('not_carried', 'allowance_charge', 'accept', 'test: akretion has allowances and charges of the whole invoice'),
   ('not_carried', 'payee', 'accept', 'test: akretion and KoSIT 01.02a name another payee'),
+  ('tax_code', 'E/0', '', 'test: akretion''s exempt lines, the tax code is left to SAP'),
+  ('tax_code', 'K/0', '', 'test: akretion''s intra-community lines, the same'),
   ('vendor', 'VAT:DE 123456789', '0000100001', 'KoSIT 01.01a seller'),
   ('vendor', 'VAT:DE123456789', '0000100002', 'KoSIT 01.02a seller'),
   ('vendor', '0088:587451236587', '0000100042', 'akretion seller, by GLN'),
@@ -112,6 +115,37 @@ query I
 SELECT count(*) FROM sap_idoc_validate('recs', 'test/data/committed/idoc/invoic02.structure.csv', 'test/data/committed/idoc/invoic02.dict.csv');
 ----
 0
+
+# the records say which invoice they are, and every input row ends in records
+query TII
+SELECT parse_filename(filename), document_index, count(DISTINCT number) FROM recs GROUP BY ALL ORDER BY 1;
+----
+01.01a-INVOICE_uncefact.xml	0	1
+01.02a-INVOICE_ubl.xml	0	1
+01.02a-INVOICE_uncefact.xml	0	1
+invoice_EN16931.pdf	0	1
+
+# amounts stay on their own line: position, quantity, price and net amount of every E1EDP01, in order,
+# and the E1EDP26 under each, against the oracle
+query TIRR
+WITH p AS (SELECT e.document_key, e.segnum, max(trim(e.value)) FILTER (e.field_name = 'POSEX') AS posex,
+                  max(trim(e.value)) FILTER (e.field_name = 'NETWR') AS netwr
+           FROM sap_idoc_decode_fields('recs', 'test/data/committed/idoc/invoic02.dict.csv') e WHERE e.segnam = 'E1EDP01' GROUP BY ALL),
+     c AS (SELECT e.document_key, e.psgnum, max(trim(e.value)) FILTER (e.field_name = 'BETRG') AS betrg
+           FROM sap_idoc_decode_fields('recs', 'test/data/committed/idoc/invoic02.dict.csv') e WHERE e.segnam = 'E1EDP26' GROUP BY ALL),
+     w AS (SELECT DISTINCT document_key, filename FROM recs)
+SELECT parse_filename(w.filename), p.posex::INT, p.netwr::DECIMAL(19,2), c.betrg::DECIMAL(19,2)
+FROM p JOIN w USING (document_key) JOIN c ON c.document_key = p.document_key AND c.psgnum = p.segnum
+JOIN golden g ON g.path = w.filename AND g.grp = 'line' AND g.field = 'net' AND g.idx::INT = p.posex::INT
+WHERE g.value::DECIMAL(19,2) = p.netwr::DECIMAL(19,2) AND p.netwr = c.betrg
+ORDER BY 1, 2;
+----
+01.01a-INVOICE_uncefact.xml	1	288.79	288.79
+01.01a-INVOICE_uncefact.xml	2	26.07	26.07
+01.02a-INVOICE_ubl.xml	1	11.78	11.78
+invoice_EN16931.pdf	1	60.00	60.00
+invoice_EN16931.pdf	2	28.00	28.00
+invoice_EN16931.pdf	3	7.00	7.00
 
 # every value of the fields relation is in the encoded segments of the invoices that were written
 query TTTT
@@ -200,3 +234,52 @@ query I
 SELECT count(*) FROM invoice_to_invoic02('long_name', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv', mapping := 'test_map', skip_rejected := true);
 ----
 0
+
+# a mixed batch: the two sound invoices are written, the three others are rejections; no row is in both or neither
+statement ok
+CREATE TABLE mixed AS SELECT * EXCLUDE (rn) REPLACE (CASE rn WHEN 1 THEN struct_update(seller, name := repeat('X', 120)) WHEN 2 THEN NULL ELSE seller END AS seller,
+    CASE rn WHEN 3 THEN NULL ELSE currency END AS currency, 'M' || rn AS number, 'm' || rn AS filename)
+FROM (SELECT inv.*, rn FROM inv, range(1, 6) t(rn) WHERE inv.number = 'F20260023');
+
+query TT
+SELECT DISTINCT number, code FROM invoice_to_invoic02_rejections('mixed', 'test/data/committed/idoc/invoic02.dict.csv', mapping := 'test_map') ORDER BY ALL;
+----
+M1	encode.value
+M2	invoice.incomplete
+M2	mapping.missing
+M3	invoice.incomplete
+
+query T
+SELECT DISTINCT number FROM invoice_to_invoic02('mixed', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv', mapping := 'test_map', skip_rejected := true) ORDER BY 1;
+----
+M4
+M5
+
+# the encoder's rejection names its place: the first line's name, not just some E1EDP19
+query TTIT
+SELECT segnam, qualifier, seg_index, field_name FROM invoice_to_invoic02_rejections(
+  '(SELECT * REPLACE (list_transform(lines, lambda l, i: CASE WHEN i = 2 THEN struct_update(l, item := struct_update(l.item, name := repeat(''Y'', 200))) ELSE l END) AS lines) FROM inv WHERE number = ''F20260023'')',
+  'test/data/committed/idoc/invoic02.dict.csv', mapping := 'test_map');
+----
+E1EDP19	002	2	KTEXT
+
+# --- the control record: SAP's upper-case names, a timestamp, a boolean flag --------------------------------------
+query TTTTT
+SELECT DISTINCT c.mandt, c.sndprn, c.test, c.credat, c.cretim
+FROM invoice_to_invoic02('(FROM inv WHERE number = ''F20260023'')', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv', mapping := 'test_map',
+    control := {MANDT: '001', SNDPRN: 'ABC', TEST: true, CREDAT: TIMESTAMP '2026-12-11 09:30:05', CRETIM: TIMESTAMP '2026-12-11 09:30:05'}) r,
+  LATERAL (SELECT sap_idoc_control_fields(r.raw_record) AS c) WHERE r.record_type = 'C';
+----
+001	ABC	X	20261211	093005
+
+statement error
+SELECT * FROM invoice_to_invoic02('inv', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv', mapping := 'test_map', control := {sndprm: 'ABC'});
+----
+sndprm
+
+# a list of files works through to the records
+query I
+SELECT count(DISTINCT document_key) FROM invoice_to_invoic02(['test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml', 'test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml'],
+  'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv', mapping := 'test_map');
+----
+2

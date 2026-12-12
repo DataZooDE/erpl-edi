@@ -163,8 +163,10 @@ erpl_edi maps, erpl_idoc encodes, numbers, validates and writes the file. Qualif
 conversions (partner roles, reference and date qualifiers, document types, units, tax codes) and your
 partners (seller id → vendor number, buyer → company-code partner, a quoted order reference → your PO
 number, how a vendor writes PO line references)
-come from a **mapping table**, not from the macro: start from `invoic02_default_mapping()` and add rows.
-A value without a row rejects the invoice with the reason; nothing is guessed or sent raw. Content SAP's
+come from a **mapping table**, not from the macro: your table holds only your rows and lies over
+`invoic02_default_mapping()`. A value without a row rejects the invoice with the reason; nothing is guessed or
+sent raw. No rejection means an invoice can be encoded, not that it is approved: run the
+[pre-booking checks](docs/guides/01-reading-an-inbox.md) first. Content SAP's
 invoice inbound does not read (charges on the whole invoice, another payee, prepaid, rounding or negative
 amounts) is a rejection too, until you accept it with a `not_carried` row.
 
@@ -172,12 +174,14 @@ What will be written, field by field, before anything is encoded (needs no erpl_
 
 ```sql
 CREATE TABLE inv AS FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf');
-CREATE TABLE my_map AS FROM invoic02_default_mapping();
-INSERT INTO my_map VALUES ('vendor', '0088:587451236587', '0000100042', 'supplier by GLN'),
-                          ('buyer_partner', '*', '1000', 'our company code'),
-                          ('po_number', '0000100042|*', '*', 'this supplier quotes our PO numbers');
-UPDATE my_map SET target = 'accept' -- this sample has both; here the clerk handles them
-WHERE kind = 'not_carried' AND source IN ('allowance_charge', 'payee');
+CREATE TABLE my_map (kind VARCHAR, source VARCHAR, target VARCHAR);
+INSERT INTO my_map (kind, source, target) VALUES
+  ('vendor', '0088:587451236587', '0000100042'),           -- supplier, by GLN
+  ('buyer_partner', '*', '1000'),                          -- our company code
+  ('po_number', '0000100042|*', '*'),                      -- this supplier quotes our PO numbers
+  ('tax_code', 'E/0', 'V0'), ('tax_code', 'K/0', 'VE'),    -- exempt, intra-community
+  ('not_carried', 'allowance_charge', 'accept'),           -- the clerk books the charges ...
+  ('not_carried', 'payee', 'accept');                      -- ... and sets the payee
 SELECT segnam, qualifier, seg_index, field_name, value, rejection
 FROM invoice_to_invoic02_fields('inv', mapping := 'my_map') WHERE segnam IN ('E1EDKA1', 'E1EDS01') ORDER BY ALL;
 ```
@@ -243,10 +247,10 @@ results.
 | `pdf_attachments(content)` | the embedded files of a PDF BLOB: LIST(STRUCT(name, mime, relationship, description, size, content)). An attachment that cannot be decoded has NULL size and content; input that is not a PDF gives NULL. |
 | `validate_document(files, schema := NULL, allow_empty := false, maximum_object_size := 16777216, max_violations := 1000)` | one row per structural (XSD) violation, none for a valid document: `filename`, `document_index` (NULL for a file-level row), `schema`, `kind` (`xsd`; `scope` for a document no schema covers; `io` for a file that cannot be opened, `syntax`/`limit`/`pdf` for one that does not parse), `severity`, `location` (XPath), `rule`, `message`, `scope` (`structural`). The schema follows the detected profile; `schema :=` names one (`cii-minimum`, `cii-basic-wl`, `cii-basic`, `cii-en16931`, `cii-extended`, `ubl-invoice`, `ubl-creditnote`). |
 | `document_valid(content [, schema])` | for a BLOB or XML text: true if it passes structural validation under its profile's schema (or the one named), false for any violation or unreadable input, NULL when no schema covers it |
-| `invoice_to_invoic02_fields(invoices, mapping := NULL)` | what will go into INVOIC02, before encoding: one row per segment field (`document_key`, `filename`, `document_index`, `number`, `segnam`, `qualifier`, `seg_index`, `parent_index`, `field_name`, `value`, `rejection`). `invoices` is a table or view of `read_invoice` rows, or e-invoice paths. Needs no erpl_idoc. |
-| `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL)` | one row per invoice problem (`document_key`, `filename`, `number`, `segnam`, `field_name`, `rejection`): a missing mapping, a value the field cannot hold, a file that is not an invoice. Needs erpl_idoc. |
-| `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | INVOIC02 records (`document_key`, `record_index`, `record_type`, `raw_record`) for `sap_idoc_validate` and `COPY … (FORMAT sap_idoc)`. `control` sets `EDI_DC40` fields by name (`direct` defaults to `'2'`, `mestyp` to `INVOIC`; `idoctyp` and `arckey` = invoice number are set by the macro). Fails when an invoice is rejected, unless `skip_rejected := true`. Needs erpl_idoc. |
-| `invoic02_default_mapping()` | the default mapping table (`kind`, `source`, `target`, `note`). Copy it, add your `vendor`, `buyer_partner`, `unit` and `po_item_rule` rows, pass `mapping := 'my_map'` (a table, a view or a `.csv`). |
+| `invoice_to_invoic02_fields(invoices, mapping := NULL)` | what will go into INVOIC02, before encoding: one row per segment field (`document_key`, `filename`, `document_index`, `number`, `segnam`, `qualifier`, `seg_index`, `parent_index`, `field_name`, `value`, and for a problem `code`, `kind`, `source`, `rejection`). `kind` and `source` name the mapping row to add. `invoices` is a table or view of `read_invoice` rows, a path, a glob or a list of e-invoice files, or a query in parentheses (runs as SQL: not for untrusted input). Needs no erpl_idoc. |
+| `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL)` | one row per invoice problem (`document_key`, `filename`, `document_index`, `number`, `code`, `segnam`, `qualifier`, `seg_index`, `parent_index`, `field_name`, `kind`, `source`, `rejection`): a missing mapping, an incomplete invoice, content the IDoc would lose, a value the field cannot hold, a file that is not an invoice ([codes](docs/guides/03-errors.md#rejections-an-invoice-that-cannot-become-an-idoc)). No rows means every invoice encodes, not that it is approved. Needs erpl_idoc. |
+| `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | INVOIC02 records (`document_key`, `filename`, `document_index`, `number`, `record_index`, `record_type`, `raw_record`) for `sap_idoc_validate` and `COPY … (FORMAT sap_idoc)`. `control` sets `EDI_DC40` fields by name, in any case (`direct` defaults to `'2'`, `mestyp` to `INVOIC`; `idoctyp` and `arckey` = invoice number are set by the macro). Fails when an invoice is rejected, unless `skip_rejected := true`. Needs erpl_idoc. |
+| `invoic02_default_mapping()` | the shipped mapping (`kind`, `source`, `target`, `note`). `mapping := 'my_map'` (a table, a view, a `.csv` or a query in parentheses) lies over it: keep only your own rows there (`vendor`, `buyer_partner`, `po_number`, `unit`, `tax_code`, …). |
 | `erpl_edi_model()` | one row per field of the class models: class, path (`[]` marks a list), SQL type |
 | `erpl_edi_version()` | the extension version: the release tag (`v2026.12.12`), or the commit for a development build |
 

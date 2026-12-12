@@ -39,8 +39,10 @@ item_reference_qualifier	order_reference	001
 line_amount_qualifier	net_amount	003
 not_carried	allowance_charge	reject
 not_carried	negative_amount	reject
+not_carried	payable	reject
 not_carried	payee	reject
 not_carried	prepaid	reject
+not_carried	reader_warning	reject
 not_carried	rounding	reject
 partner_role	buyer	RE
 partner_role	seller	RS
@@ -70,6 +72,8 @@ FROM invoice_to_invoic02_fields('inv') WHERE rejection IS NOT NULL ORDER BY ALL;
 akretion/pdf/invoice_EN16931.pdf	document-level allowances 9 and charges 14: not taken over by SAP's INVOIC02 invoice inbound; mapping invoic02_default_mapping() has not_carried 'allowance_charge' = 'reject'
 akretion/pdf/invoice_EN16931.pdf	mapping invoic02_default_mapping() has no buyer_partner for the buyer (VAT:FR 05 987 654 321, 0002:987654321, 0088:3654789851)
 akretion/pdf/invoice_EN16931.pdf	mapping invoic02_default_mapping() has no po_number for the order reference 'PO201925478' of vendor (unmapped); a quoted reference is never sent as the PO number
+akretion/pdf/invoice_EN16931.pdf	mapping invoic02_default_mapping() has no tax_code for 'E/0'; without VAT the rate does not tell SAP which case it is (an empty target leaves it to SAP)
+akretion/pdf/invoice_EN16931.pdf	mapping invoic02_default_mapping() has no tax_code for 'K/0'; without VAT the rate does not tell SAP which case it is (an empty target leaves it to SAP)
 akretion/pdf/invoice_EN16931.pdf	mapping invoic02_default_mapping() has no vendor for the seller (VAT:FR11123456782, 0002:123456782, ID:123, 0088:587451236587, 0009:12345678200077, 0060:DUNS1235487, 0177:ODETTE254879)
 akretion/pdf/invoice_EN16931.pdf	payee 'PAYEE NAME' other than the seller 'LE FOURNISSEUR': not taken over by SAP's INVOIC02 invoice inbound; mapping invoic02_default_mapping() has not_carried 'payee' = 'reject'
 kosit/standard/01.01a-INVOICE_uncefact.xml	mapping invoic02_default_mapping() has no buyer_partner for the buyer (ID:[Buyer identifier])
@@ -92,6 +96,8 @@ statement ok
 INSERT INTO test_map VALUES
   ('not_carried', 'allowance_charge', 'accept', 'test: akretion has allowances and charges of the whole invoice'),
   ('not_carried', 'payee', 'accept', 'test: akretion and KoSIT 01.02a name another payee'),
+  ('tax_code', 'E/0', '', 'test: akretion''s exempt lines, the tax code is left to SAP'),
+  ('tax_code', 'K/0', '', 'test: akretion''s intra-community lines, the same'),
   ('vendor', 'VAT:DE 123456789', '0000100001', 'KoSIT 01.01a seller'),
   ('vendor', 'VAT:DE123456789', '0000100002', 'KoSIT 01.02a seller'),
   ('vendor', '0088:587451236587', '0000100042', 'akretion seller, by GLN'),
@@ -321,11 +327,15 @@ query TT
 SELECT DISTINCT replace(filename, 'test/data/committed/', ''), rejection
 FROM invoice_to_invoic02_fields('inv', mapping := 'my_map') WHERE rejection IS NOT NULL ORDER BY ALL;
 ----
-akretion/pdf/invoice_EN16931.pdf	mapping my_map has no document_type for '380'
-kosit/standard/01.01a-INVOICE_uncefact.xml	mapping my_map has no document_type for '380'
 kosit/standard/01.01a-INVOICE_uncefact.xml	mapping my_map has no unit for 'XPP'
-kosit/standard/01.02a-INVOICE_ubl.xml	mapping my_map has no document_type for '380'
 kosit/standard/01.02a-INVOICE_ubl.xml	mapping my_map has no unit for 'XPP'
+
+# (380 is still INVO: the shipped row shows through) a document type nobody mapped is a rejection
+query T
+SELECT rejection FROM invoice_to_invoic02_fields('(SELECT * REPLACE (''384'' AS type_code) FROM inv WHERE filename LIKE ''%invoice_EN16931.pdf'')', mapping := 'my_map')
+WHERE rejection IS NOT NULL;
+----
+mapping my_map has no document_type for '384'
 
 # a mapping with two targets for one (kind, source) is refused, not resolved by row order
 statement ok
@@ -345,7 +355,7 @@ query TT
 SELECT DISTINCT replace(filename, 'test/data/', ''), rejection FROM invoice_to_invoic02_fields('inbox', mapping := 'test_map')
 WHERE rejection IS NOT NULL;
 ----
-hostile/pdf/plain.pdf	not an invoice (read.not_an_invoice)
+hostile/pdf/plain.pdf	not an invoice: the PDF has no embedded e-invoice; invoice columns are NULL
 
 # --- po_number: KoSIT 01.10a quotes its customer's PO reference ------------------------------------
 # The oracle reads order reference 'Dummywert' (BT-13) and no order line reference; the test mapping turns

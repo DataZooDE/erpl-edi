@@ -14,7 +14,9 @@ and runs every ```sql fence against the built shell with erpl_edi loaded:
   file that passed, so a page builds on itself the way a reader follows it.
 - LIVE blocks are marked "-- requires: secret" (an LLM or signing key). They are skipped unless
   --live is given.
-- SKIP-NETWORK: INSTALL, s3://, gs://, http(s)://, az:// -- never run.
+- SKIP-NETWORK: INSTALL, s3://, gs://, http(s)://, az:// -- never run. The exception is the IDoc pages'
+  "INSTALL erpl_idoc FROM community; LOAD erpl_idoc;": with erpl_idoc in build/erpl_idoc_ext (make idoc_extension)
+  the block runs against that copy.
 - SYNOPSIS (keyed in scripts/doc_snippets/synopsis.txt by "file<TAB>first SQL line"):
   shape-only text, never run.
 - EXPECTED-ERROR (keyed the same way in expected_errors.txt): must fail; passing is a FAIL.
@@ -46,6 +48,8 @@ SUPPORT_DIR = os.path.join(SCRIPT_DIR, "doc_snippets")
 
 FENCE_RE = re.compile(r"^```[ \t]*([A-Za-z0-9_+-]*)[ \t]*$")
 NETWORK_RE = re.compile(r"\bINSTALL\b|https?://|s3://|gs://|az://", re.IGNORECASE)
+IDOC_INSTALL = "INSTALL erpl_idoc FROM community; LOAD erpl_idoc;"
+IDOC_EXT_DIR = os.environ.get("ERPL_EDI_IDOC_EXT_DIR") or os.path.join(REPO_ROOT, "build", "erpl_idoc_ext")
 # A block that needs a secret (an LLM key, a signing key) says so: "-- requires: secret".
 LIVE_RE = re.compile(r"--\s*requires:\s*secret", re.IGNORECASE)
 NAME_RE = re.compile(
@@ -251,6 +255,8 @@ def main():
         runnable, any_live = [], False
         for block, line in sql_blocks(text):
             key = f"{f}\t{first_line(block)}"
+            if IDOC_INSTALL in block and os.path.isdir(IDOC_EXT_DIR):
+                block = block.replace(IDOC_INSTALL, f"SET extension_directory = '{IDOC_EXT_DIR}'; LOAD erpl_idoc;")
             if key in synopsis:
                 add("SYNOPSIS", f, line, first_line(block))
             elif NETWORK_RE.search(block):
@@ -316,7 +322,8 @@ def main():
 
 # Every rule a user can meet is documented: a rule id written in src/ (as "family.name" or
 # [family.name]) must appear in the errors guide or, for xsd.*, in the validation guide.
-RULE_RE = re.compile(r'["\[]((?:read|detect|xml|pdf|limit|map|xsd|validate)\.[a-z_]+)["\]]')
+RULE_RE = re.compile(r'["\[]((?:read|detect|xml|pdf|limit|map|xsd|validate)\.[a-z_]+)["\]]'
+                     r"|'((?:invoice|mapping|encode)\.(?!pdf|xml|csv)[a-z_0-9]+)'")  # the second: rejection codes in the IDoc macros
 RULE_DOCS = ["docs/guides/03-errors.md", "docs/guides/02-validation.md"]
 
 
@@ -330,7 +337,7 @@ def check_rule_reference(add):
             with open(path, encoding="utf-8") as fh:
                 for i, line in enumerate(fh, 1):
                     for m in RULE_RE.finditer(line):
-                        rules.setdefault(m.group(1), (os.path.relpath(path, REPO_ROOT), i))
+                        rules.setdefault(m.group(1) or m.group(2), (os.path.relpath(path, REPO_ROOT), i))
     documented = ""
     for d in RULE_DOCS:
         with open(os.path.join(REPO_ROOT, d), encoding="utf-8") as fh:

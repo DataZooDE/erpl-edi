@@ -12,27 +12,29 @@ SELECT CASE WHEN count(DISTINCT document_key) FILTER (WHERE rejection LIKE '%has
             THEN 'PASS unknown vendors are rejections' ELSE error('FAIL vendor rejections') END
 FROM invoice_to_invoic02_fields('inv');
 
--- your mapping: vendor numbers by seller id, the company-code partner, XPP, how KoSIT's seller writes its PO
+-- your mapping, only your own rows (it lies over the shipped one): vendor numbers by seller id, the company-code partner, XPP, how KoSIT's seller writes its PO
 -- lines ('6171175.1' = PO 6171175, item 1), and that both vendors quote your own PO numbers
-CREATE TABLE my_map AS FROM invoic02_default_mapping();
-INSERT INTO my_map VALUES
+CREATE TABLE my_map (kind VARCHAR, source VARCHAR, target VARCHAR, note VARCHAR);
+INSERT INTO my_map (kind, source, target, note) VALUES
   ('vendor', '0088:587451236587', '0000100042', 'akretion seller, by GLN'),
   ('vendor', 'VAT:DE 123456789', '0000100001', 'KoSIT seller'),
   ('buyer_partner', '*', '1000', 'one company code'),
   ('unit', 'XPP', 'PCE', 'piece'),
   ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'writes <PO>.<item>'),
   ('po_number', '0000100042|*', '*', 'quotes our PO numbers'),
-  ('po_number', '0000100001|*', '*', 'quotes our PO numbers');
+  ('po_number', '0000100001|*', '*', 'quotes our PO numbers'),
+  ('tax_code', 'E/0', 'V0', 'exempt'), ('tax_code', 'K/0', 'VE', 'intra-community supply');
 
 -- the PDF has allowances and charges on the whole invoice and names another payee. SAP's INVOIC02 inbound reads
 -- neither, so they are rejections, never silently lost
-SELECT CASE WHEN list_sort(list(DISTINCT regexp_extract(rejection, 'not_carried ''([a-z_]+)''', 1))) = ['allowance_charge', 'payee']
+SELECT CASE WHEN list_sort(list(DISTINCT source)) = ['allowance_charge', 'payee'] AND bool_and(code = 'invoice.not_carried')
             THEN 'PASS content INVOIC02 cannot carry is a rejection' ELSE error('FAIL not_carried') END
 FROM invoice_to_invoic02_fields('inv', mapping := 'my_map') WHERE rejection IS NOT NULL;
 
 -- accept it only when somebody handles it outside the IDoc; here: the clerk
-UPDATE my_map SET target = 'accept', note = 'the clerk books charges and sets the payee'
-WHERE kind = 'not_carried' AND source IN ('allowance_charge', 'payee');
+INSERT INTO my_map (kind, source, target, note) VALUES
+  ('not_carried', 'allowance_charge', 'accept', 'the clerk books the charges'),
+  ('not_carried', 'payee', 'accept', 'the clerk sets the payee');
 
 CREATE TABLE f AS SELECT * FROM invoice_to_invoic02_fields('inv', mapping := 'my_map');
 
@@ -66,13 +68,20 @@ FROM f WHERE number = '123456XX' AND segnam = 'E1EDP02';
 DELETE FROM my_map WHERE kind = 'po_item_rule' AND source = '0000100001';
 SELECT CASE WHEN count(*) = 1 THEN 'PASS an unresolvable PO line is a rejection' ELSE error('FAIL PO line rejection') END
 FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
-WHERE rejection LIKE 'order line reference ''6171175.1'' gives no PO item%';
+WHERE code = 'mapping.missing' AND kind = 'po_item' AND source = '6171175.1';
 
 -- a vendor that quotes its customer's own reference: KoSIT 01.10a's 'Dummywert' becomes your PO 4500000123
 CREATE TABLE inv10 AS SELECT * FROM read_invoice('test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml');
-INSERT INTO my_map VALUES
+INSERT INTO my_map (kind, source, target, note) VALUES
   ('vendor', 'VAT:DE123456789', '0000100002', 'KoSIT 01.10a seller'),
   ('po_number', '0000100002|Dummywert', '4500000123', 'their reference for our PO 4500000123');
 SELECT CASE WHEN list_sort(list(DISTINCT value)) = ['4500000123'] AND count(*) = 2
             THEN 'PASS quoted reference Dummywert -> PO 4500000123' ELSE error('FAIL po_number') END
 FROM invoice_to_invoic02_fields('inv10', mapping := 'my_map') WHERE field_name = 'BELNR' AND qualifier = '001';
+
+-- an incomplete invoice never becomes an IDoc: KoSIT 01.01a with its currency and totals cut out
+SELECT CASE WHEN list_sort(list(rejection)) = ['the invoice has no amount due (BT-115)', 'the invoice has no currency (BT-5)',
+                                               'the invoice has no gross total (BT-112)', 'the invoice has no net total (BT-109)']
+            THEN 'PASS an incomplete invoice is a rejection that says what is missing' ELSE error('FAIL incomplete') END
+FROM invoice_to_invoic02_fields('test/data/xsd_mutants/cii_missing_settlement.xml', mapping := 'my_map')
+WHERE code = 'invoice.incomplete';

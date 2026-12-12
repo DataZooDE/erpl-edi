@@ -53,13 +53,22 @@ a rejection with the encoder's reason.
 ### Mapping table
 `(kind VARCHAR, source VARCHAR, target VARCHAR, note VARCHAR)`, one row per conversion:
 - lookup by `(kind, source)`; a `source` of `*` is the fallback for any value;
-- a `target` of `*` passes the source through; an empty target means "do not write this";
+- an exact row wins over `*`, also a shipped exact row over a customer's `*`: otherwise `document_type, *, INVO`
+  would turn credit notes (shipped `381`) into invoices;
+- a `target` of `*` passes the source through; an empty target means "do not write this", and for `vendor` and
+  `buyer_partner` "not filled in yet" (a rejection);
 - no row and no fallback: the invoice is rejected (`mapping <name> has no <kind> for '<source>'`);
 - two rows for one `(kind, source)`: the query fails (`<kind> '<source>' has 2 targets`), never
   resolved by row order.
 
-Customers copy the default (`CREATE TABLE my_map AS FROM invoic02_default_mapping()`), edit rows and
-pass `mapping := 'my_map'`. In the agentic set-up the table lives next to the mapping macro in an
+**The customer's mapping overlays the shipped one** (user decision 2026-12-12, before the first release): it holds only
+the customer's rows, each replaces the shipped row of the same `(kind, source)`. A full copy would be frozen at its
+version and miss every kind a later release adds. The price of an overlay is that a typo would silently mean "the
+shipped row", so an unknown kind, an unknown source of a closed kind, a NULL target, a missing column, a duplicate
+row or two sources sharing a qualifier stop the query and name the mapping and the row. `scope` is reserved as a
+column name (rows per company code, if a customer needs them); today it is one mapping and one call per company code.
+
+Customers pass `mapping := 'my_map'`. In the agentic set-up the table lives next to the mapping macro in an
 anofox-scenario branch and is merged with it.
 
 Shipped default. The evidence is kept in three grades, because a fixed value of a domain is not the
@@ -123,10 +132,27 @@ argument rule; the arguments are SQL-quoted, so no user value reaches SQL unquot
 
 ### Rejections, never truncation
 A rejection is an invoice-level verdict with reasons: a mapping gap, a non-invoice row of
-`read_invoice` (`not an invoice (read.not_an_invoice)`), or an encoder reason
+`read_invoice` (`invoice.not_an_invoice`), or an encoder reason
 (`… is 40 characters, the field holds 35`). By default `invoice_to_invoic02` fails when any
 invoice is rejected and names `invoice_to_invoic02_rejections`; `skip_rejected := true` leaves the
 rejected invoices out (and only them). A rejected invoice never yields a partial IDoc.
+
+### Stable codes, admission and identity (2026-12-12, hands-on crew review)
+- `_fields` and `_rejections` carry `code` (`mapping.missing`, `mapping.invalid`, `invoice.*`, `encode.value`; the
+  table is in docs/guides/03-errors.md), `kind` and `source` (the mapping row that would settle it) and the place
+  (`segnam`, `qualifier`, `seg_index`, `parent_index`). Match on the code; messages may change.
+- An invoice without number, issue date, document type, currency, seller, buyer, net or gross total or amount due is
+  rejected. A reader warning and an unexplained amount due are `not_carried` kinds (`reader_warning`, `payable`).
+- `invoice.po_conflict`: the header's order reference and the `<PO>` of a `<PO>.<item>` line reference must map to
+  the same PO. The header does not win over the line: the item number belongs to the line's PO.
+- At 0% VAT the category decides the tax code, not the rate, so the shipped empty `tax_code` fallback does not count
+  there: the customer needs a row per category.
+- Records carry `filename`, `document_index` and `number`. `document_key` numbers the rows of one call in a stable
+  order. Duplicates, arithmetic beyond the line total and XSD validity stay outside the macros (guide 01 and 04).
+- The kinds that grow with the customer (`vendor`, `buyer_partner`, `po_number`, `po_item`, `po_item_rule`) are joined
+  per invoice instead of carried as one map per row: 10,000 invoices with 10,000 vendors take 10 s and 5 GB (before:
+  out of memory at 16 GB with 1,000 vendors).
+- A string is SQL only in parentheses. Everything else is a file or a name, and a name is always quoted.
 
 ### Content the inbound does not read (2026-12-12)
 SOURCE-4 lists the fields the invoice inbound takes from an INVOIC02. It names no E1EDK05/E1EDP05
@@ -136,7 +162,7 @@ prepaid amount. The first version of the slice dropped all of it without a word,
 KoSIT 01.02a, one of its own test invoices.
 
 - Each kind is a whole-invoice rejection (no segment, no field) unless the mapping's `not_carried` row says
-  `accept`. A missing row and any other target reject, so a mapping copied before 2026-12-12 stays safe.
+  `accept`. Any other target rejects.
 - E1EDK05 is not written instead: the segment exists, but nothing documented reads it, so writing it would
   only move the loss into SAP. A target with an exit (EXIT_SAPLMRMH_011 covers only vendor, company code and tax
   code) can get a third `not_carried` target when a customer has one.
@@ -161,8 +187,8 @@ CTEs on use (checked on 2.0.1), so this error comes before any "function does no
   `LOAD erpl_idoc`. Dictionary and tree: `test/data/committed/idoc`.
   `make idoc_extension` INSTALLs the signed community build into `build/erpl_idoc_ext` (a bare
   downloaded file is refused: LOAD needs the `.info` that records the community repository), and
-  edi.mk exports the variable when it is there. Without either variable the file is skipped, so CI
-  does not break; `require erpl_idoc` is not used because the 2.0.1 runner fails, not skips, on an
+  edi.mk exports the variable when it is there. Without it the file is skipped in an ad-hoc run; CI and
+  `make gate` install erpl_idoc and set `ERPL_EDI_REQUIRE_IDOC=1`, which fails instead. `require erpl_idoc` is not used because the 2.0.1 runner fails, not skips, on an
   extension it does not know.
 
 ### Partners, units and PO items are the sender's mapping (user decision 2026-12-11)

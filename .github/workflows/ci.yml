@@ -77,8 +77,10 @@ jobs:
         run: make -f make/edi.mk fixtures fixtures_verify
       - name: Build
         run: make release
+      - name: Install erpl_idoc (the INVOIC02 record tests must not be skipped)
+        run: make idoc_extension
       - name: sqllogictest
-        run: make sql_tests
+        run: ERPL_EDI_REQUIRE_IDOC=1 make sql_tests
       - name: Story checks (ulimit battery, remote over loopback, telemetry sentinel)
         run: ERPL_EDI_REQUIRE_REMOTE=1 make process_tests
 

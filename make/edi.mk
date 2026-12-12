@@ -38,7 +38,7 @@ export ERPL_EDI_REQUIRE_FIXTURES ?= 1
 endif
 # erpl_idoc for DuckDB v2.0.1, for the INVOIC02 tests (test/sql/invoic02_records.test). `make idoc_extension`
 # installs the community build (signed; LOAD needs its .info file, so it is INSTALLed, not downloaded) into
-# its own extension directory. Without it that test is skipped.
+# its own extension directory. Without it that test is skipped, or fails with ERPL_EDI_REQUIRE_IDOC=1 (CI, make gate).
 IDOC_EXT_DIR ?= $(abspath build/erpl_idoc_ext)
 .PHONY: idoc_extension
 idoc_extension:
@@ -51,6 +51,8 @@ endif
 .PHONY: sql_tests process_tests
 # The sqllogictests: offline, no ports.
 sql_tests:
+	@if [ -n "$(ERPL_EDI_REQUIRE_IDOC)" ] && [ -z "$(ERPL_EDI_IDOC_EXT_DIR)" ]; then \
+	    echo "FAIL erpl_idoc is missing, so invoic02_records.test would be skipped: run make idoc_extension"; exit 1; fi
 	@for t in test/sql/*.test; do $(UNITTEST) --test-dir . "$$t" || exit 1; done
 
 # Story checks that need a process around DuckDB: the hostile battery under ulimit -v, the remote read
@@ -110,7 +112,8 @@ gate:
 	ERPL_EDI_REQUIRE_FIXTURES=1 $(MAKE) fixtures_verify
 	GEN=ninja $(MAKE) release
 	$(MAKE) core_tests
-	ERPL_EDI_REQUIRE_FIXTURES=1 $(MAKE) sql_tests
+	$(MAKE) idoc_extension
+	ERPL_EDI_REQUIRE_FIXTURES=1 ERPL_EDI_REQUIRE_IDOC=1 $(MAKE) sql_tests
 	ERPL_EDI_REQUIRE_REMOTE=1 $(MAKE) process_tests
 	$(MAKE) fuzz
 	$(MAKE) xsd_diff
