@@ -295,3 +295,54 @@ SELECT status, [w.message FOR w IN warnings IF w.rule = 'map.not_yet'][1]
 FROM read_invoice('test/data/committed/akretion/xml/order-x-basic.xml');
 ----
 not_an_invoice	no mapping to the order class for order-x 1.0 yet; its source tree is in the raw column (read_document, or read_invoice with include_raw := true)
+
+# ---- hands-on crew findings ------------------------------------------------------------------------
+
+# status 'ok' means the core fields are there: a missing one is a map.missing warning at its column
+query TTT
+SELECT parse_filename(filename), status, [w.rule || '@' || w.location FOR w IN warnings]
+FROM read_invoice('test/data/xsd_mutants/{cii_missing_settlement,cii_missing_id,ubl_missing_issuedate,ubl_year_zero}.xml')
+ORDER BY 1;
+----
+cii_missing_id.xml	warning	[map.missing@number]
+cii_missing_settlement.xml	warning	[map.missing@currency, map.missing@totals.payable]
+ubl_missing_issuedate.xml	warning	[map.missing@issue_date]
+ubl_year_zero.xml	warning	[map.value@issue_date]
+
+query T
+SELECT warnings[1].message FROM read_invoice('test/data/xsd_mutants/ubl_year_zero.xml');
+----
+'0000-04-04' is not a plausible date (the year is outside 1900-2999); issue_date is NULL
+
+# one value, one warning, at the column (no second warning at an XPath)
+query TT
+SELECT parse_filename(filename), [w.rule || '@' || w.location FOR w IN warnings]
+FROM read_invoice('test/data/xsd_mutants/{ubl_bad_amount,ubl_bad_date}.xml')
+ORDER BY 1;
+----
+ubl_bad_amount.xml	[map.value@totals.payable]
+ubl_bad_date.xml	[map.value@issue_date]
+
+# allow_empty decides whether "nothing to read" is an error: a NULL list (no new files tonight) reads nothing
+statement ok
+SET VARIABLE new_files = (SELECT list(file) FROM glob('test/data/committed/no_such_folder/*'));
+
+query I
+SELECT count(*) FROM read_invoice(getvariable('new_files'), allow_empty := true);
+----
+0
+
+statement error
+SELECT count(*) FROM read_invoice(getvariable('new_files'));
+----
+files is NULL
+
+statement error
+SELECT count(*) FROM read_invoice([]::VARCHAR[]);
+----
+the list of files is empty [read.no_files]
+
+query I
+SELECT count(*) FROM read_invoice([]::VARCHAR[], allow_empty := true);
+----
+0

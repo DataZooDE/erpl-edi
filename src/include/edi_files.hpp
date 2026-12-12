@@ -4,6 +4,7 @@
 // last UTF-8 guard before a DuckDB Value.
 
 #include "duckdb.hpp"
+#include "edi_core.hpp"
 
 namespace duckdb {
 
@@ -16,6 +17,11 @@ vector<string> ResolvePaths(ClientContext &context, const Value &arg, const stri
 //! Read a whole file. Every failure is an edi::EdiError: read.io (cannot open, short or failed read)
 //! or limit.input_bytes (larger than max_size), so the callers turn it into an error row.
 string ReadWholeFile(ClientContext &context, const string &path, idx_t max_size);
+
+//! The core's budgets for one file of file_size bytes. Memory grows with threads x these budgets, so the
+//! decompressed budget follows what an e-invoice can need: its streams (a few times the file) plus one
+//! embedded invoice of at most maximum_object_size, never more than the core's 256 MiB.
+edi::Limits FileLimits(idx_t maximum_object_size, idx_t file_size);
 
 //! Everything the core returns should be valid UTF-8; this is the last line of defence before
 //! DuckDB's Value. Same repair as the core (one U+FFFD per maximal invalid subpart).

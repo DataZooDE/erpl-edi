@@ -38,7 +38,7 @@ is detected from the content, never from the file name. Three habits for real in
 
 | `status` | Means |
 |---|---|
-| `ok` | an invoice, read and mapped, no warnings |
+| `ok` | an invoice, read and mapped, no warnings; number, issue date, currency and amount due are there (parsed, not approved) |
 | `warning` | read and mapped, with warnings (a value that did not fit its column is NULL; see `warnings`) |
 | `unmapped` | recognised but not mapped yet (ZUGFeRD 1.0, KSeF; in `read_document` also orders); use `raw` |
 | `not_an_invoice` | `read_invoice` only: another document class (an Order-X order) |
@@ -97,9 +97,19 @@ FROM read_invoice('test/data/committed/kosit/**', ignore_errors := true, allow_e
 SELECT status, count(*) FROM inbox_run GROUP BY ALL ORDER BY ALL;
 ```
 
-Ready to book = `status = 'ok'`, no `validate_document` finding with `severity = 'error'` for the file
-(join on `filename`; see the erpl-edi-validate skill), and the line totals add up. Export with `COPY`:
-Parquet keeps the nested types, CSV needs flat columns.
+`status = 'ok'` means read, not approved. Before booking, check per invoice (guide 01 §6 has the query):
+no `validate_document` finding with `severity = 'error'` (join on `filename`); lines, VAT and payable add
+up (`payable = tax_inclusive - prepaid + rounding`); and no duplicate (same `coalesce(seller.vat_id,
+seller.name)`, `number`, `currency`: the same invoice often arrives as PDF and XML). A NULL check holds
+the invoice. Credit notes (`type_code` 381 and other credit codes) carry positive amounts: negate them
+when netting per supplier. `due_date` is often NULL with the terms only in `payment.terms`: route those to
+review instead of dropping them. Export with `COPY`: Parquet keeps the nested types, CSV needs flat columns
+(include `type_code`, `currency`, `due_date`, `payment.terms`).
+
+For a nightly job that reads only new files: `SET VARIABLE new_files = (SELECT list(file) FROM glob(...)
+WHERE file NOT IN (SELECT filename FROM ingested))`, then
+`read_invoice(getvariable('new_files'), ignore_errors := true, allow_empty := true)`; a NULL list with
+`allow_empty` reads nothing.
 
 ## Fields outside the model: `raw`
 
@@ -163,8 +173,8 @@ Warnings (the file reads; `status = 'warning'` unless the note is `info`):
 
 | Rule | Meaning |
 |---|---|
+| `map.missing` | no number, issue date, currency or amount due: `location` names the column; the row is `warning` |
 | `map.value` | a value does not fit its column (not a number, too large, impossible date): NULL, `location` names the column (`totals.payable`); extra decimals are rounded with this warning |
-| `map.date` | a CII date does not match its format: the date is NULL |
 | `map.base64` | an attachment is not valid base64: its content is NULL |
 | `map.not_yet` | recognised, no mapping yet: use `raw` |
 | `read.not_an_invoice` | `read_invoice` got a non-invoice: invoice columns NULL |

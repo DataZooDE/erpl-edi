@@ -38,8 +38,8 @@ FROM run WHERE filename LIKE '%cii_amount_comma.xml';
 SELECT CASE WHEN count(*) = 0 THEN 'PASS an empty inbox gives zero rows' ELSE error('FAIL empty inbox') END
 FROM read_invoice('test/data/committed/no_such_folder/**', allow_empty := true);
 
--- ready to book: status ok, structurally valid, line totals add up
-CREATE TABLE ready AS
+-- pre-booking checks: read cleanly, structurally valid, the sums add up, not a duplicate
+CREATE TABLE checks AS
 WITH findings AS (
     -- the same inbox; validate_document never fails on content, so no ignore_errors is needed
     SELECT filename, count(*) AS violations
@@ -52,13 +52,23 @@ WITH findings AS (
     WHERE severity = 'error'
     GROUP BY filename
 )
-SELECT run.filename, number, totals.payable
+SELECT run.filename, number, totals.payable,
+       status = 'ok' AND coalesce(violations, 0) = 0
+       AND abs(totals.line_net - list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL])) <= 0.01
+       AND abs(totals.tax_exclusive + totals.tax - totals.tax_inclusive) <= 0.01
+       AND abs(totals.tax_inclusive - coalesce(totals.prepaid, 0) + coalesce(totals.rounding, 0) - totals.payable) <= 0.01
+           AS checks_pass,
+       count(*) OVER (PARTITION BY coalesce(seller.vat_id, seller.name), number, currency) > 1 AS duplicate
 FROM run LEFT JOIN findings USING (filename)
-WHERE status = 'ok'
-  AND coalesce(violations, 0) = 0
-  AND abs(totals.line_net - list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL])) <= 0.01;
+WHERE status IN ('ok', 'warning');
 
-SELECT CASE WHEN count(*) = 3 AND sum(payable) = 336.90 * 2 + 104.90
-            THEN 'PASS three invoices are ready to book (2 x 336.90 + 104.90)'
-            ELSE error('FAIL ready to book: ' || count(*) || ' rows, ' || sum(payable)) END
-FROM ready;
+-- invoice 123456XX arrived six times (UBL, CII and the four edited edge copies): every copy is held
+SELECT CASE WHEN count(*) = 6 AND bool_and(number = '123456XX')
+            THEN 'PASS the six copies of invoice 123456XX are held as duplicates'
+            ELSE error('FAIL duplicates: ' || count(*)) END
+FROM checks WHERE duplicate;
+
+SELECT CASE WHEN count(*) = 1 AND sum(payable) = 104.90
+            THEN 'PASS one invoice can be booked: the Factur-X PDF, 104.90'
+            ELSE error('FAIL bookable: ' || count(*) || ' rows, ' || sum(payable)) END
+FROM checks WHERE checks_pass IS TRUE AND NOT duplicate;

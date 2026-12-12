@@ -137,7 +137,7 @@ SELECT count(*) FROM got WHERE error LIKE '%[' || rule || ']%';
 
 # a hybrid-reference file whose /XRefStm overrides free table entries reads, with a warning
 query TT
-SELECT filename.split('/')[-1], [w.rule FOR w IN warnings]
+SELECT filename.split('/')[-1], [w.rule FOR w IN warnings IF w.rule LIKE 'pdf.%']
 FROM read_document('test/data/hostile/pdf/hybrid_*.pdf', include_raw := false) ORDER BY 1;
 ----
 hybrid_gap.pdf	[]

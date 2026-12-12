@@ -57,7 +57,7 @@ void ParseContext::CheckInput(uint64_t bytes) const {
 	if (bytes > limits_.max_input_bytes) {
 		ThrowLimit("limit.input_bytes", "document is " + std::to_string(bytes) + " bytes, more than the limit of " +
 		                                    std::to_string(limits_.max_input_bytes) +
-		                                    " (raise maximum_object_size to read it)");
+		                                    " (" + limits_.input_hint + ")");
 	}
 }
 

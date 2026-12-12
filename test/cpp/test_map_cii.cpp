@@ -613,20 +613,18 @@ TEST_CASE("CII corpus sweep: every fixture maps with the mandatory fields", "[ma
 		std::cout << "SWEEP-WARNINGS:   " << m << "\n";
 }
 
-TEST_CASE("CII unsupported date format yields a warning with an XPath location", "[map][cii]") {
+TEST_CASE("CII date in an unsupported format keeps its source text for the SQL layer to report", "[map][cii]") {
+	// The core maps, the SQL layer judges: one map.value warning at the column (issue_date), not a second
+	// one here at an XPath.
 	std::string xml = Slurp(FX + "factur-x-minimum.xml");
 	auto pos = xml.find("format=\"102\">20260131");
 	REQUIRE(pos != std::string::npos);
 	xml.replace(pos, std::string("format=\"102\"").size(), "format=\"203\"");
 	std::vector<Diagnostic> w;
 	auto inv = MapString(xml, w);
-	CHECK(inv.issue_date.empty());
+	CHECK(inv.issue_date == "20260131");
 	CHECK(inv.number == "F20260023");
-	REQUIRE(w.size() == 1);
-	CHECK(w[0].kind == DiagKind::Mapping);
-	CHECK(w[0].severity == Severity::Warning);
-	CHECK(w[0].rule == "map.date");
-	CHECK(w[0].location == "/rsm:CrossIndustryInvoice/rsm:ExchangedDocument/ram:IssueDateTime");
+	CHECK(w.empty());
 }
 
 TEST_CASE("CII invalid base64 in an attachment warns and continues", "[map][cii]") {

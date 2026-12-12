@@ -141,17 +141,17 @@ FROM glob('test/data/xsd_mutants/*.xml') g LEFT JOIN validate_document('test/dat
 22	0
 
 # CII dates are text in the XSD (udt:DateTimeString format 102): a bad one is structurally valid;
-# read_invoice is where it shows (NULL issue_date, warning map.date)
+# read_invoice is where it shows (NULL issue_date, one map.value warning at issue_date)
 query T
 SELECT document_valid(content) FROM read_blob('test/data/xsd_mutants/valid/cii_date_text.xml');
 ----
 true
 
 query TT
-SELECT issue_date IS NULL, list_contains([w.rule FOR w IN warnings], 'map.date')
+SELECT issue_date IS NULL, [w.rule || '@' || w.location FOR w IN warnings]
 FROM read_invoice('test/data/xsd_mutants/valid/cii_date_text.xml');
 ----
-true	true
+true	[map.value@issue_date]
 
 # XML that is not a recognised e-invoice is not covered by any schema: NULL, and the row says what it is
 query T

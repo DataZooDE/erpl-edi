@@ -152,6 +152,13 @@ public:
 			Warn(path, "'" + Snippet(text) + "' is not a valid calendar date; " + path + " is NULL");
 			return Value(LogicalType::DATE);
 		}
+		// A real calendar date can still be no invoice date: year 0000 would become 1 BC.
+		auto year = duckdb::Date::ExtractYear(cast->GetValue<date_t>());
+		if (year < 1900 || year > 2999) {
+			Warn(path, "'" + Snippet(text) + "' is not a plausible date (the year is outside 1900-2999); " + path +
+			               " is NULL");
+			return Value(LogicalType::DATE);
+		}
 		return std::move(*cast);
 	}
 
@@ -245,6 +252,60 @@ Value AllowanceCharges(Builder &b, const LogicalType &list_type, const std::vect
 }
 
 } // namespace
+
+//! The core fields an invoice cannot be booked without. A NULL one is a map.missing warning (unless a
+//! map.value warning already explains why it is NULL), so status 'ok' means: read, mapped, bookable minimum.
+static void MissingCoreFields(const Value &invoice, const LogicalType &T, std::vector<edi::Diagnostic> &warnings) {
+	struct Core {
+		const char *path, *label;
+	};
+	static const Core CORE[] = {{"number", "an invoice number (BT-1)"},
+	                            {"issue_date", "an issue date (BT-2)"},
+	                            {"currency", "a currency (BT-5)"},
+	                            {"totals.payable", "an amount due for payment (BT-115)"}};
+	auto field = [&](const string &path) -> Value {
+		if (invoice.IsNull()) {
+			return Value();
+		}
+		auto dot = path.find('.');
+		auto &children = StructValue::GetChildren(invoice);
+		auto &types = StructType::GetChildTypes(T);
+		for (idx_t i = 0; i < types.size(); i++) {
+			if (types[i].first == path.substr(0, dot)) {
+				if (dot == string::npos || children[i].IsNull()) {
+					return children[i];
+				}
+				auto &sub = StructValue::GetChildren(children[i]);
+				auto &sub_types = StructType::GetChildTypes(types[i].second);
+				for (idx_t j = 0; j < sub_types.size(); j++) {
+					if (sub_types[j].first == path.substr(dot + 1)) {
+						return sub[j];
+					}
+				}
+			}
+		}
+		throw InternalException("MissingCoreFields: no field %s in edi_invoice", path);
+	};
+	for (auto &c : CORE) {
+		if (!field(c.path).IsNull()) {
+			continue;
+		}
+		bool explained = false;
+		for (auto &w : warnings) {
+			explained |= w.location == c.path;
+		}
+		if (explained) {
+			continue;
+		}
+		Diagnostic d;
+		d.kind = edi::DiagKind::Mapping;
+		d.severity = edi::Severity::Warning;
+		d.rule = "map.missing";
+		d.location = c.path;
+		d.message = string("the invoice has no ") + c.label + "; " + c.path + " is NULL";
+		warnings.push_back(std::move(d));
+	}
+}
 
 Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<edi::Diagnostic> &warnings,
                      ClientContext *context) {
@@ -416,6 +477,7 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 	        {"totals", std::move(totals)},
 	        {"lines", B::List(lines_t, std::move(lines))},
 	        {"attachments", B::List(att_t, std::move(attachments))}});
+	MissingCoreFields(result, T, warnings);
 	if (result.IsNull()) {
 		// An invoice row always has its columns; an all-empty invoice is a struct of NULLs.
 		vector<Value> nulls;

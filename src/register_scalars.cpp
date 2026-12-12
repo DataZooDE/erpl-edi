@@ -4,6 +4,7 @@
 #include "erpl_edi_functions.hpp"
 #include "erpl_edi_banner.hpp"
 #include "edi_doc.hpp"
+#include "edi_files.hpp"
 #include "edi_types.hpp"
 
 #include "edi_document.hpp"
@@ -71,9 +72,13 @@ Value Str(string s) {
 	return Value(std::move(s));
 }
 
-//! The parse context of one scalar call: default limits plus the query's interrupt state.
-edi::ParseContext ScalarContext(ExpressionState &state) {
-	edi::ParseContext ctx;
+//! The parse context of one scalar call: the core's input limit (64 MiB), a decode budget that follows the
+//! input size (as for files), and the query's interrupt state.
+edi::ParseContext ScalarContext(ExpressionState &state, idx_t size) {
+	auto limits = FileLimits(edi::Limits().max_input_bytes, size);
+	limits.input_hint = "the document_* and pdf_* functions take at most 64 MiB; read a larger file with "
+	                    "read_document(path, maximum_object_size := ...)";
+	edi::ParseContext ctx(limits);
 	auto &context = state.GetContext();
 	ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
 	return ctx;
@@ -102,7 +107,7 @@ void DetectFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	ForEachRow(args, result, [&](const string &bytes) {
 		child_list_t<Value> s;
 		try {
-			auto ctx = ScalarContext(state);
+			auto ctx = ScalarContext(state, bytes.size());
 			edi::ParseOptions opt;
 			opt.include_raw = false;
 			opt.map = false; // detection only
@@ -137,7 +142,7 @@ void DetectFun(DataChunk &args, ExpressionState &state, Vector &result) {
 void ParseJsonFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	ForEachRow(args, result, [&](const string &bytes) {
 		try {
-			auto ctx = ScalarContext(state);
+			auto ctx = ScalarContext(state, bytes.size());
 			edi::ParseOptions opt;
 			opt.include_raw = false;
 			auto docs = edi::ParseDocuments(edi::ByteView(bytes), ctx, opt);
@@ -176,7 +181,7 @@ void AttachmentsFun(DataChunk &args, ExpressionState &state, Vector &result) {
 			return Value(LogicalType::LIST(child));
 		}
 		try {
-			auto ctx = ScalarContext(state);
+			auto ctx = ScalarContext(state, bytes.size());
 			auto info = edi::ReadPdf(edi::ByteView(bytes), ctx);
 			vector<Value> out;
 			for (auto &a : info.attachments) {

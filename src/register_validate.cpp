@@ -113,11 +113,6 @@ void ValidateFile(ClientContext &context, const ValidateBindData &bind, const st
 	if (context.IsInterrupted()) {
 		throw InterruptException();
 	}
-	// The same input limit as read_document: maximum_object_size bounds the file and the parse.
-	edi::Limits limits;
-	limits.max_input_bytes = bind.maximum_object_size;
-	edi::ParseContext ctx(limits);
-	ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
 	try {
 		string bytes;
 		try {
@@ -128,6 +123,9 @@ void ValidateFile(ClientContext &context, const ValidateBindData &bind, const st
 			out.rows.push_back({-1, "", edi::FindingFor(e.diag)});
 			return;
 		}
+		// The same limits as read_document: maximum_object_size bounds the file and the parse.
+		edi::ParseContext ctx(FileLimits(bind.maximum_object_size, bytes.size()));
+		ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
 		for (auto &doc : edi::ValidateDocuments(edi::ByteView(bytes), ctx, bind.schema, bind.max_violations)) {
 			for (auto &r : doc.rows) {
 				out.rows.push_back(
