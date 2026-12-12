@@ -475,6 +475,17 @@ XmlDocument ParseXml(ByteView bytes, ParseContext &ctx) {
 			if (res.status == pugi::status_out_of_memory) {
 				ThrowLimit("limit.memory", "out of memory while parsing XML");
 			}
+			// An error at (or within a few bytes of) the end of the input is a cut-off file, not a typo.
+			// Offsets are in the buffer pugixml saw, so only byte-for-byte encodings are compared.
+			bool byte_exact = enc.kind == EncKind::Utf8Scan || enc.kind == EncKind::Cp1252;
+			bool structural = res.status != pugi::status_no_document_element && res.status != pugi::status_file_not_found &&
+			                  res.status != pugi::status_io_error && res.status != pugi::status_internal_error &&
+			                  res.status != pugi::status_append_invalid_root;
+			if (byte_exact && structural && res.offset >= 0 && static_cast<size_t>(res.offset) <= bytes.size &&
+			    static_cast<size_t>(res.offset) + 8 >= bytes.size) {
+				ThrowParse("xml.malformed", "the XML ends unexpectedly at byte " + std::to_string(res.offset) +
+				                                " (truncated file?)");
+			}
 			ThrowParse("xml.malformed", std::string("malformed XML: ") + res.description() + " at byte " +
 			                                std::to_string(res.offset));
 		}
