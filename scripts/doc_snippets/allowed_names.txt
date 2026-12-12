@@ -14,3 +14,4 @@ erpl_edi_rs	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2
 erpl_edi_rs_abi_version	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2
 erpl_edi_rust_abi	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2
 erpl-edi-rs	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2
+edi_xsd_gen_	file name prefix of the generated XSD rule tables (src/edi/edi_xsd_gen_*.cpp), not a SQL name

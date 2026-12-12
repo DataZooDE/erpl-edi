@@ -55,7 +55,7 @@ SETTING_RE = re.compile(r"\b(erpl_edi_[a-z0-9_]+)\b")
 SKILL_RE = re.compile(r"(?<![\w/.-])(erpl-edi-[a-z0-9-]*[a-z0-9])\b")
 COMMAND_RE = re.compile(r"/erpl-edi:([a-z0-9-]+)")
 # Doc SQL may only read files that ship with the repository.
-FIXTURE_RE = re.compile(r"test/data/(?!committed/)[A-Za-z0-9_./-]+")
+FIXTURE_RE = re.compile(r"test/data/(?!committed/|xsd_mutants/|hostile/)[A-Za-z0-9_./-]+")
 PLUGIN_DIR = os.path.join(REPO_ROOT, "plugins", "erpl-edi")
 CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
 
@@ -238,7 +238,7 @@ def main():
                 add("FAIL", f, 0, ref, f"unknown function or setting name {ref}")
         for block, line in sql_blocks(text):
             for ref in FIXTURE_RE.findall(block):
-                add("FAIL", f, line, ref, "doc SQL may only read test/data/committed/** (fetched fixtures are not there for readers)")
+                add("FAIL", f, line, ref, "doc SQL may only read committed test data (test/data/committed, xsd_mutants, hostile); fetched fixtures are not there for readers")
         for ref in set(SKILL_RE.findall(text)):
             if ref not in skills and ref not in allowed:
                 add("FAIL", f, 0, ref, f"unknown plugin skill {ref}")

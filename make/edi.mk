@@ -56,6 +56,22 @@ fixtures:
 fixtures_verify:
 	ERPL_EDI_REQUIRE_FIXTURES=1 uv run --no-project scripts/fixtures.py verify
 
+# Regenerate the XSD rule tables (src/edi/edi_xsd_gen_*.cpp, committed) from the fetched Mustang schemas.
+.PHONY: xsd_tables
+xsd_tables:
+	@test -d test/data/external/mustang-xsd || { echo "missing fixtures: run make fixtures"; exit 1; }
+	python3 codegen/xsd_codegen.py test/data/external/mustang-xsd src/edi
+
+.PHONY: xsd_diff
+# Structural validation vs libxml2 over every corpus file and schema (local only: needs xmllint),
+# plus the codegen unit tests and a check that the committed tables are current.
+xsd_diff:
+	python3 -m unittest codegen/test_xsd_codegen.py
+	$(MAKE) xsd_tables && git diff --exit-code -- 'src/edi/edi_xsd_gen_*.cpp'
+	python3 scripts/gen_xsd_mutants.py && git diff --exit-code -- test/data/xsd_mutants
+	python3 scripts/xsd_oracle.py
+	uv run --script scripts/xsd_diff.py
+
 .PHONY: check_docs examples validate_plugin gate
 check_docs:
 	python3 scripts/check_doc_snippets.py
@@ -85,6 +101,7 @@ gate:
 	ERPL_EDI_REQUIRE_FIXTURES=1 $(MAKE) sql_tests
 	ERPL_EDI_REQUIRE_REMOTE=1 $(MAKE) process_tests
 	$(MAKE) fuzz
+	$(MAKE) xsd_diff
 	$(MAKE) check_docs
 	$(MAKE) examples
 	$(MAKE) validate_plugin
