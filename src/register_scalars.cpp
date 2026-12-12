@@ -105,6 +105,7 @@ void DetectFun(DataChunk &args, ExpressionState &state, Vector &result) {
 			auto ctx = ScalarContext(state);
 			edi::ParseOptions opt;
 			opt.include_raw = false;
+			opt.map = false; // detection only
 			auto docs = edi::ParseDocuments(edi::ByteView(bytes), ctx, opt);
 			auto &d = docs.at(0).detection;
 			// Well-formed but not a business document we know: say so, as for non-XML input.

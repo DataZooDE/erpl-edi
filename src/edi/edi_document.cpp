@@ -53,15 +53,21 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options) {
 		out.raw_json = RawJson(doc);
 	}
 	const auto &d = out.detection;
+	if (!options.map) {
+		return out;
+	}
 	if (d.document_class == "invoice") {
 		// CII D16B+ only: ZUGFeRD 1.0 (root CrossIndustryDocument, ram :12) is another schema.
 		if (d.syntax == "cii" && doc.root.name == "CrossIndustryInvoice") {
-			out.document_json = InvoiceToJson(MapCiiInvoice(doc, out.warnings));
+			out.invoice = std::make_shared<const Invoice>(MapCiiInvoice(doc, out.warnings));
 		} else if (d.syntax == "ubl") {
-			out.document_json = InvoiceToJson(MapUblInvoice(doc, out.warnings));
+			out.invoice = std::make_shared<const Invoice>(MapUblInvoice(doc, out.warnings));
+		}
+		if (out.invoice && options.document_json) {
+			out.document_json = InvoiceToJson(*out.invoice);
 		}
 	}
-	if (out.document_json.empty() && !d.document_class.empty()) {
+	if (!out.invoice && !d.document_class.empty()) {
 		Diagnostic w;
 		w.kind = DiagKind::Mapping;
 		w.severity = Severity::Info;

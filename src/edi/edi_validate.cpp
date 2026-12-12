@@ -79,6 +79,7 @@ std::vector<DocumentValidation> ValidateDocuments(ByteView bytes, ParseContext &
 		ParseOptions opts;
 		opts.include_raw = false;
 		opts.keep_xml = true;
+		opts.map = false; // validation needs the tree, not the canonical model
 		docs = ParseDocuments(bytes, ctx, opts);
 	} catch (const EdiError &e) {
 		if (e.diag.rule == "limit.cancelled") {

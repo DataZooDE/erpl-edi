@@ -19,11 +19,14 @@ struct ParseOptions {
 	std::string format = "auto"; // "auto" or a Detection::format / syntax to insist on
 	bool include_raw = true;
 	bool keep_xml = false;      // keep the parsed XML tree in ParsedDocument::xml (validation)
+	bool map = true;            // map to the canonical class (off: detection, raw and xml only)
+	bool document_json = true;  // also serialise the canonical document as JSON (read_document)
 };
 
 struct ParsedDocument {
 	Detection detection;
-	std::string document_json;   // canonical class as JSON ("" if the class has no mapping)
+	std::string document_json;   // canonical class as JSON ("" if not mapped or not requested)
+	std::shared_ptr<const Invoice> invoice; // the mapped invoice (class "invoice" with a mapping), when options.map
 	std::string raw_json;        // grouped raw view ("" if not requested or not available)
 	std::vector<Diagnostic> warnings;
 	std::shared_ptr<const XmlDocument> xml; // the business document's XML tree, when keep_xml
