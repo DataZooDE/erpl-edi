@@ -81,8 +81,13 @@ FROM validate_document('test/data/committed/akretion/xml/factur-x-basicwl.xml', 
 | `xsd.no_schema` | `kind = 'scope'`, severity `info`: ZUGFeRD 1.0, Order-X, or a PDF without an e-invoice | not a violation, not checked; read it with the read-inbox skill |
 
 A file that cannot be opened is a row with `kind = 'io'` and `read.io`. A file that does not parse is a row
-too (`kind` syntax, limit or pdf) with the reader's rule (`xml.doctype`, `pdf.encrypted`, ...). Neither
-fails the query.
+too (`kind` syntax, limit or pdf) with the reader's rule (`xml.doctype`, `xml.encoding`, `pdf.encrypted`,
+...); the read-inbox skill explains each. Neither fails the query, so `validate_document` needs no
+`ignore_errors`; such a file-level row has a NULL `document_index`. In a scheduled job pass
+`allow_empty := true` so an empty folder gives zero rows instead of `read.no_files`.
+
+`xml.encoding` means the bytes are not valid in the declared encoding (typically Latin-1 in a file that
+declares UTF-8). libxml2 rejects such files too; `read_invoice` still reads them, with a warning.
 
 `xsd.attribute_unexpected` on `@xsi:nil` or `@xsi:type` means the sender used XML Schema instance
 attributes that these schemas do not allow. Content inside UBL extensions is checked only where the

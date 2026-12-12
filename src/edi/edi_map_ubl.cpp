@@ -151,12 +151,12 @@ private:
 	bool credit_;
 	std::string base_;
 
-	void Warn(const std::string &rel, const std::string &msg) {
+	void Warn(const std::string &rel, const std::string &msg, const char *rule = "map.value") {
 		Diagnostic d;
 		d.kind = DiagKind::Mapping;
 		d.severity = Severity::Warning;
 		d.location = base_ + rel;
-		d.rule = "map.value";
+		d.rule = rule;
 		d.message = msg;
 		warnings_.push_back(std::move(d));
 	}
@@ -545,7 +545,7 @@ private:
 				if (!DecodeBase64(emb->text, a.content)) {
 					a.content.clear();
 					Warn("/cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject",
-					     "content is not valid base64");
+					     "attachment content is not valid base64", "map.base64");
 				}
 			}
 			a.uri = Cbc(Cac(at, "ExternalReference"), "URI");

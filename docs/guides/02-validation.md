@@ -115,10 +115,23 @@ ORDER BY filename;
 | `xsd.too_many_violations` | the document had more than `max_violations` (default 1000) findings: the first `max_violations` are listed, then this row, and the rest of that document is skipped |
 | `xsd.no_schema` | `kind = 'scope'`, severity `info`: no schema covers the document (ZUGFeRD 1.0, Order-X, other classes, a PDF without an e-invoice). Not a violation. |
 
-A file that cannot be read is a row as well, not a failed query:
+A file that cannot be read is a row as well, not a failed query, so `validate_document` needs no
+`ignore_errors`:
 - a path that does not exist or cannot be opened gives `kind = 'io'` and the rule `read.io`;
 - a file that does not parse gives `kind` `syntax`, `limit` or `pdf`, with the reader's rule
-  (`xml.doctype`, `limit.nodes`, `pdf.encrypted`, …; see guide 01).
+  (`xml.doctype`, `xml.encoding`, `limit.nodes`, `pdf.encrypted`, …).
+
+Such a file-level row has a NULL `document_index`: there is no document in it. Every rule, what it
+means and what to do: [03 Errors and warnings](03-errors.md).
+
+For a scheduled run over a folder, `allow_empty := true` turns "no files match" into zero rows, and
+`maximum_object_size` (16 MiB by default) bounds both the file and its parse:
+
+```sql
+SELECT kind, rule, count(*) AS findings
+FROM validate_document('test/data/committed/kosit/**', allow_empty := true)
+GROUP BY ALL ORDER BY ALL;
+```
 
 ## Details worth knowing
 

@@ -55,7 +55,7 @@ SETTING_RE = re.compile(r"\b(erpl_edi_[a-z0-9_]+)\b")
 SKILL_RE = re.compile(r"(?<![\w/.-])(erpl-edi-[a-z0-9-]*[a-z0-9])\b")
 COMMAND_RE = re.compile(r"/erpl-edi:([a-z0-9-]+)")
 # Doc SQL may only read files that ship with the repository.
-FIXTURE_RE = re.compile(r"test/data/(?!committed/|xsd_mutants/|hostile/)[A-Za-z0-9_./-]+")
+FIXTURE_RE = re.compile(r"test/data/(?!committed/|xsd_mutants/|hostile/|edge/)[A-Za-z0-9_./-]+")
 PLUGIN_DIR = os.path.join(REPO_ROOT, "plugins", "erpl-edi")
 CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
 
@@ -299,6 +299,7 @@ def main():
 
     if not a.files:
         check_plugin(add)
+        check_rule_reference(add)
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as o:
@@ -310,6 +311,32 @@ def main():
     order = ["PASS", "FAIL", "BLOCKED", "LIVE-SKIP", "EXPECTED-ERROR", "SYNOPSIS", "SKIP-NETWORK"]
     print("check_doc_snippets: " + ", ".join(f"{counts.get(s, 0)} {s}" for s in order) + f"  [report: {a.out}]")
     return 1 if counts.get("FAIL") or counts.get("BLOCKED") else 0
+
+
+# Every rule a user can meet is documented: a rule id written in src/ (as "family.name" or
+# [family.name]) must appear in the errors guide or, for xsd.*, in the validation guide.
+RULE_RE = re.compile(r'["\[]((?:read|detect|xml|pdf|limit|map|xsd|validate)\.[a-z_]+)["\]]')
+RULE_DOCS = ["docs/guides/03-errors.md", "docs/guides/02-validation.md"]
+
+
+def check_rule_reference(add):
+    rules = {}
+    for root, _, names in os.walk(os.path.join(REPO_ROOT, "src")):
+        for n in names:
+            if not n.endswith((".cpp", ".hpp")) or n.startswith("edi_xsd_gen_"):
+                continue
+            path = os.path.join(root, n)
+            with open(path, encoding="utf-8") as fh:
+                for i, line in enumerate(fh, 1):
+                    for m in RULE_RE.finditer(line):
+                        rules.setdefault(m.group(1), (os.path.relpath(path, REPO_ROOT), i))
+    documented = ""
+    for d in RULE_DOCS:
+        with open(os.path.join(REPO_ROOT, d), encoding="utf-8") as fh:
+            documented += fh.read()
+    for rule, (path, line) in sorted(rules.items()):
+        if f"`{rule}`" not in documented:
+            add("FAIL", path, line, rule, "rule is not documented in docs/guides/03-errors.md")
 
 
 if __name__ == "__main__":

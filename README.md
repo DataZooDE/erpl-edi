@@ -26,14 +26,17 @@ It is part of the [erpl](https://erpl.io) family, next to
 
 ## ✨ Highlights
 
-- **One function for the whole AP inbox.** `read_invoice('inbox/**/*.{pdf,xml}')` reads ZUGFeRD/Factur-X
-  PDFs, CII and UBL XML in one query and returns one row per invoice.
+- **One function for the whole AP inbox.** `read_invoice('inbox/**', ignore_errors := true)` reads
+  ZUGFeRD/Factur-X PDFs, CII and UBL XML in one query and returns one row per file, with a `status`
+  (`ok`, `warning`, `unmapped`, `not_an_invoice`, `unrecognised`, `error`): nothing in an inbox
+  disappears.
 - **The format comes from the content, never from the file name.** Each row states:
   - the format: `zugferd`, `xrechnung`, `peppol`, `cii`, `ubl` or `order-x`;
   - the syntax and the container;
   - the version and the profile: `MINIMUM` … `EXTENDED`, `XRECHNUNG`, `BIS Billing 3.0`.
 - **Typed EN 16931 model** (`edi_invoice`): `DATE` for dates, `DECIMAL` for amounts, and nested
-  `STRUCT`s and lists for parties, the VAT breakdown, lines and attachments.
+  `STRUCT`s and lists for parties, the VAT breakdown, lines and attachments. A value that does not fit
+  its column is never NULL silently: it comes with a `map.value` warning naming the column.
 - **Nothing is lost.** `read_document` returns the canonical document *and* the complete source tree as
   `VARIANT`. Profile extensions and national fields the model does not cover can be queried from the tree.
 - **Any file system DuckDB has**: local, `s3://`, `https://` and others. Globs with `{a,b}` alternatives
@@ -44,6 +47,9 @@ It is part of the [erpl](https://erpl.io) family, next to
   - check for cancellation while they parse.
   
   With `ignore_errors := true`, a broken file becomes an error row instead of a failed query.
+- **Errors you can act on.** Every problem has a stable rule (`read.no_files`, `xml.doctype`,
+  `map.value`, …), the file and, where there is one, the fix. `error` and `warnings` are structs, so
+  an inbox report is a `GROUP BY error.rule`. [All rules](docs/guides/03-errors.md).
 - **Structural validation with an XPath.** `validate_document` checks each file against the XSD of its
   detected profile (Factur-X/ZUGFeRD MINIMUM … EXTENDED, XRechnung, UBL 2.1) and returns one row per
   violation. `document_valid(content)` is the boolean form. The rules are compiled in; nothing is downloaded.
@@ -105,19 +111,21 @@ SELECT number, l.id, l.item.name, l.quantity, l.unit, l.net_amount, l.vat.rate
 FROM read_invoice('test/data/committed/corpus/CII/EN16931_Einfach.cii.xml'), UNNEST(lines) AS t(l);
 ```
 
-A sanity check that needs no validator: do the line totals add up?
+A sanity check that needs no validator: do the line totals add up? (`IS DISTINCT FROM` also flags a
+missing total, which `<>` would skip.)
 
 ```sql
 SELECT filename, totals.line_net, list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL]) AS sum_lines
 FROM read_invoice('test/data/committed/corpus/CII/*.xml')
-WHERE totals.line_net <> list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL]);
+WHERE totals.line_net IS DISTINCT FROM list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL]);
 ```
 
 Anything outside the model is in `raw`, the source tree. Elements keep their canonical prefix
-(`rsm:`, `ram:`, `ubl:`, `cac:`, `cbc:`). An element that repeats becomes a list:
+(`rsm:`, `ram:`, `ubl:`, `cac:`, `cbc:`). An element that repeats becomes a list. Cast a value out
+with `::VARCHAR`:
 
 ```sql
-SELECT raw."rsm:CrossIndustryInvoice"."rsm:ExchangedDocumentContext"."ram:GuidelineSpecifiedDocumentContextParameter"."ram:ID" AS guideline
+SELECT raw."rsm:CrossIndustryInvoice"."rsm:ExchangedDocumentContext"."ram:GuidelineSpecifiedDocumentContextParameter"."ram:ID"::VARCHAR AS guideline
 FROM read_document('test/data/committed/akretion/xml/factur-x-extended.xml');
 ```
 
@@ -129,21 +137,30 @@ FROM (SELECT unnest(pdf_attachments(content)) AS a
       FROM read_blob('test/data/committed/akretion/pdf/invoice_EN16931.pdf'));
 ```
 
-Errors are rows when you ask for them:
+A whole inbox, the way a scheduled job reads it: every file is a row, a broken file does not stop
+the others, and an empty folder gives no rows instead of an error:
 
 ```sql
-SELECT filename, error
-FROM read_document(['test/data/committed/kosit/LICENSE', 'test/data/committed/akretion/xml/factur-x-basic.xml'],
-                   ignore_errors := true)
-WHERE error IS NOT NULL;
+SELECT status, count(*) AS files
+FROM read_invoice('test/data/committed/**', ignore_errors := true, allow_empty := true)
+GROUP BY ALL ORDER BY ALL;
+```
+
+Errors are structs with a stable rule, so they group and filter cleanly:
+
+```sql
+SELECT filename, error.rule, error.message
+FROM read_invoice('test/data/committed/**', ignore_errors := true)
+WHERE status = 'error';
 ```
 
 ## 📚 Documentation
 
 | Guide | What it covers |
 |---|---|
-| [01 Reading an AP inbox](docs/guides/01-reading-an-inbox.md) | `read_invoice` / `read_document`, formats, profiles, PDFs, globs, errors, `raw` |
+| [01 Reading an AP inbox](docs/guides/01-reading-an-inbox.md) | `read_invoice` / `read_document`, `status`, formats, profiles, PDFs, globs, the daily job, ready-to-book, export, `raw` |
 | [02 Structural validation](docs/guides/02-validation.md) | `validate_document` / `document_valid`, schema per profile, XPath findings, rules |
+| [03 Errors and warnings](docs/guides/03-errors.md) | every rule: what it means, where it shows up, what to do |
 | [Contracts (developers)](docs/dev/CONTRACTS.md) | layers, limits, the raw view, errors, network policy |
 | [Fixture sources](docs/dev/FIXTURE-SOURCES.md) | where every test file comes from, and its licence |
 
@@ -166,19 +183,29 @@ results.
 
 | Function | Returns |
 |---|---|
-| `read_document(files, format := 'auto', ignore_errors := false, maximum_object_size := 16777216, include_raw := true)` | one row per business document. Columns: `filename`, `document_index`, `format`, `syntax`, `container`, `version`, `profile`, `class`, `specification_id`, `document` (VARIANT), `raw` (VARIANT), `warnings`, `error`. |
-| `read_invoice(files, …)` | the same arguments (`include_raw` defaults to false). One row per document: the detection columns plus every field of `edi_invoice`, then `raw`, `warnings` and `error`. A file that is not an invoice (a PDF without embedded XML, an order) is still a row, with NULL invoice columns and the warning `read.not_an_invoice`: nothing in an inbox disappears. |
+| `read_document(files, format := 'auto', ignore_errors := false, allow_empty := false, maximum_object_size := 16777216, include_raw := true)` | one row per business document. Columns: `filename`, `document_index`, `status`, `format`, `syntax`, `container`, `version`, `profile`, `class`, `specification_id`, `document` (VARIANT), `raw` (VARIANT), `warnings`, `error`. `document` and `raw` are only built when the query selects them. |
+| `read_invoice(files, …)` | the same arguments (`include_raw` defaults to false). One row per document: `filename`, `document_index`, `status`, `format`, `syntax`, `container`, `version`, `profile`, every field of `edi_invoice`, then `raw`, `warnings` and `error`. A file that is not an invoice (a PDF without embedded XML, an order) is still a row, with NULL invoice columns and the warning `read.not_an_invoice`. |
 | `document_detect(content)` | what a BLOB or XML text is: STRUCT(format, syntax, container, version, profile, class, specification_id, error). Unknown or hostile input never fails it; it gives `format = 'unknown'` and the reason in `error` (`[detect.unknown]` and others). |
-| `document_parse(content)` | the canonical document of a BLOB or XML text as VARIANT. Fails with the rule: `[detect.unknown]` for input that is not a supported document, `[document.unmapped]` for a document without a model yet. |
+| `document_parse(content)` | the canonical document of a BLOB or XML text as VARIANT. Fails with the rule: `[detect.unknown]` for input that is not a supported document, `[map.not_yet]` for a document without a model yet. |
 | `pdf_attachments(content)` | the embedded files of a PDF BLOB: LIST(STRUCT(name, mime, relationship, description, size, content)). An attachment that cannot be decoded has NULL size and content; input that is not a PDF gives NULL. |
-| `validate_document(files, schema := NULL, maximum_object_size := 16777216, max_violations := 1000)` | one row per structural (XSD) violation, none for a valid document: `filename`, `document_index`, `schema`, `kind` (`xsd`; `scope` for a document no schema covers; `io` for a file that cannot be opened, `syntax`/`limit`/`pdf` for one that does not parse), `severity`, `location` (XPath), `rule`, `message`, `scope` (`structural`). The schema follows the detected profile; `schema :=` names one (`cii-minimum`, `cii-basic-wl`, `cii-basic`, `cii-en16931`, `cii-extended`, `ubl-invoice`, `ubl-creditnote`). |
+| `validate_document(files, schema := NULL, allow_empty := false, maximum_object_size := 16777216, max_violations := 1000)` | one row per structural (XSD) violation, none for a valid document: `filename`, `document_index` (NULL for a file-level row), `schema`, `kind` (`xsd`; `scope` for a document no schema covers; `io` for a file that cannot be opened, `syntax`/`limit`/`pdf` for one that does not parse), `severity`, `location` (XPath), `rule`, `message`, `scope` (`structural`). The schema follows the detected profile; `schema :=` names one (`cii-minimum`, `cii-basic-wl`, `cii-basic`, `cii-en16931`, `cii-extended`, `ubl-invoice`, `ubl-creditnote`). |
 | `document_valid(content [, schema])` | for a BLOB or XML text: true if it passes structural validation under its profile's schema (or the one named), false for any violation or unreadable input, NULL when no schema covers it |
 | `erpl_edi_model()` | one row per field of the class models: class, path (`[]` marks a list), SQL type |
-| `erpl_edi_version()` | the extension version |
+| `erpl_edi_version()` | the extension version: the release tag (`v2026.12.12`), or the commit for a development build |
 
 **Arguments**
-- `files` is a path, a glob or a list of paths. `format` insists on a format and fails otherwise; it
-  never overrides detection.
+- `files` is a path, a glob or a list of paths. `{a,b}` alternatives expand; `**` reaches subfolders.
+  Globs are case-sensitive on Linux and S3 (`*.pdf` misses `RECHNUNG.PDF`): prefer `inbox/**` and let
+  detection decide.
+- `ignore_errors := true` turns a file that cannot be read into a row with `status = 'error'`.
+  `allow_empty := true` turns "no files match" into zero rows. Usage mistakes (an unknown option, a
+  folder instead of a glob) always fail the query.
+- `format` insists on a format and fails otherwise (`detect.format_mismatch`); it never overrides
+  detection and is not a filter. To filter, use `WHERE format = '…'`. A PDF with an XRechnung-profile
+  CII invoice reports `format = 'zugferd'` and `profile = 'XRECHNUNG'`.
+- **`status`**: `ok`, `warning` (see `warnings`), `unmapped` (recognised, not mapped yet; `raw` is
+  there), `not_an_invoice` (read_invoice), `unrecognised` (no business document in the file), `error`.
+- **`error` and `warnings`** are STRUCT(kind, severity, rule, location, message) and a list of them.
 - **Types.** `edi_invoice`, `edi_party` and `edi_allowance_charge` are registered types.
   `DESCRIBE SELECT * FROM read_invoice(...)` shows the full shape.
 - **Settings.** `erpl_telemetry_enabled` (see [Telemetry](#-telemetry)).
@@ -195,15 +222,17 @@ description and example.
   CII dates are plain text in the Factur-X XSDs, so a bad CII date is structurally valid; `read_invoice`
   reports it (NULL date, warning `map.date`).
 - **One embedded invoice per PDF.** The reader looks for `factur-x.xml`, `zugferd-invoice.xml`,
-  `xrechnung.xml` or `order-x.xml`, and otherwise for an XML attached as `Alternative` or `Data`.
-- **Encrypted PDFs are refused**, with an error row.
+  `xrechnung.xml` or `order-x.xml`, and otherwise for an XML attached as `Alternative` or `Data`. A PDF
+  with more than one gives the warning `pdf.multiple_candidates`; `pdf_attachments` lists them all.
+- **Encrypted PDFs are refused** (`pdf.encrypted`; an error row with `ignore_errors := true`).
 - **Formats without a mapping yet** (ZUGFeRD 1.0, Order-X) are detected and read into `raw`. The row
   carries the `map.not_yet` warning.
 - **Limits.** `maximum_object_size` caps the file size, 16 MiB by default (`limit.input_bytes`). The
   internal parse limits are fixed: 256 MiB decompressed, 5 M nodes, depth 256, 256 namespace
   declarations in scope and 64 PDF attachments. A file that hits one is almost certainly not a
   legitimate invoice. Cancelling a query (Ctrl-C) stops it; it never becomes an error row.
-- **Every error names its rule** in brackets, e.g. `[xml.doctype]`. The read-inbox skill lists them all.
+- **Every error names its rule**, e.g. `[xml.doctype]` in a message or `error.rule` in a row. Guide
+  [03](docs/guides/03-errors.md) lists them all, with what to do.
 
 ## 🛠️ Build
 

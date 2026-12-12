@@ -2,10 +2,11 @@
 name: erpl-edi-read-inbox
 description: >
   Read a folder of e-invoices (ZUGFeRD/Factur-X PDFs, XRechnung CII or UBL, Peppol BIS Billing 3) into
-  DuckDB with the erpl_edi extension: one typed row per invoice in the EN 16931 model, format and profile
-  detection, line items, totals checks, error rows for files that do not read, and the raw source tree for
-  fields outside the model. Use when the user wants to load, inspect, reconcile or export supplier invoices,
-  asks what format or profile an e-invoice file is, or why an e-invoice will not read.
+  DuckDB with the erpl_edi extension: one typed row per file in the EN 16931 model with a status, format
+  and profile detection, line items, totals checks, error rows for files that do not read, a scheduled
+  inbox job, and the raw source tree for fields outside the model. Use when the user wants to load,
+  inspect, reconcile or export supplier invoices, build a daily inbox job, asks what format or profile an
+  e-invoice file is, or why an e-invoice will not read.
 ---
 
 # Read an e-invoice inbox with erpl_edi
@@ -26,16 +27,31 @@ LOAD erpl_edi;
 | Bytes that are not files (BLOB columns, mail attachments) | `document_detect(content)`, `document_parse(content)`, `pdf_attachments(content)` |
 | Which fields exist and their types | `erpl_edi_model()` |
 
-`files` takes a path, a glob (`'inbox/**/*.{pdf,xml}'`) or a list of paths. Local files, `s3://` and
-`https://` all work. The format is detected from the content, never from the file name.
+`files` takes a path, a glob or a list of paths; local files, `s3://` and `https://` all work. The format
+is detected from the content, never from the file name. Three habits for real inboxes:
+- glob the folder (`'inbox/**'`), not an extension: globs are case-sensitive, `*.pdf` misses `RECHNUNG.PDF`;
+- pass `ignore_errors := true`: a stray file becomes a row with `status = 'error'` instead of failing
+  the query;
+- in a scheduled job pass `allow_empty := true`: an empty folder gives zero rows, not `read.no_files`.
+
+## The `status` column
+
+| `status` | Means |
+|---|---|
+| `ok` | an invoice, read and mapped, no warnings |
+| `warning` | read and mapped, with warnings (a value that did not fit its column is NULL; see `warnings`) |
+| `unmapped` | recognised but not mapped yet (ZUGFeRD 1.0, KSeF; in `read_document` also orders); use `raw` |
+| `not_an_invoice` | `read_invoice` only: another document class (an Order-X order) |
+| `unrecognised` | readable, but no business document: a PDF without an e-invoice, other XML |
+| `error` | the file could not be read; `error.rule` and `error.message` say why |
 
 ## Recipes
 
 What is in the folder:
 
 ```sql
-SELECT format, syntax, container, profile, count(*) AS files
-FROM read_document('test/data/committed/akretion/**/*.{pdf,xml}', include_raw := false)
+SELECT status, format, profile, count(*) AS files
+FROM read_invoice('test/data/committed/akretion/**', ignore_errors := true)
 GROUP BY ALL ORDER BY ALL;
 ```
 
@@ -54,30 +70,47 @@ SELECT number, l.id, l.item.name, l.quantity, l.unit, l.price.net, l.net_amount,
 FROM read_invoice('test/data/committed/corpus/CII/EN16931_Einfach.cii.xml'), UNNEST(lines) AS t(l);
 ```
 
-Arithmetic plausibility, which needs no validator:
+Arithmetic plausibility, which needs no validator (`IS DISTINCT FROM` also catches a NULL total):
 
 ```sql
 SELECT filename, totals.tax_exclusive + totals.tax AS computed, totals.tax_inclusive
 FROM read_invoice('test/data/committed/corpus/CII/*.xml')
-WHERE abs(totals.tax_exclusive + totals.tax - totals.tax_inclusive) > 0.01;
+WHERE totals.tax_exclusive + totals.tax IS DISTINCT FROM totals.tax_inclusive;
 ```
 
-Files that do not read come back as rows, not as a failed query:
+Files that do not read, grouped by what is wrong:
 
 ```sql
-SELECT filename, error
-FROM read_document(['test/data/committed/kosit/LICENSE', 'test/data/committed/akretion/pdf/invoice_EN16931.pdf'],
-                   ignore_errors := true);
+SELECT error.rule, count(*) AS files, any_value(error.message) AS example
+FROM read_invoice('test/data/hostile/**', ignore_errors := true)
+WHERE status = 'error'
+GROUP BY ALL ORDER BY files DESC;
 ```
+
+The daily job: every file a row, nothing fails the job, then book `ok`, review `warning`, route `error`:
+
+```sql
+CREATE OR REPLACE TABLE inbox_run AS
+SELECT filename, status, format, number, issue_date, seller.name AS seller, totals.payable, warnings, error
+FROM read_invoice('test/data/committed/kosit/**', ignore_errors := true, allow_empty := true);
+
+SELECT status, count(*) FROM inbox_run GROUP BY ALL ORDER BY ALL;
+```
+
+Ready to book = `status = 'ok'`, no `validate_document` finding with `severity = 'error'` for the file
+(join on `filename`; see the erpl-edi-validate skill), and the line totals add up. Export with `COPY`:
+Parquet keeps the nested types, CSV needs flat columns.
 
 ## Fields outside the model: `raw`
 
-`raw` is the source tree as VARIANT:
-- keys are `prefix:Name`, with the canonical prefixes `rsm`, `ram`, `udt`, `qdt` for CII and `ubl` (the document root), `cac`, `cbc`
-  for UBL;
-- an attribute becomes `@name`;
-- an element with attributes keeps its text as `#text`;
-- an element that repeats becomes a list.
+`raw` is the source tree as VARIANT (built only when selected; in `read_invoice` with
+`include_raw := true`):
+- keys are `prefix:Name`, with the canonical prefixes `rsm`, `ram`, `udt`, `qdt` for CII and `ubl` (the
+  document root), `cac`, `cbc` for UBL;
+- an attribute becomes `@name`; an element with attributes keeps its text as `#text`;
+- an element that repeats becomes a list, one that occurs once is an object: check
+  `variant_typeof(...)` before indexing `[1]`, or a one-line invoice gives NULL;
+- read a value out with a cast (`::VARCHAR`); the JSON operators do not apply to VARIANT.
 
 ```sql
 SELECT raw."ubl:Invoice"."cbc:CustomizationID"::VARCHAR AS customization
@@ -86,48 +119,62 @@ FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
 
 ## Reading the detection columns
 
-- **`format`**: one of `zugferd`, `xrechnung`, `peppol`, `cii`, `ubl`, `order-x`, or `none` for a PDF
-  without an e-invoice.
-  - A CII invoice inside a PDF is always `zugferd`, whatever its profile.
+- **`format`**: `zugferd`, `xrechnung`, `peppol`, `cii`, `ubl`, `order-x`, `ksef`, `unknown` (XML that is
+  no business document) or `none` (a PDF without an e-invoice).
+  - A CII invoice inside a PDF is always `zugferd`; an XRechnung-profile one has `profile = 'XRECHNUNG'`.
   - An XRechnung is recognised by its specification identifier (BT-24), not by the file name.
+  - `format := '…'` is an assertion that fails on other files (`detect.format_mismatch`), not a filter:
+    filter with `WHERE format = '…'`.
 - **`profile`**: `MINIMUM`, `BASIC WL`, `BASIC`, `EN16931`, `EXTENDED`, `XRECHNUNG`, `BIS Billing 3.0`.
-- **`warnings`**:
-  - `map.not_yet`: a recognised format without a mapping yet (ZUGFeRD 1.0, Order-X); use `raw`.
-  - `map.date`, `map.value`: a date or number in the source could not be read; the field is NULL, the
-    source text is in `raw` at the warning's location.
-  - `pdf.xmp_profile`: the PDF's XMP metadata names a different profile than the XML does.
-  - `pdf.attachment_skipped`: one candidate attachment could not be decoded; the invoice came from another.
-  - `pdf.hybrid_override`: a hybrid-reference PDF hides objects from old readers (free in the xref table, in use
-    in `/XRefStm`); erpl_edi reads them like PDF 1.5 readers do, an older viewer may show a different file.
-  - `read.not_an_invoice`: `read_invoice` got a document that is not an invoice; its invoice columns are NULL.
 
-## When a file does not read
+## Rules: errors and warnings
 
-The error ends with a rule in brackets:
+`error` and each `warnings` element are STRUCT(kind, severity, rule, location, message). Match on
+`rule`. The query error without `ignore_errors` reads
+`read_invoice: <file>: <message> [rule] (use ignore_errors := true to get an error row instead)`.
+
+Usage mistakes (always a failed query):
 
 | Rule | Meaning | Next step |
 |---|---|---|
-| `read.no_files` | the path or glob matches no file | check the path; globs are relative to the working directory |
-| `read.io` | a listed file cannot be opened or read (missing, no permission, network error) | check the path and access; with `ignore_errors := true` it is an error row |
-| `detect.unknown` | neither a PDF nor XML | check that the file is really an invoice |
-| `xml.malformed` | the XML is broken at the byte shown | open the file at that offset |
-| `xml.doctype` | the file has a DTD, which is refused for safety | remove the DOCTYPE |
-| `pdf.encrypted` | the PDF is encrypted | ask the sender for an unencrypted copy |
-| `detect.format_mismatch` | `format :=` was given and the file is something else | drop `format :=` or fix the file list |
-| `xml.namespace` | a prefix is used without a declaration | the XML is broken; ask the sender |
-| `xml.internal` | an unexpected parser failure | report it with the file |
-| `pdf.malformed` | the PDF structure is broken | ask the sender for a new copy |
-| `pdf.cycle` | the PDF references itself in a loop | ask the sender for a new copy |
-| `pdf.unsupported_filter` | a stream compression erpl_edi does not read | ask the sender for a standard PDF/A-3 |
-| `pdf.absurd_size` | a size field in the PDF is impossible | treat as hostile |
-| `document.unmapped` | `document_parse` on a document without a model yet | use `read_document`'s `raw` |
-| `limit.input_bytes` | the file is larger than `maximum_object_size` (16 MiB) | raise `maximum_object_size` if the file is genuinely large |
-| `limit.decoded_bytes`, `limit.nodes`, `limit.depth`, `limit.namespaces`, `limit.attachments`, `limit.work` | a fixed safety limit was hit | almost certainly not a legitimate invoice; these cannot be raised |
-| `limit.memory` | memory ran out while parsing | raise DuckDB's `memory_limit` or read fewer files at once |
+| `read.no_files` | the path or glob matches no file | check the path; `allow_empty := true` for scheduled jobs |
+| `read.directory` | the path is a folder | `'folder/*'` or `'folder/**'` |
+| `read.files`, `read.option`, `read.pattern_limit`, `read.glob` | a NULL or empty path, a bad option value, an over-long `{a,b}` pattern, an unlistable pattern (HTTP) | the message says what is allowed |
 
-A cancelled query (Ctrl-C) stops; it is never an error row.
+Files that do not read (error rows with `ignore_errors := true`):
 
-`read_invoice` returns every file. A PDF without an embedded invoice (`format = 'none'`) or another
-document class (`order-x`) is a row with NULL invoice columns and the warning
-`read.not_an_invoice`; it is not an error. PDFs without XML need extraction from the page, which is
-planned for a later release.
+| Rule | Meaning | Next step |
+|---|---|---|
+| `read.io` | cannot open or read (missing, no permission, network) | check path and access |
+| `read.empty` | 0 bytes | the upload or copy failed: fetch again |
+| `detect.unknown` | neither an e-invoice PDF nor XML; the message says what it looks like | nothing to read |
+| `detect.format_mismatch` | `format :=` was given and the file is something else | filter with `WHERE format = …` instead |
+| `xml.malformed` | broken XML; "ends unexpectedly" = truncated | ask the sender again |
+| `xml.doctype` | a DTD, refused for safety | reject the file |
+| `xml.namespace` | an undeclared prefix | ask the sender |
+| `pdf.malformed`, `pdf.cycle`, `pdf.absurd_size`, `pdf.unsupported_filter`, `pdf.too_large` | a broken or hostile PDF | ask the sender for a new copy |
+| `pdf.damaged` | truncated, and no invoice left in it | fetch again (incomplete download) |
+| `pdf.encrypted` | encrypted | ask for an unencrypted PDF/A-3 |
+| `limit.input_bytes` | larger than `maximum_object_size` (16 MiB) | raise `maximum_object_size` if genuine |
+| `limit.decoded_bytes`, `limit.nodes`, `limit.depth`, `limit.namespaces`, `limit.attachments`, `limit.work` | a fixed safety limit | not a legitimate invoice |
+| `limit.memory` | out of memory | raise `memory_limit` or read fewer files at once |
+
+Warnings (the file reads; `status = 'warning'` unless the note is `info`):
+
+| Rule | Meaning |
+|---|---|
+| `map.value` | a value does not fit its column (not a number, too large, impossible date): NULL, `location` names the column (`totals.payable`); extra decimals are rounded with this warning |
+| `map.date` | a CII date does not match its format: the date is NULL |
+| `map.base64` | an attachment is not valid base64: its content is NULL |
+| `map.not_yet` | recognised, no mapping yet: use `raw` |
+| `read.not_an_invoice` | `read_invoice` got a non-invoice: invoice columns NULL |
+| `xml.encoding` | bytes invalid for the declared encoding replaced by U+FFFD (Latin-1 declared as UTF-8) |
+| `pdf.damaged` | truncated PDF, but the invoice was recovered |
+| `pdf.multiple_candidates` | more than one e-invoice attachment; the best-ranked one was read |
+| `pdf.attachment_skipped` | one candidate could not be decoded; another was used |
+| `pdf.xmp_profile` | the PDF metadata names another profile than the XML |
+| `pdf.hybrid_override` | a hybrid-reference PDF read as PDF 1.5 readers do; older viewers see another file |
+
+`internal` means a bug in erpl_edi: report it with the file. A cancelled query (Ctrl-C) stops; it is
+never an error row. PDFs without XML need extraction from the page, which is planned for a later
+release.
