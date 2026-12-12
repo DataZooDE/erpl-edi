@@ -7,6 +7,7 @@
 #include "edi_xml.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -705,4 +706,116 @@ TEST_CASE("CII robustness: wrong root and missing structure", "[map][cii][hostil
 		CHECK(inv.seller.name == "LE FOURNISSEUR");
 		CHECK(inv.totals.payable == "104.90");
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Sub-line resolution (parent_line_id -> sub_lines) is one linear pass.
+// ---------------------------------------------------------------------------
+namespace {
+
+// The en16931 fixture with its line items replaced by `lines_xml` (the rest of the document is kept).
+std::string WithLines(const std::string &lines_xml) {
+	std::string xml = Slurp(FX + "factur-x-en16931.xml");
+	const std::string open = "<ram:IncludedSupplyChainTradeLineItem>";
+	const std::string close = "</ram:IncludedSupplyChainTradeLineItem>";
+	auto b = xml.find(open);
+	auto e = xml.rfind(close);
+	REQUIRE(b != std::string::npos);
+	REQUIRE(e != std::string::npos);
+	xml.replace(b, e + close.size() - b, lines_xml);
+	return xml;
+}
+
+std::string LineXml(const std::string &id, const std::string &parent) {
+	return "<ram:IncludedSupplyChainTradeLineItem><ram:AssociatedDocumentLineDocument><ram:LineID>" + id +
+	       "</ram:LineID>" + (parent.empty() ? "" : "<ram:ParentLineID>" + parent + "</ram:ParentLineID>") +
+	       "</ram:AssociatedDocumentLineDocument><ram:SpecifiedTradeProduct><ram:Name>x</ram:Name>"
+	       "</ram:SpecifiedTradeProduct></ram:IncludedSupplyChainTradeLineItem>";
+}
+
+} // namespace
+
+TEST_CASE("CII sub-line resolution semantics", "[map][cii][sublines]") {
+	SECTION("a child may precede its parent") {
+		auto xml = WithLines(LineXml("2", "1") + LineXml("1", ""));
+		std::vector<Diagnostic> w;
+		auto inv = MapString(xml, w);
+		REQUIRE(inv.lines.size() == 2);
+		CHECK(inv.lines[0].sub_lines.empty());
+		REQUIRE(inv.lines[1].sub_lines.size() == 1);
+		CHECK(inv.lines[1].sub_lines[0] == "2");
+	}
+	SECTION("duplicate ids: the child goes to the first line with that id") {
+		auto xml = WithLines(LineXml("1", "") + LineXml("1", "") + LineXml("3", "1"));
+		std::vector<Diagnostic> w;
+		auto inv = MapString(xml, w);
+		REQUIRE(inv.lines.size() == 3);
+		REQUIRE(inv.lines[0].sub_lines.size() == 1);
+		CHECK(inv.lines[0].sub_lines[0] == "3");
+		CHECK(inv.lines[1].sub_lines.empty());
+	}
+	SECTION("a line that is its own parent is not its own child") {
+		auto xml = WithLines(LineXml("1", "1") + LineXml("2", ""));
+		std::vector<Diagnostic> w;
+		auto inv = MapString(xml, w);
+		REQUIRE(inv.lines.size() == 2);
+		CHECK(inv.lines[0].sub_lines.empty());
+		CHECK(inv.lines[1].sub_lines.empty());
+	}
+	SECTION("self-reference with a duplicate id: the next match is used") {
+		// line 0 (id 1, parent 1) is its own first match; the next line with id 1 takes it.
+		auto xml = WithLines(LineXml("1", "1") + LineXml("1", ""));
+		std::vector<Diagnostic> w;
+		auto inv = MapString(xml, w);
+		REQUIRE(inv.lines.size() == 2);
+		CHECK(inv.lines[0].sub_lines.empty());
+		REQUIRE(inv.lines[1].sub_lines.size() == 1);
+		CHECK(inv.lines[1].sub_lines[0] == "1");
+	}
+	SECTION("a parent that does not exist is ignored") {
+		auto xml = WithLines(LineXml("1", "99"));
+		std::vector<Diagnostic> w;
+		auto inv = MapString(xml, w);
+		REQUIRE(inv.lines.size() == 1);
+		CHECK(inv.lines[0].sub_lines.empty());
+	}
+}
+
+TEST_CASE("CII sub-line resolution is linear: 50,000 lines", "[map][cii][sublines]") {
+	const size_t N = 50000;
+	std::string lines;
+	for (size_t i = 0; i < N; i++) {
+		std::string parent;
+		if (i % 3 == 0) {
+			parent = "L" + std::to_string(i + 1); // child before its parent
+		} else if (i % 3 == 1) {
+			parent = "ABSENT" + std::to_string(i); // parent does not exist
+		}
+		lines += LineXml("L" + std::to_string(i), parent);
+	}
+	auto xml = WithLines(lines);
+	ParseContext pctx;
+	auto doc = ParseXml(ByteView(xml), pctx);
+	std::vector<Diagnostic> w;
+	auto t0 = std::chrono::steady_clock::now();
+	auto inv = MapCiiInvoice(doc, w);
+	auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+	REQUIRE(inv.lines.size() == N);
+	size_t with_subs = 0;
+	for (size_t i = 0; i < N; i++) {
+		if (!inv.lines[i].sub_lines.empty()) {
+			with_subs++;
+			// line i (i % 3 == 1) is the parent of the child line i - 1 (i % 3 == 0)
+			REQUIRE(i % 3 == 1);
+			REQUIRE(inv.lines[i].sub_lines.size() == 1);
+			CHECK(inv.lines[i].sub_lines[0] == "L" + std::to_string(i - 1));
+		}
+	}
+	size_t expected = 0;
+	for (size_t i = 0; i + 1 < N; i += 3) {
+		expected++;
+	}
+	CHECK(with_subs == expected);
+	INFO("mapping took " << ms << " ms");
+	CHECK(ms < 500);
 }
