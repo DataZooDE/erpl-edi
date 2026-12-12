@@ -110,7 +110,7 @@ void DetectFun(DataChunk &args, ExpressionState &state, Vector &result) {
 			auto &d = docs.at(0).detection;
 			// Well-formed but not a business document we know: say so, as for non-XML input.
 			auto error = d.format == "unknown"
-			                 ? Value("well-formed XML, but not a supported business document [detect.unknown]")
+			                 ? Value(edi::DescribeUnknownXml(d) + " [detect.unknown]")
 			                 : Value(LogicalType::VARCHAR);
 			s = {{"format", Str(d.format)},           {"syntax", Str(d.syntax)},
 			     {"container", Str(d.container)},     {"version", Str(d.version)},
@@ -148,8 +148,7 @@ void ParseJsonFun(DataChunk &args, ExpressionState &state, Vector &result) {
 					throw InvalidInputException("document_parse: the PDF has no embedded e-invoice [detect.unknown]");
 				}
 				if (d.document_class.empty()) {
-					throw InvalidInputException("document_parse: well-formed XML, but not a supported business "
-					                            "document [detect.unknown]");
+					throw InvalidInputException("document_parse: %s [detect.unknown]", edi::DescribeUnknownXml(d));
 				}
 				auto cls = d.document_class;
 				auto article = string("aeiou").find(cls[0]) != string::npos ? "an " : "a ";

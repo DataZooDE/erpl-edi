@@ -55,7 +55,7 @@ SETTING_RE = re.compile(r"\b(erpl_edi_[a-z0-9_]+)\b")
 SKILL_RE = re.compile(r"(?<![\w/.-])(erpl-edi-[a-z0-9-]*[a-z0-9])\b")
 COMMAND_RE = re.compile(r"/erpl-edi:([a-z0-9-]+)")
 # Doc SQL may only read files that ship with the repository.
-FIXTURE_RE = re.compile(r"test/data/(?!committed/|xsd_mutants/|hostile/|edge/)[A-Za-z0-9_./-]+")
+FIXTURE_RE = re.compile(r"test/data/(?!committed/|xsd_mutants/|hostile/|edge/|debris/)[A-Za-z0-9_./-]+")
 PLUGIN_DIR = os.path.join(REPO_ROOT, "plugins", "erpl-edi")
 CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
 

@@ -38,6 +38,16 @@ FROM read_invoice('test/data/edge/*.xml'), UNNEST(warnings) AS t(w)
 GROUP BY ALL ORDER BY ALL;
 ```
 
+What real inbox debris looks like (an empty upload, a saved login page, truncated downloads, foreign
+XML; the files are in `test/data/debris`):
+
+```sql
+SELECT parse_filename(filename) AS file, status, coalesce(error.rule, warnings[1].rule) AS rule,
+       coalesce(error.message, warnings[1].message) AS message
+FROM read_invoice('test/data/debris/*.{xml,pdf}', ignore_errors := true)
+ORDER BY file;
+```
+
 ## Usage mistakes (query errors, never rows)
 
 | Rule | Means | What to do |

@@ -239,7 +239,7 @@ edi::Diagnostic NotAnInvoice(const edi::Detection &d) {
 	if (d.format == "none") {
 		w.message = "the PDF has no embedded e-invoice; invoice columns are NULL";
 	} else if (d.document_class.empty()) {
-		w.message = "well-formed XML, but not a supported business document; invoice columns are NULL";
+		w.message = edi::DescribeUnknownXml(d) + "; invoice columns are NULL";
 	} else {
 		w.message = Article(d.document_class) + " (" + d.format + "), not an invoice; invoice columns are NULL (see "
 		            "read_document)";

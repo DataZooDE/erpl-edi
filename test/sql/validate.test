@@ -183,10 +183,17 @@ WHERE v.rule IS DISTINCT FROM r.rule
 ORDER BY 1;
 ----
 
-query I
-SELECT count(*) FROM hostile_val WHERE kind NOT IN ('xsd', 'scope') AND filename NOT IN (SELECT filename FROM hostile_read);
+# the only file validation rejects that reading accepts: invalid UTF-8 (read repairs it with a warning,
+# validation reports it like libxml2 does)
+query TTT
+SELECT filename, kind, rule FROM hostile_val WHERE kind NOT IN ('xsd', 'scope') AND filename NOT IN (SELECT filename FROM hostile_read);
 ----
-0
+test/data/hostile/xml/bad_utf8_note.xml	syntax	xml.encoding
+
+query TT
+SELECT status, [w.rule FOR w IN warnings] FROM read_document('test/data/hostile/xml/bad_utf8_note.xml');
+----
+warning	[xml.encoding]
 
 # a missing or unreadable file is a row (kind io, rule read.io), not a failed batch
 query TTTT
