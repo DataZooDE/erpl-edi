@@ -35,10 +35,12 @@ CREATE TABLE inv AS SELECT * FROM read_invoice(list_append(getvariable('files'),
 
 # the customer's mapping of invoic02_fields.test: vendors, company code, XPP, and KoSIT's <PO>.<item> lines
 statement ok
-CREATE TABLE test_map AS FROM invoic02_default_mapping();
+CREATE TABLE test_map AS FROM invoic02_default_mapping() WHERE NOT (kind = 'not_carried' AND source IN ('allowance_charge', 'payee'));
 
 statement ok
 INSERT INTO test_map VALUES
+  ('not_carried', 'allowance_charge', 'accept', 'test: akretion has allowances and charges of the whole invoice'),
+  ('not_carried', 'payee', 'accept', 'test: akretion and KoSIT 01.02a name another payee'),
   ('vendor', 'VAT:DE 123456789', '0000100001', 'KoSIT 01.01a seller'),
   ('vendor', 'VAT:DE123456789', '0000100002', 'KoSIT 01.02a seller'),
   ('vendor', '0088:587451236587', '0000100042', 'akretion seller, by GLN'),

@@ -21,6 +21,7 @@ test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,totals,0,tax_excl
 test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,totals,0,tax,22.04
 test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,totals,0,tax_inclusive,336.9
 test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,totals,0,payable,336.9
+test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,totals,0,line_net,314.86
 test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,1,id,Zeitschrift [...]
 test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,1,quantity,1
 test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,1,unit,XPP
@@ -60,6 +61,8 @@ test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,totals,0,tax,0.82
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,totals,0,tax_exclusive,11.78
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,totals,0,tax_inclusive,12.6
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,totals,0,payable,12.6
+test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,totals,0,line_net,11.78
+test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,payee,0,name,VSB - Verlagsservice Braunschweig GmbH
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,line,1,id,SZ300540
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,line,1,quantity,1
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,line,1,unit,XPP
@@ -101,11 +104,33 @@ test/data/committed/akretion/pdf/invoice_EN16931.pdf,totals,0,tax_exclusive,100.
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,totals,0,tax,4.90
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,totals,0,tax_inclusive,104.90
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,totals,0,payable,104.90
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,totals,0,line_net,95.00
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,totals,0,prepaid,0.00
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,totals,0,rounding,0.00
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,payee,0,name,PAYEE NAME
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,1,is_charge,false
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,1,amount,5.00
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,2,is_charge,false
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,2,amount,1.00
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,3,is_charge,false
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,3,amount,1.00
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,4,is_charge,false
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,4,amount,2.00
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,5,is_charge,true
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,5,amount,10.00
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,6,is_charge,true
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,6,amount,1.00
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,7,is_charge,true
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,7,amount,2.00
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,8,is_charge,true
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,allowance_charge,8,amount,1.00
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,id,1
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,quantity,1.0000
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,unit,C62
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,net,60.00
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,price,60.0000
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,price_base,1.0000
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,price_base_unit,C62
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,name,PRESTATION SUPPORT
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,seller_id,ART_1254
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,buyer_id,REF5487
@@ -116,6 +141,8 @@ test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,quantity,3.0000
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,unit,C62
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,net,28.00
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,price,30.0000
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,price_base,3.0000
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,price_base_unit,C62
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,name,FOURNITURES PAPIER
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,seller_id,ART_9874
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,buyer_id,REF9854

@@ -318,6 +318,13 @@ def detail_cii(root):
         _put(rows, "totals", 0, "tax", txt(root, m + f"/ram:TaxTotalAmount[@currencyID='{cur}']"))
     _put(rows, "totals", 0, "tax_inclusive", txt(root, m + "/ram:GrandTotalAmount"))
     _put(rows, "totals", 0, "payable", txt(root, m + "/ram:DuePayableAmount"))
+    _put(rows, "totals", 0, "line_net", txt(root, m + "/ram:LineTotalAmount"))
+    _put(rows, "totals", 0, "prepaid", txt(root, m + "/ram:TotalPrepaidAmount"))
+    _put(rows, "totals", 0, "rounding", txt(root, m + "/ram:RoundingAmount"))
+    _put(rows, "payee", 0, "name", txt(root, stl + "/ram:PayeeTradeParty/ram:Name"))
+    for i, a in enumerate(X(root, stl + "/ram:SpecifiedTradeAllowanceCharge"), 1):
+        _put(rows, "allowance_charge", i, "is_charge", txt(a, "ram:ChargeIndicator/udt:Indicator"))
+        _put(rows, "allowance_charge", i, "amount", txt(a, "ram:ActualAmount"))
     for i, ln in enumerate(X(root, tx + "/ram:IncludedSupplyChainTradeLineItem"), 1):
         _put(rows, "line", i, "id", txt(ln, "ram:AssociatedDocumentLineDocument/ram:LineID"))
         q = first(ln, "ram:SpecifiedLineTradeDelivery/ram:BilledQuantity")
@@ -327,6 +334,10 @@ def detail_cii(root):
         _put(rows, "line", i, "net", txt(ln, "ram:SpecifiedLineTradeSettlement/"
                                             "ram:SpecifiedTradeSettlementLineMonetarySummation/ram:LineTotalAmount"))
         _put(rows, "line", i, "price", txt(ln, "ram:SpecifiedLineTradeAgreement/ram:NetPriceProductTradePrice/ram:ChargeAmount"))
+        b = first(ln, "ram:SpecifiedLineTradeAgreement/ram:NetPriceProductTradePrice/ram:BasisQuantity")
+        if b is not None:
+            _put(rows, "line", i, "price_base", (b.text or "").strip())
+            _put(rows, "line", i, "price_base_unit", b.get("unitCode", "").strip())
         _put(rows, "line", i, "name", txt(ln, "ram:SpecifiedTradeProduct/ram:Name"))
         _put(rows, "line", i, "seller_id", txt(ln, "ram:SpecifiedTradeProduct/ram:SellerAssignedID"))
         _put(rows, "line", i, "buyer_id", txt(ln, "ram:SpecifiedTradeProduct/ram:BuyerAssignedID"))
@@ -365,6 +376,13 @@ def detail_ubl(root, is_cn):
     _put(rows, "totals", 0, "tax_exclusive", txt(root, m + "/cbc:TaxExclusiveAmount"))
     _put(rows, "totals", 0, "tax_inclusive", txt(root, m + "/cbc:TaxInclusiveAmount"))
     _put(rows, "totals", 0, "payable", txt(root, m + "/cbc:PayableAmount"))
+    _put(rows, "totals", 0, "line_net", txt(root, m + "/cbc:LineExtensionAmount"))
+    _put(rows, "totals", 0, "prepaid", txt(root, m + "/cbc:PrepaidAmount"))
+    _put(rows, "totals", 0, "rounding", txt(root, m + "/cbc:PayableRoundingAmount"))
+    _put(rows, "payee", 0, "name", txt(root, p + "/cac:PayeeParty/cac:PartyName/cbc:Name"))
+    for i, a in enumerate(X(root, p + "/cac:AllowanceCharge"), 1):
+        _put(rows, "allowance_charge", i, "is_charge", txt(a, "cbc:ChargeIndicator"))
+        _put(rows, "allowance_charge", i, "amount", txt(a, "cbc:Amount"))
     # top-level lines only: the slice maps no sub-lines
     for i, ln in enumerate(X(root, p + "/cac:CreditNoteLine | " + p + "/cac:InvoiceLine"), 1):
         _put(rows, "line", i, "id", txt(ln, "cbc:ID"))
@@ -374,6 +392,10 @@ def detail_ubl(root, is_cn):
             _put(rows, "line", i, "unit", q.get("unitCode", "").strip())
         _put(rows, "line", i, "net", txt(ln, "cbc:LineExtensionAmount"))
         _put(rows, "line", i, "price", txt(ln, "cac:Price/cbc:PriceAmount"))
+        b = first(ln, "cac:Price/cbc:BaseQuantity")
+        if b is not None:
+            _put(rows, "line", i, "price_base", (b.text or "").strip())
+            _put(rows, "line", i, "price_base_unit", b.get("unitCode", "").strip())
         _put(rows, "line", i, "name", txt(ln, "cac:Item/cbc:Name"))
         _put(rows, "line", i, "seller_id", txt(ln, "cac:Item/cac:SellersItemIdentification/cbc:ID"))
         _put(rows, "line", i, "buyer_id", txt(ln, "cac:Item/cac:BuyersItemIdentification/cbc:ID"))

@@ -1,0 +1,147 @@
+# name: test/sql/invoic02_not_carried.test
+# description: Content of an invoice that SAP's documented invoice inbound does not read from an INVOIC02
+#   (SOURCE-4 in docs/dev/FIXTURE-SOURCES.md): document-level allowances and charges, a payee other than the
+#   seller, prepaid and rounding amounts, negative amounts. None of it may vanish: each is a rejection unless
+#   the customer's mapping accepts it (kind not_carried). An invoice without lines, or whose lines do not add
+#   up to its line total, is always a rejection. The price unit is written. Expected values come from the lxml
+#   oracle (codegen/golden_xpath.py --detail -> test/data/golden/invoic02_detail_wide.csv). Needs no erpl_idoc.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+CREATE TABLE golden AS SELECT * FROM read_csv('test/data/golden/invoic02_detail_wide.csv', all_varchar := true);
+
+statement ok
+SET VARIABLE files = (SELECT list(DISTINCT path ORDER BY path) FROM golden);
+
+statement ok
+CREATE TABLE inv AS SELECT * FROM read_invoice(getvariable('files'));
+
+query TTT
+SELECT kind, source, target FROM invoic02_default_mapping() WHERE kind = 'not_carried' ORDER BY source;
+----
+not_carried	allowance_charge	reject
+not_carried	negative_amount	reject
+not_carried	payee	reject
+not_carried	prepaid	reject
+not_carried	rounding	reject
+
+# a customer that has mapped every partner, unit, document type and PO reference, so that only the content
+# INVOIC02 cannot carry is left to reject
+statement ok
+CREATE TABLE open_map AS FROM invoic02_default_mapping() WHERE kind NOT IN ('unit', 'po_item_rule');
+
+statement ok
+INSERT INTO open_map VALUES
+  ('vendor', '*', '0000100001', 'test'), ('buyer_partner', '*', '1000', 'test'), ('unit', '*', 'PCE', 'test'),
+  ('po_number', '*|*', '*', 'test'), ('po_item_rule', '*', 'as_is,po_dot_item', 'test'),
+  ('document_type', '384', 'INVO', 'test');
+
+statement ok
+CREATE TABLE r AS SELECT DISTINCT parse_filename(filename) AS file, segnam, field_name, rejection
+FROM invoice_to_invoic02_fields('inv', mapping := 'open_map') WHERE rejection IS NOT NULL;
+
+# one reason per kind of content, with the amounts and names of the invoice
+query TT
+SELECT file, rejection FROM r ORDER BY ALL;
+----
+01.17a-INVOICE_ubl.xml	rounding amount 0.01 (payable 336.91, gross 336.9): not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'rounding' = 'reject'
+01.21a-INVOICE_ubl.xml	document-level allowances 0 and charges 25: not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'allowance_charge' = 'reject'
+02.05a-INVOICE_uncefact.xml	document-level allowances 100.29 and charges 920: not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'allowance_charge' = 'reject'
+03.01a-INVOICE_ubl.xml	prepaid amount 1030 (payable -225.14, gross 804.86): not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'prepaid' = 'reject'
+EN16931_AbweichenderZahlungsempf.cii.xml	payee 'Factoring GmbH' other than the seller 'Lieferant GmbH': not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'payee' = 'reject'
+EN16931_Rechnungskorrektur.cii.xml	document-level allowances -0.23 and charges 0: not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'allowance_charge' = 'reject'
+EN16931_Rechnungskorrektur.cii.xml	negative amounts (gross -8.79, 2 of 2 lines): not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'negative_amount' = 'reject'
+
+# it is a verdict on the invoice, not on a segment field
+query I
+SELECT count(*) FROM r WHERE segnam IS NOT NULL OR field_name IS NOT NULL;
+----
+0
+
+# the oracle names the same invoices: charges and allowances that are not zero, prepaid, rounding, payee, gross < 0
+query TT
+WITH o AS (
+  SELECT DISTINCT path, 'allowance_charge' AS what FROM golden WHERE grp = 'allowance_charge' AND field = 'amount' AND value::DECIMAL(19,4) <> 0
+  UNION SELECT path, field FROM golden WHERE grp = 'totals' AND field IN ('prepaid', 'rounding') AND value::DECIMAL(19,4) <> 0
+  UNION SELECT path, 'payee' FROM golden WHERE grp = 'payee'
+  UNION SELECT path, 'negative_amount' FROM golden WHERE grp = 'totals' AND field = 'tax_inclusive' AND value::DECIMAL(19,4) < 0),
+a AS (SELECT file, regexp_extract(rejection, 'not_carried ''([a-z_]+)''', 1) AS what FROM r)
+(SELECT parse_filename(path) AS file, what FROM o EXCEPT FROM a) UNION ALL (FROM a EXCEPT SELECT parse_filename(path), what FROM o);
+----
+
+# a payee known only by an identifier (no name) is a payee too
+statement ok
+CREATE TABLE payee_id AS SELECT * REPLACE (struct_update(payee, name := NULL) AS payee) FROM inv WHERE filename LIKE '%AbweichenderZahlungsempf%';
+
+query T
+SELECT DISTINCT rejection FROM invoice_to_invoic02_fields('payee_id', mapping := 'open_map') WHERE rejection IS NOT NULL;
+----
+payee 'ID:4711' other than the seller 'Lieferant GmbH': not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'payee' = 'reject'
+
+# --- accepting content is a customer's decision, per kind --------------------------------------------------
+statement ok
+CREATE TABLE accept_map AS SELECT kind, source, CASE WHEN kind = 'not_carried' AND source = 'payee' THEN 'accept' ELSE target END AS target, note FROM open_map;
+
+query T
+SELECT DISTINCT parse_filename(filename) FROM invoice_to_invoic02_fields('inv', mapping := 'accept_map') f
+WHERE NOT EXISTS (SELECT 1 FROM invoice_to_invoic02_fields('inv', mapping := 'accept_map') g
+                  WHERE g.document_key = f.document_key AND g.rejection IS NOT NULL) ORDER BY ALL;
+----
+03.05a-INVOICE_uncefact.xml
+EN16931_AbweichenderZahlungsempf.cii.xml
+ubl-tc434-creditnote1.xml
+
+# a mapping copied before these rows existed does not let the content through
+query T
+SELECT DISTINCT rejection FROM invoice_to_invoic02_fields('(FROM inv WHERE filename LIKE ''%01.21a%'')',
+    mapping := '(FROM open_map WHERE kind <> ''not_carried'')') WHERE rejection IS NOT NULL;
+----
+document-level allowances 0 and charges 25: not taken over by SAP's INVOIC02 invoice inbound; mapping (FROM open_map WHERE kind <> 'not_carried') has no not_carried for 'allowance_charge'
+
+# a typo is not an acceptance
+statement ok
+UPDATE accept_map SET target = 'ignore' WHERE kind = 'not_carried';
+
+query T
+SELECT DISTINCT rejection FROM invoice_to_invoic02_fields('(FROM inv WHERE filename LIKE ''%01.17a%'')', mapping := 'accept_map') WHERE rejection IS NOT NULL;
+----
+rounding amount 0.01 (payable 336.91, gross 336.9): not taken over by SAP's INVOIC02 invoice inbound; mapping accept_map has not_carried 'rounding' = 'ignore' (use reject or accept)
+
+# --- an invoice without items, and lines that do not add up: always rejected -------------------------------
+query TT
+SELECT DISTINCT parse_filename(filename), rejection FROM invoice_to_invoic02_fields(
+  '(FROM read_invoice([''test/data/committed/akretion/xml/factur-x-basicwl.xml'', ''test/data/committed/corpus/UBL/not_validating_full_invoice_based_onTest_EeISI_300_CENfullmodel.ubl.xml'']))', mapping := 'open_map')
+WHERE rejection LIKE '%lines%' ORDER BY ALL;
+----
+factur-x-basicwl.xml	the invoice has no lines; an invoice item of INVOIC02 needs one
+not_validating_full_invoice_based_onTest_EeISI_300_CENfullmodel.ubl.xml	the lines add up to 2000, the invoice's line total is 200
+
+# --- the price unit: KoSIT 03.05a prices 386.52 per 366 days -----------------------------------------------
+query IIII
+SELECT count(*), count(*) FILTER (p.value::DECIMAL(19,6) = g.value::DECIMAL(19,6)), count(*) FILTER (p.value = '366'), count(u.value)
+FROM golden g
+LEFT JOIN invoice_to_invoic02_fields('inv', mapping := 'open_map') p
+  ON p.filename = g.path AND p.segnam = 'E1EDP01' AND p.seg_index = g.idx::BIGINT AND p.field_name = 'PEINH'
+LEFT JOIN invoice_to_invoic02_fields('inv', mapping := 'open_map') u
+  ON u.filename = g.path AND u.segnam = 'E1EDP01' AND u.seg_index = g.idx::BIGINT AND u.field_name = 'PMENE'
+WHERE g.field = 'price_base' AND g.path LIKE '%03.05a%';
+----
+3	3	1	3
+
+# --- a credit note (381) is a credit memo with the document's own positive amounts -------------------------
+query TTT
+SELECT segnam, field_name, value FROM invoice_to_invoic02_fields('inv', mapping := 'open_map')
+WHERE filename LIKE '%creditnote1.xml' AND (field_name = 'BSART' OR (segnam = 'E1EDS01' AND qualifier = '011')) ORDER BY ALL;
+----
+E1EDK01	BSART	CRME
+E1EDS01	SUMID	011
+E1EDS01	SUMME	100.11
+
+query T
+SELECT value FROM golden WHERE path LIKE '%creditnote1.xml' AND grp = 'totals' AND field = 'tax_inclusive';
+----
+100.11

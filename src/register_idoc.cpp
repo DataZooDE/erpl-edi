@@ -238,6 +238,11 @@ SELECT * FROM (VALUES
   ('summary_qualifier', 'tax', '005', 'E1EDS01-SUMID. Domain fixed value only (SUMID 005 = sales tax total)'),
   ('summary_qualifier', 'tax_exclusive', '010', 'E1EDS01-SUMID. Documented: LIV inbound, 010 = net invoice value'),
   ('summary_qualifier', 'tax_inclusive', '011', 'E1EDS01-SUMID. Documented: LIV inbound, 011 = invoiced (gross) value'),
+  ('not_carried', 'allowance_charge', 'reject', 'Document-level allowances and charges. The documented LIV inbound reads no E1EDK05, so the lines would not add up to the net total. reject or accept'),
+  ('not_carried', 'payee', 'reject', 'A payee other than the seller (factoring). The documented LIV inbound reads none: SAP would pay the vendor. reject or accept'),
+  ('not_carried', 'prepaid', 'reject', 'A prepaid amount. SAP would post and pay the gross amount. reject or accept'),
+  ('not_carried', 'rounding', 'reject', 'A rounding amount: payable differs from gross. reject or accept'),
+  ('not_carried', 'negative_amount', 'reject', 'A negative gross or line amount. Undocumented for the LIV inbound; a credit belongs in a credit memo. reject or accept'),
   ('tax_code', '*', '', 'E1EDK04/E1EDP04-MWSKZ, source <category>/<rate>. Choice: empty, SAP derives the tax code from the rate (assumption)'),
   ('unit', 'C62', 'PCE', 'E1EDP01-MENEE. UN/ECE Rec 20 C62 (one) -> PCE. Assumption: PCE is the ISO code of the SAP piece unit (check T006/T006I)'),
   ('unit', 'H87', 'PCE', 'E1EDP01-MENEE. UN/ECE Rec 20 H87 (piece) -> PCE. Assumption as for C62'),
@@ -274,6 +279,46 @@ ok AS (SELECT *,
                  coalesce(__erpl_edi_party_lookup(__mp, 'vendor', __erpl_edi_party_keys(seller)), '')), '') AS __rule_text,
              coalesce(__erpl_edi_party_lookup(__mp, 'vendor', __erpl_edi_party_keys(seller)), '') AS __vendor
       FROM d WHERE d.error IS NULL AND d.number IS NOT NULL),
+-- what SAP's documented invoice inbound does not read from an INVOIC02: a rejection unless the mapping's
+-- not_carried row for it says accept. A missing row or another target is a rejection too.
+nc0 AS (SELECT document_key, __mp, __mname, totals,
+               coalesce(list_sum(list_transform(list_filter(allowances_charges, lambda a: NOT a.is_charge), lambda a: a.amount)), 0) AS __allow,
+               coalesce(list_sum(list_transform(list_filter(allowances_charges, lambda a: a.is_charge), lambda a: a.amount)), 0) AS __charge,
+               len(coalesce(list_filter(allowances_charges, lambda a: a.amount <> 0), [])) > 0 AS __has_ac,
+               seller.name AS __seller,
+               CASE WHEN payee IS NOT NULL THEN coalesce(payee.name, nullif(array_to_string(__erpl_edi_party_keys(payee), ', '), ''), '?') END AS __payee,
+               coalesce(list_filter(lines, lambda l: l.parent_line_id IS NULL), []) AS __top FROM ok),
+nc1 AS (SELECT *, list_sum(list_transform(__top, lambda l: l.net_amount)) AS __sum,
+               len(list_filter(__top, lambda l: l.net_amount < 0 OR l.quantity < 0)) AS __neg FROM nc0),
+nc AS (SELECT document_key, __mp, __mname, x.k AS k, x.what AS what
+       FROM nc1, UNNEST([
+         {'k': 'allowance_charge', 'is': __has_ac,
+          'what': 'document-level allowances ' || __erpl_edi_num(__allow) || ' and charges ' || __erpl_edi_num(__charge)},
+         {'k': 'payee', 'is': __payee IS NOT NULL AND __payee IS DISTINCT FROM __seller,
+          'what': 'payee ''' || __payee || ''' other than the seller ''' || coalesce(__seller, '') || ''''},
+         {'k': 'prepaid', 'is': totals.prepaid <> 0,
+          'what': 'prepaid amount ' || __erpl_edi_num(totals.prepaid) || ' (payable ' || coalesce(__erpl_edi_num(totals.payable), '?')
+                  || ', gross ' || coalesce(__erpl_edi_num(totals.tax_inclusive), '?') || ')'},
+         {'k': 'rounding', 'is': totals.rounding <> 0,
+          'what': 'rounding amount ' || __erpl_edi_num(totals.rounding) || ' (payable ' || coalesce(__erpl_edi_num(totals.payable), '?')
+                  || ', gross ' || coalesce(__erpl_edi_num(totals.tax_inclusive), '?') || ')'},
+         {'k': 'negative_amount', 'is': totals.tax_inclusive < 0 OR __neg > 0,
+          'what': 'negative amounts (gross ' || coalesce(__erpl_edi_num(totals.tax_inclusive), '?') || ', ' || __neg || ' of '
+                  || len(__top) || ' lines)'}]) AS t(x)
+       WHERE x."is"),
+whole AS (
+  SELECT document_key, what || ': not taken over by SAP''s INVOIC02 invoice inbound; mapping ' || __mname ||
+         CASE WHEN __erpl_edi_lookup(__mp, 'not_carried', k) IS NULL THEN ' has no not_carried for ''' || k || ''''
+              ELSE ' has not_carried ''' || k || ''' = ''' || __erpl_edi_lookup(__mp, 'not_carried', k) || ''''
+                   || CASE WHEN __erpl_edi_lookup(__mp, 'not_carried', k) = 'reject' THEN '' ELSE ' (use reject or accept)' END
+         END AS rejection
+  FROM nc WHERE __erpl_edi_lookup(__mp, 'not_carried', k) IS DISTINCT FROM 'accept'
+  UNION ALL
+  SELECT document_key, 'the invoice has no lines; an invoice item of INVOIC02 needs one' FROM nc1 WHERE len(__top) = 0
+  UNION ALL
+  SELECT document_key, 'the lines add up to ' || __erpl_edi_num(__sum) || ', the invoice''s line total is '
+                       || __erpl_edi_num(totals.line_net)
+  FROM nc1 WHERE len(__top) > 0 AND __sum <> totals.line_net),
 vats AS (SELECT document_key, __mp, __mname, unnest(vat_breakdown) AS v, generate_subscripts(vat_breakdown, 1) AS n
          FROM ok),
 -- the PO number as the sender quotes it: the header's order reference (BT-13), else the <PO> part of a
@@ -333,7 +378,11 @@ seg AS (
          [__erpl_edi_fld('POSEX', n, NULL), __erpl_edi_fld('MENGE', __erpl_edi_num(l.quantity), NULL),
           __erpl_edi_mfld('MENEE', __mp, 'unit', l.unit, __mname),
           __erpl_edi_fld('NETWR', __erpl_edi_num(l.net_amount), NULL),
-          __erpl_edi_fld('VPREI', __erpl_edi_num(l.price.net), NULL)]
+          __erpl_edi_fld('VPREI', __erpl_edi_num(l.price.net), NULL),
+          -- the price is per PEINH units of PMENE (BT-149/BT-150), e.g. 386.52 per 366 days
+          __erpl_edi_fld('PEINH', __erpl_edi_num(l.price.base_quantity), NULL),
+          __erpl_edi_mfld('PMENE', __mp, 'unit', CASE WHEN l.price.base_quantity IS NOT NULL
+                                                      THEN coalesce(l.price.base_unit, l.unit) END, __mname)]
   FROM lns
   UNION ALL
   SELECT document_key, 'E1EDP02', __erpl_edi_lookup(__mp, 'item_reference_qualifier', 'order_reference'), true, n, n,
@@ -376,6 +425,9 @@ SELECT s.document_key, d.filename, d.document_index, d.number, s.segnam, s.quali
 FROM seg s JOIN d ON d.document_key = s.document_key, UNNEST(s.fields) AS t(f)
 WHERE NOT (s.qualified AND s.qualifier = '') AND (f.v IS NOT NULL OR f.r IS NOT NULL)
 UNION ALL
+SELECT w.document_key, d.filename, d.document_index, d.number, NULL, NULL, NULL, NULL, NULL, NULL, w.rejection
+FROM whole w JOIN d ON d.document_key = w.document_key
+UNION ALL
 SELECT document_key, filename, document_index, number, NULL, NULL, NULL, NULL, NULL, NULL,
        CASE WHEN error IS NOT NULL THEN 'read error: ' || error ELSE 'not an invoice (read.not_an_invoice)' END
 FROM d WHERE error IS NOT NULL OR number IS NULL
@@ -399,7 +451,7 @@ k02 AS (SELECT *, {qualf: fv['QUALF'], belnr: fv['BELNR'], datum: __erpl_edi_d8(
 k03 AS (SELECT *, {iddat: fv['IDDAT'], datum: __erpl_edi_d8(fv['DATUM'])} AS v FROM inst WHERE segnam = 'E1EDK03'),
 k04 AS (SELECT *, {mwskz: fv['MWSKZ'], msatz: fv['MSATZ'], mwsbt: fv['MWSBT']} AS v FROM inst WHERE segnam = 'E1EDK04'),
 p01 AS (SELECT *, {posex: fv['POSEX'], menge: fv['MENGE'], menee: fv['MENEE'], netwr: fv['NETWR'],
-                   vprei: fv['VPREI']} AS v FROM inst WHERE segnam = 'E1EDP01'),
+                   vprei: fv['VPREI'], peinh: fv['PEINH'], pmene: fv['PMENE']} AS v FROM inst WHERE segnam = 'E1EDP01'),
 p02 AS (SELECT *, {qualf: fv['QUALF'], belnr: fv['BELNR'], zeile: fv['ZEILE']} AS v FROM inst WHERE segnam = 'E1EDP02'),
 p04 AS (SELECT *, {mwskz: fv['MWSKZ'], msatz: fv['MSATZ']} AS v FROM inst WHERE segnam = 'E1EDP04'),
 p19 AS (SELECT *, {qualf: fv['QUALF'], idtnr: fv['IDTNR'], ktext: fv['KTEXT']} AS v FROM inst WHERE segnam = 'E1EDP19'),
