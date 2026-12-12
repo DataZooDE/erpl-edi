@@ -66,7 +66,8 @@ void ParseContext::ChargeDecoded(uint64_t bytes) {
 	decoded_work_ += bytes;
 	if (decoded_ > limits_.max_decoded_bytes) {
 		ThrowLimit("limit.decoded_bytes", "decompressed content exceeds " + std::to_string(limits_.max_decoded_bytes) +
-		                                      " bytes (possible decompression bomb)");
+		                                      " bytes (possible decompression bomb" +
+		                                      (limits_.decoded_hint.empty() ? "" : "; " + limits_.decoded_hint) + ")");
 	}
 }
 

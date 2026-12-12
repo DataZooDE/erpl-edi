@@ -251,7 +251,7 @@ results.
 | `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL)` | one row per invoice problem (`document_key`, `filename`, `document_index`, `number`, `code`, `segnam`, `qualifier`, `seg_index`, `parent_index`, `field_name`, `kind`, `source`, `rejection`): a missing mapping, an incomplete invoice, content the IDoc would lose, a value the field cannot hold, a file that is not an invoice ([codes](docs/guides/03-errors.md#rejections-an-invoice-that-cannot-become-an-idoc)). No rows means every invoice encodes, not that it is approved. Needs erpl_idoc. |
 | `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | INVOIC02 records (`document_key`, `filename`, `document_index`, `number`, `record_index`, `record_type`, `raw_record`) for `sap_idoc_validate` and `COPY … (FORMAT sap_idoc)`. `control` sets `EDI_DC40` fields by name, in any case (`direct` defaults to `'2'`, `mestyp` to `INVOIC`; `idoctyp` and `arckey` = invoice number are set by the macro). Fails when an invoice is rejected, unless `skip_rejected := true`. Needs erpl_idoc. |
 | `invoic02_default_mapping()` | the shipped mapping (`kind`, `source`, `target`, `note`). `mapping := 'my_map'` (a table, a view, a `.csv` or a query in parentheses) lies over it: keep only your own rows there (`vendor`, `buyer_partner`, `po_number`, `unit`, `tax_code`, …). |
-| `erpl_edi_model()` | one row per field of the class models: class, path (`[]` marks a list), SQL type |
+| `erpl_edi_model()` | the data dictionary of the class models, one row per field and group: `class`, `path` (`[]` marks a list), `type`, `business_terms` (EN 16931 BT and BG numbers; empty for a field EN 16931 does not have, or a group without a number of its own), `cardinality`, `description` |
 | `erpl_edi_version()` | the extension version: the release tag (`v2026.12.12`), or the commit for a development build |
 
 **Arguments**
@@ -269,7 +269,9 @@ results.
 - **`error` and `warnings`** are STRUCT(kind, severity, rule, location, message) and a list of them.
 - **Types.** `edi_invoice`, `edi_party` and `edi_allowance_charge` are registered types.
   `DESCRIBE SELECT * FROM read_invoice(...)` shows the full shape.
-- **Settings.** `erpl_telemetry_enabled` (see [Telemetry](#-telemetry)).
+- **Settings.** `erpl_edi_max_decompressed_size` (bytes one document may decompress to; `0`, the default, means a few
+  times the file size plus `maximum_object_size`, at most 256 MiB);
+  `erpl_telemetry_enabled` (see [Telemetry](#-telemetry)).
 
 `SELECT * FROM duckdb_functions() WHERE 'edi' = ANY(categories)` lists every function with its
 description and example.
@@ -289,7 +291,8 @@ description and example.
 - **Formats without a mapping yet** (ZUGFeRD 1.0, Order-X) are detected and read into `raw`. The row
   carries the `map.not_yet` warning.
 - **Limits.** `maximum_object_size` caps the file size, 16 MiB by default (`limit.input_bytes`). The
-  internal parse limits are fixed: 256 MiB decompressed, 5 M nodes, depth 256, 256 namespace
+  decompressed content is capped at a few times the file size, at most 256 MiB (`SET erpl_edi_max_decompressed_size`). The other
+  limits are fixed: 5 M nodes, depth 256, 256 namespace
   declarations in scope and 64 PDF attachments. A file that hits one is almost certainly not a
   legitimate invoice. Cancelling a query (Ctrl-C) stops it; it never becomes an error row.
 - **Every error names its rule**, e.g. `[xml.doctype]` in a message or `error.rule` in a row. Guide

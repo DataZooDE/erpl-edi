@@ -89,11 +89,11 @@ None of these is confirmed on a live system yet.
 | partner_role | buyer | RE | E1EDKA1-PARVW | documented (RE = invoice recipient) |
 | po_item_rule | * | as_is | E1EDP02-ZEILE | choice: a 1-6 digit order line reference is the PO item |
 | reference_qualifier | invoice_number | 009 | E1EDK02-QUALF | documented (009 = invoice number) |
-| reference_qualifier | order_reference | 001 | E1EDK02-QUALF | domain only (001 = customer purchase order); inbound reads the PO per item from E1EDP02 |
+| reference_qualifier | purchase_order_reference | 001 | E1EDK02-QUALF | domain only (001 = customer purchase order); inbound reads the PO per item from E1EDP02 |
 | date_qualifier | issue_date | 012 | E1EDK03-IDDAT | documented (012 = document date; 024 = baseline date, not mapped) |
-| item_reference_qualifier | order_reference | 001 | E1EDP02-QUALF (BELNR = PO, ZEILE = item) | documented (001; 016 = preceding document, not mapped) |
-| item_id_qualifier | seller_id | 002 | E1EDP19-QUALF | documented (002 = vendor material number; 003 = EAN, not mapped yet) |
-| item_id_qualifier | buyer_id | 001 | E1EDP19-QUALF | domain only (001 = customer material number) |
+| item_reference_qualifier | purchase_order_reference | 001 | E1EDP02-QUALF (BELNR = PO, ZEILE = item) | documented (001; 016 = preceding document, not mapped) |
+| item_id_qualifier | seller_item_id | 002 | E1EDP19-QUALF | documented (002 = vendor material number; 003 = EAN, not mapped yet) |
+| item_id_qualifier | buyer_item_id | 001 | E1EDP19-QUALF | domain only (001 = customer material number) |
 | line_amount_qualifier | net_amount | 003 | E1EDP26-QUALF | documented (003 = net value; 005 = absolute net value, not mapped) |
 | summary_qualifier | tax | 005 | E1EDS01-SUMID | domain only (005 = sales tax total) |
 | summary_qualifier | tax_exclusive | 010 | E1EDS01-SUMID | documented (010 = net invoice value) |
@@ -143,7 +143,7 @@ rejected invoices out (and only them). A rejected invoice never yields a partial
   (`segnam`, `qualifier`, `seg_index`, `parent_index`). Match on the code; messages may change.
 - An invoice without number, issue date, document type, currency, seller, buyer, net or gross total or amount due is
   rejected. A reader warning and an unexplained amount due are `not_carried` kinds (`reader_warning`, `payable`).
-- `invoice.po_conflict`: the header's order reference and the `<PO>` of a `<PO>.<item>` line reference must map to
+- `invoice.po_conflict`: the order the line names itself, or else the header's order reference, and the `<PO>` of a `<PO>.<item>` line reference must map to
   the same PO. The header does not win over the line: the item number belongs to the line's PO.
 - At 0% VAT the category decides the tax code, not the rate, so the shipped empty `tax_code` fallback does not count
   there: the customer needs a row per category.

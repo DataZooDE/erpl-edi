@@ -28,8 +28,8 @@ test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,1,unit,XPP
 test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,1,net,288.79
 test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,1,price,288.79
 test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,1,name,Zeitschrift [...]
-test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,1,seller_id,246
-test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,1,order_line_reference,6171175.1
+test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,1,seller_item_id,246
+test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,1,purchase_order_line_reference,6171175.1
 test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,1,vat_rate,7
 test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,2,id,Porto + Versandkosten
 test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,line,2,quantity,1
@@ -42,7 +42,7 @@ test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,header,0,number,123456
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,header,0,type_code,380
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,header,0,issue_date,2016-06-21
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,header,0,currency,EUR
-test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,header,0,order_reference,Dummywert
+test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,header,0,purchase_order_reference,Dummywert
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,seller,0,name,[Seller name]
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,seller,0,street,[Seller address line 1]
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,seller,0,city,[Seller city]
@@ -69,13 +69,13 @@ test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,line,1,unit,XPP
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,line,1,net,11.78
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,line,1,price,11.78
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,line,1,name,"Denk doch, wie du willst"
-test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,line,1,seller_id,SZ300540
+test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,line,1,seller_item_id,SZ300540
 test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,line,1,vat_rate,7
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,header,0,number,F20260023
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,header,0,type_code,380
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,header,0,issue_date,2026-01-31
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,header,0,currency,EUR
-test/data/committed/akretion/pdf/invoice_EN16931.pdf,header,0,order_reference,PO201925478
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,header,0,purchase_order_reference,PO201925478
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,seller,0,name,LE FOURNISSEUR
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,seller,0,street,35 rue d'ici
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,seller,0,city,PARIS
@@ -132,9 +132,9 @@ test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,price,60.0000
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,price_base,1.0000
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,price_base_unit,C62
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,name,PRESTATION SUPPORT
-test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,seller_id,ART_1254
-test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,buyer_id,REF5487
-test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,order_line_reference,1
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,seller_item_id,ART_1254
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,buyer_item_id,REF5487
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,purchase_order_line_reference,1
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,1,vat_rate,0.00
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,id,2
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,quantity,3.0000
@@ -144,9 +144,9 @@ test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,price,30.0000
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,price_base,3.0000
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,price_base_unit,C62
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,name,FOURNITURES PAPIER
-test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,seller_id,ART_9874
-test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,buyer_id,REF9854
-test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,order_line_reference,3
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,seller_item_id,ART_9874
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,buyer_item_id,REF9854
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,purchase_order_line_reference,3
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,2,vat_rate,10.00
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,3,id,3
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,3,quantity,1.0000
@@ -154,5 +154,5 @@ test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,3,unit,C62
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,3,net,7.00
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,3,price,7.0000
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,3,name,APPEL
-test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,3,order_line_reference,2
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,3,purchase_order_line_reference,2
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,line,3,vat_rate,20.00

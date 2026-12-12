@@ -33,9 +33,9 @@ currency	*	*
 date_qualifier	issue_date	012
 document_type	380	INVO
 document_type	381	CRME
-item_id_qualifier	buyer_id	001
-item_id_qualifier	seller_id	002
-item_reference_qualifier	order_reference	001
+item_id_qualifier	buyer_item_id	001
+item_id_qualifier	seller_item_id	002
+item_reference_qualifier	purchase_order_reference	001
 line_amount_qualifier	net_amount	003
 not_carried	allowance_charge	reject
 not_carried	negative_amount	reject
@@ -48,7 +48,7 @@ partner_role	buyer	RE
 partner_role	seller	RS
 po_item_rule	*	as_is
 reference_qualifier	invoice_number	009
-reference_qualifier	order_reference	001
+reference_qualifier	purchase_order_reference	001
 summary_qualifier	tax	005
 summary_qualifier	tax_exclusive	010
 summary_qualifier	tax_inclusive	011
@@ -217,7 +217,7 @@ spec(grp, field, segnam, qualifier, field_name, numeric) AS (VALUES
     ('header', 'currency', 'E1EDK01', '', 'CURCY', false),
     ('header', 'number', 'E1EDK02', '009', 'BELNR', false),
     ('header', 'issue_date', 'E1EDK02', '009', 'DATUM', false),
-    ('header', 'order_reference', 'E1EDK02', '001', 'BELNR', false),
+    ('header', 'purchase_order_reference', 'E1EDK02', '001', 'BELNR', false),
     ('header', 'issue_date', 'E1EDK03', '012', 'DATUM', false),
     ('seller', 'name', 'E1EDKA1', 'RS', 'NAME1', false),
     ('seller', 'street', 'E1EDKA1', 'RS', 'STRAS', false),
@@ -238,21 +238,21 @@ spec(grp, field, segnam, qualifier, field_name, numeric) AS (VALUES
     ('line', 'net', 'E1EDP01', '', 'NETWR', true),
     ('line', 'price', 'E1EDP01', '', 'VPREI', true),
     ('line', 'price_base', 'E1EDP01', '', 'PEINH', true),
-    ('line', 'order_line_reference', 'E1EDP02', '001', 'ZEILE', false),
+    ('line', 'purchase_order_line_reference', 'E1EDP02', '001', 'ZEILE', false),
     ('line', 'vat_rate', 'E1EDP04', '', 'MSATZ', true),
-    ('line', 'seller_id', 'E1EDP19', '002', 'IDTNR', false),
+    ('line', 'seller_item_id', 'E1EDP19', '002', 'IDTNR', false),
     ('line', 'name', 'E1EDP19', '002', 'KTEXT', false),
-    ('line', 'buyer_id', 'E1EDP19', '001', 'IDTNR', false),
+    ('line', 'buyer_item_id', 'E1EDP19', '001', 'IDTNR', false),
     ('line', 'net', 'E1EDP26', '003', 'BETRG', true))
 SELECT o.path, s.segnam, s.qualifier, greatest(o.idx, 1) AS seg_index, s.field_name,
        -- a quoted PO number reaches BELNR through the test mapping's po_number rows ('*' keeps it)
-       CASE WHEN o.field = 'order_reference'
+       CASE WHEN o.field = 'purchase_order_reference'
             THEN coalesce((SELECT target FROM test_map WHERE kind = 'po_number' AND source LIKE '%|' || o.value
                                                        AND target <> '*'), o.value)
             ELSE o.value END AS value, s.numeric
 FROM o JOIN spec s USING (grp, field)
 -- 01.01a's '6171175.1' is converted by the vendor's PO item rule (asserted above), not copied
-WHERE NOT (o.path LIKE '%01.01a-INVOICE_uncefact.xml' AND o.field = 'order_line_reference')
+WHERE NOT (o.path LIKE '%01.01a-INVOICE_uncefact.xml' AND o.field = 'purchase_order_line_reference')
 UNION ALL
 -- the position of a line, and the header's order number repeated on every line's E1EDP02
 SELECT DISTINCT path, 'E1EDP01', '', idx, 'POSEX', idx::VARCHAR, false FROM o WHERE grp = 'line'
@@ -261,7 +261,7 @@ SELECT l.path, 'E1EDP02', '001', l.idx, 'BELNR',
        coalesce((SELECT target FROM test_map WHERE kind = 'po_number' AND source LIKE '%|' || h.value AND target <> '*'),
                 h.value), false
 FROM (SELECT DISTINCT path, idx FROM o WHERE grp = 'line') l
-JOIN o h ON h.path = l.path AND h.grp = 'header' AND h.field = 'order_reference';
+JOIN o h ON h.path = l.path AND h.grp = 'header' AND h.field = 'purchase_order_reference';
 
 query TTTITTT
 SELECT e.path, e.segnam, e.qualifier, e.seg_index, e.field_name, e.value, a.value
@@ -371,7 +371,7 @@ SELECT f.segnam, f.qualifier, f.field_name, f.value
 FROM invoice_to_invoic02_fields('inv10', mapping := 'test_map') f
 WHERE f.segnam IN ('E1EDK02', 'E1EDP02') AND f.field_name IN ('BELNR', 'ZEILE') AND f.qualifier = '001'
   AND f.value = (SELECT t.target FROM test_map t, golden10 g
-                 WHERE g.grp = 'header' AND g.field = 'order_reference' AND t.kind = 'po_number'
+                 WHERE g.grp = 'header' AND g.field = 'purchase_order_reference' AND t.kind = 'po_number'
                    AND t.source = '0000100002|' || g.value)
 ORDER BY ALL;
 ----

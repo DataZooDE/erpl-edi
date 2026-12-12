@@ -97,7 +97,7 @@ does not come near these limits, except the file size.
 | Rule | Means | What to do |
 |---|---|---|
 | `limit.input_bytes` | the file is larger than `maximum_object_size` (16 MiB by default) | raise `maximum_object_size` if the file is genuine (scanned ZUGFeRD PDFs can be large) |
-| `limit.decoded_bytes` | the decompressed content exceeds 256 MiB (a decompression bomb) | reject the file |
+| `limit.decoded_bytes` | the decompressed content is larger than allowed: a few times the file size plus `maximum_object_size`, at most 256 MiB (typically a decompression bomb) | reject the file. For a file you trust, `SET erpl_edi_max_decompressed_size = <bytes>`; the value you set is then the limit, `0` brings back the automatic one |
 | `limit.nodes` | more than 5 million XML nodes or PDF objects | reject the file |
 | `limit.depth` | nesting deeper than 256 levels | reject the file |
 | `limit.namespaces` | more than 256 namespace declarations in scope | reject the file |
@@ -114,6 +114,10 @@ error row (`limit.cancelled` is the core's internal name for it).
 |---|---|---|
 | `map.missing` | the invoice has no number, issue date, currency or amount due (the core fields needed to book it); the `location` names the column | ask the sender; the row is `warning`, not `ok` |
 | `map.value` | a value does not fit its column (not a number, too many digits, an impossible date or a year outside 1900-2999, a CII date in another format than `102`); the column is NULL. One warning per value, `location` is the column. Also: more decimal places than the column has, rounded (trailing zeros such as `10.000000` are exact and give no warning) | the `location` names the column and the message the text found; fix the source, or read it from `raw` |
+| `map.repeated` | a value EN 16931 allows once (payment means code, payment reference, card, mandate, creditor identifier, tender, object of the invoice or a line …) occurs again with a different value; the first is kept, `location` is the XPath | check the others in `raw`; the sender's file breaks the standard |
+| `map.due_date` | the payment terms name several dates (cash discount, instalments), and the first is in `due_date`; or the only dated term also grants a cash discount | read `payment.terms` before you schedule the payment |
+| `map.card_number` | the card number is not masked (more than ten plain digits, or characters that are not ASCII); `payment.card.masked_number` keeps the last four digits (`raw` still has the source text) | tell the sender: an invoice must not contain it |
+| `map.other_tax` | a tax that is not VAT, e.g. an excise duty. It is not in `vat_breakdown` or the VAT fields, because it must not look like VAT | read it from `raw`; check the totals by hand |
 | `map.base64` | an embedded attachment is not valid base64; its `content` is NULL | ask the sender |
 | `map.not_yet` | a format we detect but cannot map yet (ZUGFeRD 1.0, KSeF, orders); `status` is `unmapped`, the source tree is in `raw` | read the fields you need from `raw` |
 | `read.not_an_invoice` | `read_invoice` read a document that is not an invoice (a PDF without an e-invoice, an order) | nothing: it is in the inbox, but not an invoice |
@@ -143,7 +147,7 @@ give one row per problem with a stable `code`. For a mapping gap, `kind` and `so
 | `invoice.no_lines` | a header-only invoice (Factur-X MINIMUM, BASIC WL) | book it by hand, or ask for a profile with lines |
 | `invoice.lines_total` | the lines do not add up to the line total | ask the supplier |
 | `invoice.not_carried` | content or a reader warning the IDoc would lose; `source` says which | look at the invoice; accept the kind only if someone handles it outside the IDoc |
-| `invoice.po_conflict` | a line names an item of another purchase order than the header | clarify the purchase order; map both references to the same PO if they are the same one |
+| `invoice.po_conflict` | a line references an item of another purchase order than the one the line itself, or else the header, names | clarify the purchase order; map both references to the same PO if they are the same one |
 | `invoice.unreadable` | the file could not be read; the message ends with the reader's rule | see the error rows above |
 | `invoice.unmapped` | a recognised format without a mapping yet (ZUGFeRD 1.0, KSeF) | book it by hand |
 | `invoice.not_an_invoice` | another document, or a PDF without an e-invoice | nothing, or file it elsewhere |

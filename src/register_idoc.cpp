@@ -297,11 +297,11 @@ SELECT * FROM (VALUES
   ('partner_role', 'buyer', 'RE', 'E1EDKA1-PARVW. Documented: LIV inbound uses RE = invoice recipient (domain EDIF3035)'),
   ('po_item_rule', '*', 'as_is', 'E1EDP02-ZEILE. Choice: an order line reference that is 1-6 digits is the PO item; add rules per vendor (as_is, po_dot_item, lookup)'),
   ('reference_qualifier', 'invoice_number', '009', 'E1EDK02-QUALF. Documented: LIV inbound, 009 = invoice number'),
-  ('reference_qualifier', 'order_reference', '001', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 001 = customer purchase order); LIV reads the PO per item (E1EDP02)'),
+  ('reference_qualifier', 'purchase_order_reference', '001', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 001 = customer purchase order); LIV reads the PO per item (E1EDP02)'),
   ('date_qualifier', 'issue_date', '012', 'E1EDK03-IDDAT. Documented: LIV inbound, 012 = document date'),
-  ('item_reference_qualifier', 'order_reference', '001', 'E1EDP02-QUALF. Documented: LIV inbound, 001 = purchase order number and item'),
-  ('item_id_qualifier', 'seller_id', '002', 'E1EDP19-QUALF. Documented: LIV inbound, 002 = vendor material number'),
-  ('item_id_qualifier', 'buyer_id', '001', 'E1EDP19-QUALF. Domain fixed value only (EDI_QUALFI 001 = customer material number)'),
+  ('item_reference_qualifier', 'purchase_order_reference', '001', 'E1EDP02-QUALF. Documented: LIV inbound, 001 = purchase order number and item'),
+  ('item_id_qualifier', 'seller_item_id', '002', 'E1EDP19-QUALF. Documented: LIV inbound, 002 = vendor material number'),
+  ('item_id_qualifier', 'buyer_item_id', '001', 'E1EDP19-QUALF. Domain fixed value only (EDI_QUALFI 001 = customer material number)'),
   ('line_amount_qualifier', 'net_amount', '003', 'E1EDP26-QUALF. Documented: LIV inbound, 003 = net value'),
   ('summary_qualifier', 'tax', '005', 'E1EDS01-SUMID. Domain fixed value only (SUMID 005 = sales tax total)'),
   ('summary_qualifier', 'tax_exclusive', '010', 'E1EDS01-SUMID. Documented: LIV inbound, 010 = net invoice value'),
@@ -376,8 +376,10 @@ i1 AS (SELECT * FROM query(__erpl_edi_relation_sql(invoices, 'invoices'))
 -- hash(i1) makes the numbering the same in every call over the same rows, also without file names
 d0 AS MATERIALIZED (SELECT row_number() OVER (ORDER BY i1.filename, i1.document_index, i1.number, hash(i1)) AS document_key, i1.*
                     FROM i1),
-ol AS (SELECT document_key, l.order_line_reference AS ref
-       FROM (SELECT document_key, unnest(lines) AS l FROM d0) WHERE l.order_line_reference IS NOT NULL),
+ol AS (SELECT document_key, l.purchase_order_line_reference AS ref
+       FROM (SELECT document_key, unnest(lines) AS l FROM d0) WHERE l.purchase_order_line_reference IS NOT NULL),
+lo AS (SELECT DISTINCT document_key, l.purchase_order_reference AS ref
+       FROM (SELECT document_key, unnest(lines) AS l FROM d0) WHERE l.purchase_order_reference IS NOT NULL),
 h1 AS MATERIALIZED (
   SELECT DISTINCT k.document_key, big.kind, big.source, big.target
   FROM (SELECT document_key, 'vendor' AS kind, unnest(__erpl_edi_party_keys(seller) || ['*']) AS source FROM d0
@@ -390,7 +392,8 @@ vc AS (SELECT document_key, '' AS vendor FROM d0
        UNION SELECT document_key, '*' FROM d0
        UNION SELECT document_key, target FROM h1 WHERE kind = 'vendor'),
 rf AS (SELECT document_key, '*' AS ref FROM d0
-       UNION SELECT document_key, order_reference FROM d0 WHERE order_reference IS NOT NULL
+       UNION SELECT document_key, purchase_order_reference FROM d0 WHERE purchase_order_reference IS NOT NULL
+       UNION SELECT document_key, ref FROM lo
        UNION SELECT document_key, regexp_extract(ref, '^(.+)\.[0-9]{1,6}$', 1) FROM ol),
 h2 AS (SELECT DISTINCT k.document_key, big.kind, big.source, big.target
        FROM (SELECT document_key, 'po_item_rule' AS kind, vendor AS source FROM vc
@@ -479,18 +482,20 @@ whole AS (
   FROM d WHERE __not IS NOT NULL),
 vats AS (SELECT document_key, __mp, __mname, unnest(vat_breakdown) AS v, generate_subscripts(vat_breakdown, 1) AS n
          FROM ok),
--- the PO number as the sender quotes it: the header's order reference (BT-13), else the <PO> part of a
+-- the PO number as the sender quotes it: the order the line names itself (a collective invoice), else the
+-- header's order reference (BT-13), else the <PO> part of a
 -- <PO>.<item> line reference when the vendor's rules include po_dot_item. It reaches BELNR only through po_number.
-lns0 AS (SELECT document_key, __mp, __mname, __vendor, order_reference, __rules, __rule_text, l,
+lns0 AS (SELECT document_key, __mp, __mname, __vendor, purchase_order_reference, __rules, __rule_text, l,
                 row_number() OVER (PARTITION BY document_key ORDER BY idx) AS n,
-                __erpl_edi_po_item(__mp, __rules, l.order_line_reference) AS po_item,
+                __erpl_edi_po_item(__mp, __rules, l.purchase_order_line_reference) AS po_item,
                 CASE WHEN list_contains(__rules, 'po_dot_item')
-                     THEN nullif(regexp_extract(l.order_line_reference, '^(.+)\.[0-9]{1,6}$', 1), '') END AS line_po,
-                coalesce(order_reference, line_po) AS quoted_po,
-                -- the line is an item of another purchase order than the header names
-                order_reference IS NOT NULL AND line_po IS NOT NULL AND line_po <> order_reference
-                  AND __erpl_edi_po_number(__mp, __vendor, line_po) IS DISTINCT FROM __erpl_edi_po_number(__mp, __vendor, order_reference) AS po_conflict
-         FROM (SELECT document_key, __mp, __mname, __vendor, order_reference, __rules, __rule_text, unnest(lines) AS l,
+                     THEN nullif(regexp_extract(l.purchase_order_line_reference, '^(.+)\.[0-9]{1,6}$', 1), '') END AS line_po,
+                coalesce(l.purchase_order_reference, purchase_order_reference, line_po) AS quoted_po,
+                -- the item belongs to another purchase order than the line itself, or else the header, names
+                coalesce(l.purchase_order_reference, purchase_order_reference) AS named_po,
+                named_po IS NOT NULL AND line_po IS NOT NULL AND line_po <> named_po
+                  AND __erpl_edi_po_number(__mp, __vendor, line_po) IS DISTINCT FROM __erpl_edi_po_number(__mp, __vendor, named_po) AS po_conflict
+         FROM (SELECT document_key, __mp, __mname, __vendor, purchase_order_reference, __rules, __rule_text, unnest(lines) AS l,
                       generate_subscripts(lines, 1) AS idx FROM ok)
          WHERE l.parent_line_id IS NULL),
 lns AS (SELECT *, __erpl_edi_po_number(__mp, __vendor, quoted_po) AS po_number,
@@ -522,9 +527,9 @@ seg AS (
           __erpl_edi_gap('BELNR', x.v, x.r, 'mapping.missing', 'po_number', __vendor || '|' || x.q),
           __erpl_edi_fld('DATUM', x.dt)]
   FROM ok, UNNEST([{'k': 'invoice_number', 'q': number, 'v': number, 'r': NULL::VARCHAR, 'dt': issue_date},
-                   {'k': 'order_reference', 'q': order_reference,
-                    'v': __erpl_edi_po_number(__mp, __vendor, order_reference),
-                    'r': __erpl_edi_po_unmapped(__mp, __vendor, order_reference, __mname), 'dt': NULL::DATE}]) AS t(x)
+                   {'k': 'purchase_order_reference', 'q': purchase_order_reference,
+                    'v': __erpl_edi_po_number(__mp, __vendor, purchase_order_reference),
+                    'r': __erpl_edi_po_unmapped(__mp, __vendor, purchase_order_reference, __mname), 'dt': NULL::DATE}]) AS t(x)
   WHERE x.q IS NOT NULL
   UNION ALL
   SELECT document_key, 'E1EDK03', __erpl_edi_lookup(__mp, 'date_qualifier', 'issue_date'), true, 1, NULL,
@@ -548,23 +553,23 @@ seg AS (
                                                       THEN coalesce(l.price.base_unit, l.unit) END, __mname)]
   FROM lns
   UNION ALL
-  SELECT document_key, 'E1EDP02', __erpl_edi_lookup(__mp, 'item_reference_qualifier', 'order_reference'), true, n, n,
-         [__erpl_edi_mfld('QUALF', __mp, 'item_reference_qualifier', 'order_reference', __mname),
+  SELECT document_key, 'E1EDP02', __erpl_edi_lookup(__mp, 'item_reference_qualifier', 'purchase_order_reference'), true, n, n,
+         [__erpl_edi_mfld('QUALF', __mp, 'item_reference_qualifier', 'purchase_order_reference', __mname),
           __erpl_edi_gap('BELNR', po_number, po_reason, 'mapping.missing', 'po_number', __vendor || '|' || quoted_po),
-          CASE WHEN l.order_line_reference IS NOT NULL AND list_filter(__rules, lambda r: r NOT IN ('as_is', 'po_dot_item', 'lookup')) <> []
+          CASE WHEN l.purchase_order_line_reference IS NOT NULL AND list_filter(__rules, lambda r: r NOT IN ('as_is', 'po_dot_item', 'lookup')) <> []
                THEN __erpl_edi_gap('ZEILE', NULL, 'mapping ' || __mname || ' has an unknown po_item_rule ''' || __rule_text
                                    || ''' (rules: as_is, po_dot_item, lookup)', 'mapping.invalid', 'po_item_rule', __vendor)
-               WHEN l.order_line_reference IS NOT NULL AND po_item IS NULL
-               THEN __erpl_edi_gap('ZEILE', NULL, 'order line reference ''' || l.order_line_reference || ''' gives no PO item by the po_item_rule '''
+               WHEN l.purchase_order_line_reference IS NOT NULL AND po_item IS NULL
+               THEN __erpl_edi_gap('ZEILE', NULL, 'order line reference ''' || l.purchase_order_line_reference || ''' gives no PO item by the po_item_rule '''
                         || __rule_text || ''' of mapping ' || __mname || '; it needs matching against the purchase '
                         || 'order''s items (material, quantity), which reads SAP and is not done by erpl_edi',
-                        'mapping.missing', 'po_item', l.order_line_reference)
+                        'mapping.missing', 'po_item', l.purchase_order_line_reference)
                WHEN po_conflict
-               THEN __erpl_edi_gap('ZEILE', NULL, 'order line reference ''' || l.order_line_reference || ''' names PO ' || line_po
-                        || ', the invoice''s order reference is ''' || order_reference || ''': the item belongs to another purchase order',
+               THEN __erpl_edi_gap('ZEILE', NULL, 'order line reference ''' || l.purchase_order_line_reference || ''' names PO ' || line_po
+                        || ', the ' || CASE WHEN l.purchase_order_reference IS NULL THEN 'invoice' ELSE 'line' END || '''s order reference is ''' || named_po || ''': the item belongs to another purchase order',
                         'invoice.po_conflict', NULL, NULL)
                ELSE __erpl_edi_fld('ZEILE', po_item) END]
-  FROM lns WHERE quoted_po IS NOT NULL OR l.order_line_reference IS NOT NULL
+  FROM lns WHERE quoted_po IS NOT NULL OR l.purchase_order_line_reference IS NOT NULL
   UNION ALL
   SELECT document_key, 'E1EDP04', '', false, n, n,
          [__erpl_edi_tax_fld(__mp, l.vat, __mname),
@@ -574,8 +579,8 @@ seg AS (
   SELECT document_key, 'E1EDP19', __erpl_edi_lookup(__mp, 'item_id_qualifier', x.k), true, n, n,
          [__erpl_edi_mfld('QUALF', __mp, 'item_id_qualifier', x.k, __mname),
           __erpl_edi_fld('IDTNR', x.id), __erpl_edi_fld('KTEXT', x.txt)]
-  FROM lns, UNNEST([{'k': 'seller_id', 'id': l.item.seller_id, 'txt': l.item.name},
-                    {'k': 'buyer_id', 'id': l.item.buyer_id, 'txt': NULL::VARCHAR}]) AS t(x)
+  FROM lns, UNNEST([{'k': 'seller_item_id', 'id': l.item.seller_item_id, 'txt': l.item.name},
+                    {'k': 'buyer_item_id', 'id': l.item.buyer_item_id, 'txt': NULL::VARCHAR}]) AS t(x)
   WHERE x.id IS NOT NULL OR x.txt IS NOT NULL
   UNION ALL
   SELECT document_key, 'E1EDP26', __erpl_edi_lookup(__mp, 'line_amount_qualifier', 'net_amount'), true, n, n,

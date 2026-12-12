@@ -29,8 +29,8 @@ test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,unit,XPP
 test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,net,288.79
 test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,price,288.79
 test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,name,Zeitschrift [...]
-test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,seller_id,246
-test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,order_line_reference,6171175.1
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,seller_item_id,246
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,purchase_order_line_reference,6171175.1
 test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,vat_rate,7
 test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,2,id,Porto + Versandkosten
 test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,2,quantity,1
@@ -71,7 +71,7 @@ test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,unit,HUR
 test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,net,208.00
 test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,price,52.00
 test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,name,Tür Instandsetzung
-test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,seller_id,1
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,seller_item_id,1
 test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,vat_rate,0
 test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,header,0,number,1234567
 test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,header,0,type_code,380
@@ -474,7 +474,7 @@ test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,u
 test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,net,198.00
 test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,price,9.9000
 test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,name,Trennblätter A4
-test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,seller_id,TB100A4
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,seller_item_id,TB100A4
 test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,vat_rate,19.00
 test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,id,2
 test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,quantity,50.0000
@@ -482,13 +482,13 @@ test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,u
 test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,net,275.00
 test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,price,5.5000
 test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,name,Joghurt Banane
-test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,seller_id,ARNR2
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,seller_item_id,ARNR2
 test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,vat_rate,7.00
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,header,0,number,RK21012345
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,header,0,type_code,384
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,header,0,issue_date,2018-09-16
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,header,0,currency,EUR
-test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,header,0,order_reference,B123456789
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,header,0,purchase_order_reference,B123456789
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,seller,0,name,MUSTERLIEFERANT GMBH
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,seller,0,street,BAHNHOFSTRASSE 99
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,seller,0,city,MUSTERHAUSEN
@@ -526,7 +526,7 @@ test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,unit,H8
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,net,-5.00
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,price,1.0000
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,name,Zitronensäure 100ml
-test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,seller_id,ZS997
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,seller_item_id,ZS997
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,vat_rate,19.00
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,id,2
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,quantity,-2.0000
@@ -534,7 +534,7 @@ test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,unit,H8
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,net,-2.90
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,price,1.4500
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,name,Gelierzucker Extra 250g
-test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,seller_id,GZ250
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,seller_item_id,GZ250
 test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,vat_rate,7.00
 test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,header,0,number,018304 / 28865
 test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,header,0,type_code,381
@@ -566,5 +566,5 @@ test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,unit,C62
 test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,net,100.11
 test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,price,100.11
 test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,name,Exonération du versement du PP
-test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,seller_id,V55
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,seller_item_id,V55
 test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,vat_rate,0.00

@@ -46,7 +46,7 @@ Not transferred, because SAP's documented invoice inbound does not read it or th
 | Content | What happens |
 |---|---|
 | allowances and charges on the whole invoice, another payee, prepaid, rounding or otherwise unexplained amounts due, negative amounts, values the reader warned about | a rejection until you accept it (["What INVOIC02 cannot carry"](#what-invoic02-cannot-carry)) |
-| payment terms and due date, bank accounts (IBAN), GTINs, notes, attachments, delivery details, preceding invoices, the VAT total in a second currency | left out without a rejection: take them from `read_invoice` if your process needs them |
+| payment terms and due date, bank accounts (IBAN), GTINs, notes, attachments, delivery details and delivery note numbers, references other than the purchase order, preceding invoices, parties in other roles, the VAT total in a second currency | left out without a rejection: take them from `read_invoice` if your process needs them |
 | sub-lines | left out; their amounts are part of the top-level lines |
 
 ## 2. The mapping table
@@ -112,7 +112,8 @@ WHERE field_name IN ('PARTN', 'MENEE', 'BELNR', 'ZEILE') AND segnam <> 'E1EDK01'
 ORDER BY number, segnam, qualifier, field_name;
 ```
 
-The PO number in E1EDP02-BELNR (and E1EDK02, QUALF 001) is the reference the sender quotes: the header's
+The PO number in E1EDP02-BELNR (and E1EDK02, QUALF 001) is the reference the sender quotes. In E1EDP02 that
+is the order the line names itself (`lines[].purchase_order_reference`, collective invoices), else the header's
 order reference, else the `<PO>` part that `po_dot_item` takes from a `<PO>.<item>` line reference. It is
 written only through a `po_number` row, so a supplier's own or foreign reference never arrives in SAP as a
 PO number. KoSIT 01.02a and 01.10a quote `Dummywert`; the row above makes it PO `4500000123`. 01.10a has no
@@ -123,8 +124,8 @@ becomes PO `6171175` (kept by the `0000100001|*` row), item `1`. An order line r
 the line has to be matched against the purchase order's items by material and quantity, which needs reads
 from SAP. erpl_edi does not do that; it belongs to the runtime that talks to SAP.
 
-If the header names one PO and the line an item of another, the invoice is rejected (`invoice.po_conflict`): the two
-are never combined.
+If the line references an item of one PO, but the line itself (or else the header) names another PO, the invoice is
+rejected (`invoice.po_conflict`): a PO is never combined with an item of another.
 
 A gap is a rejection, never a guessed code. `code`, `kind` and `source` say which row to add:
 

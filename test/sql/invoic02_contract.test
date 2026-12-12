@@ -197,14 +197,14 @@ payable	amount due 366.86 (gross 336.9, prepaid 0, rounding 0): not taken over b
 
 # the header names one PO, the line an item of another: never combined
 query TTT
-SELECT code, field_name, rejection FROM invoice_to_invoic02_fields('(SELECT * REPLACE (''4500000999'' AS order_reference) FROM inv)', mapping := 'my_map')
+SELECT code, field_name, rejection FROM invoice_to_invoic02_fields('(SELECT * REPLACE (''4500000999'' AS purchase_order_reference) FROM inv)', mapping := 'my_map')
 WHERE rejection IS NOT NULL;
 ----
 invoice.po_conflict	ZEILE	order line reference '6171175.1' names PO 6171175, the invoice's order reference is '4500000999': the item belongs to another purchase order
 
 # the same PO in both places is no conflict
 query I
-SELECT count(rejection) FROM invoice_to_invoic02_fields('(SELECT * REPLACE (''6171175'' AS order_reference) FROM inv)', mapping := 'my_map');
+SELECT count(rejection) FROM invoice_to_invoic02_fields('(SELECT * REPLACE (''6171175'' AS purchase_order_reference) FROM inv)', mapping := 'my_map');
 ----
 0
 

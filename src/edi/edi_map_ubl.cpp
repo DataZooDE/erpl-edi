@@ -64,42 +64,6 @@ bool IsDigits(const std::string &s, size_t b, size_t e) {
 	return true;
 }
 
-// Plain base64 decoder; whitespace is skipped. Returns false on any other stray character.
-bool DecodeBase64(const std::string &in, std::string &out) {
-	static const int8_t T[256] = {
-#define N -1
-	    N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N, N,
-	    N, N, N, N, N, N, 62, N, N, N, 63, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, N, N, N, N, N, N, N, 0, 1, 2, 3, 4,
-	    5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, N, N, N, N, N, N, 26, 27, 28, 29,
-	    30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, N, N, N, N, N,
-#undef N
-	};
-	out.clear();
-	out.reserve(in.size() / 4 * 3);
-	uint32_t acc = 0;
-	int bits = 0;
-	size_t pad = 0;
-	for (unsigned char c : in) {
-		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-			continue;
-		}
-		if (c == '=') {
-			pad++;
-			continue;
-		}
-		if (pad || c >= 128 || T[c] < 0) {
-			return false;
-		}
-		acc = (acc << 6) | static_cast<uint32_t>(T[c]);
-		bits += 6;
-		if (bits >= 8) {
-			bits -= 8;
-			out.push_back(static_cast<char>((acc >> bits) & 0xFF));
-		}
-	}
-	return pad <= 2;
-}
-
 class Mapper {
 public:
 	Mapper(const XmlNode &root, std::vector<Diagnostic> &warnings, bool credit, const ParseContext *cancel)
@@ -111,7 +75,7 @@ public:
 		inv.seller = PartyOf(Cac(root_.child(ns::UBL_CAC, "AccountingSupplierParty"), "Party"), "/cac:AccountingSupplierParty/cac:Party",
 		                     &inv.payment.creditor_id);
 		inv.buyer = PartyOf(Cac(Cac(&root_, "AccountingCustomerParty"), "Party"), "/cac:AccountingCustomerParty/cac:Party");
-		inv.payee = PartyOf(Cac(&root_, "PayeeParty"), "/cac:PayeeParty");
+		inv.payee = PartyOf(Cac(&root_, "PayeeParty"), "/cac:PayeeParty", &inv.payment.creditor_id);
 		inv.tax_representative = PartyOf(Cac(&root_, "TaxRepresentativeParty"), "/cac:TaxRepresentativeParty");
 		DeliveryOf(inv);
 		PaymentOf(inv);
@@ -146,6 +110,22 @@ private:
 		d.rule = rule;
 		d.message = msg;
 		warnings_.push_back(std::move(d));
+	}
+
+	void Once(std::string &field, const std::string &value, const char *name, const std::string &loc) {
+		if (!TakeOnce(field, value)) {
+			Warn(loc, std::string(name) + REPEATED, "map.repeated");
+		}
+	}
+
+	//! `category` is a cac:TaxCategory or cac:ClassifiedTaxCategory
+	bool Vat(const XmlNode *category, const std::string &loc) {
+		auto scheme = Cbc(Cac(category, "TaxScheme"), "ID");
+		if (IsVat(scheme)) {
+			return true;
+		}
+		Warn(loc + "/cac:TaxScheme/cbc:ID", "'" + scheme + "'" + OTHER_TAX, "map.other_tax");
+		return false;
 	}
 
 	// ---- scalar readers that validate -----------------------------------
@@ -192,7 +172,16 @@ private:
 		inv.currency = Cbc(&root_, "DocumentCurrencyCode");
 		inv.tax_currency = Cbc(&root_, "TaxCurrencyCode");
 		inv.buyer_reference = Cbc(&root_, "BuyerReference");
-		inv.order_reference = Cbc(Cac(&root_, "OrderReference"), "ID");
+		inv.specification_id = Cbc(&root_, "CustomizationID");
+		inv.business_process = Cbc(&root_, "ProfileID");
+		inv.tax_point_date = Date(&root_, "TaxPointDate", "");
+		inv.tax_point_code = Cbc(Cac(&root_, "InvoicePeriod"), "DescriptionCode");
+		inv.buyer_accounting_reference = Cbc(&root_, "AccountingCost");
+		inv.purchase_order_reference = Cbc(Cac(&root_, "OrderReference"), "ID");
+		inv.sales_order_reference = Cbc(Cac(&root_, "OrderReference"), "SalesOrderID");
+		inv.tender_reference = Cbc(Cac(&root_, "OriginatorDocumentReference"), "ID");
+		inv.despatch_advice_reference = Cbc(Cac(&root_, "DespatchDocumentReference"), "ID");
+		inv.receiving_advice_reference = Cbc(Cac(&root_, "ReceiptDocumentReference"), "ID");
 		inv.contract_reference = Cbc(Cac(&root_, "ContractDocumentReference"), "ID");
 		inv.project_reference = Cbc(Cac(&root_, "ProjectReference"), "ID");
 		for (auto *br : CacAll(&root_, "BillingReference")) {
@@ -216,7 +205,7 @@ private:
 		if (t.size() > 2 && t[0] == '#') {
 			auto e = t.find('#', 1);
 			if (e != std::string::npos && e > 1 && e <= 11 && t.find_first_of(" \t\r\n", 1) > e) {
-				n.subject = t.substr(1, e - 1);
+				n.subject_code = t.substr(1, e - 1);
 				n.text = t.substr(e + 1);
 				return n;
 			}
@@ -250,7 +239,7 @@ private:
 		return r;
 	}
 
-	Party PartyOf(const XmlNode *p, const std::string &, std::string *creditor_id = nullptr) {
+	Party PartyOf(const XmlNode *p, const std::string &loc, std::string *creditor_id = nullptr) {
 		Party r;
 		if (!p) {
 			return r;
@@ -270,8 +259,8 @@ private:
 			}
 			auto scheme = Attr(idn, "schemeID");
 			if (scheme == "SEPA") { // BT-90 creditor identifier, not a party id
-				if (creditor_id && creditor_id->empty()) {
-					*creditor_id = Txt(idn);
+				if (creditor_id) {
+					Once(*creditor_id, Txt(idn), "creditor identifier (BT-90)", loc + "/cac:PartyIdentification/cbc:ID");
 				}
 				continue;
 			}
@@ -280,6 +269,7 @@ private:
 		if (auto *le = Cac(p, "PartyLegalEntity")) {
 			auto *cid = CbcN(le, "CompanyID");
 			r.legal_id = {Attr(cid, "schemeID"), Txt(cid)};
+			r.legal_info = Cbc(le, "CompanyLegalForm");
 		}
 		for (auto *ts : CacAll(p, "PartyTaxScheme")) {
 			auto id = Cbc(Cac(ts, "TaxScheme"), "ID");
@@ -318,8 +308,8 @@ private:
 			d.party.name = Cbc(Cac(Cac(dl, "DeliveryParty"), "PartyName"), "Name");
 		}
 		if (auto *ip = Cac(&root_, "InvoicePeriod")) {
-			d.period_start = Date(ip, "StartDate", "/cac:InvoicePeriod");
-			d.period_end = Date(ip, "EndDate", "/cac:InvoicePeriod");
+			inv.period_start = Date(ip, "StartDate", "/cac:InvoicePeriod");
+			inv.period_end = Date(ip, "EndDate", "/cac:InvoicePeriod");
 		}
 	}
 
@@ -327,36 +317,34 @@ private:
 	void PaymentOf(Invoice &inv) {
 		auto &p = inv.payment;
 		for (auto *pm : CacAll(&root_, "PaymentMeans")) {
-			if (p.means_code.empty()) {
-				p.means_code = Cbc(pm, "PaymentMeansCode");
-			}
-			if (p.remittance.empty()) {
-				p.remittance = Cbc(pm, "PaymentID");
-			}
+			Once(p.means_code, Cbc(pm, "PaymentMeansCode"), "payment means code (BT-81)", "/cac:PaymentMeans/cbc:PaymentMeansCode");
+			Once(p.means_text, Attr(CbcN(pm, "PaymentMeansCode"), "name"), "payment means text (BT-82)",
+			     "/cac:PaymentMeans/cbc:PaymentMeansCode/@name");
+			Once(p.reference, Cbc(pm, "PaymentID"), "payment reference (BT-83)", "/cac:PaymentMeans/cbc:PaymentID");
 			for (auto *acc : CacAll(pm, "PayeeFinancialAccount")) {
 				PaymentAccount a;
-				a.iban = Cbc(acc, "ID");
+				auto id = Cbc(acc, "ID"); // UBL does not say which kind of account it is
+				(LooksLikeIban(id) ? a.iban : a.account_number) = id;
 				a.name = Cbc(acc, "Name");
 				a.bic = Cbc(Cac(acc, "FinancialInstitutionBranch"), "ID");
-				if (!a.iban.empty() || !a.bic.empty() || !a.name.empty()) {
+				if (!a.iban.empty() || !a.account_number.empty() || !a.bic.empty() || !a.name.empty()) {
 					p.accounts.push_back(std::move(a));
 				}
 			}
 			if (auto *card = Cac(pm, "CardAccount")) {
-				if (p.card_pan_last4.empty()) {
-					p.card_pan_last4 = Cbc(card, "PrimaryAccountNumberID");
+				const std::string loc = "/cac:PaymentMeans/cac:CardAccount";
+				auto pan = Cbc(card, "PrimaryAccountNumberID");
+				if (MaskCardNumber(pan)) {
+					Warn(loc + "/cbc:PrimaryAccountNumberID", FULL_CARD_NUMBER, "map.card_number");
 				}
-				if (p.card_holder.empty()) {
-					p.card_holder = Cbc(card, "HolderName");
-				}
+				Once(p.card_number, pan, "card number (BT-87)", loc + "/cbc:PrimaryAccountNumberID");
+				Once(p.card_holder, Cbc(card, "HolderName"), "card holder (BT-88)", loc + "/cbc:HolderName");
 			}
 			if (auto *pmd = Cac(pm, "PaymentMandate")) {
-				if (p.mandate_reference.empty()) {
-					p.mandate_reference = Cbc(pmd, "ID");
-				}
-				if (p.debtor_iban.empty()) {
-					p.debtor_iban = Cbc(Cac(pmd, "PayerFinancialAccount"), "ID");
-				}
+				const std::string loc = "/cac:PaymentMeans/cac:PaymentMandate";
+				Once(p.mandate_reference, Cbc(pmd, "ID"), "mandate reference (BT-89)", loc + "/cbc:ID");
+				Once(p.debtor_account, Cbc(Cac(pmd, "PayerFinancialAccount"), "ID"), "debited account (BT-91)",
+				     loc + "/cac:PayerFinancialAccount/cbc:ID");
 			}
 		}
 		for (auto *pt : CacAll(&root_, "PaymentTerms")) {
@@ -378,7 +366,8 @@ private:
 		r.percent = Dec(ac, "MultiplierFactorNumeric", loc);
 		r.reason = Cbc(ac, "AllowanceChargeReason");
 		r.reason_code = Cbc(ac, "AllowanceChargeReasonCode");
-		if (auto *tc = Cac(ac, "TaxCategory")) {
+		auto *tc = Cac(ac, "TaxCategory");
+		if (tc && Vat(tc, loc + "/cac:TaxCategory")) {
 			r.vat_category = Cbc(tc, "ID");
 			r.vat_rate = Cbc(tc, "Percent");
 		}
@@ -410,10 +399,14 @@ private:
 				continue; // the BT-111 total carries no breakdown rows
 			}
 			for (auto *st : CacAll(tt, "TaxSubtotal")) {
+				auto *tc = Cac(st, "TaxCategory");
+				if (tc && !Vat(tc, "/cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory")) {
+					continue;
+				}
 				VatBreakdown v;
 				v.taxable = Dec(st, "TaxableAmount", "/cac:TaxTotal/cac:TaxSubtotal");
 				v.tax = Dec(st, "TaxAmount", "/cac:TaxTotal/cac:TaxSubtotal");
-				if (auto *tc = Cac(st, "TaxCategory")) {
+				if (tc) {
 					v.category = Cbc(tc, "ID");
 					v.rate = Cbc(tc, "Percent");
 					v.exemption_reason = Cbc(tc, "TaxExemptionReason");
@@ -443,7 +436,12 @@ private:
 		}
 		InvoiceLine l;
 		l.id = Cbc(ln, "ID");
-		l.note = Cbc(ln, "Note");
+		for (auto *nn : ln->children_named(ns::UBL_CBC, "Note")) {
+			auto text = Trim(nn->text);
+			if (!text.empty()) {
+				l.notes.push_back({"", text});
+			}
+		}
 		const XmlNode *q = CbcN(ln, credit_ ? "CreditedQuantity" : "InvoicedQuantity");
 		if (!q) {
 			q = CbcN(ln, credit_ ? "InvoicedQuantity" : "CreditedQuantity");
@@ -451,7 +449,20 @@ private:
 		l.quantity = Txt(q); // a bad quantity is reported by the SQL layer (map.value at lines[i].quantity)
 		l.unit = Attr(q, "unitCode");
 		l.net_amount = Dec(ln, "LineExtensionAmount", loc);
-		l.order_line_reference = Cbc(Cac(ln, "OrderLineReference"), "LineID");
+		l.purchase_order_line_reference = Cbc(Cac(ln, "OrderLineReference"), "LineID");
+		l.purchase_order_reference = Cbc(Cac(Cac(ln, "OrderLineReference"), "OrderReference"), "ID");
+		l.despatch_advice_reference = Cbc(Cac(Cac(ln, "DespatchLineReference"), "DocumentReference"), "ID");
+		l.buyer_accounting_reference = Cbc(ln, "AccountingCost");
+		for (auto *ref : CacAll(ln, "DocumentReference")) {
+			if (Cbc(ref, "DocumentTypeCode") != "130") {
+				continue;
+			}
+			if (l.invoiced_object.id.empty()) {
+				l.invoiced_object = {Attr(CbcN(ref, "ID"), "schemeID"), Cbc(ref, "ID")};
+			} else {
+				Once(l.invoiced_object.id, Cbc(ref, "ID"), "line object identifier (BT-128)", loc + "/cac:DocumentReference/cbc:ID");
+			}
+		}
 		if (auto *ip = Cac(ln, "InvoicePeriod")) {
 			l.period_start = Date(ip, "StartDate", loc + "/cac:InvoicePeriod");
 			l.period_end = Date(ip, "EndDate", loc + "/cac:InvoicePeriod");
@@ -464,10 +475,11 @@ private:
 			l.price.base_unit = Attr(bq, "unitCode");
 			if (auto *pac = Cac(pr, "AllowanceCharge")) {
 				l.price.gross = Dec(pac, "BaseAmount", loc + "/cac:Price/cac:AllowanceCharge");
+				l.price.discount = Dec(pac, "Amount", loc + "/cac:Price/cac:AllowanceCharge");
 			}
 		}
 		if (auto *it = Cac(ln, "Item")) {
-			ItemOf(it, l);
+			ItemOf(it, l, loc);
 		}
 		for (auto *ac : CacAll(ln, "AllowanceCharge")) {
 			l.allowances_charges.push_back(AllowanceChargeOf(ac, loc + "/cac:AllowanceCharge"));
@@ -475,24 +487,21 @@ private:
 
 		size_t idx = out.size();
 		out.push_back(std::move(l));
-		std::vector<std::string> subs;
 		size_t n = 0;
 		for (const char *nm : {"SubInvoiceLine", "SubCreditNoteLine"}) {
 			for (auto *sl : CacAll(ln, nm)) {
 				n++;
-				subs.push_back(Cbc(sl, "ID"));
 				LineOf(sl, loc + "/cac:" + nm + "[" + std::to_string(n) + "]", out[idx].id, out);
 			}
 		}
-		out[idx].sub_lines = std::move(subs);
 	}
 
-	static void ItemOf(const XmlNode *it, InvoiceLine &l) {
+	void ItemOf(const XmlNode *it, InvoiceLine &l, const std::string &loc) {
 		auto &i = l.item;
 		i.name = Cbc(it, "Name");
 		i.description = Cbc(it, "Description");
-		i.seller_id = Cbc(Cac(it, "SellersItemIdentification"), "ID");
-		i.buyer_id = Cbc(Cac(it, "BuyersItemIdentification"), "ID");
+		i.seller_item_id = Cbc(Cac(it, "SellersItemIdentification"), "ID");
+		i.buyer_item_id = Cbc(Cac(it, "BuyersItemIdentification"), "ID");
 		if (auto *si = Cac(it, "StandardItemIdentification")) {
 			auto *idn = CbcN(si, "ID");
 			i.standard_id = {Attr(idn, "schemeID"), Txt(idn)};
@@ -501,13 +510,14 @@ private:
 		for (auto *cc : CacAll(it, "CommodityClassification")) {
 			auto *code = CbcN(cc, "ItemClassificationCode");
 			if (code && !Txt(code).empty()) {
-				i.classifications.push_back({Attr(code, "listID"), Txt(code)});
+				i.classifications.push_back({Attr(code, "listID"), Attr(code, "listVersionID"), Txt(code)});
 			}
 		}
 		for (auto *ap : CacAll(it, "AdditionalItemProperty")) {
 			i.attributes.push_back({Cbc(ap, "Name"), Cbc(ap, "Value")});
 		}
-		if (auto *tc = Cac(it, "ClassifiedTaxCategory")) {
+		auto *tc = Cac(it, "ClassifiedTaxCategory");
+		if (tc && Vat(tc, loc + "/cac:Item/cac:ClassifiedTaxCategory")) {
 			l.vat.category = Cbc(tc, "ID");
 			l.vat.rate = Cbc(tc, "Percent");
 		}
@@ -515,7 +525,17 @@ private:
 
 	// ---- attachments (BG-24) ---------------------------------------------------------------
 	void AttachmentOf(const XmlNode *ref, Invoice &inv) {
-		if (Cbc(ref, "DocumentTypeCode") == "130") { // invoiced object identifier (BT-18), not a document
+		auto type = Cbc(ref, "DocumentTypeCode");
+		if (type == "130") { // invoiced object identifier (BT-18), not a document
+			if (inv.invoiced_object.id.empty()) {
+				inv.invoiced_object = {Attr(CbcN(ref, "ID"), "schemeID"), Cbc(ref, "ID")};
+			} else {
+				Once(inv.invoiced_object.id, Cbc(ref, "ID"), "invoiced object identifier (BT-18)", "/cac:AdditionalDocumentReference/cbc:ID");
+			}
+			return;
+		}
+		if (credit_ && type == "50") { // BT-11: a credit note has no cac:ProjectReference
+			Once(inv.project_reference, Cbc(ref, "ID"), "project reference (BT-11)", "/cac:AdditionalDocumentReference/cbc:ID");
 			return;
 		}
 		Attachment a;

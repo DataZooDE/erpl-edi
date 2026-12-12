@@ -89,7 +89,7 @@ TEST_CASE("UBL: XRechnung 01.01a header, parties, payment, VAT, totals, lines", 
 	CHECK(inv.due_date.empty());
 	// cbc:Note "#ADU#Es gelten ..." -> subject ADU
 	REQUIRE(inv.notes.size() == 1);
-	CHECK(inv.notes[0].subject == "ADU");
+	CHECK(inv.notes[0].subject_code == "ADU");
 	CHECK(inv.notes[0].text == "Es gelten unsere Allgem. Gesch\xC3\xA4" "ftsbedingungen, die Sie unter [\xE2\x80\xA6] finden.");
 	// AccountingSupplierParty/Party
 	auto &s = inv.seller;
@@ -138,11 +138,11 @@ TEST_CASE("UBL: XRechnung 01.01a header, parties, payment, VAT, totals, lines", 
 	REQUIRE(inv.lines.size() == 2);
 	auto &l = inv.lines[0];
 	CHECK(l.id == "Zeitschrift [...]");
-	CHECK(l.note.substr(0, 31) == "Die letzte Lieferung im Rahmen ");
+	CHECK(l.notes[0].text.substr(0, 31) == "Die letzte Lieferung im Rahmen ");
 	CHECK(l.quantity == "1");
 	CHECK(l.unit == "XPP");
 	CHECK(l.net_amount == "288.79");
-	CHECK(l.order_line_reference == "6171175.1");
+	CHECK(l.purchase_order_line_reference == "6171175.1");
 	CHECK(l.period_start == "2016-01-01");
 	CHECK(l.period_end == "2016-12-31");
 	CHECK(l.price.net == "288.79");
@@ -150,7 +150,7 @@ TEST_CASE("UBL: XRechnung 01.01a header, parties, payment, VAT, totals, lines", 
 	CHECK(l.vat.rate == "7");
 	CHECK(l.item.name == "Zeitschrift [...]");
 	CHECK(l.item.description == "Zeitschrift Inland");
-	CHECK(l.item.seller_id == "246");
+	CHECK(l.item.seller_item_id == "246");
 	REQUIRE(l.item.classifications.size() == 1);
 	CHECK(l.item.classifications[0].scheme == "IB");
 	CHECK(l.item.classifications[0].id == "0721-880X");
@@ -225,9 +225,9 @@ TEST_CASE("UBL: Peppol base-example", "[ubl][map]") {
 	CHECK(inv.delivery.party.address.country == "SE");
 	// Payment
 	CHECK(inv.payment.means_code == "30");
-	CHECK(inv.payment.remittance == "Snippet1");
+	CHECK(inv.payment.reference == "Snippet1");
 	REQUIRE(inv.payment.accounts.size() == 1);
-	CHECK(inv.payment.accounts[0].iban == "IBAN32423940");
+	CHECK(inv.payment.accounts[0].account_number == "IBAN32423940");
 	CHECK(inv.payment.accounts[0].name == "AccountName");
 	CHECK(inv.payment.accounts[0].bic == "BIC324098");
 	CHECK(inv.payment.terms == "Payment within 10 days, 2% discount");
@@ -256,7 +256,7 @@ TEST_CASE("UBL: Peppol base-example", "[ubl][map]") {
 	CHECK(l1.quantity == "7");
 	CHECK(l1.unit == "DAY");
 	CHECK(l1.net_amount == "2800");
-	CHECK(l1.order_line_reference == "123");
+	CHECK(l1.purchase_order_line_reference == "123");
 	CHECK(l1.price.net == "400");
 	CHECK(l1.item.name == "item name");
 	CHECK(l1.item.description == "Description of item");
@@ -283,7 +283,7 @@ TEST_CASE("UBL: Peppol credit note correction", "[ubl][map]") {
 	CHECK(inv.preceding_invoices[0].number == "Snippet1");
 	CHECK(inv.preceding_invoices[0].issue_date.empty());
 	REQUIRE(inv.notes.size() == 1);
-	CHECK(inv.notes[0].subject.empty());
+	CHECK(inv.notes[0].subject_code.empty());
 	CHECK(inv.notes[0].text == "Please note we have a new phone number: 22 22 22 22");
 	REQUIRE(inv.lines.size() == 2);
 	// CreditNoteLine/CreditedQuantity
@@ -302,7 +302,7 @@ TEST_CASE("UBL: Peppol Allowance-example", "[ubl][map]") {
 	CHECK(inv.delivery.party.address.subdivision == "S\xC3\xB6" "dermalm");
 	CHECK(inv.buyer.address.subdivision == "S\xC3\xB6" "dermalm");
 	REQUIRE(inv.notes.size() == 1);
-	CHECK(inv.notes[0].subject.empty());
+	CHECK(inv.notes[0].subject_code.empty());
 	CHECK(inv.notes[0].text == "Please note we have a new phone number: 22 22 22 22");
 	// Delivery location address: street, additional, AddressLine/Line
 	REQUIRE(inv.delivery.party.address.lines.size() == 3);
@@ -343,7 +343,7 @@ TEST_CASE("UBL: Peppol Allowance-example", "[ubl][map]") {
 	// Line 1: charge 1 (1% of 100), allowance 101; price 410 gross 450 base qty 1 C62
 	auto *l1 = FindLine(inv, "1");
 	REQUIRE(l1);
-	CHECK(l1->note == "Testing note on line level");
+	CHECK(l1->notes[0].text == "Testing note on line level");
 	REQUIRE(l1->allowances_charges.size() == 2);
 	CHECK(l1->allowances_charges[0].is_charge);
 	CHECK(l1->allowances_charges[0].reason == "Cleaning");
@@ -358,7 +358,7 @@ TEST_CASE("UBL: Peppol Allowance-example", "[ubl][map]") {
 	CHECK(l1->price.gross == "450");
 	CHECK(l1->price.base_quantity == "1");
 	CHECK(l1->price.base_unit == "C62");
-	CHECK(l1->item.seller_id == "97iugug876");
+	CHECK(l1->item.seller_item_id == "97iugug876");
 	// Line 2: base quantity 2, period, additional item property, vat E 0.0
 	auto *l2 = FindLine(inv, "2");
 	REQUIRE(l2);
@@ -366,15 +366,15 @@ TEST_CASE("UBL: Peppol Allowance-example", "[ubl][map]") {
 	CHECK(l2->price.gross.empty());
 	CHECK(l2->period_start == "2017-12-01");
 	CHECK(l2->period_end == "2017-12-05");
-	CHECK(l2->order_line_reference == "124");
+	CHECK(l2->purchase_order_line_reference == "124");
 	CHECK(l2->vat.category == "E");
 	CHECK(l2->vat.rate == "0.0");
 	REQUIRE(l2->item.attributes.size() == 1);
 	CHECK(l2->item.attributes[0].name == "AdditionalItemName");
 	CHECK(l2->item.attributes[0].value == "AdditionalItemValue");
 	// invoice period
-	CHECK(inv.delivery.period_start == "2017-12-01");
-	CHECK(inv.delivery.period_end == "2017-12-31");
+	CHECK(inv.period_start == "2017-12-01");
+	CHECK(inv.period_end == "2017-12-31");
 	// AdditionalDocumentReference: DR35141 is an invoiced-object id (type 130), ts12345 is a document with a URI
 	REQUIRE(inv.attachments.size() == 1);
 	CHECK(inv.attachments[0].id == "ts12345");
@@ -389,9 +389,6 @@ TEST_CASE("UBL: SubInvoiceLine is flattened with parent links", "[ubl][map]") {
 	auto *p = FindLine(inv, "1");
 	REQUIRE(p);
 	CHECK(p->parent_line_id.empty());
-	REQUIRE(p->sub_lines.size() == 2);
-	CHECK(p->sub_lines[0] == "1 1");
-	CHECK(p->sub_lines[1] == "1 2");
 	auto *c1 = FindLine(inv, "1 1");
 	auto *c2 = FindLine(inv, "1 2");
 	REQUIRE(c1);
@@ -414,8 +411,6 @@ TEST_CASE("UBL: SubInvoiceLine is flattened with parent links", "[ubl][map]") {
 	REQUIRE(n2);
 	CHECK(n1->parent_line_id == "1");
 	CHECK(n2->parent_line_id == "1.02");
-	CHECK(std::find(n1->sub_lines.begin(), n1->sub_lines.end(), "1.02.005") != n1->sub_lines.end());
-	CHECK(n1->sub_lines.size() >= 4);
 }
 
 TEST_CASE("UBL: embedded attachment is base64-decoded", "[ubl][map]") {
@@ -432,11 +427,11 @@ TEST_CASE("UBL: embedded attachment is base64-decoded", "[ubl][map]") {
 	CHECK(a.content.substr(0, 5) == "%PDF-");
 	// ProjectReference/ID, OrderReference/ID, ContractDocumentReference/ID, DueDate, note "#ADU#[Invoice note]"
 	CHECK(inv.project_reference == "Entwicklung System");
-	CHECK(inv.order_reference == "10520");
+	CHECK(inv.purchase_order_reference == "10520");
 	CHECK(inv.contract_reference == "0000000752");
 	CHECK(inv.due_date == "2018-01-10");
 	REQUIRE(inv.notes.size() >= 1);
-	CHECK(inv.notes[0].subject == "ADU");
+	CHECK(inv.notes[0].subject_code == "ADU");
 	CHECK(inv.notes[0].text == "[Invoice note]");
 }
 
@@ -459,7 +454,7 @@ TEST_CASE("UBL: non-invoice documents are refused with map.root", "[ubl][map]") 
 	// OrderReference/ID "NA", OrderReference/SalesOrderID 123456): it maps like any invoice.
 	auto so = MapFile(PEPPOL + "sales-order-example.xml");
 	CHECK(so.number == "Snippet1");
-	CHECK(so.order_reference == "NA");
+	CHECK(so.purchase_order_reference == "NA");
 	// Real non-invoice UBL documents: root Order / OrderResponse
 	for (const char *f : {"Order_Example.xml", "OrderResponse_Example.xml"}) {
 		INFO(f);
@@ -534,5 +529,165 @@ TEST_CASE("UBL: robustness", "[ubl][map][hostile]") {
 		    "</Invoice>");
 		CHECK(inv.number == "X1");
 		CHECK(inv.lines.size() == 1);
+	}
+}
+
+TEST_CASE("UBL payment terms EN 16931 allows once: the first is kept and a different one warns", "[map][ubl][payment]") {
+	auto invoice = [](const std::string &means) {
+		return "<Invoice xmlns=\"urn:oasis:names:specification:ubl:schema:xsd:Invoice-2\" "
+		       "xmlns:cac=\"urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2\" "
+		       "xmlns:cbc=\"urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2\"><cbc:ID>1</cbc:ID>" +
+		       means + "</Invoice>";
+	};
+	auto means = [](const std::string &code, const std::string &ref, const std::string &account) {
+		return "<cac:PaymentMeans><cbc:PaymentMeansCode>" + code + "</cbc:PaymentMeansCode><cbc:PaymentID>" + ref +
+		       "</cbc:PaymentID><cac:PayeeFinancialAccount><cbc:ID>" + account +
+		       "</cbc:ID></cac:PayeeFinancialAccount></cac:PaymentMeans>";
+	};
+	auto count = [](const std::vector<Diagnostic> &w, const std::string &rule) {
+		return std::count_if(w.begin(), w.end(), [&](const Diagnostic &d) { return d.rule == rule; });
+	};
+	std::vector<Diagnostic> w;
+	auto inv = MapString(invoice(means("58", "R1", "DE79 0000 0000 1234 5678 90") + means("58", "R1", "12345678")), &w);
+	REQUIRE(inv.payment.accounts.size() == 2);
+	CHECK(inv.payment.accounts[0].iban == "DE79 0000 0000 1234 5678 90");
+	CHECK(inv.payment.accounts[0].account_number.empty());
+	CHECK(inv.payment.accounts[1].iban.empty());
+	CHECK(inv.payment.accounts[1].account_number == "12345678");
+	CHECK(count(w, "map.repeated") == 0); // the same code and reference again: how UBL writes several accounts
+
+	w.clear();
+	inv = MapString(invoice(means("30", "R1", "1") + means("48", "R2", "2")), &w);
+	CHECK(inv.payment.means_code == "30");
+	CHECK(inv.payment.reference == "R1");
+	CHECK(count(w, "map.repeated") == 2);
+
+	auto card = [](const std::string &pan) {
+		return "<cac:PaymentMeans><cbc:PaymentMeansCode>48</cbc:PaymentMeansCode><cac:CardAccount>"
+		       "<cbc:PrimaryAccountNumberID>" + pan + "</cbc:PrimaryAccountNumberID></cac:CardAccount></cac:PaymentMeans>";
+	};
+	w.clear();
+	CHECK(MapString(invoice(card("4111 1111 1111 1234")), &w).payment.card_number == "1234");
+	CHECK(count(w, "map.card_number") == 1);
+	w.clear();
+	CHECK(MapString(invoice(card("411111******1234")), &w).payment.card_number == "411111******1234");
+	CHECK(count(w, "map.card_number") == 0);
+}
+
+TEST_CASE("base64: only complete groups with proper padding", "[map][base64]") {
+	std::string out;
+	CHECK((DecodeBase64("TWFu", out) && out == "Man"));
+	CHECK((DecodeBase64("TQ==", out) && out == "M"));
+	CHECK((DecodeBase64(" TW E=\r\n", out) && out == "Ma"));
+	CHECK((DecodeBase64("", out) && out.empty()));
+	for (auto *bad : {"TQ=", "A", "TWF", "TQ==TQ==", "====", "T=Fu", "TW*u", "TWFuT==="}) {
+		INFO(bad);
+		CHECK_FALSE(DecodeBase64(bad, out));
+	}
+}
+
+namespace {
+long CountRule(const std::vector<Diagnostic> &w, const std::string &rule) {
+	return std::count_if(w.begin(), w.end(), [&](const Diagnostic &d) { return d.rule == rule; });
+}
+
+std::string UblDoc(const std::string &root, const std::string &body) {
+	return "<" + root + " xmlns=\"urn:oasis:names:specification:ubl:schema:xsd:" + root + "-2\" "
+	       "xmlns:cac=\"urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2\" "
+	       "xmlns:cbc=\"urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2\"><cbc:ID>1</cbc:ID>" + body +
+	       "</" + root + ">";
+}
+} // namespace
+
+TEST_CASE("UBL: a second, different value of a term EN 16931 allows once always warns", "[map][ubl][repeated]") {
+	auto ref = [](const std::string &code, const std::string &id) {
+		return "<cac:AdditionalDocumentReference><cbc:ID>" + id + "</cbc:ID><cbc:DocumentTypeCode>" + code +
+		       "</cbc:DocumentTypeCode></cac:AdditionalDocumentReference>";
+	};
+	auto sepa = [](const std::string &id) {
+		return "<cac:PartyIdentification><cbc:ID schemeID=\"SEPA\">" + id + "</cbc:ID></cac:PartyIdentification>";
+	};
+	std::vector<Diagnostic> w;
+	auto inv = MapString(UblDoc("Invoice", ref("130", "A") + ref("130", "B")), &w);
+	CHECK(inv.invoiced_object.id == "A");
+	CHECK(CountRule(w, "map.repeated") == 1);
+
+	w.clear();
+	inv = MapString(UblDoc("CreditNote", ref("50", "P1") + ref("50", "P2")), &w);
+	CHECK(inv.project_reference == "P1");
+	CHECK(CountRule(w, "map.repeated") == 1);
+
+	w.clear();
+	auto seller = "<cac:AccountingSupplierParty><cac:Party>" + sepa("DE01") + "</cac:Party></cac:AccountingSupplierParty>";
+	inv = MapString(UblDoc("Invoice", seller + "<cac:PayeeParty>" + sepa("DE02") + "</cac:PayeeParty>"), &w);
+	CHECK(inv.payment.creditor_id == "DE01");
+	CHECK(CountRule(w, "map.repeated") == 1);
+
+	w.clear();
+	inv = MapString(UblDoc("Invoice", ref("130", "A") + ref("130", "A") + seller + "<cac:PayeeParty>" + sepa("DE01") + "</cac:PayeeParty>"), &w);
+	CHECK(CountRule(w, "map.repeated") == 0); // the same value twice is no contradiction
+}
+
+TEST_CASE("UBL: a tax that is not VAT never looks like VAT", "[map][ubl][tax]") {
+	auto category = [](const std::string &tag, const std::string &scheme) {
+		return "<cac:" + tag + "><cbc:ID>S</cbc:ID><cbc:Percent>7</cbc:Percent>" +
+		       (scheme.empty() ? "" : "<cac:TaxScheme><cbc:ID>" + scheme + "</cbc:ID></cac:TaxScheme>") + "</cac:" + tag + ">";
+	};
+	auto doc = [&](const std::string &scheme) {
+		return UblDoc("Invoice", "<cac:AllowanceCharge><cbc:ChargeIndicator>true</cbc:ChargeIndicator><cbc:Amount>1</cbc:Amount>" +
+		                             category("TaxCategory", scheme) +
+		                             "</cac:AllowanceCharge><cac:TaxTotal><cbc:TaxAmount>7</cbc:TaxAmount><cac:TaxSubtotal>"
+		                             "<cbc:TaxableAmount>100</cbc:TaxableAmount><cbc:TaxAmount>7</cbc:TaxAmount>" +
+		                             category("TaxCategory", scheme) +
+		                             "</cac:TaxSubtotal></cac:TaxTotal><cac:InvoiceLine><cbc:ID>1</cbc:ID><cac:Item>" +
+		                             category("ClassifiedTaxCategory", scheme) + "</cac:Item></cac:InvoiceLine>");
+	};
+	for (auto *scheme : {"VAT", ""}) { // a missing scheme is VAT
+		INFO(scheme);
+		std::vector<Diagnostic> w;
+		auto inv = MapString(doc(scheme), &w);
+		CHECK(inv.vat_breakdown.size() == 1);
+		CHECK(inv.lines.at(0).vat.rate == "7");
+		CHECK(inv.allowances_charges.at(0).vat_rate == "7");
+		CHECK(CountRule(w, "map.other_tax") == 0);
+	}
+	std::vector<Diagnostic> w;
+	auto inv = MapString(doc("EXC"), &w);
+	CHECK(inv.vat_breakdown.empty());
+	CHECK(inv.lines.at(0).vat.rate.empty());
+	CHECK(inv.allowances_charges.at(0).vat_rate.empty());
+	CHECK(inv.allowances_charges.at(0).amount == "1");
+	CHECK(CountRule(w, "map.other_tax") == 3);
+}
+
+TEST_CASE("card numbers: other digits than ASCII do not get past the masking", "[map][card]") {
+	auto mask = [](std::string pan) {
+		bool cut = MaskCardNumber(pan);
+		return std::make_pair(cut, pan);
+	};
+	using R = std::pair<bool, std::string>;
+	CHECK(mask("41234") == R(false, "41234"));
+	CHECK(mask("4970xx0265") == R(false, "4970xx0265"));
+	CHECK(mask("4111 1111 1111 1234") == R(true, "1234"));
+	CHECK(mask("41111111****1234") == R(true, "1234")); // more than first 6 and last 4
+	std::string wide; // 16 full-width digits
+	for (int i = 0; i < 16; i++) {
+		wide += "\xEF\xBC\x91";
+	}
+	CHECK(mask(wide) == R(true, ""));
+	CHECK(mask(wide + "1234") == R(true, "1234"));
+	CHECK(mask("\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2\xE2\x80\xA2 1234") == R(true, "1234")); // bullets as mask characters
+}
+
+TEST_CASE("an IBAN is recognised with the separators people type", "[map][iban]") {
+	for (auto *iban : {"DE79000000001234567890", "DE79 0000 0000 1234 5678 90", "DE79-0000-0000-1234-5678-90",
+	                   "DE79\xC2\xA0" "0000\xC2\xA0" "0000\xC2\xA0" "1234\xC2\xA0" "5678\xC2\xA0" "90",
+	                   "DE79\xE2\x80\xAF" "0000\xE2\x80\xAF" "0000123456\xE2\x80\xAF" "7890"}) {
+		INFO(iban);
+		CHECK(LooksLikeIban(iban));
+	}
+	for (auto *other : {"12345678", "IBAN32423940", "DE79", "", "DE79\xC3\xA4" "0000000001234567890", "----"}) {
+		INFO(other);
+		CHECK_FALSE(LooksLikeIban(other));
 	}
 }

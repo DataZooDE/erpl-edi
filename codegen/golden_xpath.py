@@ -299,7 +299,7 @@ def detail_cii(root):
     _put(rows, "header", 0, "issue_date", cii_date(first(root, doc + "/ram:IssueDateTime/udt:DateTimeString")))
     cur = txt(root, stl + "/ram:InvoiceCurrencyCode")
     _put(rows, "header", 0, "currency", cur)
-    _put(rows, "header", 0, "order_reference", txt(root, agr + "/ram:BuyerOrderReferencedDocument/ram:IssuerAssignedID"))
+    _put(rows, "header", 0, "purchase_order_reference", txt(root, agr + "/ram:BuyerOrderReferencedDocument/ram:IssuerAssignedID"))
     for grp, role in (("seller", "SellerTradeParty"), ("buyer", "BuyerTradeParty")):
         p = first(root, agr + "/ram:" + role)
         _put(rows, grp, 0, "name", txt(p, "ram:Name"))
@@ -339,9 +339,9 @@ def detail_cii(root):
             _put(rows, "line", i, "price_base", (b.text or "").strip())
             _put(rows, "line", i, "price_base_unit", b.get("unitCode", "").strip())
         _put(rows, "line", i, "name", txt(ln, "ram:SpecifiedTradeProduct/ram:Name"))
-        _put(rows, "line", i, "seller_id", txt(ln, "ram:SpecifiedTradeProduct/ram:SellerAssignedID"))
-        _put(rows, "line", i, "buyer_id", txt(ln, "ram:SpecifiedTradeProduct/ram:BuyerAssignedID"))
-        _put(rows, "line", i, "order_line_reference",
+        _put(rows, "line", i, "seller_item_id", txt(ln, "ram:SpecifiedTradeProduct/ram:SellerAssignedID"))
+        _put(rows, "line", i, "buyer_item_id", txt(ln, "ram:SpecifiedTradeProduct/ram:BuyerAssignedID"))
+        _put(rows, "line", i, "purchase_order_line_reference",
              txt(ln, "ram:SpecifiedLineTradeAgreement/ram:BuyerOrderReferencedDocument/ram:LineID"))
         _put(rows, "line", i, "vat_rate",
              txt(ln, "ram:SpecifiedLineTradeSettlement/ram:ApplicableTradeTax/ram:RateApplicablePercent"))
@@ -356,7 +356,7 @@ def detail_ubl(root, is_cn):
     _put(rows, "header", 0, "issue_date", txt(root, p + "/cbc:IssueDate"))
     cur = txt(root, p + "/cbc:DocumentCurrencyCode")
     _put(rows, "header", 0, "currency", cur)
-    _put(rows, "header", 0, "order_reference", txt(root, p + "/cac:OrderReference/cbc:ID"))
+    _put(rows, "header", 0, "purchase_order_reference", txt(root, p + "/cac:OrderReference/cbc:ID"))
     for grp, role in (("seller", "AccountingSupplierParty"), ("buyer", "AccountingCustomerParty")):
         pt = ubl_party(root, role)
         _put(rows, grp, 0, "name", txt(pt, "cac:PartyLegalEntity/cbc:RegistrationName") or txt(pt, "cac:PartyName/cbc:Name"))
@@ -397,9 +397,9 @@ def detail_ubl(root, is_cn):
             _put(rows, "line", i, "price_base", (b.text or "").strip())
             _put(rows, "line", i, "price_base_unit", b.get("unitCode", "").strip())
         _put(rows, "line", i, "name", txt(ln, "cac:Item/cbc:Name"))
-        _put(rows, "line", i, "seller_id", txt(ln, "cac:Item/cac:SellersItemIdentification/cbc:ID"))
-        _put(rows, "line", i, "buyer_id", txt(ln, "cac:Item/cac:BuyersItemIdentification/cbc:ID"))
-        _put(rows, "line", i, "order_line_reference", txt(ln, "cac:OrderLineReference/cbc:LineID"))
+        _put(rows, "line", i, "seller_item_id", txt(ln, "cac:Item/cac:SellersItemIdentification/cbc:ID"))
+        _put(rows, "line", i, "buyer_item_id", txt(ln, "cac:Item/cac:BuyersItemIdentification/cbc:ID"))
+        _put(rows, "line", i, "purchase_order_line_reference", txt(ln, "cac:OrderLineReference/cbc:LineID"))
         _put(rows, "line", i, "vat_rate", txt(ln, "cac:Item/cac:ClassifiedTaxCategory/cbc:Percent"))
     return rows
 

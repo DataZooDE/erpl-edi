@@ -1,0 +1,96 @@
+# name: test/sql/en16931_terms.test
+# description: no EN 16931 term is lost. Every value of every business term in every committed CII/UBL/PDF invoice, found by the
+#   independent lxml oracle (codegen/golden_terms.py -> test/data/golden/en16931_terms.csv), is in read_invoice, at the
+#   model path erpl_edi_model() documents for that term, and read_invoice has nothing the source does not have.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+CREATE TABLE golden AS SELECT path, field, coalesce(idx, '') AS idx, "value" FROM read_csv('test/data/golden/en16931_terms.csv', all_varchar := true, nullstr := '\N');
+
+statement ok
+SET VARIABLE files = (SELECT list(DISTINCT path ORDER BY path) FROM golden);
+
+statement ok
+CREATE TABLE inv AS FROM read_invoice(getvariable('files'));
+
+query II
+SELECT count(*) = len(getvariable('files')), count(error) FROM inv;
+----
+true	0
+
+# every leaf of the typed columns as (file, model path, position in each list, value): lines[2].notes[0].text is
+# lines[].notes[].text at 3.1. The link of a sub-line to its parent is not an EN 16931 term (read_invoice_golden.test).
+statement ok
+CREATE MACRO leaves(t) AS TABLE
+SELECT path, field, idx, "value" FROM (
+  SELECT i.filename AS path,
+         regexp_replace(regexp_replace(replace(t.fullkey, '$.', ''), '\[\d+\]', '[]', 'g'), 'address\.lines\[\]$', 'address.lines') AS field,
+         array_to_string(list_transform(regexp_extract_all(t.fullkey, '\[(\d+)\]', 1), lambda x: (x::INTEGER + 1)::VARCHAR), '.') AS idx,
+         t.atom ->> '$' AS "value"
+  FROM (SELECT r.filename, to_json(r)::JSON AS j FROM (SELECT * EXCLUDE (document_index, container, format, syntax, version, profile, status, error, warnings, attachments) FROM query_table(t)) r) i,
+       LATERAL (SELECT * FROM json_tree(i.j)) t
+  WHERE t.atom IS NOT NULL AND t.type <> 'NULL')
+WHERE field NOT IN ('filename', 'lines[].parent_line_id');
+
+# Only DECIMAL columns compare as numbers (the source writes 1 and 1.00); an invoice number 0471102 is not 471102.
+statement ok
+CREATE TABLE decimals AS SELECT path AS field FROM erpl_edi_model() WHERE type LIKE 'DECIMAL%';
+
+statement ok
+CREATE MACRO disagreements(t) AS TABLE
+SELECT replace(path, 'test/data/committed/', '') AS path, field, idx, g."value"[:60] AS source, o."value"[:60] AS ours
+FROM (FROM golden WHERE field NOT LIKE 'attachments%') g FULL JOIN leaves(t) o USING (path, field, idx)
+WHERE g."value" IS NULL OR o."value" IS NULL
+   OR (g."value" <> o."value" AND NOT (field IN (FROM decimals)
+       AND coalesce(try_cast(g."value" AS DECIMAL(38,12)) = try_cast(o."value" AS DECIMAL(38,12)), false)));
+
+# every value of every term is in its place; the exception is the second object of one line, see the end of this file
+query TTTTT
+FROM disagreements('inv') ORDER BY ALL;
+----
+akretion/xml/factur-x-extended.xml	lines[].invoiced_object.id	1	S1	EQUIPE_A
+akretion/xml/factur-x-extended.xml	lines[].invoiced_object.scheme	1	AVV	AOP
+
+# the comparison sees what it must: a note moved to another line, a leading zero, a swapped pair of VAT rows
+statement ok
+CREATE TABLE moved AS SELECT * REPLACE (list_transform(lines, lambda l, i: struct_update(l, notes := CASE WHEN i = 1 THEN NULL
+    WHEN i = 2 THEN list_concat(lines[1].notes, l.notes) ELSE l.notes END)) AS lines) FROM inv;
+
+statement ok
+CREATE TABLE zero AS SELECT * REPLACE ('0' || number AS number) FROM inv;
+
+statement ok
+CREATE TABLE swapped AS SELECT * REPLACE (list_reverse(vat_breakdown) AS vat_breakdown) FROM inv;
+
+query III
+SELECT (SELECT count(*) FILTER (field LIKE 'lines[].notes%') > 0 FROM disagreements('moved')),
+       (SELECT count(*) FILTER (field = 'number') = (SELECT count(*) FROM inv) FROM disagreements('zero')),
+       (SELECT count(*) FILTER (field LIKE 'vat_breakdown%') > 0 FROM disagreements('swapped'));
+----
+true	true	true
+
+# attachments: names and descriptions as text, the content by its SHA-256
+query TTTTT
+WITH a AS (SELECT filename AS path, unnest(attachments) AS a, generate_subscripts(attachments, 1)::VARCHAR AS idx FROM inv),
+     o AS (SELECT path, idx, u.field, u."value" FROM a, LATERAL (VALUES ('attachments[].id', a.id), ('attachments[].description', a.description),
+             ('attachments[].uri', a.uri), ('attachments[].mime', a.mime), ('attachments[].filename', a.filename),
+             ('attachments[].content', CASE WHEN octet_length(a.content) > 0 THEN sha256(a.content) END)) u(field, "value") WHERE u."value" IS NOT NULL)
+SELECT path, field, idx, g."value", o."value" FROM (FROM golden WHERE field LIKE 'attachments%') g FULL JOIN o USING (path, field, idx)
+WHERE g."value" IS DISTINCT FROM o."value";
+----
+
+# EN 16931 allows one object per line (CII-SR-474). Line 1 of this EXTENDED invoice names two; the second is not silent.
+query TTT
+SELECT w.rule, w.location, w.message FROM inv, UNNEST(warnings) AS t(w) WHERE filename LIKE '%factur-x-extended.xml' AND w.rule = 'map.repeated';
+----
+map.repeated	/rsm:CrossIndustryInvoice/rsm:SupplyChainTradeTransaction/ram:IncludedSupplyChainTradeLineItem[1]/ram:SpecifiedLineTradeSettlement/ram:AdditionalReferencedDocument	line object identifier (BT-128) occurs more than once with different values; EN 16931 allows one, the first is kept
+
+# and every EN 16931 term occurs in at least one of the files, so none is compared with nothing
+query T
+SELECT path FROM read_csv('test/data/golden/en16931_model.csv', nullstr := '\N')
+WHERE terms <> '' AND path NOT IN (SELECT field FROM golden) AND path <> 'payment.accounts[].account_number';
+----

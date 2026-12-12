@@ -25,7 +25,7 @@ LOAD erpl_edi;
 | Invoices as typed rows: number, dates, parties, totals, lines | `read_invoice(files)` |
 | Any document, with what was detected, the canonical document and the raw tree as VARIANT | `read_document(files)` |
 | Bytes that are not files (BLOB columns, mail attachments) | `document_detect(content)`, `document_parse(content)`, `pdf_attachments(content)` |
-| Which fields exist and their types | `erpl_edi_model()` |
+| Which field holds what (path, type, EN 16931 terms, description) | `erpl_edi_model()`; search it before guessing a field name: `WHERE description ILIKE '%delivery note%'` |
 
 `files` takes a path, a glob or a list of paths; local files, `s3://` and `https://` all work. The format
 is detected from the content, never from the file name. Three habits for real inboxes:
@@ -107,8 +107,8 @@ review instead of dropping them. Export with `COPY`: Parquet keeps the nested ty
 (include `type_code`, `currency`, `due_date`, `payment.terms`).
 
 For a nightly job that reads only new files: `SET VARIABLE new_files = (SELECT list(file) FROM glob(...)
-WHERE file NOT IN (SELECT filename FROM ingested))`, then
-`read_invoice(getvariable('new_files'), ignore_errors := true, allow_empty := true)`; a NULL list with
+WHERE file NOT IN (SELECT filename FROM ingested))`, then `INSERT INTO ingested BY NAME SELECT * FROM
+read_invoice(getvariable('new_files'), ignore_errors := true, allow_empty := true)`; a NULL list with
 `allow_empty` reads nothing.
 
 ## Fields outside the model: `raw`
@@ -166,7 +166,8 @@ Files that do not read (error rows with `ignore_errors := true`):
 | `pdf.damaged` | truncated, and no invoice left in it | fetch again (incomplete download) |
 | `pdf.encrypted` | encrypted | ask for an unencrypted PDF/A-3 |
 | `limit.input_bytes` | larger than `maximum_object_size` (16 MiB) | raise `maximum_object_size` if genuine |
-| `limit.decoded_bytes`, `limit.nodes`, `limit.depth`, `limit.namespaces`, `limit.attachments`, `limit.work` | a fixed safety limit | not a legitimate invoice |
+| `limit.decoded_bytes` | decompresses to more than allowed, typically a bomb | reject; only for a trusted file `SET erpl_edi_max_decompressed_size = <bytes>` |
+| `limit.nodes`, `limit.depth`, `limit.namespaces`, `limit.attachments`, `limit.work` | a fixed safety limit | not a legitimate invoice |
 | `limit.memory` | out of memory | raise `memory_limit` or read fewer files at once |
 
 Warnings (the file reads; `status = 'warning'` unless the note is `info`):
@@ -175,6 +176,10 @@ Warnings (the file reads; `status = 'warning'` unless the note is `info`):
 |---|---|
 | `map.missing` | no number, issue date, currency or amount due: `location` names the column; the row is `warning` |
 | `map.value` | a value does not fit its column (not a number, too large, impossible date): NULL, `location` names the column (`totals.payable`); extra decimals are rounded with this warning |
+| `map.repeated` | a value EN 16931 allows once occurs again with another value: the first is kept, the rest is in `raw` |
+| `map.due_date` | several dates, or one with a cash discount; `due_date` is the first and may be the discount deadline: read `payment.terms` |
+| `map.other_tax` | a tax other than VAT: not in the VAT fields, read it from `raw` |
+| `map.card_number` | a card number that was not masked was cut to the last four digits |
 | `map.base64` | an attachment is not valid base64: its content is NULL |
 | `map.not_yet` | recognised, no mapping yet: use `raw` |
 | `read.not_an_invoice` | `read_invoice` got a non-invoice: invoice columns NULL |
