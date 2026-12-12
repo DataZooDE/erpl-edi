@@ -4,6 +4,7 @@
 #include "edi_map.hpp"
 
 #include <cctype>
+#include <unordered_map>
 
 namespace edi {
 namespace {
@@ -313,7 +314,7 @@ const char *const ROOT = "/rsm:CrossIndustryInvoice";
 
 } // namespace
 
-Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings) {
+Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings, const ParseContext *cancel) {
 	const XmlNode &root = doc.root;
 	if (root.name != "CrossIndustryInvoice" || root.ns != ns::CII_RSM) {
 		Diagnostic d;
@@ -498,14 +499,37 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings)
 	int idx = 0;
 	for (auto li : tx.all_ram("IncludedSupplyChainTradeLineItem")) {
 		idx++;
+		if (cancel && (idx & 0xFF) == 0) {
+			cancel->CheckCancel();
+		}
 		inv.lines.push_back(MapLine(li, TX + "/ram:IncludedSupplyChainTradeLineItem[" + std::to_string(idx) + "]", ctx));
 	}
-	for (auto &child : inv.lines) {
+	// One pass: line id -> indexes of the lines carrying it (document order). A child goes to the first line
+	// with its parent id that is not the child itself.
+	std::unordered_map<std::string, std::vector<size_t>> by_id;
+	by_id.reserve(inv.lines.size());
+	for (size_t i = 0; i < inv.lines.size(); i++) {
+		if ((i & 0xFFF) == 0 && cancel) {
+			cancel->CheckCancel();
+		}
+		auto &v = by_id[inv.lines[i].id];
+		if (v.size() < 2) { // only the first two matches can ever be used (the first may be the child itself)
+			v.push_back(i);
+		}
+	}
+	for (size_t i = 0; i < inv.lines.size(); i++) {
+		if ((i & 0xFFF) == 0 && cancel) {
+			cancel->CheckCancel();
+		}
+		auto &child = inv.lines[i];
 		if (child.parent_line_id.empty())
 			continue;
-		for (auto &parent : inv.lines)
-			if (&parent != &child && parent.id == child.parent_line_id) {
-				parent.sub_lines.push_back(child.id);
+		auto it = by_id.find(child.parent_line_id);
+		if (it == by_id.end())
+			continue;
+		for (size_t j : it->second)
+			if (j != i) {
+				inv.lines[j].sub_lines.push_back(child.id);
 				break;
 			}
 	}

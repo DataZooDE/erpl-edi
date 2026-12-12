@@ -116,8 +116,8 @@ bool DecodeBase64(const std::string &in, std::string &out) {
 
 class Mapper {
 public:
-	Mapper(const XmlNode &root, std::vector<Diagnostic> &warnings, bool credit)
-	    : root_(root), warnings_(warnings), credit_(credit), base_(credit ? "/ubl:CreditNote" : "/ubl:Invoice") {}
+	Mapper(const XmlNode &root, std::vector<Diagnostic> &warnings, bool credit, const ParseContext *cancel)
+	    : root_(root), warnings_(warnings), cancel_(cancel), credit_(credit), base_(credit ? "/ubl:CreditNote" : "/ubl:Invoice") {}
 
 	Invoice Run() {
 		Invoice inv;
@@ -148,6 +148,7 @@ public:
 private:
 	const XmlNode &root_;
 	std::vector<Diagnostic> &warnings_;
+	const ParseContext *cancel_;
 	bool credit_;
 	std::string base_;
 
@@ -455,6 +456,9 @@ private:
 	// ---- lines ---------------------------------------------------------------------------
 	// Appends this line, then its sub-lines (depth first), to `out`.
 	void LineOf(const XmlNode *ln, const std::string &loc, const std::string &parent_id, std::vector<InvoiceLine> &out) {
+		if (cancel_ && (out.size() & 0xFF) == 0) {
+			cancel_->CheckCancel();
+		}
 		InvoiceLine l;
 		l.id = Cbc(ln, "ID");
 		l.note = Cbc(ln, "Note");
@@ -559,7 +563,7 @@ private:
 
 } // namespace
 
-Invoice MapUblInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings) {
+Invoice MapUblInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings, const ParseContext *cancel) {
 	const auto &r = doc.root;
 	bool invoice = r.ns == ns::UBL_INVOICE && r.name == "Invoice";
 	bool credit = r.ns == ns::UBL_CREDITNOTE && r.name == "CreditNote";
@@ -572,7 +576,7 @@ Invoice MapUblInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings)
 		d.message = "document root is not a UBL 2.1 Invoice or CreditNote";
 		throw EdiError(std::move(d));
 	}
-	return Mapper(r, warnings, credit).Run();
+	return Mapper(r, warnings, credit, cancel).Run();
 }
 
 } // namespace edi

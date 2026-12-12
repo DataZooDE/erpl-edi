@@ -89,6 +89,12 @@ struct XmlNode {
 
 struct XmlDocument {
 	XmlNode root;
+	//! Invalid UTF-8 sequences in the input that were replaced by U+FFFD (0: none, or the input was decoded
+	//! from a declared Latin-1/Windows-1252 encoding, or is UTF-16/32), the byte offset of the first one, and
+	//! the encoding name the XML declaration gave (lower case, bounded; "" if there is no declaration).
+	uint64_t invalid_utf8 = 0;
+	uint64_t first_invalid_byte = 0;
+	std::string declared_encoding;
 };
 
 //! Parse an XML document. Throws EdiError (Parse for malformed XML or a DOCTYPE,
