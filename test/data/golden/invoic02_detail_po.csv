@@ -22,6 +22,7 @@ test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,totals,0,tax,414.2
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,totals,0,tax_exclusive,2180
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,totals,0,tax_inclusive,2594.2
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,totals,0,payable,2594.2
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,totals,0,line_net,2180
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,id,1
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,quantity,10
 test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,line,1,unit,XPP

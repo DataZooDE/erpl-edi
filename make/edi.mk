@@ -121,6 +121,16 @@ gate:
 
 .PHONY: goldens
 # Regenerate the oracle CSVs (deliberately; review the diff, explain changes in the commit).
+# invoices with content INVOIC02 inbound does not take over (charges, payee, prepaid, rounding, negative amounts),
+# a price per several units and a credit note
+INVOIC02_WIDE = test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml \
+    test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml \
+    test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml \
+    test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml \
+    test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml \
+    test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml \
+    test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml \
+    test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml
 goldens:
 	uv run --script codegen/golden_xpath.py --out test/data/golden/core_fields.csv --list test/data/golden/named_set.txt
 	uv run --script codegen/golden_xpath.py --out test/data/golden/corpus_fields.csv \
@@ -131,3 +141,4 @@ goldens:
 	    test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml test/data/committed/akretion/pdf/invoice_EN16931.pdf
 	uv run --script codegen/golden_xpath.py --detail --out test/data/golden/invoic02_detail_po.csv \
 	    test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml
+	uv run --script codegen/golden_xpath.py --detail --out test/data/golden/invoic02_detail_wide.csv $(INVOIC02_WIDE)
