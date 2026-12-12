@@ -1,0 +1,570 @@
+path,grp,idx,field,value
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,header,0,number,123456XX
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,header,0,type_code,380
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,header,0,issue_date,2016-04-04
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,header,0,currency,EUR
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,seller,0,name,[Seller name]
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,seller,0,street,[Seller address line 1]
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,seller,0,city,[Seller city]
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,seller,0,postcode,12345
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,seller,0,country,DE
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,seller,0,vat_id,DE 123456789
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,buyer,0,name,[Buyer name]
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,buyer,0,street,[Buyer address line 1]
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,buyer,0,city,[Buyer city]
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,buyer,0,postcode,12345
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,buyer,0,country,DE
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,vat,1,category,S
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,vat,1,rate,7
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,vat,1,tax,22.04
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,totals,0,tax,22.04
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,totals,0,tax_exclusive,314.86
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,totals,0,tax_inclusive,336.9
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,totals,0,payable,336.91
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,totals,0,line_net,314.86
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,totals,0,rounding,0.01
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,id,Zeitschrift [...]
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,quantity,1
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,unit,XPP
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,net,288.79
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,price,288.79
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,name,Zeitschrift [...]
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,seller_id,246
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,order_line_reference,6171175.1
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,1,vat_rate,7
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,2,id,Porto + Versandkosten
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,2,quantity,1
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,2,unit,XPP
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,2,net,26.07
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,2,price,26.07
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,2,name,Porto + Versandkosten
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,line,2,vat_rate,7
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,header,0,number,18383
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,header,0,type_code,380
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,header,0,issue_date,2020-11-27
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,header,0,currency,EUR
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,seller,0,name,Mustermann GmbH
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,seller,0,street,Musterstrasse 4
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,seller,0,city,Frankfurt am Main
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,seller,0,postcode,60388
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,seller,0,country,DE
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,seller,0,vat_id,DE 123456789
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,buyer,0,name,DB Station&Service AG RB Mitte
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,buyer,0,street,Musterweg 1
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,buyer,0,city,Berlin
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,buyer,0,postcode,10115
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,buyer,0,country,DE
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,buyer,0,vat_id,DE152138634
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,vat,1,category,AE
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,vat,1,rate,0
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,vat,1,tax,0.00
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,totals,0,tax,0.00
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,totals,0,tax_exclusive,233.00
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,totals,0,tax_inclusive,233.00
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,totals,0,payable,233.00
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,totals,0,line_net,208.00
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,allowance_charge,1,is_charge,true
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,allowance_charge,1,amount,25.00
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,id,1
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,quantity,4
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,unit,HUR
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,net,208.00
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,price,52.00
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,name,Tür Instandsetzung
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,seller_id,1
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,line,1,vat_rate,0
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,header,0,number,1234567
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,header,0,type_code,380
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,header,0,issue_date,2019-08-20
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,header,0,currency,EUR
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,seller,0,name,[Seller name]
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,seller,0,street,[Seller address line 1]
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,seller,0,city,[Seller city]
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,seller,0,postcode,12345
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,seller,0,country,DE
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,seller,0,vat_id,ATU123456789
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,buyer,0,name,[Buyer name]
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,buyer,0,street,[Buyer address line 1]
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,buyer,0,city,[Buyer city]
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,buyer,0,postcode,98765
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,buyer,0,country,DE
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,buyer,0,vat_id,DE12345ABC
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,vat,1,category,S
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,vat,1,rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,vat,1,tax,264.47
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,vat,2,category,E
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,vat,2,rate,0
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,vat,2,tax,0
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,totals,0,tax_exclusive,2311.94
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,totals,0,tax,264.47
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,totals,0,tax_inclusive,2576.41
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,totals,0,payable,2576.41
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,totals,0,line_net,1492.23
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,allowance_charge,1,is_charge,true
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,allowance_charge,1,amount,920
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,allowance_charge,2,is_charge,false
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,allowance_charge,2,amount,100.29
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,1,id,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,1,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,1,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,1,net,29.95
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,1,price,29.95
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,1,name,Produkt 1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,1,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,2,id,2
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,2,quantity,7
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,2,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,2,net,139.65
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,2,price,19.95
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,2,name,Produkt 2
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,2,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,3,id,3
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,3,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,3,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,3,net,16
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,3,price,16
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,3,name,Produkt 3
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,3,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,4,id,4
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,4,quantity,10
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,4,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,4,net,329.5
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,4,price,32.95
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,4,name,Produkt 4
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,4,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,5,id,5
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,5,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,5,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,5,net,22.95
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,5,price,22.95
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,5,name,Produkt 5
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,5,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,6,id,6
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,6,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,6,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,6,net,12.95
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,6,price,12.95
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,6,name,Produkt 6
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,6,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,7,id,7
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,7,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,7,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,7,net,69.95
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,7,price,69.95
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,7,name,Produkt 7
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,7,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,8,id,8
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,8,quantity,3
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,8,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,8,net,128.85
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,8,price,42.95
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,8,name,Produkt 8
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,8,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,9,id,9
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,9,quantity,6
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,9,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,9,net,249.39
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,9,price,41.5645
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,9,name,Produkt 9
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,9,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,10,id,10
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,10,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,10,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,10,net,15
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,10,price,15
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,10,name,Produkt 10
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,10,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,11,id,11
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,11,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,11,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,11,net,10
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,11,price,10
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,11,name,Produkt 11
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,11,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,12,id,12
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,12,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,12,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,12,net,9.68
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,12,price,9.6774
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,12,name,Produkt 12
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,12,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,13,id,13
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,13,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,13,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,13,net,3.75
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,13,price,3.75
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,13,name,Produkt 13
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,13,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,14,id,14
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,14,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,14,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,14,net,7
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,14,price,7
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,14,name,Produkt 14
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,14,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,15,id,15
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,15,quantity,24
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,15,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,15,net,0
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,15,price,0
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,15,name,Produkt 15
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,15,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,16,id,16
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,16,quantity,6
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,16,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,16,net,0
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,16,price,0
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,16,name,Produkt 16
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,16,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,17,id,17
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,17,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,17,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,17,net,4.56
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,17,price,4.564
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,17,name,Produkt 17
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,17,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,18,id,18
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,18,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,18,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,18,net,20.05
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,18,price,20.0542
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,18,name,Produkt 18
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,18,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,19,id,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,19,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,19,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,19,net,3.45
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,19,price,3.45
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,19,name,Produkt 19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,19,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,20,id,20
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,20,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,20,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,20,net,417.6
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,20,price,417.6011
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,20,name,Produkt 20
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,20,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,21,id,21
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,21,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,21,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,21,net,1.95
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,21,price,1.9496
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,21,name,Produkt 21
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,21,vat_rate,19
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,22,id,22
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,22,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,22,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,22,net,0
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,22,price,0
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,22,name,Fremdleistung Anbieter A
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,22,vat_rate,0
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,23,id,23
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,23,quantity,1
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,23,unit,XPP
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,23,net,0
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,23,price,0
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,23,name,Fremdleistung Anbieter B
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,line,23,vat_rate,0
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,header,0,number,123456789
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,header,0,type_code,380
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,header,0,issue_date,2019-02-28
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,header,0,currency,EUR
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,seller,0,name,[Seller name]
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,seller,0,street,[Seller address line 1]
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,seller,0,city,[Seller city]
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,seller,0,postcode,12345
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,seller,0,country,DE
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,seller,0,vat_id,ATU123456789
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,buyer,0,name,[Buyer name]
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,buyer,0,street,[Buyer address line 1]
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,buyer,0,city,[Buyer city]
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,buyer,0,postcode,12345
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,buyer,0,country,DE
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,vat,1,category,S
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,vat,1,rate,19
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,vat,1,tax,109.99
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,vat,2,category,S
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,vat,2,rate,7
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,vat,2,tax,7.59
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,totals,0,tax,117.58
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,totals,0,tax_exclusive,687.28
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,totals,0,tax_inclusive,804.86
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,totals,0,payable,-225.14
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,totals,0,line_net,687.28
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,totals,0,prepaid,1030
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,1,id,1.1
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,1,quantity,935
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,1,unit,KWH
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,1,net,204.3
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,1,price,0.2185
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,1,name,Arbeitspreis Strom
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,1,vat_rate,19
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,2,id,1.2
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,2,quantity,119
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,2,unit,KWH
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,2,net,26
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,2,price,0.2185
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,2,name,Arbeitspreis Strom
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,2,vat_rate,19
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,3,id,1.3
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,3,quantity,245.11
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,3,unit,DAY
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,3,net,25.05
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,3,price,0.1022
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,3,name,Grundpreis Strom
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,3,vat_rate,19
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,4,id,1.4
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,4,quantity,24.40
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,4,unit,DAY
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,4,net,3.17
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,4,price,0.1299
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,4,name,Grundpreis Strom
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,4,vat_rate,19
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,5,id,2.1
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,5,quantity,328
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,5,unit,KWH
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,5,net,13.28
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,5,price,0.0405
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,5,name,Arbeitspreis Gas
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,5,vat_rate,19
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,6,id,2.2
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,6,quantity,3875
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,6,unit,KWH
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,6,net,156.94
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,6,price,0.0405
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,6,name,Arbeitspreis Gas
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,6,vat_rate,19
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,7,id,2.3
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,7,quantity,1746
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,7,unit,KWH
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,7,net,70.71
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,7,price,0.0405
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,7,name,Arbeitspreis Gas
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,7,vat_rate,19
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,8,id,2.4
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,8,quantity,141.80
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,8,unit,DAY
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,8,net,18.42
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,8,price,0.1299
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,8,name,Grundpreis Gas
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,8,vat_rate,19
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,9,id,2.5
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,9,quantity,401
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,9,unit,DAY
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,9,net,52.09
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,9,price,0.1299
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,9,name,Grundpreis Gas
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,9,vat_rate,19
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,10,id,2.6
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,10,quantity,68.73
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,10,unit,DAY
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,10,net,8.93
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,10,price,0.1299
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,10,name,Grundpreis Gas
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,10,vat_rate,19
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,11,id,3.1
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,11,quantity,25
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,11,unit,MTQ
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,11,net,46.5
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,11,price,1.86
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,11,name,Arbeitspreis Wasser
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,11,vat_rate,7
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,12,id,3.2
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,12,quantity,4
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,12,unit,MTQ
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,12,net,7.44
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,12,price,1.86
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,12,name,Arbeitspreis Wasser
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,12,vat_rate,7
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,13,id,3.3
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,13,quantity,245
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,13,unit,DAY
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,13,net,48.33
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,13,price,0.1973
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,13,name,Grundpreis Wasser
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,13,vat_rate,7
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,14,id,3.4
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,14,quantity,31
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,14,unit,DAY
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,14,net,6.12
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,14,price,0.1973
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,14,name,Grundpreis Wasser
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,line,14,vat_rate,7
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,header,0,number,123456789
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,header,0,type_code,380
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,header,0,issue_date,2018-06-05
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,header,0,currency,EUR
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,seller,0,name,[Seller name]
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,seller,0,street,[Seller address line 1]
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,seller,0,city,[Seller city]
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,seller,0,postcode,12345
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,seller,0,country,DE
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,seller,0,vat_id,ATU123456789
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,buyer,0,name,[Buyer name]
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,buyer,0,street,[Buyer address line 1]
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,buyer,0,city,[Buyer city]
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,buyer,0,postcode,12345
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,buyer,0,country,DE
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,vat,1,category,S
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,vat,1,rate,19
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,vat,1,tax,8489.58
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,totals,0,tax_exclusive,44682.01
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,totals,0,tax,8489.58
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,totals,0,tax_inclusive,53171.59
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,totals,0,payable,53171.59
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,totals,0,line_net,44682.01
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,1,id,1
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,1,quantity,31
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,1,unit,DAY
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,1,net,32.74
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,1,price,386.52
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,1,price_base,366
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,1,price_base_unit,DAY
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,1,name,Messpreis
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,1,vat_rate,19
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,2,id,2
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,2,quantity,2100
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,2,unit,KWT
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,2,net,6912.37
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,2,price,3.2916
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,2,price_base,1
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,2,price_base_unit,KWT
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,2,name,Grundpreis
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,2,vat_rate,19
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,3,id,3
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,3,quantity,616290
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,3,unit,KWH
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,3,net,37736.90
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,3,price,0.061232374
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,3,price_base,1
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,3,price_base_unit,KWH
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,3,name,Arbeitspreis
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,line,3,vat_rate,19
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,header,0,number,471102
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,header,0,type_code,380
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,header,0,issue_date,2018-03-05
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,header,0,currency,EUR
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,seller,0,name,Lieferant GmbH
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,seller,0,street,Lieferantenstraße 20
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,seller,0,city,München
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,seller,0,postcode,80333
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,seller,0,country,DE
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,seller,0,vat_id,DE123456789
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,buyer,0,name,Kunden AG Mitte
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,buyer,0,street,Kundenstraße 15
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,buyer,0,city,Frankfurt
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,buyer,0,postcode,69876
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,buyer,0,country,DE
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,vat,1,category,S
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,vat,1,rate,7.00
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,vat,1,tax,19.25
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,vat,2,category,S
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,vat,2,rate,19.00
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,vat,2,tax,37.62
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,totals,0,tax_exclusive,473.00
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,totals,0,tax,56.87
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,totals,0,tax_inclusive,529.87
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,totals,0,payable,529.87
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,totals,0,line_net,473.00
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,totals,0,prepaid,0.00
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,payee,0,name,Factoring GmbH
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,id,1
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,quantity,20.0000
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,unit,H87
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,net,198.00
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,price,9.9000
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,name,Trennblätter A4
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,seller_id,TB100A4
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,1,vat_rate,19.00
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,id,2
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,quantity,50.0000
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,unit,H87
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,net,275.00
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,price,5.5000
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,name,Joghurt Banane
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,seller_id,ARNR2
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,line,2,vat_rate,7.00
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,header,0,number,RK21012345
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,header,0,type_code,384
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,header,0,issue_date,2018-09-16
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,header,0,currency,EUR
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,header,0,order_reference,B123456789
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,seller,0,name,MUSTERLIEFERANT GMBH
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,seller,0,street,BAHNHOFSTRASSE 99
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,seller,0,city,MUSTERHAUSEN
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,seller,0,postcode,99199
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,seller,0,country,DE
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,seller,0,vat_id,DE123456789
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,buyer,0,name,MUSTER-KUNDE GMBH
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,buyer,0,street,KUNDENWEG 88
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,buyer,0,city,DUESSELDORF
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,buyer,0,postcode,40235
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,buyer,0,country,DE
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,vat,1,category,S
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,vat,1,rate,19.00
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,vat,1,tax,-0.92
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,vat,2,category,S
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,vat,2,rate,7.00
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,vat,2,tax,-0.20
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,totals,0,tax_exclusive,-7.67
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,totals,0,tax,-1.12
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,totals,0,tax_inclusive,-8.79
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,totals,0,payable,-8.79
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,totals,0,line_net,-7.90
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,totals,0,prepaid,0.00
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,allowance_charge,1,is_charge,false
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,allowance_charge,1,amount,-0.10
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,allowance_charge,2,is_charge,false
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,allowance_charge,2,amount,-0.06
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,allowance_charge,3,is_charge,false
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,allowance_charge,3,amount,-0.05
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,allowance_charge,4,is_charge,false
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,allowance_charge,4,amount,-0.02
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,id,1
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,quantity,-5.0000
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,unit,H87
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,net,-5.00
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,price,1.0000
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,name,Zitronensäure 100ml
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,seller_id,ZS997
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,1,vat_rate,19.00
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,id,2
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,quantity,-2.0000
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,unit,H87
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,net,-2.90
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,price,1.4500
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,name,Gelierzucker Extra 250g
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,seller_id,GZ250
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,line,2,vat_rate,7.00
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,header,0,number,018304 / 28865
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,header,0,type_code,381
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,header,0,issue_date,2019-09-23
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,header,0,currency,EUR
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,seller,0,name,My Supplier Company
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,seller,0,street,De Grote Meir 22
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,seller,0,city,ANTWERPEN
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,seller,0,postcode,2000
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,seller,0,country,BE
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,seller,0,vat_id,BE0000000196
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,buyer,0,name,My Customer Company
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,buyer,0,street,Boulevard Sint Michel 53
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,buyer,0,city,BRUXELLES
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,buyer,0,postcode,1000
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,buyer,0,country,BE
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,buyer,0,vat_id,BE0000000295
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,vat,1,category,E
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,vat,1,rate,0.00
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,vat,1,tax,0.00
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,totals,0,tax,0.00
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,totals,0,tax_exclusive,100.11
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,totals,0,tax_inclusive,100.11
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,totals,0,payable,100.11
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,totals,0,line_net,100.11
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,id,1
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,quantity,1.00
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,unit,C62
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,net,100.11
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,price,100.11
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,name,Exonération du versement du PP
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,seller_id,V55
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,line,1,vat_rate,0.00

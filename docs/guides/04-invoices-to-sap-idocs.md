@@ -83,6 +83,10 @@ INSERT INTO my_map VALUES
   ('po_number', '0000100001|*', '*', 'the KoSIT 01.01a seller quotes our PO numbers'),
   ('po_number', '0000100002|Dummywert', '4500000123', 'their reference for our PO 4500000123');
 
+-- the samples name another payee and one has charges on the whole invoice: see "What INVOIC02 cannot carry"
+UPDATE my_map SET target = 'accept', note = 'the clerk books charges and sets the payee'
+WHERE kind = 'not_carried' AND source IN ('allowance_charge', 'payee');
+
 SELECT number, segnam, qualifier, field_name, value FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
 WHERE field_name IN ('PARTN', 'MENEE', 'BELNR', 'ZEILE') AND segnam <> 'E1EDK01'
 ORDER BY number, segnam, qualifier, field_name;
@@ -107,6 +111,33 @@ SELECT DISTINCT number, rejection FROM invoice_to_invoic02_fields('inv', mapping
 WHERE rejection IS NOT NULL ORDER BY ALL;
 INSERT INTO my_map VALUES ('unit', 'XPP', 'PCE', 'we book XPP as piece');
 ```
+
+### What INVOIC02 cannot carry
+
+SAP documents which fields its invoice inbound reads. Some content of an e-invoice has no place there, and
+an IDoc without it would look complete and post wrongly. Each kind is therefore a rejection until you
+accept it with a `not_carried` row:
+
+| source | When | What SAP would do without it |
+|---|---|---|
+| `allowance_charge` | an allowance or charge on the whole invoice (freight, discount) | the items do not add up to the net total |
+| `payee` | a payee other than the seller, as with factoring | pay the vendor, not the payee |
+| `prepaid` | a prepaid amount | post and pay the gross amount |
+| `rounding` | a rounding amount | the amount due differs from the gross amount |
+| `negative_amount` | a negative gross or line amount | undocumented; a credit belongs in a credit memo (381) |
+
+```sql
+SELECT DISTINCT number, rejection FROM invoice_to_invoic02_fields('inv')
+WHERE rejection LIKE '%not_carried%' ORDER BY ALL;
+```
+
+- `reject` is the default. `accept` sends the IDoc without this content, so set it only when someone or
+  something handles it outside the IDoc. A missing row or any other target also rejects.
+- An invoice without lines, or whose lines do not add up to its line total, is always rejected.
+- These are not rejected and do not reach SAP either: notes, attachments, delivery details, payment terms
+  and due date, bank accounts, references to earlier invoices, and the VAT total in a second currency.
+
+A price per several units is written: KoSIT 03.05a's 386.52 per 366 days becomes VPREI `386.52`, PEINH `366`.
 
 ## 3. Records, validation and the file
 

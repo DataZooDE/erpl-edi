@@ -92,6 +92,7 @@ None of these is confirmed on a live system yet.
 | tax_code | * | (empty) | E1EDK04/E1EDP04-MWSKZ, source `<category>/<rate>` | choice; **assumption** that SAP derives the tax code from the rate |
 | unit | C62 | PCE | E1EDP01-MENEE | **assumption:** PCE is the ISO code of SAP's piece unit (T006/T006I) |
 | unit | H87 | PCE | E1EDP01-MENEE | as C62. No default for XPP: Rec 20's XPP is a package code (Rec 21 PP, piece) with no documented SAP ISO equivalent, so it is a rejection until a customer maps it |
+| not_carried | allowance_charge, payee, prepaid, rounding, negative_amount | reject | none | choice: see "Content the inbound does not read" |
 | currency | * | * | E1EDK01-CURCY | choice: ISO 4217 |
 | country | * | * | E1EDKA1-LAND1 | choice: ISO 3166 alpha-2 |
 
@@ -107,7 +108,7 @@ amounts as their decimal text without trailing zeros, never rounded.
 | E1EDK02 | invoice number (009), order reference (001, if any) | QUALF, BELNR, DATUM |
 | E1EDK03 | issue date (012) | IDDAT, DATUM |
 | E1EDK04 ×VAT rows | vat_breakdown | MWSKZ, MSATZ, MWSBT |
-| E1EDP01 ×lines | lines (top-level) | POSEX (line position 1..n), MENGE, MENEE, NETWR, VPREI |
+| E1EDP01 ×lines | lines (top-level) | POSEX (line position 1..n), MENGE, MENEE, NETWR, VPREI, PEINH and PMENE (price base quantity and its unit) |
 | E1EDP02 | PO number (header order reference, else from `po_dot_item`) + PO item by the vendor's `po_item_rule` | QUALF, BELNR, ZEILE |
 | E1EDP04 | line VAT rate | MWSKZ, MSATZ |
 | E1EDP19 | seller id (002, with the item name in KTEXT), buyer id (001) | QUALF, IDTNR, KTEXT |
@@ -126,6 +127,24 @@ A rejection is an invoice-level verdict with reasons: a mapping gap, a non-invoi
 (`… is 40 characters, the field holds 35`). By default `invoice_to_invoic02` fails when any
 invoice is rejected and names `invoice_to_invoic02_rejections`; `skip_rejected := true` leaves the
 rejected invoices out (and only them). A rejected invoice never yields a partial IDoc.
+
+### Content the inbound does not read (2026-12-12)
+SOURCE-4 lists the fields the invoice inbound takes from an INVOIC02. It names no E1EDK05/E1EDP05
+(allowances and charges), no payee, no prepaid or rounding amount and no rule for negative amounts. Of 144
+sample invoices, 36 have document-level allowances or charges (some cancel to zero), 25 a payee and 23 a
+prepaid amount. The first version of the slice dropped all of it without a word, among them the payee of
+KoSIT 01.02a, one of its own test invoices.
+
+- Each kind is a whole-invoice rejection (no segment, no field) unless the mapping's `not_carried` row says
+  `accept`. A missing row and any other target reject, so a mapping copied before 2026-12-12 stays safe.
+- E1EDK05 is not written instead: the segment exists, but nothing documented reads it, so writing it would
+  only move the loss into SAP. A target with an exit (EXIT_SAPLMRMH_011 covers only vendor, company code and tax
+  code) can get a third `not_carried` target when a customer has one.
+- No lines, or top-level lines that do not add up to the line total, are always rejections: no configuration
+  makes such an invoice postable.
+- Not rejected and not written, because they do not change what is posted or paid by default: notes,
+  attachments, delivery, payment terms and due date, bank accounts, preceding invoices, VAT in the tax currency.
+  E1EDK18 (payment terms) and E1EDK03 024 (baseline date) are documented and could be mapped next.
 
 ### Lazy binding and the error without erpl_idoc
 The macros are registered from C++ (`DefaultTableMacro`), which does not bind the body at load: in

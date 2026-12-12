@@ -164,7 +164,9 @@ conversions (partner roles, reference and date qualifiers, document types, units
 partners (seller id → vendor number, buyer → company-code partner, a quoted order reference → your PO
 number, how a vendor writes PO line references)
 come from a **mapping table**, not from the macro: start from `invoic02_default_mapping()` and add rows.
-A value without a row rejects the invoice with the reason; nothing is guessed or sent raw.
+A value without a row rejects the invoice with the reason; nothing is guessed or sent raw. Content SAP's
+invoice inbound does not read (charges on the whole invoice, another payee, prepaid, rounding or negative
+amounts) is a rejection too, until you accept it with a `not_carried` row.
 
 What will be written, field by field, before anything is encoded (needs no erpl_idoc):
 
@@ -174,6 +176,8 @@ CREATE TABLE my_map AS FROM invoic02_default_mapping();
 INSERT INTO my_map VALUES ('vendor', '0088:587451236587', '0000100042', 'supplier by GLN'),
                           ('buyer_partner', '*', '1000', 'our company code'),
                           ('po_number', '0000100042|*', '*', 'this supplier quotes our PO numbers');
+UPDATE my_map SET target = 'accept' -- this sample has both; here the clerk handles them
+WHERE kind = 'not_carried' AND source IN ('allowance_charge', 'payee');
 SELECT segnam, qualifier, seg_index, field_name, value, rejection
 FROM invoice_to_invoic02_fields('inv', mapping := 'my_map') WHERE segnam IN ('E1EDKA1', 'E1EDS01') ORDER BY ALL;
 ```

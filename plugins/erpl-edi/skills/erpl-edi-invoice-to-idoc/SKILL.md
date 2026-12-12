@@ -56,6 +56,10 @@ INSERT INTO my_map VALUES
   ('buyer_partner', '*', '1000', 'our company code'),
   ('po_item_rule', '0000100042', 'as_is', 'order line ids are the PO items'),
   ('po_number', '0000100042|*', '*', 'this supplier quotes our PO numbers');
+-- this invoice has charges on the whole invoice and another payee; INVOIC02 carries neither. Ask the user
+-- who handles them before accepting: 'accept' sends the IDoc without them
+UPDATE my_map SET target = 'accept', note = 'the clerk books charges and sets the payee'
+WHERE kind = 'not_carried' AND source IN ('allowance_charge', 'payee');
 SELECT field_name, value, rejection FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
 WHERE field_name IN ('PARVW', 'PARTN', 'ZEILE') ORDER BY ALL;
 ```
@@ -88,7 +92,8 @@ rows with source = the reference),
 `reference_qualifier` (E1EDK02), `date_qualifier` (E1EDK03), `item_reference_qualifier` (E1EDP02),
 `item_id_qualifier` (E1EDP19, `seller_id`/`buyer_id`), `line_amount_qualifier` (E1EDP26),
 `summary_qualifier` (E1EDS01, `tax`/`tax_exclusive`/`tax_inclusive`), `tax_code` (MWSKZ, source
-`<category>/<rate>` such as `S/19`), `unit` (UN/ECE → SAP ISO; defaults only C62 and H87 → PCE), `currency`,
+`<category>/<rate>` such as `S/19`), `not_carried` (content SAP's invoice inbound does not read:
+`allowance_charge`, `payee`, `prepaid`, `rounding`, `negative_amount`; target `reject` or `accept`), `unit` (UN/ECE → SAP ISO; defaults only C62 and H87 → PCE), `currency`,
 `country`.
 
 - `source = '*'` is the fallback; `target = '*'` passes the value through; an empty target writes nothing.
@@ -107,6 +112,8 @@ rows with source = the reference),
 | `order line reference '…' gives no PO item by the po_item_rule …` | no rule turns the reference into a PO item | add a rule for the vendor (`po_dot_item`, `lookup` with `po_item` rows); otherwise the line must be matched against the PO's items in SAP (material, quantity) — not done by erpl_edi |
 | `has no po_number for the order reference '…' of vendor …` | the vendor quoted a reference you have not mapped | add `po_number` `<vendor>\|<reference>` → your PO number, or `<vendor>\|*` → `*` if the vendor quotes your own numbers |
 | `has an unknown po_item_rule` | a typo in the rule list | use `as_is`, `po_dot_item`, `lookup` |
+| `… not taken over by SAP's INVOIC02 invoice inbound; mapping … has not_carried '<kind>' = 'reject'` | the invoice has content the IDoc cannot carry | book it by hand, or set that `not_carried` row to `accept` once someone handles it outside the IDoc; never accept it only to make the batch pass |
+| `the invoice has no lines` / `the lines add up to …` | a header-only profile (MINIMUM, BASIC WL), or an inconsistent invoice | not configurable: book it by hand or send it back |
 | `… is N characters, the field holds M` | a value too long for its segment field (never cut) | shorten at the source or send the invoice back |
 | `not an invoice (read.not_an_invoice)` | a file of the inbox is not an invoice | leave it out; see erpl-edi-read-inbox |
 | `invoice_to_invoic02: N invoice(s) rejected` | at least one rejection | list them with `invoice_to_invoic02_rejections`, or `skip_rejected := true` |
