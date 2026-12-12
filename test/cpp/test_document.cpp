@@ -389,3 +389,64 @@ TEST_CASE("a recognised document also carries its root element", "[document][unk
 	CHECK(docs.at(0).detection.root ==
 	      "{urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100}CrossIndustryInvoice");
 }
+
+// ---- truncated XML ----------------------------------------------------------------------------------------------
+
+static EdiError CatchXml(const std::string &bytes) {
+	ParseContext ctx;
+	try {
+		ParseXml(ByteView(bytes), ctx);
+	} catch (const EdiError &e) {
+		return e;
+	}
+	FAIL("expected an EdiError");
+	return EdiError(Diagnostic());
+}
+
+// "the XML ends unexpectedly at byte N (truncated file?)" with N within a few bytes of the end.
+static void CheckTruncatedMessage(const EdiError &e, size_t size) {
+	CHECK(e.diag.rule == "xml.malformed");
+	const std::string pre = "the XML ends unexpectedly at byte ";
+	const std::string post = " (truncated file?)";
+	REQUIRE(e.diag.message.compare(0, pre.size(), pre) == 0);
+	REQUIRE(e.diag.message.size() > pre.size() + post.size());
+	CHECK(e.diag.message.compare(e.diag.message.size() - post.size(), post.size(), post) == 0);
+	size_t n = std::stoull(e.diag.message.substr(pre.size(), e.diag.message.size() - pre.size() - post.size()));
+	CHECK(n <= size);
+	CHECK(n + 8 >= size);
+}
+
+TEST_CASE("a real invoice cut off in the middle of an element says the XML ends unexpectedly", "[xml][truncated]") {
+	auto xml = SlurpFile("test/data/committed/akretion/xml/factur-x-minimum.xml");
+	auto at = xml.find("LE FOURNISSEUR");
+	REQUIRE(at != std::string::npos);
+	for (size_t keep : {at + 5, at + 14}) { // inside the text, right before "</ram:Name>"
+		INFO("kept " << keep);
+		auto cut = xml.substr(0, keep);
+		CheckTruncatedMessage(CatchXml(cut), cut.size());
+	}
+	auto tag = xml.find("<ram:Name>");
+	auto cut = xml.substr(0, tag + 4); // inside a start tag
+	CheckTruncatedMessage(CatchXml(cut), cut.size());
+	cut = xml.substr(0, xml.size() - 20); // inside the last end tag(s)
+	CheckTruncatedMessage(CatchXml(cut), cut.size());
+}
+
+TEST_CASE("a real invoice cut off in the middle of a comment says the XML ends unexpectedly", "[xml][truncated]") {
+	auto xml = SlurpFile("test/data/committed/akretion/xml/factur-x-en16931.xml");
+	auto c = xml.find("<!--");
+	REQUIRE(c != std::string::npos);
+	auto cut = xml.substr(0, c + 12);
+	CheckTruncatedMessage(CatchXml(cut), cut.size());
+}
+
+TEST_CASE("an error in the middle of the file keeps the byte-offset message", "[xml][truncated]") {
+	auto xml = SlurpFile("test/data/committed/akretion/xml/factur-x-minimum.xml");
+	auto at = xml.find("</ram:Name>");
+	REQUIRE(at != std::string::npos);
+	xml.replace(at, 11, "</ram:Nam>");
+	auto e = CatchXml(xml);
+	CHECK(e.diag.rule == "xml.malformed");
+	CHECK(e.diag.message.find("malformed XML: ") == 0);
+	CHECK(e.diag.message.find("truncated") == std::string::npos);
+}
