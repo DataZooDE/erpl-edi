@@ -1,0 +1,292 @@
+// Scalars over BLOB / VARCHAR content (compose with read_blob): document_detect, document_parse,
+// pdf_attachments; and the erpl_edi_model() catalogue.
+
+#include "erpl_edi_functions.hpp"
+#include "erpl_edi_banner.hpp"
+#include "edi_doc.hpp"
+#include "edi_types.hpp"
+
+#include "edi_document.hpp"
+#include "edi_xml.hpp"
+#include "edi_pdf.hpp"
+
+#include "duckdb/catalog/default/default_functions.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
+#include "utf8proc_wrapper.hpp"
+
+namespace duckdb {
+
+namespace {
+
+//! Cancellation stops the query (DuckDB's InterruptException); it is never a value or an error text.
+void RethrowIfCancelled(const edi::EdiError &e) {
+	if (e.diag.rule == "limit.cancelled") {
+		throw InterruptException();
+	}
+}
+
+//! The scan's safety net, for the scalars: an allocation failure or a broken core invariant
+//! becomes a named rule (bounded text), never a crash or an unnamed internal error.
+string SafetyNetMessage(const std::exception &e) {
+	if (dynamic_cast<const std::bad_alloc *>(&e)) {
+		return "out of memory while parsing [limit.memory]";
+	}
+	string what = e.what();
+	if (what.size() > 200) {
+		what = what.substr(0, 200) + "...";
+	}
+	return "internal error while parsing: " + what + " [internal]";
+}
+
+string RuleMessage(const edi::EdiError &e) {
+	return string(e.diag.message) + " [" + e.diag.rule + "]" + (e.diag.location.empty() ? "" : " at " + e.diag.location);
+}
+
+LogicalType DetectType() {
+	child_list_t<LogicalType> c;
+	for (auto name : {"format", "syntax", "container", "version", "profile", "class", "specification_id", "error"}) {
+		c.emplace_back(name, LogicalType::VARCHAR);
+	}
+	return LogicalType::STRUCT(std::move(c));
+}
+
+LogicalType AttachmentsType() {
+	child_list_t<LogicalType> c;
+	c.emplace_back("name", LogicalType::VARCHAR);
+	c.emplace_back("mime", LogicalType::VARCHAR);
+	c.emplace_back("relationship", LogicalType::VARCHAR);
+	c.emplace_back("description", LogicalType::VARCHAR);
+	c.emplace_back("size", LogicalType::BIGINT);
+	c.emplace_back("content", LogicalType::BLOB);
+	return LogicalType::LIST(LogicalType::STRUCT(std::move(c)));
+}
+
+Value Str(string s) {
+	if (s.empty()) {
+		return Value(LogicalType::VARCHAR);
+	}
+	if (Utf8Proc::Analyze(s.data(), s.size()) == UnicodeType::INVALID) {
+		return Value(edi::SanitizeUtf8(s.data(), s.size())); // the core's repair: U+FFFD
+	}
+	return Value(std::move(s));
+}
+
+//! The parse context of one scalar call: default limits plus the query's interrupt state.
+edi::ParseContext ScalarContext(ExpressionState &state) {
+	edi::ParseContext ctx;
+	auto &context = state.GetContext();
+	ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
+	return ctx;
+}
+
+//! Row-wise helper: NULL in, NULL out; fn(bytes) -> Value otherwise.
+template <class FN>
+void ForEachRow(DataChunk &args, Vector &result, FN &&fn) {
+	auto count = args.size();
+	auto &input = args.data[0];
+	for (idx_t i = 0; i < count; i++) {
+		auto v = input.GetValue(i);
+		if (v.IsNull()) {
+			result.SetValue(i, Value(result.GetType()));
+			continue;
+		}
+		auto bytes = v.type().id() == LogicalTypeId::BLOB ? StringValue::Get(v) : v.ToString();
+		result.SetValue(i, fn(bytes));
+	}
+	if (args.AllConstant()) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	}
+}
+
+void DetectFun(DataChunk &args, ExpressionState &state, Vector &result) {
+	ForEachRow(args, result, [&](const string &bytes) {
+		child_list_t<Value> s;
+		try {
+			auto ctx = ScalarContext(state);
+			edi::ParseOptions opt;
+			opt.include_raw = false;
+			auto docs = edi::ParseDocuments(edi::ByteView(bytes), ctx, opt);
+			auto &d = docs.at(0).detection;
+			// Well-formed but not a business document we know: say so, as for non-XML input.
+			auto error = d.format == "unknown"
+			                 ? Value("well-formed XML, but not a supported business document [detect.unknown]")
+			                 : Value(LogicalType::VARCHAR);
+			s = {{"format", Str(d.format)},           {"syntax", Str(d.syntax)},
+			     {"container", Str(d.container)},     {"version", Str(d.version)},
+			     {"profile", Str(d.profile)},         {"class", Str(d.document_class)},
+			     {"specification_id", Str(d.specification_id)}, {"error", error}};
+		} catch (edi::EdiError &e) {
+			RethrowIfCancelled(e);
+			s = {{"format", Value("unknown")},          {"syntax", Value(LogicalType::VARCHAR)},
+			     {"container", Value(LogicalType::VARCHAR)}, {"version", Value(LogicalType::VARCHAR)},
+			     {"profile", Value(LogicalType::VARCHAR)},   {"class", Value(LogicalType::VARCHAR)},
+			     {"specification_id", Value(LogicalType::VARCHAR)}, {"error", Value(RuleMessage(e))}};
+		} catch (Exception &) {
+			throw; // DuckDB's own (interrupt, ...)
+		} catch (std::exception &e) {
+			s = {{"format", Value("unknown")},          {"syntax", Value(LogicalType::VARCHAR)},
+			     {"container", Value(LogicalType::VARCHAR)}, {"version", Value(LogicalType::VARCHAR)},
+			     {"profile", Value(LogicalType::VARCHAR)},   {"class", Value(LogicalType::VARCHAR)},
+			     {"specification_id", Value(LogicalType::VARCHAR)}, {"error", Value(SafetyNetMessage(e))}};
+		}
+		return Value::STRUCT(std::move(s));
+	});
+}
+
+void ParseJsonFun(DataChunk &args, ExpressionState &state, Vector &result) {
+	ForEachRow(args, result, [&](const string &bytes) {
+		try {
+			auto ctx = ScalarContext(state);
+			edi::ParseOptions opt;
+			opt.include_raw = false;
+			auto docs = edi::ParseDocuments(edi::ByteView(bytes), ctx, opt);
+			auto &doc = docs.at(0);
+			if (doc.document_json.empty()) {
+				auto &d = doc.detection;
+				auto what = d.format == "none" ? string("a PDF without an embedded e-invoice")
+				                               : "a " + (d.document_class.empty() ? d.format : d.document_class) +
+				                                     " (" + d.format + ")";
+				throw InvalidInputException("document_parse: no canonical model for %s yet [document.unmapped] "
+				                            "(read_document returns its source tree as raw)",
+				                            what);
+			}
+			return Str(doc.document_json);
+		} catch (edi::EdiError &e) {
+			RethrowIfCancelled(e);
+			throw InvalidInputException("document_parse: %s", RuleMessage(e));
+		} catch (Exception &) {
+			throw;
+		} catch (std::exception &e) {
+			throw InvalidInputException("document_parse: %s", SafetyNetMessage(e));
+		}
+	});
+}
+
+void AttachmentsFun(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto child = ListType::GetChildType(AttachmentsType());
+	ForEachRow(args, result, [&](const string &bytes) {
+		// A mixed BLOB column (mail attachments): anything that is not a PDF has no attachments.
+		if (!edi::LooksLikePdf(edi::ByteView(bytes))) {
+			return Value(LogicalType::LIST(child));
+		}
+		try {
+			auto ctx = ScalarContext(state);
+			auto info = edi::ReadPdf(edi::ByteView(bytes), ctx);
+			vector<Value> out;
+			for (auto &a : info.attachments) {
+				child_list_t<Value> s;
+				s.emplace_back("name", Str(a.name));
+				s.emplace_back("mime", Str(a.mime));
+				s.emplace_back("relationship", Str(a.relationship));
+				s.emplace_back("description", Str(a.description));
+				// An attachment that could not be decoded (too large, broken stream) has NULL size and content.
+				s.emplace_back("size", a.decoded ? Value::BIGINT(static_cast<int64_t>(a.content.size()))
+				                                 : Value(LogicalType::BIGINT));
+				s.emplace_back("content", a.decoded ? Value::BLOB(const_data_ptr_cast(a.content.data()), a.content.size())
+				                                    : Value(LogicalType::BLOB));
+				out.push_back(Value::STRUCT(std::move(s)));
+			}
+			return Value::LIST(child, std::move(out));
+		} catch (edi::EdiError &e) {
+			RethrowIfCancelled(e);
+			throw InvalidInputException("pdf_attachments: %s", RuleMessage(e));
+		} catch (Exception &) {
+			throw;
+		} catch (std::exception &e) {
+			throw InvalidInputException("pdf_attachments: %s", SafetyNetMessage(e));
+		}
+	});
+}
+
+// --- erpl_edi_model() ----------------------------------------------------------------
+
+struct ModelRow {
+	string cls, path, type;
+};
+
+void Flatten(const string &cls, const string &prefix, const LogicalType &t, vector<ModelRow> &out) {
+	if (t.id() == LogicalTypeId::STRUCT) {
+		for (auto &c : StructType::GetChildTypes(t)) {
+			Flatten(cls, prefix.empty() ? string(c.first) : prefix + "." + string(c.first), c.second, out);
+		}
+	} else if (t.id() == LogicalTypeId::LIST && ListType::GetChildType(t).id() == LogicalTypeId::STRUCT) {
+		Flatten(cls, prefix + "[]", ListType::GetChildType(t), out);
+	} else {
+		out.push_back({cls, prefix, t.ToString()});
+	}
+}
+
+struct ModelState : public GlobalTableFunctionState {
+	vector<ModelRow> rows;
+	idx_t pos = 0;
+};
+
+unique_ptr<FunctionData> ModelBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
+                                   vector<Identifier> &names) {
+	names = {Identifier("class"), Identifier("path"), Identifier("type")};
+	types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR};
+	return make_uniq<TableFunctionData>();
+}
+
+unique_ptr<GlobalTableFunctionState> ModelInit(ClientContext &, TableFunctionInitInput &) {
+	auto s = make_uniq<ModelState>();
+	Flatten("invoice", "", ParseEdiType(EdiInvoiceTypeSql()), s->rows);
+	return std::move(s);
+}
+
+void ModelFun(ClientContext &, TableFunctionInput &input, DataChunk &output) {
+	auto &s = input.global_state->Cast<ModelState>();
+	idx_t n = 0;
+	for (; s.pos < s.rows.size() && n < STANDARD_VECTOR_SIZE; s.pos++, n++) {
+		output.SetValue(0, n, Value(s.rows[s.pos].cls));
+		output.SetValue(1, n, Value(s.rows[s.pos].path));
+		output.SetValue(2, n, Value(s.rows[s.pos].type));
+	}
+	output.SetCardinality(n);
+}
+
+} // namespace
+
+void RegisterScalarFunctions(ExtensionLoader &loader) {
+	vector<ScalarFunction> detect, parse_json;
+	for (auto &in : {LogicalType::BLOB, LogicalType::VARCHAR}) {
+		detect.push_back(ScalarFunction({in}, DetectType(), EDI_GUARD(DetectFun)));
+		parse_json.push_back(ScalarFunction({in}, LogicalType::VARCHAR, EDI_GUARD(ParseJsonFun)));
+	}
+	RegisterDocScalarFunctionSet(
+	    loader, "document_detect", std::move(detect),
+	    "Detect what a business document is from its content (BLOB, e.g. from read_blob, or XML text): "
+	    "format, syntax, container, version, profile, class and specification_id. Never fails on content: "
+	    "unknown or hostile input gives format 'unknown' and the reason in error.",
+	    {"SELECT filename, unnest(document_detect(content)) FROM read_blob('inbox/*')"}, {"content"});
+	RegisterDocScalarFunctionSet(loader, "__erpl_edi_parse_json", std::move(parse_json), "Internal to document_parse; may change without notice.",
+	                             {"SELECT __erpl_edi_parse_json('<x/>')"}, {"content"});
+	RegisterDocScalarFunction(
+	    loader,
+	    ScalarFunction("pdf_attachments", {LogicalType::BLOB}, AttachmentsType(),
+	                   EDI_GUARD(AttachmentsFun)),
+	    "The embedded files of a PDF (BLOB, e.g. from read_blob): name, mime type, AFRelationship, "
+	    "description, size and content (NULL for an attachment that cannot be decoded). NULL for input that is "
+	    "not a PDF; fails on an encrypted or broken PDF, naming the rule.",
+	    {"SELECT unnest(pdf_attachments(content)) FROM read_blob('invoice.pdf')"}, {"content"});
+
+	auto macro = DefaultFunctionGenerator::CreateInternalMacroInfo(
+	    DefaultMacro {DEFAULT_SCHEMA, "document_parse", "(content) AS __erpl_edi_parse_json(content)::JSON::VARIANT"});
+	FunctionDescription d;
+	d.description = "Parse one business document (BLOB or XML text) into its canonical class as VARIANT, e.g. an "
+	                "e-invoice into the EN 16931 invoice model. Fails with the rule on unreadable input.";
+	d.examples = {"SELECT document_parse(content).number FROM read_blob('invoice.xml')"};
+	d.categories = {"edi", "einvoice"};
+	d.parameter_names = {"content"};
+	macro->descriptions.push_back(std::move(d));
+	loader.RegisterFunction(*macro);
+
+	RegisterDocTableFunction(loader,
+	                         TableFunction(Identifier("erpl_edi_model"), vector<LogicalType> {},
+	                                       EDI_GUARD(ModelFun), ModelBind, ModelInit),
+	                         "The canonical class models: one row per field with its class, dotted path ([] marks "
+	                         "a list) and SQL type.",
+	                         {"SELECT * FROM erpl_edi_model() WHERE class = 'invoice'"}, {});
+}
+
+} // namespace duckdb

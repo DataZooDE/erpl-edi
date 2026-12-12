@@ -1,0 +1,99 @@
+# name: test/sql/scalars.test
+# description: P1 scalars over BLOBs, composing with read_blob: document_detect, document_parse,
+#   pdf_attachments, and the erpl_edi_model() catalogue. Expected values: pdfdetach/qpdf for the
+#   attachments (see test/cpp/test_pdf.cpp), upstream labels for detection, the XML for numbers.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+# detection from content, through read_blob
+query TTTTTT
+SELECT d.format, d.syntax, d.container, d.profile, d."class", d.error
+FROM (SELECT document_detect(content) AS d FROM read_blob('test/data/committed/akretion/pdf/invoice_EN16931.pdf'));
+----
+zugferd	cii	pdf	EN16931	invoice	NULL
+
+query TTT
+SELECT d.format, d.version, d.specification_id
+FROM (SELECT document_detect(content) AS d FROM read_blob('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml'));
+----
+xrechnung	3.0	urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0
+
+# a VARCHAR works too (XML text)
+query T
+SELECT document_detect('<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"/>').syntax;
+----
+ubl
+
+# detection never throws: unknown content and hostile input are a value with an error
+query TT
+SELECT d.format, d.error LIKE '%[detect.unknown]%' FROM (SELECT document_detect('hello'::BLOB) AS d);
+----
+unknown	true
+
+query TT
+SELECT d.format, d.error LIKE '%[xml.doctype]%'
+FROM (SELECT document_detect(content) AS d FROM read_blob('test/data/hostile/xml/billion_laughs.xml'));
+----
+unknown	true
+
+query T
+SELECT document_detect(NULL::BLOB) IS NULL;
+----
+true
+
+# document_parse: the canonical document as VARIANT
+query TT
+SELECT doc.number::VARCHAR, doc.totals.payable::VARCHAR
+FROM (SELECT document_parse(content) AS doc FROM read_blob('test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml'));
+----
+123456XX	336.9
+
+statement error
+SELECT document_parse('not a document'::BLOB);
+----
+detect.unknown
+
+# pdf_attachments: both embedded files of the akretion sample (pdfdetach -list)
+query TTTI
+SELECT a.name, a.mime, a.relationship, a.size > 0
+FROM (SELECT unnest(pdf_attachments(content)) AS a FROM read_blob('test/data/committed/akretion/pdf/invoice_EN16931.pdf'))
+ORDER BY a.name;
+----
+Bon_de_livraison.pdf	application/pdf	Unspecified	true
+factur-x.xml	text/xml	Source	true
+
+# the attachment content is the XML itself, and it can be parsed again
+query T
+SELECT document_parse(a.content).number::VARCHAR
+FROM (SELECT unnest(pdf_attachments(content)) AS a FROM read_blob('test/data/committed/akretion/pdf/invoice_EN16931.pdf'))
+WHERE a.name = 'factur-x.xml';
+----
+F20260023
+
+query I
+SELECT len(pdf_attachments(content)) FROM read_blob('test/data/hostile/pdf/plain.pdf');
+----
+0
+
+statement error
+SELECT pdf_attachments(content) FROM read_blob('test/data/hostile/pdf/encrypted.pdf');
+----
+pdf.encrypted
+
+# the model catalogue: one row per field, its path and SQL type
+query TT
+SELECT path, type FROM erpl_edi_model() WHERE "class" = 'invoice' AND path IN ('number', 'issue_date', 'totals.payable', 'lines[].quantity', 'seller.vat_id') ORDER BY path;
+----
+issue_date	DATE
+lines[].quantity	DECIMAL(19,6)
+number	VARCHAR
+seller.vat_id	VARCHAR
+totals.payable	DECIMAL(19,4)
+
+query I
+SELECT count(*) > 150 FROM erpl_edi_model() WHERE "class" = 'invoice';
+----
+true

@@ -10,3 +10,7 @@ edi_model	core source file name (src/edi/edi_model.*)
 edi_document	core source file name (src/edi/edi_document.*)
 erpl_edi_functions	DuckDB-layer source file name (src/erpl_edi_functions.cpp)
 erpl_edi_extension	DuckDB-layer source file name
+erpl_edi_rs	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2
+erpl_edi_rs_abi_version	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2
+erpl_edi_rust_abi	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2
+erpl-edi-rs	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2

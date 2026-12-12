@@ -1,0 +1,56 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> /Metadata 4 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [] /Count 0 >>
+endobj
+3 0 obj
+<< /Names [(a) 10 0 R (b) 12 0 R] >>
+endobj
+4 0 obj
+<< /Length 140 /Type /Metadata /Subtype /XML >>
+stream
+<x:xmpmeta xmlns:fx="urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#"><fx:DocumentType>INV√(OICE</fx:DocumentType><!--ˇ˛--></x:xmpmeta>
+endstream
+endobj
+10 0 obj
+<< /Type /Filespec /F (plain.xml) /UF <FEFFD800 0041 002E 0078 006D 006C> /EF << /F 11 0 R >> /AFRelationship /Data >>
+endobj
+11 0 obj
+<< /Length 121 /Type /EmbeddedFile /Subtype /text#2Fxml >>
+stream
+<?xml version="1.0"?><rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"/>
+endstream
+endobj
+12 0 obj
+<< /Type /Filespec /UF <EFBBBF C3 28 2E786D6C> /Desc <EFBBBF 41 C0 AF 42> /EF << /F 13 0 R >> /AFRelationship /Data#C3#28 >>
+endobj
+13 0 obj
+<< /Length 121 /Type /EmbeddedFile /Subtype /text#2Fxml#C3#28 >>
+stream
+<?xml version="1.0"?><rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"/>
+endstream
+endobj
+xref
+0 14
+0000000000 65535 f 
+0000000015 00000 n 
+0000000114 00000 n 
+0000000166 00000 n 
+0000000218 00000 n 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000439 00000 n 
+0000000574 00000 n 
+0000000788 00000 n 
+0000000929 00000 n 
+trailer
+<< /Size 14 /Root 1 0 R >>
+startxref
+1149
+%%EOF

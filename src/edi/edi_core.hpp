@@ -7,6 +7,7 @@
 // and settings, and calls into the core with bytes and a ParseContext.
 
 #include <atomic>
+#include <functional>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -76,22 +77,49 @@ public:
 
 	void CheckInput(uint64_t bytes) const;
 	void ChargeDecoded(uint64_t bytes);
+	//! Give back what was charged since `decoded_before` (= decoded() read earlier): used when one
+	//! attachment's decode fails on its own, so its partial output does not eat the shared budget.
+	//! Rollbacks stop once one budget (max_decoded_bytes) has been given back: the first failed
+	//! attachments cannot starve the invoice, and the decompression work for a document stays near
+	//! twice the budget however many attachments fail (crew review, shared_bombs.pdf).
+	void RollbackDecoded(uint64_t decoded_before) {
+		if (decoded_before >= decoded_ || rolled_back_ >= limits_.max_decoded_bytes) {
+			return;
+		}
+		rolled_back_ += decoded_ - decoded_before;
+		decoded_ = decoded_before;
+	}
+	//! True when no decoded byte is left in the budget: further decodes would fail on their first chunk.
+	bool DecodedBudgetExhausted() const { return decoded_ >= limits_.max_decoded_bytes; }
 	void ChargeNodes(uint64_t n = 1);
 	void CheckDepth(uint32_t depth) const;
 	void CheckAttachments(uint32_t count) const;
 	//! Cheap; parsers call it every few thousand nodes.
 	void CheckCancel() const;
+	//! An extra cancellation source polled by CheckCancel (the DuckDB layer passes the query's
+	//! interrupt state; DuckDB exposes it as a call, not as an atomic).
+	void SetCancelCheck(std::function<bool()> check) { cancel_check_ = std::move(check); }
 
 	uint64_t decoded() const { return decoded_; }
+	//! All decompression done for this document, including what a rollback gave back.
+	uint64_t decoded_work() const { return decoded_work_; }
 	uint64_t nodes() const { return nodes_; }
 
 private:
 	Limits limits_;
 	const std::atomic<bool> *cancel_;
+	std::function<bool()> cancel_check_;
 	uint64_t decoded_ = 0;
+	uint64_t decoded_work_ = 0;
+	uint64_t rolled_back_ = 0;
 	uint64_t nodes_ = 0;
 };
 
 [[noreturn]] void ThrowLimit(const char *rule, const std::string &message);
+
+//! Valid UTF-8 out of arbitrary bytes, the one repair rule of erpl_edi: every maximal invalid subpart
+//! becomes one U+FFFD (Unicode best practice); overlongs, surrogates and > U+10FFFF are invalid.
+//! Valid input is returned unchanged.
+std::string ToValidUtf8(const std::string &s);
 
 } // namespace edi

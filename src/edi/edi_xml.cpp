@@ -2,7 +2,10 @@
 
 #include <pugixml.hpp>
 
+#include <algorithm>
 #include <cstring>
+#include <unordered_map>
+#include <memory>
 #include <map>
 
 namespace edi {
@@ -98,22 +101,27 @@ namespace {
 	throw EdiError(std::move(d));
 }
 
-// Namespace scope: prefix -> URI, chained to the parent scope.
-struct Scope {
-	const Scope *parent = nullptr;
-	std::vector<std::pair<std::string, std::string>> bindings; // prefix ("" = default) -> uri
+} // namespace
 
-	const std::string *lookup(const std::string &prefix) const {
-		for (const Scope *s = this; s; s = s->parent) {
-			for (auto it = s->bindings.rbegin(); it != s->bindings.rend(); ++it) {
-				if (it->first == prefix) {
-					return &it->second;
-				}
-			}
-		}
-		return nullptr;
+std::string BoundedSnippet(const std::string &s, size_t max_chars) {
+	std::string out;
+	size_t n = std::min(s.size(), max_chars);
+	out.reserve(n + 3);
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = static_cast<unsigned char>(s[i]);
+		out += (c >= 0x20 && c < 0x7F) ? static_cast<char>(c) : '?';
 	}
-};
+	if (s.size() > max_chars) {
+		out += "...";
+	}
+	return out;
+}
+
+std::string SanitizeUtf8(const char *str, size_t len) {
+	return ToValidUtf8(std::string(str, len));
+}
+
+namespace {
 
 void SplitQName(const char *qname, std::string &prefix, std::string &local) {
 	const char *colon = std::strchr(qname, ':');
@@ -135,28 +143,65 @@ bool IsWhitespace(const char *s) {
 	return true;
 }
 
-void Convert(const pugi::xml_node &src, const Scope *parent_scope, XmlNode &dst, uint32_t depth, ParseContext &ctx) {
+// Per-parse state: namespace URIs interned once per document, and the in-scope bindings as
+// prefix -> stack of URIs (push on entering an element, pop on leaving), so a lookup is one
+// hash probe however many declarations are in scope.
+struct ConvertState {
+	explicit ConvertState(ParseContext &c) : ctx(c) {}
+	ParseContext &ctx;
+	std::unordered_map<std::string, std::shared_ptr<const std::string>> interned;
+	std::unordered_map<std::string, std::vector<NsUri>> bindings;
+	size_t in_scope = 0;
+
+	NsUri Intern(const char *raw) {
+		auto uri = SanitizeUtf8(raw, std::strlen(raw));
+		if (uri.empty()) {
+			return NsUri();
+		}
+		auto it = interned.find(uri);
+		if (it == interned.end()) {
+			it = interned.emplace(uri, std::make_shared<const std::string>(uri)).first;
+		}
+		return NsUri(it->second);
+	}
+	const NsUri *Lookup(const std::string &prefix) const {
+		auto it = bindings.find(prefix);
+		return it == bindings.end() || it->second.empty() ? nullptr : &it->second.back();
+	}
+};
+
+const char *const XML_NS = "http://www.w3.org/XML/1998/namespace";
+
+void Convert(const pugi::xml_node &src, XmlNode &dst, uint32_t depth, ConvertState &st) {
+	ParseContext &ctx = st.ctx;
 	ctx.CheckDepth(depth);
 	ctx.ChargeNodes(1);
 
-	Scope scope;
-	scope.parent = parent_scope;
+	std::vector<std::string> pushed; // prefixes bound by this element, popped on exit
 	for (auto a = src.first_attribute(); a; a = a.next_attribute()) {
 		const char *n = a.name();
-		if (std::strcmp(n, "xmlns") == 0) {
-			scope.bindings.emplace_back("", a.value());
-		} else if (std::strncmp(n, "xmlns:", 6) == 0) {
-			scope.bindings.emplace_back(n + 6, a.value());
+		bool def = std::strcmp(n, "xmlns") == 0;
+		if (!def && std::strncmp(n, "xmlns:", 6) != 0) {
+			continue;
 		}
+		ctx.ChargeNodes(1);
+		if (++st.in_scope > kMaxNamespaceDecls) {
+			ThrowLimit("limit.namespaces", "more than " + std::to_string(kMaxNamespaceDecls) +
+			                                   " namespace declarations in scope");
+		}
+		std::string prefix = def ? std::string() : std::string(n + 6);
+		st.bindings[prefix].push_back(st.Intern(a.value()));
+		pushed.push_back(std::move(prefix));
 	}
 
 	std::string prefix, local;
 	SplitQName(src.name(), prefix, local);
-	dst.name = local;
-	if (auto uri = scope.lookup(prefix)) {
+	dst.name = SanitizeUtf8(local.data(), local.size());
+	if (auto uri = st.Lookup(prefix)) {
 		dst.ns = *uri;
 	} else if (!prefix.empty() && prefix != "xml") {
-		ThrowParse("xml.namespace", "undeclared namespace prefix '" + prefix + "'", "<" + std::string(src.name()) + ">");
+		ThrowParse("xml.namespace", "undeclared namespace prefix '" + BoundedSnippet(prefix) + "'",
+		           "<" + BoundedSnippet(src.name()) + ">");
 	}
 
 	for (auto a = src.first_attribute(); a; a = a.next_attribute()) {
@@ -166,15 +211,17 @@ void Convert(const pugi::xml_node &src, const Scope *parent_scope, XmlNode &dst,
 		}
 		ctx.ChargeNodes(1);
 		XmlAttr attr;
-		SplitQName(n, prefix, attr.name);
+		std::string aname;
+		SplitQName(n, prefix, aname);
+		attr.name = SanitizeUtf8(aname.data(), aname.size());
 		if (!prefix.empty()) {
 			if (prefix == "xml") {
-				attr.ns = "http://www.w3.org/XML/1998/namespace";
-			} else if (auto uri = scope.lookup(prefix)) {
+				attr.ns = st.Intern(XML_NS);
+			} else if (auto uri = st.Lookup(prefix)) {
 				attr.ns = *uri;
 			}
 		}
-		attr.value = a.value();
+		attr.value = SanitizeUtf8(a.value(), std::strlen(a.value()));
 		dst.attrs.push_back(std::move(attr));
 	}
 
@@ -182,16 +229,108 @@ void Convert(const pugi::xml_node &src, const Scope *parent_scope, XmlNode &dst,
 		switch (c.type()) {
 		case pugi::node_element:
 			dst.children.emplace_back();
-			Convert(c, &scope, dst.children.back(), depth + 1, ctx);
+			Convert(c, dst.children.back(), depth + 1, st);
 			break;
 		case pugi::node_pcdata:
 		case pugi::node_cdata:
 			if (c.type() == pugi::node_cdata || !IsWhitespace(c.value())) {
-				dst.text += c.value();
+				dst.text += SanitizeUtf8(c.value(), std::strlen(c.value()));
 			}
 			break;
 		default:
 			break; // comments and processing instructions are not part of the model
+		}
+	}
+
+	for (auto &p : pushed) {
+		st.bindings[p].pop_back();
+	}
+	st.in_scope -= pushed.size();
+}
+
+// Position of `needle` at or after `from`, or n. Linear: memchr on the first byte.
+size_t FindSeq(const unsigned char *p, size_t n, size_t from, const char *needle) {
+	size_t len = std::strlen(needle);
+	while (from + len <= n) {
+		auto hit = static_cast<const unsigned char *>(std::memchr(p + from, needle[0], n - from - len + 1));
+		if (!hit) {
+			return n;
+		}
+		size_t at = static_cast<size_t>(hit - p);
+		if (std::memcmp(p + at, needle, len) == 0) {
+			return at;
+		}
+		from = at + 1;
+	}
+	return n;
+}
+
+// The nodes pugixml would build, counted before it builds anything (one linear pass): each start
+// tag is one element and each '=' inside a start tag (outside quotes) one attribute. Text,
+// comments, CDATA, processing instructions, the DOCTYPE, end tags and attribute values are skipped,
+// so '=' as data (base64, notes) never counts. Malformed markup just ends the scan: pugixml
+// reports it. UTF-16/32 input (BOM or NULs in the first two bytes) cannot be scanned bytewise;
+// there the raw '<' and '=' bytes are counted against twice the limit.
+void PreCountMarkup(ByteView bytes, ParseContext &ctx) {
+	const unsigned char *p = reinterpret_cast<const unsigned char *>(bytes.data);
+	size_t n = bytes.size;
+	const uint64_t max = ctx.limits().max_nodes;
+	bool wide = n >= 2 && ((p[0] == 0xFF && p[1] == 0xFE) || (p[0] == 0xFE && p[1] == 0xFF) || p[0] == 0 || p[1] == 0);
+	uint64_t count = 0;
+	auto charge = [&](uint64_t bound) {
+		if (++count > bound) {
+			ThrowLimit("limit.nodes", "document has more than " + std::to_string(max) +
+			                              " elements and attributes (checked before parsing)");
+		}
+	};
+	if (wide) {
+		for (size_t i = 0; i < n; i++) {
+			if (p[i] == '=' || p[i] == '<') {
+				charge(2 * max);
+			}
+		}
+		return;
+	}
+	size_t i = 0;
+	while (i < n) {
+		auto lt = static_cast<const unsigned char *>(std::memchr(p + i, '<', n - i));
+		if (!lt) {
+			return;
+		}
+		i = static_cast<size_t>(lt - p) + 1;
+		if (i >= n) {
+			return;
+		}
+		if (p[i] == '!') {
+			if (n - i >= 3 && p[i + 1] == '-' && p[i + 2] == '-') {
+				i = FindSeq(p, n, i + 3, "-->") + 3;
+			} else if (n - i >= 8 && std::memcmp(p + i, "![CDATA[", 8) == 0) {
+				i = FindSeq(p, n, i + 8, "]]>") + 3;
+			} else {
+				i = FindSeq(p, n, i, ">") + 1; // DOCTYPE (refused later) and other declarations
+			}
+		} else if (p[i] == '?') {
+			i = FindSeq(p, n, i + 1, "?>") + 2;
+		} else if (p[i] == '/') {
+			i = FindSeq(p, n, i, ">") + 1;
+		} else {
+			charge(max); // a start tag: one element; then its attributes up to the closing '>'
+			unsigned char quote = 0;
+			for (; i < n; i++) {
+				unsigned char c = p[i];
+				if (quote) {
+					if (c == quote) {
+						quote = 0;
+					}
+				} else if (c == '"' || c == '\'') {
+					quote = c;
+				} else if (c == '=') {
+					charge(max);
+				} else if (c == '>') {
+					i++;
+					break;
+				}
+			}
 		}
 	}
 }
@@ -199,36 +338,49 @@ void Convert(const pugi::xml_node &src, const Scope *parent_scope, XmlNode &dst,
 } // namespace
 
 XmlDocument ParseXml(ByteView bytes, ParseContext &ctx) {
-	ctx.CheckInput(bytes.size);
-	pugi::xml_document doc;
-	// parse_doctype keeps the DOCTYPE node so we can reject it: no DTDs, no entity
-	// declarations, no external references. pugixml never expands entities beyond the
-	// five predefined ones and never fetches anything.
-	unsigned options = pugi::parse_default | pugi::parse_doctype;
-	auto res = doc.load_buffer(bytes.data, bytes.size, options, pugi::encoding_auto);
-	if (!res) {
-		ThrowParse("xml.malformed", std::string("malformed XML: ") + res.description() + " at byte " +
-		                                std::to_string(res.offset));
-	}
-	pugi::xml_node root;
-	for (auto c = doc.first_child(); c; c = c.next_sibling()) {
-		if (c.type() == pugi::node_doctype) {
-			ThrowParse("xml.doctype", "XML with a DOCTYPE declaration is refused (DTDs and entity declarations are not "
-			                          "allowed in e-invoices)");
-		}
-		if (c.type() == pugi::node_element) {
-			if (root) {
-				ThrowParse("xml.malformed", "more than one root element");
+	try {
+		ctx.CheckInput(bytes.size);
+		PreCountMarkup(bytes, ctx);
+		pugi::xml_document doc;
+		// parse_doctype keeps the DOCTYPE node so we can reject it: no DTDs, no entity
+		// declarations, no external references. pugixml never expands entities beyond the
+		// five predefined ones and never fetches anything.
+		unsigned options = pugi::parse_default | pugi::parse_doctype;
+		auto res = doc.load_buffer(bytes.data, bytes.size, options, pugi::encoding_auto);
+		if (!res) {
+			if (res.status == pugi::status_out_of_memory) {
+				ThrowLimit("limit.memory", "out of memory while parsing XML");
 			}
-			root = c;
+			ThrowParse("xml.malformed", std::string("malformed XML: ") + res.description() + " at byte " +
+			                                std::to_string(res.offset));
 		}
+		pugi::xml_node root;
+		for (auto c = doc.first_child(); c; c = c.next_sibling()) {
+			if (c.type() == pugi::node_doctype) {
+				ThrowParse("xml.doctype", "XML with a DOCTYPE declaration is refused (DTDs and entity declarations are "
+				                          "not allowed in e-invoices)");
+			}
+			if (c.type() == pugi::node_element) {
+				if (root) {
+					ThrowParse("xml.malformed", "more than one root element");
+				}
+				root = c;
+			}
+		}
+		if (!root) {
+			ThrowParse("xml.malformed", "no root element");
+		}
+		XmlDocument out;
+		ConvertState st(ctx);
+		Convert(root, out.root, 1, st);
+		return out;
+	} catch (const EdiError &) {
+		throw;
+	} catch (const std::bad_alloc &) {
+		ThrowLimit("limit.memory", "out of memory while parsing XML");
+	} catch (const std::exception &) {
+		ThrowParse("xml.internal", "internal error while parsing XML");
 	}
-	if (!root) {
-		ThrowParse("xml.malformed", "no root element");
-	}
-	XmlDocument out;
-	Convert(root, nullptr, out.root, 1, ctx);
-	return out;
 }
 
 } // namespace edi

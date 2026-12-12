@@ -1,0 +1,149 @@
+# name: test/sql/surface_contract.test
+# description: P1 phase-end crew findings on the SQL surface. read_invoice loses no file (F1),
+#   errors name the function the user called (F10), every error carries a [rule] (F11),
+#   pdf_attachments and document_detect behave on mixed BLOB columns (F15, F16), internals stay
+#   out of the edi category (F17) and catalogue examples parse (F7).
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+# --- F1: an AP inbox mix comes back file for file -----------------------------------------
+# a plain PDF (no embedded invoice), an Order-X order, an invoice, and a non-document
+statement ok
+CREATE TABLE inbox AS SELECT * FROM read_invoice([
+    'test/data/hostile/pdf/plain.pdf',
+    'test/data/committed/akretion/xml/order-x-basic.xml',
+    'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml',
+    'LICENSE'], ignore_errors := true);
+
+query I
+SELECT count(*) FROM inbox;
+----
+4
+
+# the non-invoices have no invoice fields and say why; the invoice reads; the non-document errors
+query TTTTT
+SELECT replace(filename, 'test/data/', ''), format, number,
+       list_transform(warnings, lambda w: w.rule)::VARCHAR, regexp_extract(error, '\[([a-z_.]+)\]', 1)
+FROM inbox ORDER BY filename;
+----
+LICENSE	NULL	NULL	[]	detect.unknown
+committed/akretion/xml/order-x-basic.xml	order-x	NULL	[map.not_yet, read.not_an_invoice]	NULL
+committed/kosit/standard/01.01a-INVOICE_ubl.xml	xrechnung	123456XX	[]	NULL
+hostile/pdf/plain.pdf	none	NULL	[read.not_an_invoice]	NULL
+
+# without ignore_errors a non-invoice is still a row (it is not an error), the non-document fails
+query T
+SELECT count(*) FROM read_invoice(['test/data/hostile/pdf/plain.pdf', 'test/data/committed/akretion/xml/order-x-basic.xml']);
+----
+2
+
+# --- F10: errors name the function the user called ----------------------------------------
+statement error
+SELECT * FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', format := 'zugfred');
+----
+read_invoice: unknown format 'zugfred'
+
+statement error
+SELECT * FROM read_invoice('no/such/dir/*.xml');
+----
+read_invoice: no files match
+
+statement error
+SELECT * FROM read_invoice('LICENSE');
+----
+read_invoice: LICENSE: not a supported business document
+
+statement error
+SELECT * FROM read_document('LICENSE');
+----
+read_document: LICENSE: not a supported business document
+
+# --- F11: document_parse on an unmapped document carries a rule -------------------------------
+statement error
+SELECT document_parse(content) FROM read_blob('test/data/hostile/pdf/plain.pdf');
+----
+[document.unmapped]
+
+statement error
+SELECT document_parse(content) FROM read_blob('test/data/committed/akretion/xml/order-x-basic.xml');
+----
+[document.unmapped]
+
+# --- F15: pdf_attachments over a mixed BLOB column is NULL for non-PDF rows ---------------------
+query TT
+SELECT replace(filename, 'test/data/committed/', ''), pdf_attachments(content) IS NULL
+FROM read_blob(['test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml',
+                'test/data/committed/akretion/pdf/invoice_EN16931.pdf']) ORDER BY 1;
+----
+akretion/pdf/invoice_EN16931.pdf	false
+kosit/standard/01.01a-INVOICE_ubl.xml	true
+
+# --- F16: well-formed but unknown XML says why ---------------------------------------------------
+query TT
+SELECT d.format, regexp_extract(d.error, '\[([a-z_.]+)\]', 1) FROM (SELECT document_detect('<x/>') AS d);
+----
+unknown	detect.unknown
+
+# --- F17: internal functions are not in the edi category ----------------------------------------
+query I
+SELECT count(*) FROM duckdb_functions() WHERE function_name LIKE '\_\_erpl%' ESCAPE '\' AND 'edi' = ANY(categories);
+----
+0
+
+# --- F7: every catalogue example of an edi function parses ---------------------------------------
+# (json_serialize_sql fails on a syntax error, so this proves each example is valid SQL)
+query I
+SELECT count(*) FROM (
+  SELECT DISTINCT function_name, unnest(examples) AS ex FROM duckdb_functions()
+  WHERE 'edi' = ANY(categories))
+WHERE (json_serialize_sql(ex)::JSON ->> 'error')::BOOLEAN;
+----
+0
+
+# F9: an expected input error (it carries a rule) gets no "please report it" footer
+statement error
+SELECT * FROM read_document('test/data/hostile/xml/billion_laughs.xml');
+----
+<!REGEX>:.*Please report.*
+
+statement error
+SELECT document_parse('<?xml version="1.0"?><nope/>'::BLOB);
+----
+<!REGEX>:.*Please report.*
+
+statement error
+SELECT pdf_attachments(content) FROM read_blob('test/data/hostile/pdf/truncated.pdf');
+----
+<!REGEX>:.*Please report.*
+
+# a path that matches nothing is a user error with a rule, no footer
+statement error
+SELECT * FROM read_document('no/such/dir/*.xml');
+----
+<!REGEX>:.*Please report.*
+
+statement error
+SELECT * FROM read_document('no/such/dir/*.xml');
+----
+no files match 'no/such/dir/*.xml' [read.no_files]
+
+# an unreadable file: plain message with its rule (not exception JSON), no bug-report footer
+# (the OS wording differs between platforms: only the file name and the rule are pinned)
+query T
+SELECT error LIKE '%no_such_invoice.xml%[read.io]' AND error NOT LIKE '%exception_type%'
+FROM read_document(['test/data/no_such_invoice.xml'], ignore_errors := true);
+----
+true
+
+statement error
+SELECT * FROM read_document('test/data/no_such_invoice.xml')
+----
+<REGEX>:.*no_such_invoice\.xml.*\[read\.io\].*
+
+statement error
+SELECT * FROM read_document('test/data/no_such_invoice.xml')
+----
+<!REGEX>:.*Please report.*

@@ -1,0 +1,45 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> /Metadata 4 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [] /Count 0 >>
+endobj
+3 0 obj
+<< /Names [(f0000.xml) 10 0 R ] >>
+endobj
+4 0 obj
+<< /Length 445 /Type /Metadata /Subtype /XML >>
+stream
+<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:zf="urn:zugferd:pdfa:CrossIndustryDocument:invoice:2p0#" zf:DocumentType="INVOICE" zf:DocumentFileName='zugferd-invoice.xml' zf:Version="2p0"><zf:ConformanceLevel>EN &amp; 16931</zf:ConformanceLevel></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>
+endstream
+endobj
+10 0 obj
+<< /Type /Filespec /F (f0000.xml) /UF (f0000.xml) /EF << /F 11 0 R >> /AFRelationship /Data >>
+endobj
+11 0 obj
+<< /Length 121 /Type /EmbeddedFile /Subtype /text#2Fxml >>
+stream
+<?xml version="1.0"?><rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100"/>
+endstream
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000015 00000 n 
+0000000114 00000 n 
+0000000166 00000 n 
+0000000216 00000 n 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000742 00000 n 
+0000000853 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+1067
+%%EOF

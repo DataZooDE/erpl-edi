@@ -1,0 +1,60 @@
+# name: test/sql/arithmetic.test
+# description: P1 story 2 — the totals of every invoice in the golden sets (core named set and
+#   corpus, 160 files over CII, UBL and PDF) add up, within 0.01:
+#     totals.line_net = sum of the top-level lines' net_amount (sub-lines are detail),
+#     totals.tax_exclusive + totals.tax = totals.tax_inclusive,
+#     each VAT row: tax = round(taxable * rate / 100, 2).
+#   The exceptions are listed with a reason in test/data/arith_exceptions.csv (each verified
+#   against the source XML) and asserted exactly.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+# needs the fetched fixtures (make fixtures); CI and make gate set this, the distribution
+# pipeline does not fetch them and skips this file
+require-env ERPL_EDI_REQUIRE_FIXTURES
+
+statement ok
+SET VARIABLE files = (SELECT list(DISTINCT path) FROM read_csv(['test/data/golden/core_fields.csv',
+    'test/data/golden/corpus_fields.csv'], all_varchar := true, union_by_name := true));
+
+statement ok
+CREATE TABLE inv AS SELECT * FROM read_invoice(getvariable('files'));
+
+query I
+SELECT count(*) FROM inv WHERE error IS NULL;
+----
+160
+
+statement ok
+CREATE TABLE deviations AS
+WITH c AS (
+  SELECT filename, 'lines' AS chk, totals.line_net AS a,
+         list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL]) AS b
+  FROM inv WHERE len(lines) > 0 AND totals.line_net IS NOT NULL
+  UNION ALL
+  SELECT filename, 'gross', totals.tax_exclusive + coalesce(totals.tax, 0), totals.tax_inclusive
+  FROM inv WHERE totals.tax_inclusive IS NOT NULL
+  UNION ALL
+  SELECT filename, 'vat', v.tax, round(v.taxable * v.rate / 100, 2)
+  FROM inv, UNNEST(vat_breakdown) AS t(v) WHERE v.rate IS NOT NULL
+)
+SELECT DISTINCT filename AS path, chk AS "check" FROM c WHERE abs(a - b) > 0.01;
+
+# exactly the listed exceptions, both ways
+query TT
+(SELECT * FROM deviations EXCEPT SELECT path, "check" FROM read_csv('test/data/arith_exceptions.csv'))
+UNION ALL
+(SELECT path, "check" FROM read_csv('test/data/arith_exceptions.csv') EXCEPT SELECT * FROM deviations);
+----
+
+# the checks are not vacuous: how many invoices each one covered
+query III
+SELECT count(*) FILTER (WHERE len(lines) > 0 AND totals.line_net IS NOT NULL) >= 140,
+       count(*) FILTER (WHERE totals.tax_inclusive IS NOT NULL) = 160,
+       sum(len(vat_breakdown)) >= 200
+FROM inv;
+----
+true	true	true

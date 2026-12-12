@@ -12,7 +12,8 @@ V="$PWD/build/release/vcpkg_installed/x64-linux"
 run() { make -C "$wt" -f make/edi.mk PROJ_DIR="$wt/" EDI_MAIN="$PWD" VCPKG_PREFIX="$V" "$target"; }
 out=$(run 2>&1) && { echo "NOT RED: $target passes at $test_commit"; exit 1; }
 # red must mean failing tests, not a broken build
-grep -qE "test cases?:.*failed|FAILED" <<<"$out" || { echo "NOT RED (build error?) at $test_commit:"; tail -5 <<<"$out"; exit 1; }
+# a test binary that crashes (stack overflow, SIGSEGV) after compiling is red too
+grep -qE "test cases?:.*failed|FAILED|Segmentation fault|Aborted|core dumped" <<<"$out" || { echo "NOT RED (build error?) at $test_commit:"; tail -5 <<<"$out"; exit 1; }
 git -C "$wt" checkout -q --detach "$feat_commit"
 run >/dev/null
-echo "red at $test_commit, green at $feat_commit"
+echo "red at $test_commit ($(grep -oE "test cases?:.*failed|Segmentation fault|Aborted" <<<"$out" | head -1)), green at $feat_commit"

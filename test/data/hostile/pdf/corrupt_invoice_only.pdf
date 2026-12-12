@@ -1,0 +1,39 @@
+%PDF-1.7
+%âãÏÓ
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 3 0 R >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [] /Count 0 >>
+endobj
+3 0 obj
+<< /Names [(factur-x.xml) 10 0 R] >>
+endobj
+10 0 obj
+<< /Type /Filespec /F (factur-x.xml) /UF (factur-x.xml) /EF << /F 11 0 R >> /AFRelationship /Alternative >>
+endobj
+11 0 obj
+<< /Length 66 /Type /EmbeddedFile /Subtype /text#2Fxml /Filter /FlateDecode >>
+stream
+xœÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ
+endstream
+endobj
+xref
+0 12
+0000000000 65535 f 
+0000000015 00000 n 
+0000000098 00000 n 
+0000000150 00000 n 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000000 65535 f 
+0000000202 00000 n 
+0000000326 00000 n 
+trailer
+<< /Size 12 /Root 1 0 R >>
+startxref
+505
+%%EOF

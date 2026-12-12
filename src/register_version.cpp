@@ -12,7 +12,7 @@ static void EdiVersionFun(DataChunk &args, ExpressionState &, Vector &result) {
 void RegisterVersionFunctions(ExtensionLoader &loader) {
 	RegisterDocScalarFunction(loader,
 	                          ScalarFunction("erpl_edi_version", {}, LogicalType::VARCHAR,
-	                                         DATAZOO_GUARD(ERPL_EDI_BANNER, EdiVersionFun)),
+	                                         EDI_GUARD(EdiVersionFun)),
 	                          "The version of the loaded erpl_edi extension.", {"SELECT erpl_edi_version()"}, {});
 }
 

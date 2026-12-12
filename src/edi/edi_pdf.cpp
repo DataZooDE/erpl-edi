@@ -6,6 +6,9 @@
 // "N G obj" scan as fallback for broken files) and cached. Everything reachable is charged to the
 // ParseContext: values and objects (ChargeNodes), nesting (CheckDepth), inflated bytes (ChargeDecoded,
 // chunk by chunk). Reference cycles raise pdf.cycle; structural damage raises pdf.malformed.
+// Also bounded here (not in the ParseContext): the nesting of object materialisations (limit.depth, so
+// acyclic reference chains cannot exhaust the stack), the bytes the lexer scans while parsing strings, names
+// and comments (limit.work), the XMP packet size, and the length of document text in diagnostics.
 
 #include <zlib.h>
 
@@ -25,12 +28,26 @@ namespace {
 
 const size_t NPOS = static_cast<size_t>(-1);
 
+//! Document-derived text for a diagnostic: at most 32 printable ASCII characters ('?' for anything else),
+//! "..." when cut. Messages and locations must never carry document content beyond that.
+std::string Safe(const std::string &s) {
+	std::string out;
+	for (size_t i = 0; i < s.size() && i < 32; i++) {
+		uint8_t c = static_cast<uint8_t>(s[i]);
+		out += (c >= 0x20 && c < 0x7F) ? static_cast<char>(c) : '?';
+	}
+	if (s.size() > 32) {
+		out += "...";
+	}
+	return out;
+}
+
 [[noreturn]] void Fail(const char *rule, const std::string &msg, const std::string &loc) {
 	Diagnostic d;
 	d.kind = DiagKind::Pdf;
 	d.rule = rule;
-	d.message = msg;
-	d.location = loc;
+	d.message = msg.size() > 200 ? msg.substr(0, 200) + "..." : msg; // defence in depth; callers use Safe()
+	d.location = loc.size() > 200 ? loc.substr(0, 200) + "..." : loc;
 	throw EdiError(std::move(d));
 }
 
@@ -132,6 +149,7 @@ struct Lex {
 	const uint8_t *d;
 	size_t n;
 	size_t pos;
+	uint64_t skipped = 0; // bytes skipped inside comments; Doc::Skip charges them to the work budget
 
 	void SkipWs() {
 		while (pos < n) {
@@ -139,9 +157,11 @@ struct Lex {
 			if (IsWs(c)) {
 				pos++;
 			} else if (c == '%') {
+				size_t from = pos;
 				while (pos < n && d[pos] != 10 && d[pos] != 13) {
 					pos++;
 				}
+				skipped += pos - from;
 			} else {
 				break;
 			}
@@ -198,6 +218,9 @@ int HexVal(uint8_t c) {
 }
 
 void AppendUtf8(std::string &out, uint32_t cp) {
+	if ((cp >= 0xD800 && cp < 0xE000) || cp > 0x10FFFF) {
+		cp = 0xFFFD; // lone surrogates and out-of-range values are not UTF-8
+	}
 	if (cp < 0x80) {
 		out += static_cast<char>(cp);
 	} else if (cp < 0x800) {
@@ -214,6 +237,7 @@ void AppendUtf8(std::string &out, uint32_t cp) {
 		out += static_cast<char>(0x80 | (cp & 0x3F));
 	}
 }
+
 
 //! PDF text string -> UTF-8 (UTF-16BE/LE with BOM, UTF-8 with BOM, else PDFDocEncoding ~ Latin-1).
 std::string TextString(const std::string &s) {
@@ -267,8 +291,10 @@ struct ObjStm {
 
 class Doc {
 public:
-	Doc(ByteView b, ParseContext &ctx) : d_(b.data), n_(b.size), ctx_(ctx) {}
-	PdfInfo Run();
+	Doc(ByteView b, ParseContext &ctx) : d_(b.data), n_(b.size), ctx_(ctx) {
+		work_limit_ = (64ull << 20) + 4ull * b.size;
+	}
+	PdfInfo Run(const PdfSelection &sel);
 
 private:
 	const uint8_t *d_;
@@ -276,6 +302,7 @@ private:
 	ParseContext &ctx_;
 	size_t base_ = 0; // offset of "%PDF-"
 	std::unordered_map<uint32_t, Entry> xref_, scan_;
+	uint32_t hybrid_overrides_ = 0; // free table entries replaced by /XRefStm entries (R-S15)
 	std::unordered_map<uint32_t, std::unique_ptr<Obj>> cache_;
 	std::unordered_set<uint32_t> in_progress_;
 	std::unordered_map<uint32_t, std::unique_ptr<ObjStm>> objstms_;
@@ -284,10 +311,23 @@ private:
 	bool scanned_ = false;
 	bool xref_loading_ = false;
 	Val null_;
+	// Budgets that are not in the ParseContext. Nested materialisations: Get -> LoadObjectAt -> StreamLength -> Get
+	// (an indirect /Length) and GetObjStm/Decode -> Deref -> Get recurse once per link of an acyclic chain, so the
+	// depth is capped well below any stack size.
+	static constexpr size_t MAX_GET_DEPTH = 32;
+	static constexpr size_t MAX_XMP = 1u << 20; // larger XMP packets are ignored
+	static constexpr size_t MAX_EOF_RUNS = 16;  // candidates whose parse ran to EOF before the loop gives up
+	uint64_t work_ = 0, work_limit_ = 0;        // bytes scanned in strings, names and comments
+	size_t eof_failures_ = 0;                   // parses that failed because they hit the end of the data
 
 	// parsing
+	void ChargeWork(uint64_t n);
+	void Skip(Lex &lx);
+	[[noreturn]] void FailEof(const char *msg, size_t pos);
 	Val ParseValue(Lex &lx, uint32_t depth);
 	Val ParseName(Lex &lx);
+	Val ParseString(Lex &lx);
+	Val ParseHexString(Lex &lx);
 	std::unique_ptr<Obj> LoadObjectAt(size_t off, int64_t expect);
 	size_t StreamLength(const Val &dict, size_t data_off, uint32_t num);
 	bool EndstreamFollows(size_t p) const;
@@ -295,8 +335,8 @@ private:
 	// xref
 	bool LoadXref();
 	size_t ResolvePos(int64_t off) const;
-	void ParseXrefTable(Lex &lx, Val &trailer);
-	void ParseXrefStream(size_t pos, Val &dict);
+	void ParseXrefTable(Lex &lx, Val &trailer, std::unordered_set<uint32_t> &freed);
+	void ParseXrefStream(size_t pos, Val &dict, const std::unordered_set<uint32_t> *freed);
 	void MergeTrailer(const Val &t);
 	void EnsureScan();
 	void RegisterObjStms(const std::vector<std::pair<uint32_t, size_t>> &objstms);
@@ -311,17 +351,44 @@ private:
 	const Val *Find(const Val &dict, const char *key);
 
 	// streams
-	std::string Decode(const Obj &o, uint32_t num);
-	std::string Inflate(const uint8_t *in, size_t n, uint32_t num);
+	std::string Decode(const Obj &o, uint32_t num, uint64_t cap = UINT64_MAX);
+	std::string Inflate(const uint8_t *in, size_t n, uint32_t num, uint64_t cap);
 	std::string Predict(std::string data, const Val *parms, uint32_t num);
 
 	const Val *FindCatalogue();
 	std::string XmpOf(const Val &root);
+	void ParseXmpFields(PdfInfo &info);
 };
 
 // -- values -------------------------------------------------------------------------------------
 
+void Doc::ChargeWork(uint64_t n) {
+	work_ += n;
+	if (work_ > work_limit_) {
+		ThrowLimit("limit.work", "the PDF needs more than " + std::to_string(work_limit_) +
+		                             " bytes of lexical scanning (overlapping or unterminated constructs?)");
+	}
+	if (n >= 4096) {
+		ctx_.CheckCancel();
+	}
+}
+
+void Doc::Skip(Lex &lx) {
+	lx.SkipWs();
+	if (lx.skipped) {
+		uint64_t k = lx.skipped;
+		lx.skipped = 0;
+		ChargeWork(k);
+	}
+}
+
+void Doc::FailEof(const char *msg, size_t pos) {
+	eof_failures_++;
+	Fail("pdf.malformed", msg, ByteLoc(pos));
+}
+
 Val Doc::ParseName(Lex &lx) {
+	size_t start = lx.pos;
 	lx.pos++; // '/'
 	Val v;
 	v.t = Val::Name;
@@ -335,75 +402,26 @@ Val Doc::ParseName(Lex &lx) {
 			lx.pos++;
 		}
 	}
+	ChargeWork(lx.pos - start);
 	return v;
 }
 
-Val Doc::ParseValue(Lex &lx, uint32_t depth) {
-	lx.SkipWs();
-	if (lx.pos >= lx.n) {
-		Fail("pdf.malformed", "unexpected end of data inside an object", ByteLoc(lx.pos));
-	}
-	ctx_.ChargeNodes(1);
+Val Doc::ParseString(Lex &lx) {
+	size_t start = lx.pos;
 	const uint8_t *d = lx.d;
-	uint8_t c = d[lx.pos];
 	Val v;
-	if (c == '<' && lx.pos + 1 < lx.n && d[lx.pos + 1] == '<') {
-		ctx_.CheckDepth(depth + 1);
-		lx.pos += 2;
-		v.t = Val::Dict;
-		for (;;) {
-			lx.SkipWs();
-			if (lx.pos >= lx.n) {
-				Fail("pdf.malformed", "unterminated dictionary", ByteLoc(lx.pos));
-			}
-			if (d[lx.pos] == '>') {
-				if (lx.pos + 1 < lx.n && d[lx.pos + 1] == '>') {
-					lx.pos += 2;
-					break;
-				}
-				Fail("pdf.malformed", "stray '>' in dictionary", ByteLoc(lx.pos));
-			}
-			if (d[lx.pos] != '/') {
-				Fail("pdf.malformed", "dictionary key is not a name", ByteLoc(lx.pos));
-			}
-			ctx_.ChargeNodes(1);
-			v.a.push_back(ParseName(lx));
-			v.a.push_back(ParseValue(lx, depth + 1));
-		}
-		return v;
-	}
-	if (c == '[') {
-		ctx_.CheckDepth(depth + 1);
-		lx.pos++;
-		v.t = Val::Arr;
-		for (;;) {
-			lx.SkipWs();
-			if (lx.pos >= lx.n) {
-				Fail("pdf.malformed", "unterminated array", ByteLoc(lx.pos));
-			}
-			if (d[lx.pos] == ']') {
-				lx.pos++;
-				break;
-			}
-			v.a.push_back(ParseValue(lx, depth + 1));
-		}
-		return v;
-	}
-	if (c == '/') {
-		return ParseName(lx);
-	}
-	if (c == '(') {
-		lx.pos++;
-		v.t = Val::Str;
+	v.t = Val::Str;
+	lx.pos++;
+	try {
 		int nest = 1;
 		while (true) {
 			if (lx.pos >= lx.n) {
-				Fail("pdf.malformed", "unterminated string", ByteLoc(lx.pos));
+				FailEof("unterminated string", lx.pos);
 			}
 			uint8_t ch = d[lx.pos++];
 			if (ch == '\\') {
 				if (lx.pos >= lx.n) {
-					Fail("pdf.malformed", "unterminated string", ByteLoc(lx.pos));
+					FailEof("unterminated string", lx.pos);
 				}
 				uint8_t e = d[lx.pos++];
 				switch (e) {
@@ -452,15 +470,25 @@ Val Doc::ParseValue(Lex &lx, uint32_t depth) {
 				v.s += static_cast<char>(ch);
 			}
 		}
+		ChargeWork(lx.pos - start);
 		return v;
+	} catch (const EdiError &) {
+		ChargeWork(lx.pos - start); // a failed parse is charged too: overlapping candidates are not free
+		throw;
 	}
-	if (c == '<') {
-		lx.pos++;
-		v.t = Val::Str;
+}
+
+Val Doc::ParseHexString(Lex &lx) {
+	size_t start = lx.pos;
+	const uint8_t *d = lx.d;
+	Val v;
+	v.t = Val::Str;
+	lx.pos++;
+	try {
 		int hi = -1;
 		while (true) {
 			if (lx.pos >= lx.n) {
-				Fail("pdf.malformed", "unterminated hex string", ByteLoc(lx.pos));
+				FailEof("unterminated hex string", lx.pos);
 			}
 			uint8_t ch = d[lx.pos++];
 			if (ch == '>') {
@@ -483,7 +511,73 @@ Val Doc::ParseValue(Lex &lx, uint32_t depth) {
 		if (hi >= 0) {
 			v.s += static_cast<char>(hi * 16);
 		}
+		ChargeWork(lx.pos - start);
 		return v;
+	} catch (const EdiError &) {
+		ChargeWork(lx.pos - start); // a failed parse is charged too: overlapping candidates are not free
+		throw;
+	}
+}
+
+Val Doc::ParseValue(Lex &lx, uint32_t depth) {
+	Skip(lx);
+	if (lx.pos >= lx.n) {
+		FailEof("unexpected end of data inside an object", lx.pos);
+	}
+	ctx_.ChargeNodes(1);
+	const uint8_t *d = lx.d;
+	uint8_t c = d[lx.pos];
+	Val v;
+	if (c == '<' && lx.pos + 1 < lx.n && d[lx.pos + 1] == '<') {
+		ctx_.CheckDepth(depth + 1);
+		lx.pos += 2;
+		v.t = Val::Dict;
+		for (;;) {
+			Skip(lx);
+			if (lx.pos >= lx.n) {
+				FailEof("unterminated dictionary", lx.pos);
+			}
+			if (d[lx.pos] == '>') {
+				if (lx.pos + 1 < lx.n && d[lx.pos + 1] == '>') {
+					lx.pos += 2;
+					break;
+				}
+				Fail("pdf.malformed", "stray '>' in dictionary", ByteLoc(lx.pos));
+			}
+			if (d[lx.pos] != '/') {
+				Fail("pdf.malformed", "dictionary key is not a name", ByteLoc(lx.pos));
+			}
+			ctx_.ChargeNodes(1);
+			v.a.push_back(ParseName(lx));
+			v.a.push_back(ParseValue(lx, depth + 1));
+		}
+		return v;
+	}
+	if (c == '[') {
+		ctx_.CheckDepth(depth + 1);
+		lx.pos++;
+		v.t = Val::Arr;
+		for (;;) {
+			Skip(lx);
+			if (lx.pos >= lx.n) {
+				FailEof("unterminated array", lx.pos);
+			}
+			if (d[lx.pos] == ']') {
+				lx.pos++;
+				break;
+			}
+			v.a.push_back(ParseValue(lx, depth + 1));
+		}
+		return v;
+	}
+	if (c == '/') {
+		return ParseName(lx);
+	}
+	if (c == '(') {
+		return ParseString(lx);
+	}
+	if (c == '<') {
+		return ParseHexString(lx);
 	}
 	if (IsDigit(c) || c == '+' || c == '-' || c == '.') {
 		size_t p = lx.pos;
@@ -630,12 +724,21 @@ std::unique_ptr<Obj> Doc::LoadObjectAt(size_t off, int64_t expect) {
 }
 
 const Obj *Doc::Get(uint32_t num) {
+	if (xref_loading_) {
+		// the cross-reference data is only half loaded: nothing may be resolved through it (F14)
+		Fail("pdf.malformed", "indirect reference inside cross-reference stream data", ObjLoc(num));
+	}
 	auto c = cache_.find(num);
 	if (c != cache_.end()) {
 		return c->second.get();
 	}
 	if (in_progress_.count(num)) {
 		Fail("pdf.cycle", "reference cycle", ObjLoc(num));
+	}
+	// in_progress_ is exactly the set of materialisations on the stack (inserted below, erased on every exit)
+	if (in_progress_.size() >= MAX_GET_DEPTH) {
+		ThrowLimit("limit.depth", "indirect references nested deeper than " + std::to_string(MAX_GET_DEPTH) +
+		                              " levels (/Length or /Filter chains?)");
 	}
 	in_progress_.insert(num);
 	std::unique_ptr<Obj> o;
@@ -813,7 +916,7 @@ size_t Doc::ResolvePos(int64_t off) const {
 	return NPOS;
 }
 
-void Doc::ParseXrefTable(Lex &lx, Val &trailer) {
+void Doc::ParseXrefTable(Lex &lx, Val &trailer, std::unordered_set<uint32_t> &freed) {
 	for (;;) {
 		if (lx.Match("trailer")) {
 			break;
@@ -838,7 +941,9 @@ void Doc::ParseXrefTable(Lex &lx, Val &trailer) {
 			ctx_.ChargeNodes(1);
 			Entry e {static_cast<uint8_t>(inuse && off > 0 ? 1 : 0), static_cast<uint64_t>(std::max<int64_t>(off, 0)),
 			         static_cast<uint32_t>(gen & 0xFFFF)};
-			xref_.emplace(static_cast<uint32_t>(start + i), e);
+			if (xref_.emplace(static_cast<uint32_t>(start + i), e).second && e.type == 0) {
+				freed.insert(static_cast<uint32_t>(start + i)); // this section's /XRefStm may supersede it
+			}
 		}
 	}
 	Val t = ParseValue(lx, 0);
@@ -848,7 +953,7 @@ void Doc::ParseXrefTable(Lex &lx, Val &trailer) {
 	trailer = std::move(t);
 }
 
-void Doc::ParseXrefStream(size_t pos, Val &dict) {
+void Doc::ParseXrefStream(size_t pos, Val &dict, const std::unordered_set<uint32_t> *freed) {
 	struct Flag {
 		bool &f;
 		explicit Flag(bool &x) : f(x) { f = true; }
@@ -921,7 +1026,14 @@ void Doc::ParseXrefStream(size_t pos, Val &dict) {
 				}
 				e = Entry {2, f2, static_cast<uint32_t>(std::min<uint64_t>(f3, 0x7FFFFFFF))};
 			}
-			xref_.emplace(static_cast<uint32_t>(sec.first + k), e);
+			uint32_t onum = static_cast<uint32_t>(sec.first + k);
+			auto ins = xref_.emplace(onum, e);
+			if (!ins.second && freed && e.type != 0 && ins.first->second.type == 0 && freed->count(onum)) {
+				// hybrid-reference file: the table of the same section lists the object as free (it is "hidden"
+				// from old readers); the /XRefStm section is where it really lives
+				ins.first->second = e;
+				hybrid_overrides_++;
+			}
 		}
 	}
 	dict = o->v;
@@ -984,17 +1096,18 @@ bool Doc::LoadXref() {
 			Lex xl {d_, n_, pos};
 			Val tr;
 			if (xl.Match("xref")) {
-				ParseXrefTable(xl, tr);
+				std::unordered_set<uint32_t> freed;
+				ParseXrefTable(xl, tr, freed);
 				const Val *stm = tr.Find("XRefStm");
 				if (stm && stm->t == Val::Int) {
 					size_t sp = ResolvePos(stm->i);
 					if (sp != NPOS && seen.insert(sp).second) {
 						Val ignore;
-						ParseXrefStream(sp, ignore);
+						ParseXrefStream(sp, ignore, &freed);
 					}
 				}
 			} else {
-				ParseXrefStream(pos, tr);
+				ParseXrefStream(pos, tr, nullptr);
 			}
 			MergeTrailer(tr);
 			const Val *prev = tr.Find("Prev");
@@ -1133,6 +1246,7 @@ void Doc::EnsureScan() {
 	std::vector<Val> trailers;
 	size_t tp = 0;
 	size_t ntr = 0;
+	size_t eof_runs = 0; // candidates whose parse ran into the end of the data
 	while (true) {
 		size_t f = FindBytes(d_, n_, tp, n_, "trailer");
 		if (f == NPOS || ++ntr > 100000) {
@@ -1140,8 +1254,9 @@ void Doc::EnsureScan() {
 		}
 		tp = f + 7;
 		Lex lx {d_, n_, tp};
-		lx.SkipWs();
+		Skip(lx);
 		if (lx.pos + 1 < n_ && d_[lx.pos] == '<' && d_[lx.pos + 1] == '<') {
+			size_t before = eof_failures_;
 			try {
 				Val t = ParseValue(lx, 0);
 				if (t.t == Val::Dict) {
@@ -1151,6 +1266,11 @@ void Doc::EnsureScan() {
 				if (err.diag.kind != DiagKind::Pdf) {
 					throw;
 				}
+			}
+			// An unterminated construct that ran to EOF will do so again for the next candidate (they lie
+			// inside it): after a few such runs the file has no more trailers worth looking for.
+			if (eof_failures_ != before && ++eof_runs >= MAX_EOF_RUNS) {
+				break;
 			}
 		}
 	}
@@ -1187,7 +1307,7 @@ void Doc::EnsureScan() {
 
 // -- streams ------------------------------------------------------------------------------------
 
-std::string Doc::Inflate(const uint8_t *in, size_t n, uint32_t num) {
+std::string Doc::Inflate(const uint8_t *in, size_t n, uint32_t num, uint64_t cap) {
 	if (n > 0xFFFFFFFFull) {
 		Fail("pdf.malformed", "stream too large", ObjLoc(num));
 	}
@@ -1203,15 +1323,32 @@ std::string Doc::Inflate(const uint8_t *in, size_t n, uint32_t num) {
 	zs.next_in = const_cast<Bytef *>(in);
 	zs.avail_in = static_cast<uInt>(n);
 	std::string out;
-	uint8_t buf[65536];
+	std::vector<uint8_t> buf(65536); // heap: nested decodes must not stack 64 KiB frames
+	const uint64_t budget = ctx_.limits().max_decoded_bytes;
+	// first guess: a few times the input, never more than what is left of the decoded budget
+	{
+		uint64_t left = budget > ctx_.decoded() ? budget - ctx_.decoded() : 0;
+		uint64_t guess = std::min<uint64_t>(std::max<uint64_t>(buf.size(), 4ull * n), uint64_t(1) << 28);
+		out.reserve(static_cast<size_t>(std::min<uint64_t>({guess, left, cap == UINT64_MAX ? guess : cap})));
+	}
 	for (;;) {
-		zs.next_out = buf;
-		zs.avail_out = sizeof(buf);
+		zs.next_out = buf.data();
+		zs.avail_out = static_cast<uInt>(buf.size());
 		int rc = inflate(&zs, Z_NO_FLUSH);
-		size_t produced = sizeof(buf) - zs.avail_out;
+		size_t produced = buf.size() - zs.avail_out;
 		if (produced) {
+			if (out.size() + produced > cap) {
+				Fail("pdf.too_large", "decoded stream is larger than the " + std::to_string(cap) + " bytes allowed here",
+				     ObjLoc(num));
+			}
 			ctx_.ChargeDecoded(produced); // stops a bomb before it is allocated
-			out.append(reinterpret_cast<char *>(buf), produced);
+			if (out.capacity() < out.size() + produced) {
+				// grow geometrically, but never past what the budget still allows (no 2x overshoot of a big stream)
+				uint64_t left = budget > ctx_.decoded() ? budget - ctx_.decoded() : 0;
+				uint64_t want = std::max<uint64_t>(out.size() + produced, uint64_t(out.capacity()) * 2);
+				out.reserve(static_cast<size_t>(std::min<uint64_t>(want, out.size() + produced + left)));
+			}
+			out.append(reinterpret_cast<char *>(buf.data()), produced);
 		}
 		ctx_.CheckCancel();
 		if (rc == Z_STREAM_END) {
@@ -1302,7 +1439,7 @@ std::string Doc::Predict(std::string data, const Val *parms, uint32_t num) {
 	return out;
 }
 
-std::string Doc::Decode(const Obj &o, uint32_t num) {
+std::string Doc::Decode(const Obj &o, uint32_t num, uint64_t cap) {
 	const uint8_t *raw = d_ + o.off;
 	std::vector<std::string> filters;
 	std::vector<const Val *> parms;
@@ -1344,6 +1481,9 @@ std::string Doc::Decode(const Obj &o, uint32_t num) {
 		}
 	}
 	if (filters.empty()) {
+		if (o.len > cap) {
+			Fail("pdf.too_large", "stream is larger than the " + std::to_string(cap) + " bytes allowed here", ObjLoc(num));
+		}
 		ctx_.ChargeDecoded(o.len);
 		return std::string(reinterpret_cast<const char *>(raw), o.len);
 	}
@@ -1351,10 +1491,10 @@ std::string Doc::Decode(const Obj &o, uint32_t num) {
 	for (size_t k = 0; k < filters.size(); k++) {
 		const std::string &f = filters[k];
 		if (f != "FlateDecode" && f != "Fl") {
-			Fail("pdf.unsupported_filter", "unsupported stream filter /" + f.substr(0, 32), ObjLoc(num));
+			Fail("pdf.unsupported_filter", "unsupported stream filter /" + Safe(f), ObjLoc(num));
 		}
-		std::string out = k == 0 ? Inflate(raw, o.len, num)
-		                         : Inflate(reinterpret_cast<const uint8_t *>(cur.data()), cur.size(), num);
+		std::string out = k == 0 ? Inflate(raw, o.len, num, cap)
+		                         : Inflate(reinterpret_cast<const uint8_t *>(cur.data()), cur.size(), num, cap);
 		cur = Predict(std::move(out), parms[k], num);
 	}
 	return cur;
@@ -1369,13 +1509,18 @@ const Val *Doc::FindCatalogue() {
 		nums.push_back(kv.first);
 	}
 	std::sort(nums.begin(), nums.end(), std::greater<uint32_t>());
+	size_t eof_runs = 0;
 	for (uint32_t num : nums) {
 		const Obj *o = nullptr;
+		size_t before = eof_failures_;
 		try {
 			o = Get(num);
 		} catch (const EdiError &e) {
-			if (e.diag.kind != DiagKind::Pdf || e.diag.rule == "pdf.encrypted" || e.diag.rule == "pdf.cycle") {
-				throw;
+			if (e.diag.kind != DiagKind::Pdf || e.diag.rule == "pdf.encrypted") {
+				throw; // limits and encryption stop the read; malformed and cyclic objects are just skipped
+			}
+			if (eof_failures_ != before && ++eof_runs >= MAX_EOF_RUNS) {
+				break; // 'N 0 obj (' x N: every candidate would run to EOF again
 			}
 			continue;
 		}
@@ -1391,12 +1536,27 @@ const Val *Doc::FindCatalogue() {
 
 // -- XMP ----------------------------------------------------------------------------------------
 
-std::string XmlUnescape(const std::string &s) {
+//! First `c` in s[from, from + window), or npos. Every XMP search is windowed: an unbounded find() restarted at
+//! each of N candidates is O(N^2) on a hostile packet.
+size_t FindIn(const std::string &s, char c, size_t from, size_t window) {
+	if (from >= s.size()) {
+		return std::string::npos;
+	}
+	size_t end = std::min(s.size(), from + window);
+	const void *p = std::memchr(s.data() + from, static_cast<unsigned char>(c), end - from);
+	return p ? static_cast<size_t>(static_cast<const char *>(p) - s.data()) : std::string::npos;
+}
+
+std::string XmlUnescape(const std::string &s, ParseContext &ctx) {
 	std::string out;
+	out.reserve(s.size());
 	for (size_t i = 0; i < s.size(); i++) {
+		if ((i & 0xFFFF) == 0) {
+			ctx.CheckCancel();
+		}
 		if (s[i] == '&') {
-			size_t e = s.find(';', i);
-			if (e != std::string::npos && e - i <= 10) {
+			size_t e = FindIn(s, ';', i, 11); // an entity is at most "&#x10FFFF;" = 10 characters after '&'
+			if (e != std::string::npos) {
 				std::string ent = s.substr(i + 1, e - i - 1);
 				if (ent == "amp") {
 					out += '&';
@@ -1438,9 +1598,13 @@ std::string Trim(const std::string &s) {
 }
 
 //! Value of `<qname>text</qname>` or `qname="text"` in an XMP packet; "" if absent.
-std::string XmpValue(const std::string &x, const std::string &qname) {
+std::string XmpValue(const std::string &x, const std::string &qname, ParseContext &ctx) {
 	size_t p = 0;
+	size_t rounds = 0;
 	while ((p = x.find(qname, p)) != std::string::npos) {
+		if ((++rounds & 0x3FF) == 0) {
+			ctx.CheckCancel();
+		}
 		size_t after = p + qname.size();
 		char before = p > 0 ? x[p - 1] : ' ';
 		char next = after < x.size() ? x[after] : ' ';
@@ -1449,7 +1613,7 @@ std::string XmpValue(const std::string &x, const std::string &qname) {
 			if (next != '>' && !IsWs(static_cast<uint8_t>(next))) {
 				continue;
 			}
-			size_t gt = x.find('>', after);
+			size_t gt = FindIn(x, '>', after, 4096); // a start tag is short
 			if (gt == std::string::npos) {
 				return "";
 			}
@@ -1462,7 +1626,7 @@ std::string XmpValue(const std::string &x, const std::string &qname) {
 			}
 			std::string v = Trim(x.substr(gt + 1, lt - gt - 1));
 			if (!v.empty()) {
-				return XmlUnescape(v);
+				return XmlUnescape(v, ctx);
 			}
 		} else if (IsWs(static_cast<uint8_t>(before))) {
 			size_t q = after;
@@ -1483,28 +1647,32 @@ std::string XmpValue(const std::string &x, const std::string &qname) {
 			if (e == std::string::npos) {
 				return "";
 			}
-			return XmlUnescape(Trim(x.substr(q + 1, e - q - 1)));
+			return XmlUnescape(Trim(x.substr(q + 1, e - q - 1)), ctx);
 		}
 	}
 	return "";
 }
 
-void ParseXmpFields(PdfInfo &info) {
+void Doc::ParseXmpFields(PdfInfo &info) {
 	const std::string &x = info.xmp;
 	std::vector<std::string> prefixes;
 	size_t p = 0;
-	while ((p = x.find("xmlns:", p)) != std::string::npos) {
+	size_t rounds = 0;
+	while (prefixes.size() < 8 && (p = x.find("xmlns:", p)) != std::string::npos) {
+		if ((++rounds & 0x3FF) == 0) {
+			ctx_.CheckCancel();
+		}
 		p += 6;
-		size_t eq = x.find('=', p);
-		if (eq == std::string::npos || eq - p > 32) {
+		size_t eq = FindIn(x, '=', p, 33); // a prefix is at most 32 characters
+		if (eq == std::string::npos) {
 			continue;
 		}
 		size_t q = eq + 1;
 		if (q >= x.size() || (x[q] != '"' && x[q] != '\'')) {
 			continue;
 		}
-		size_t e = x.find(x[q], q + 1);
-		if (e == std::string::npos || e - q > 200) {
+		size_t e = FindIn(x, x[q], q + 1, 200);
+		if (e == std::string::npos) {
 			continue;
 		}
 		std::string uri = x.substr(q + 1, e - q - 1);
@@ -1519,7 +1687,7 @@ void ParseXmpFields(PdfInfo &info) {
 	}
 	auto get = [&](const char *name) {
 		for (auto &pre : prefixes) {
-			std::string v = XmpValue(x, pre + ":" + name);
+			std::string v = XmpValue(x, pre + ":" + name, ctx_);
 			if (!v.empty()) {
 				return v;
 			}
@@ -1542,7 +1710,7 @@ std::string Doc::XmpOf(const Val &root) {
 		return "";
 	}
 	try {
-		return Decode(*o, static_cast<uint32_t>(m->i));
+		return Decode(*o, static_cast<uint32_t>(m->i), MAX_XMP); // bigger than 1 MiB: pdf.too_large, XMP ignored
 	} catch (const EdiError &e) {
 		if (e.diag.kind != DiagKind::Pdf || e.diag.rule == "pdf.encrypted") {
 			throw;
@@ -1553,7 +1721,7 @@ std::string Doc::XmpOf(const Val &root) {
 
 // -- main ---------------------------------------------------------------------------------------
 
-PdfInfo Doc::Run() {
+PdfInfo Doc::Run(const PdfSelection &sel) {
 	ctx_.CheckInput(n_);
 	size_t h = FindBytes(d_, n_, 0, std::min<size_t>(n_, 1024), "%PDF-");
 	if (h == NPOS) {
@@ -1607,8 +1775,12 @@ PdfInfo Doc::Run() {
 		if (dct.t != Val::Dict) {
 			return;
 		}
+		const Val *ef = Find(dct, "EF");
+		if (!ef || ef->t != Val::Dict) {
+			return; // a filespec that embeds nothing (a link, a /AF entry for a web resource) is not an attachment
+		}
 		specs.push_back(Spec {&dct, treename});
-		ctx_.CheckAttachments(static_cast<uint32_t>(specs.size()));
+		ctx_.CheckAttachments(static_cast<uint32_t>(specs.size())); // fails, never truncates
 	};
 	const Val *names = Find(*root, "Names");
 	const Val *ef_tree = names && names->t == Val::Dict ? names->Find("EmbeddedFiles") : nullptr;
@@ -1654,12 +1826,10 @@ PdfInfo Doc::Run() {
 	}
 
 	// ---- read each attachment
+	std::vector<uint32_t> stream_nums;
 	for (auto &sp : specs) {
 		const Val &fs = *sp.dict;
-		const Val *ef = Find(fs, "EF");
-		if (!ef || ef->t != Val::Dict) {
-			continue; // not an embedded file
-		}
+		const Val *ef = Find(fs, "EF"); // a dictionary: add() checked
 		const Val *fref = ef->Find("F");
 		if (!fref) {
 			fref = ef->Find("UF");
@@ -1677,26 +1847,82 @@ PdfInfo Doc::Run() {
 		if (!nm || nm->t != Val::Str) {
 			nm = Find(fs, "F");
 		}
-		att.name = nm && nm->t == Val::Str ? TextString(nm->s) : sp.treename;
+		att.name = ToValidUtf8(nm && nm->t == Val::Str ? TextString(nm->s) : sp.treename);
 		const Val *rel = Find(fs, "AFRelationship");
 		if (rel && rel->t == Val::Name) {
-			att.relationship = rel->s;
+			att.relationship = ToValidUtf8(rel->s);
 		}
 		const Val *desc = Find(fs, "Desc");
 		if (desc && desc->t == Val::Str) {
-			att.description = TextString(desc->s);
+			att.description = ToValidUtf8(TextString(desc->s));
 		}
 		const Val *sub = Find(so->v, "Subtype");
 		if (sub && sub->t == Val::Name) {
-			att.mime = sub->s;
+			att.mime = ToValidUtf8(sub->s);
 		}
-		att.content = Decode(*so, snum);
 		info.attachments.push_back(std::move(att));
+		stream_nums.push_back(snum);
 	}
 
-	info.xmp = XmpOf(*root);
+	// ---- decode: the selector sees metadata only, so unselected (possibly huge) streams are never inflated.
+	// One attachment failing on its own (bad stream, over the remaining budget) does not lose the others.
+	std::vector<size_t> order;
+	for (size_t i = 0; i < info.attachments.size(); i++) {
+		if (!sel.decode_if || sel.decode_if(info.attachments[i])) {
+			order.push_back(i);
+		}
+	}
+	if (sel.rank) {
+		std::vector<int> rk(info.attachments.size(), 0);
+		for (size_t i : order) {
+			rk[i] = sel.rank(info.attachments[i]);
+		}
+		std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return rk[a] < rk[b]; });
+	}
+	for (size_t i : order) {
+		PdfAttachment &att = info.attachments[i];
+		const uint64_t before = ctx_.decoded();
+		try {
+			if (ctx_.DecodedBudgetExhausted()) {
+				ThrowLimit("limit.decoded_bytes", "decompressed-content budget of the document is used up");
+			}
+			const Obj *so = Get(stream_nums[i]);
+			if (!so || !so->stream) {
+				Fail("pdf.malformed", "embedded file stream is gone", ObjLoc(stream_nums[i]));
+			}
+			att.content = Decode(*so, stream_nums[i]);
+			att.decoded = true;
+		} catch (const EdiError &e) {
+			static const char *const PER_ATTACHMENT[] = {"pdf.malformed", "pdf.unsupported_filter", "pdf.too_large",
+			                                             "limit.decoded_bytes"};
+			bool local = false;
+			for (auto r : PER_ATTACHMENT) {
+				local = local || e.diag.rule == r;
+			}
+			if (!local) {
+				throw;
+			}
+			ctx_.RollbackDecoded(before);
+			att.content.clear();
+			att.content.shrink_to_fit();
+			att.decoded = false;
+			std::string msg = "[" + e.diag.rule + "] " + e.diag.message;
+			if (msg.size() > 200) {
+				msg.resize(200);
+			}
+			att.decode_error = ToValidUtf8(msg);
+			continue;
+		}
+	}
+
+	info.hybrid_overrides = hybrid_overrides_;
+	info.xmp = ToValidUtf8(XmpOf(*root));
 	if (!info.xmp.empty()) {
 		ParseXmpFields(info);
+		info.fx_document_type = ToValidUtf8(info.fx_document_type);
+		info.fx_document_file_name = ToValidUtf8(info.fx_document_file_name);
+		info.fx_version = ToValidUtf8(info.fx_version);
+		info.fx_conformance_level = ToValidUtf8(info.fx_conformance_level);
 	}
 	return info;
 }
@@ -1710,17 +1936,33 @@ bool LooksLikePdf(ByteView bytes) {
 	return FindBytes(bytes.data, bytes.size, 0, std::min<size_t>(bytes.size, 1024), "%PDF-") != NPOS;
 }
 
-PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx) {
+namespace {
+PdfInfo ReadPdfImpl(ByteView bytes, ParseContext &ctx, const PdfSelection &sel) {
 	try {
 		Doc doc(bytes, ctx);
-		return doc.Run();
+		return doc.Run(sel);
 	} catch (const EdiError &) {
 		throw;
 	} catch (const std::bad_alloc &) {
 		Fail("pdf.malformed", "out of memory while reading the PDF", "pdf:");
 	} catch (const std::exception &e) {
-		Fail("pdf.malformed", std::string("internal error while reading the PDF: ") + e.what(), "pdf:");
+		Fail("pdf.malformed", std::string("internal error while reading the PDF: ") + Safe(e.what()), "pdf:");
 	}
+}
+} // namespace
+
+PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx) {
+	return ReadPdfImpl(bytes, ctx, PdfSelection());
+}
+
+PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx, const std::function<bool(const PdfAttachment &meta)> &decode_if) {
+	PdfSelection sel;
+	sel.decode_if = decode_if;
+	return ReadPdfImpl(bytes, ctx, sel);
+}
+
+PdfInfo ReadPdf(ByteView bytes, ParseContext &ctx, const PdfSelection &selection) {
+	return ReadPdfImpl(bytes, ctx, selection);
 }
 
 } // namespace edi

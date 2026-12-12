@@ -1,0 +1,62 @@
+# name: test/sql/raw_access.test
+# description: P1 story 7 — fields outside the EN 16931 model are reachable through raw (VARIANT):
+#   EXTENDED-only elements, the line price allowance the model has no field for, attributes, and
+#   repeated elements as lists. Values from factur-x-extended.xml (akretion) and KoSIT 01.01a UBL.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+CREATE TABLE d AS SELECT raw FROM read_document('test/data/committed/akretion/xml/factur-x-extended.xml');
+
+# BT-15 receiving advice reference: EXTENDED, not in the model
+query T
+SELECT raw."rsm:CrossIndustryInvoice"."rsm:SupplyChainTradeTransaction"."ram:ApplicableHeaderTradeAgreement"
+       ."ram:ReceivingAdviceReferencedDocument"."ram:IssuerAssignedID"::VARCHAR FROM d;
+----
+NULL
+
+query T
+SELECT raw."rsm:CrossIndustryInvoice"."rsm:SupplyChainTradeTransaction"."ram:ApplicableHeaderTradeDelivery"
+       ."ram:ReceivingAdviceReferencedDocument"."ram:IssuerAssignedID"::VARCHAR FROM d;
+----
+RECEIV-ADV002
+
+# repeated line items are a list; the first line's gross price allowance (no model field)
+query TT
+SELECT li[1]."ram:SpecifiedLineTradeAgreement"."ram:GrossPriceProductTradePrice"."ram:ChargeAmount"::VARCHAR,
+       li[1]."ram:SpecifiedLineTradeAgreement"."ram:GrossPriceProductTradePrice"."ram:AppliedTradeAllowanceCharge"
+         ."ram:ActualAmount"::VARCHAR
+FROM (SELECT raw."rsm:CrossIndustryInvoice"."rsm:SupplyChainTradeTransaction"."ram:IncludedSupplyChainTradeLineItem"::VARIANT[] AS li FROM d);
+----
+65.0000	5.0000
+
+# attributes are @name, the text of an element with attributes is #text
+query TT
+SELECT li[1]."ram:SpecifiedLineTradeAgreement"."ram:GrossPriceProductTradePrice"."ram:BasisQuantity"."@unitCode"::VARCHAR,
+       li[1]."ram:SpecifiedLineTradeAgreement"."ram:GrossPriceProductTradePrice"."ram:BasisQuantity"."#text"::VARCHAR
+FROM (SELECT raw."rsm:CrossIndustryInvoice"."rsm:SupplyChainTradeTransaction"."ram:IncludedSupplyChainTradeLineItem"::VARIANT[] AS li FROM d);
+----
+C62	1.0000
+
+# UBL: the document root gets the canonical prefix ubl: whatever prefix (or none) the file used
+query TT
+SELECT raw."ubl:Invoice"."cbc:ID"::VARCHAR, raw."ubl:Invoice"."cbc:CustomizationID"::VARCHAR
+FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
+----
+123456XX	urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0
+
+# read_invoice adds raw on request and it is the same tree
+query T
+SELECT raw."ubl:Invoice"."cbc:ID"::VARCHAR
+FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', include_raw := true);
+----
+123456XX
+
+# include_raw := false gives NULL raw
+query T
+SELECT raw IS NULL FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', include_raw := false);
+----
+true

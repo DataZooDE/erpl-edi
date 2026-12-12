@@ -53,6 +53,17 @@ A file renamed to `.txt` is detected the same way.
 | `order-x` | a Factur-X style order (detected; mapping comes with the order class) |
 | `none` | a PDF without an e-invoice |
 
+`read_invoice` returns a row for every file. A document that is not an invoice (`none`, `order-x`)
+has NULL invoice columns and the warning `read.not_an_invoice`, so an inbox never loses a file
+silently:
+
+```sql
+SELECT filename, format, list_transform(warnings, lambda w: w.rule) AS rules
+FROM read_invoice(['test/data/committed/akretion/xml/order-x-basic.xml',
+                   'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml'])
+ORDER BY filename;
+```
+
 ## 3. Lines and the VAT breakdown
 
 ```sql
@@ -68,16 +79,18 @@ ORDER BY number LIMIT 10;
 
 ## 4. Plausibility checks in SQL
 
-erpl_edi does not run Schematron business rules. The arithmetic ones are easy to check in SQL:
+erpl_edi does not run Schematron business rules. The arithmetic ones are easy to check in SQL.
+Sum only the top-level lines: an EXTENDED invoice can carry sub-lines (`parent_line_id` set) whose
+amounts are detail of their group line, not additional to it.
 
 ```sql
 SELECT filename,
        totals.line_net,
-       list_sum([l.net_amount FOR l IN lines]) AS sum_lines,
+       list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL]) AS sum_lines,
        totals.tax_exclusive + totals.tax AS computed_gross,
        totals.tax_inclusive
 FROM read_invoice('test/data/committed/corpus/**/*.xml')
-WHERE abs(totals.line_net - list_sum([l.net_amount FOR l IN lines])) > 0.01
+WHERE abs(totals.line_net - list_sum([l.net_amount FOR l IN lines IF l.parent_line_id IS NULL])) > 0.01
    OR abs(totals.tax_exclusive + totals.tax - totals.tax_inclusive) > 0.01;
 ```
 
@@ -109,11 +122,41 @@ FROM read_document('test/data/committed/akretion/xml/factur-x-extended.xml');
 The tree follows these rules:
 - Keys use the canonical prefixes `rsm:`/`ram:`/`udt:`/`qdt:` (CII) and `cac:`/`cbc:` (UBL), whatever
   prefixes the file used.
-- The default UBL namespace has no prefix (`Invoice`).
+- UBL document roots (Invoice, CreditNote, Order, ...) get the prefix `ubl:`, also when the file uses a default namespace (`ubl:Invoice`).
 - Attributes are `@name`, and the text of an element with attributes is `#text`.
 - An element that occurs more than once becomes a list.
 
-## 7. Remote files
+## 7. Documents that are not files: the scalars
+
+When the bytes come from a table, for example a mail archive with attachments as BLOBs, use the
+scalars. They take a BLOB or XML text:
+
+```sql
+SELECT filename, d.format, d.profile, d.error
+FROM (SELECT filename, document_detect(content) AS d
+      FROM read_blob('test/data/committed/akretion/xml/*.xml'))
+ORDER BY filename;
+```
+
+`document_detect` never fails on content: unknown or hostile input gives `format = 'unknown'` and the
+reason in `error`. `document_parse` returns the canonical document as VARIANT, and fails with
+`[document.unmapped]` for a document without a model yet. `pdf_attachments` lists what a PDF
+carries; it is NULL for a BLOB that is not a PDF, so a mixed column of mail attachments works:
+
+```sql
+SELECT a.name, a.relationship, document_parse(a.content).number AS number
+FROM (SELECT unnest(pdf_attachments(content)) AS a
+      FROM read_blob('test/data/committed/akretion/pdf/invoice_EN16931.pdf'))
+WHERE a.name = 'factur-x.xml';
+```
+
+Every field of the model, with its type:
+
+```sql
+SELECT path, type FROM erpl_edi_model() WHERE "class" = 'invoice' AND path LIKE 'totals.%';
+```
+
+## 8. Remote files
 
 Any file system DuckDB can read works. With `httpfs` loaded:
 

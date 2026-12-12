@@ -1,5 +1,10 @@
 # Worktrees of this repo (parallel streams) reuse the main checkout's vcpkg tree and Catch2.
 EDI_MAIN ?= $(HOME)/Projects/datazoo/erpl-edi
+# Set by extension-ci-tools when included from the Makefile; empty when edi.mk runs directly.
+PROJ_DIR ?= ./
+ifeq ($(strip $(PROJ_DIR)),)
+PROJ_DIR := ./
+endif
 
 # erpl_edi convenience targets (included by the Makefile).
 
@@ -26,9 +31,24 @@ sanitize:
 	$(MAKE) core_tests CORE_EXTRA="-fsanitize=address,undefined -fno-omit-frame-pointer" CORE_FLAGS="-std=c++17 -O1 -g"
 
 UNITTEST=build/release/test/unittest
-.PHONY: sql_tests
+# With fetched fixtures present, the fixture-backed tests (require-env ERPL_EDI_REQUIRE_FIXTURES)
+# run locally too; CI and `make gate` set the variable explicitly.
+ifneq ($(wildcard test/data/external/*),)
+export ERPL_EDI_REQUIRE_FIXTURES ?= 1
+endif
+.PHONY: sql_tests process_tests
+# The sqllogictests: offline, no ports.
 sql_tests:
 	@for t in test/sql/*.test; do $(UNITTEST) --test-dir . "$$t" || exit 1; done
+
+# Story checks that need a process around DuckDB: the hostile battery under ulimit -v, the remote read
+# over loopback http (INSTALL httpfs needs network once; SKIP offline unless ERPL_EDI_REQUIRE_REMOTE=1)
+# the telemetry sentinel (loopback recorder, no network) and Connection.interrupt() end to end.
+process_tests:
+	scripts/test_hostile_ulimit.sh
+	scripts/test_remote.sh
+	scripts/test_telemetry_optout.sh
+	uv run --script scripts/test_interrupt.py
 
 .PHONY: fixtures fixtures_verify
 fixtures:
@@ -46,14 +66,29 @@ examples:
 validate_plugin:
 	claude plugin validate plugins/erpl-edi
 
+# Time-boxed mutation fuzzing of the PDF reader under ASan/UBSan (local only, never in CI).
+# A crash leaves its input in build/core/fuzz_current.bin; add it to test/fuzz/crashes/pdf.
+EDI_FUZZ_ITERS ?= 20000
+.PHONY: fuzz size
+fuzz: sanitize
+	EDI_FUZZ_ITERS=$(EDI_FUZZ_ITERS) build/core/core_tests "[.fuzz]"
+
+# Binary size report (reported, not gated).
+size:
+	@ls -l build/release/extension/erpl_edi/erpl_edi.duckdb_extension | awk '{printf "erpl_edi.duckdb_extension: %.1f MiB\n", $$5/1048576}'
+
 # The local phase gate (see CLAUDE.md). Oracles join at P1b/P2.
 gate:
 	ERPL_EDI_REQUIRE_FIXTURES=1 $(MAKE) fixtures_verify
 	GEN=ninja $(MAKE) release
 	$(MAKE) core_tests
 	ERPL_EDI_REQUIRE_FIXTURES=1 $(MAKE) sql_tests
+	ERPL_EDI_REQUIRE_REMOTE=1 $(MAKE) process_tests
+	$(MAKE) fuzz
 	$(MAKE) check_docs
 	$(MAKE) examples
+	$(MAKE) validate_plugin
+	$(MAKE) size
 
 .PHONY: goldens
 # Regenerate the oracle CSVs (deliberately; review the diff, explain changes in the commit).

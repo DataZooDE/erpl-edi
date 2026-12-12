@@ -1,0 +1,3 @@
+path,check,reason
+test/data/committed/corpus/UBL/not_validating_full_invoice_based_onTest_EeISI_300_CENfullmodel.ubl.xml,lines,"source inconsistent: lines 1000+1000, LegalMonetaryTotal/LineExtensionAmount 200 (upstream marks the file not_validating)"
+test/data/committed/corpus/UBL/not_validating_full_invoice_based_onTest_EeISI_300_CENfullmodel.ubl.xml,gross,"source inconsistent: TaxExclusive 200 + TaxAmount 50 = 250, TaxInclusiveAmount 205"

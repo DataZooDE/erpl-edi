@@ -79,6 +79,8 @@ jobs:
         run: make release
       - name: sqllogictest
         run: make sql_tests
+      - name: Story checks (ulimit battery, remote over loopback, telemetry sentinel)
+        run: ERPL_EDI_REQUIRE_REMOTE=1 make process_tests
 
   ci-gate:
     name: ci-gate

@@ -217,6 +217,8 @@ def main():
         return 2
 
     synopsis, expected = keyed("synopsis.txt"), keyed("expected_errors.txt")
+    null_ok = keyed("null_results.txt")  # "file<TAB>first SQL line": blocks meant to return NULLs
+    empty_ok = keyed("empty_results.txt")  # same format: blocks meant to return no rows
     files = a.files or default_files()
     rows, counts = [], {}
 
@@ -261,14 +263,27 @@ def main():
         page_preamble = live_preamble if any_live else preamble
         checked = [r for r in runnable if r[2] not in expected]
         script = "\n".join(f".print '@@BLOCK {i}'\n{b}" for i, (b, _, _) in enumerate(checked))
-        r = subprocess.run([duckdb, "-unsigned", "-bail", ":memory:"], input=page_preamble + "\n" + script + "\n",
+        # -csv with an explicit NULL marker, so a result that is nothing but NULLs is visible
+        r = subprocess.run([duckdb, "-unsigned", "-bail", "-csv", "-nullvalue", "@@NULL@@", ":memory:"],
+                           input=page_preamble + "\n" + script + "\n",
                            cwd=work, capture_output=True, text=True, timeout=1800)
         reached = [int(m) for m in re.findall(r"^@@BLOCK (\d+)$", r.stdout, re.M)]
         failed = r.returncode != 0 or re.search(r"^(Error|[A-Za-z ]+ Error):", r.stderr or "", re.M)
         last = reached[-1] if reached else -1
         err_lines = [l for l in (r.stderr or "").splitlines() if re.search(r"Error|error", l)]
-        for i, (b, line, _) in enumerate(checked):
-            if not failed or i < last:
+        segments = re.split(r"^@@BLOCK \d+$", r.stdout, flags=re.M)[1:]
+        for i, (b, line, key) in enumerate(checked):
+            lines = [l for l in (segments[i] if i < len(segments) else "").splitlines() if l.strip()]
+            result_rows = lines[1:]  # the first line is the CSV header
+            all_null = result_rows and all(set(l.split(",")) == {"@@NULL@@"} for l in result_rows)
+            if (not failed or i < last) and lines and not result_rows and key not in empty_ok:
+                # A header and no rows: a wrong filter or path usually; blocks meant to return nothing
+                # (a check that lists violations) are listed in empty_results.txt.
+                add("FAIL", f, line, first_line(b), "the query returns no rows (wrong filter or path?)")
+            elif (not failed or i < last) and all_null and key not in null_ok:
+                # A doc query whose rows are all NULL almost always reads a wrong path or key.
+                add("FAIL", f, line, first_line(b), "every value in the result is NULL (wrong path or key?)")
+            elif not failed or i < last:
                 add("PASS", f, line, first_line(b))
             elif i == last:
                 add("FAIL", f, line, first_line(b), err_lines[0] if err_lines else (r.stderr or "").strip()[-300:])

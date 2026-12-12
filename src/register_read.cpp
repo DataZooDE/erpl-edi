@@ -6,11 +6,13 @@
 #include "edi_types.hpp"
 
 #include "edi_document.hpp"
+#include "edi_xml.hpp"
 
 #include "duckdb/catalog/default/default_table_functions.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "utf8proc_wrapper.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -58,10 +60,10 @@ void ExpandBraces(const string &pattern, vector<string> &out) {
 	}
 }
 
-vector<string> ResolvePaths(ClientContext &context, const Value &arg) {
+vector<string> ResolvePaths(ClientContext &context, const Value &arg, const string &caller) {
 	vector<string> patterns;
 	if (arg.IsNull()) {
-		throw BinderException("read_document: files must not be NULL");
+		throw BinderException("%s: files must not be NULL", caller);
 	}
 	if (arg.type().id() == LogicalTypeId::LIST) {
 		for (auto &e : ListValue::GetChildren(arg)) {
@@ -90,7 +92,7 @@ vector<string> ResolvePaths(ClientContext &context, const Value &arg) {
 			}
 		}
 		if (!any) {
-			throw BinderException("read_document: no files match '%s'", p);
+			throw BinderException("%s: no files match '%s' [read.no_files]", caller, p);
 		}
 	}
 	std::sort(out.begin(), out.end());
@@ -98,10 +100,17 @@ vector<string> ResolvePaths(ClientContext &context, const Value &arg) {
 	return out;
 }
 
-string ReadWholeFile(ClientContext &context, const string &path, idx_t max_size) {
+string ReadWholeFile(ClientContext &context, const string &path, idx_t max_size, const string &caller) {
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
-	auto size = static_cast<idx_t>(handle->GetFileSize());
+	unique_ptr<FileHandle> handle;
+	idx_t size;
+	try {
+		handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
+		size = static_cast<idx_t>(handle->GetFileSize());
+	} catch (IOException &e) {
+		// name the rule: an unreadable file is about the input, not a bug in the extension
+		throw IOException("%s [read.io]", ErrorData(e).RawMessage());
+	}
 	if (size > max_size) {
 		edi::Diagnostic d;
 		d.kind = edi::DiagKind::Limit;
@@ -116,7 +125,7 @@ string ReadWholeFile(ClientContext &context, const string &path, idx_t max_size)
 	while (total < size) {
 		auto n = handle->Read(reinterpret_cast<void *>(&buffer[total]), size - total);
 		if (n <= 0) {
-			throw IOException("read_document: short read on '%s'", path);
+			throw IOException("%s: short read on '%s' [read.io]", caller, path);
 		}
 		total += static_cast<idx_t>(n);
 	}
@@ -131,6 +140,9 @@ struct ScanBindData : public TableFunctionData {
 	bool ignore_errors = false;
 	idx_t maximum_object_size = 16 * 1024 * 1024;
 	bool include_raw = true;
+	//! The public function the user called (read_document / read_invoice): error prefixes and the
+	//! read_invoice contract (non-invoices are rows with a read.not_an_invoice warning).
+	string caller = "read_document";
 };
 
 struct ScanGlobalState : public GlobalTableFunctionState {
@@ -171,7 +183,12 @@ LogicalType WarningsType() {
 unique_ptr<FunctionData> ScanBind(ClientContext &context, TableFunctionBindInput &input,
                                   vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto bind = make_uniq<ScanBindData>();
-	bind->files = ResolvePaths(context, input.inputs[0]);
+	for (auto &kv : input.named_parameters) {
+		if (!kv.second.IsNull() && StringUtil::Lower(kv.first.GetIdentifierName()) == "caller") {
+			bind->caller = kv.second.ToString();
+		}
+	}
+	bind->files = ResolvePaths(context, input.inputs[0], bind->caller);
 	for (auto &kv : input.named_parameters) {
 		if (kv.second.IsNull()) {
 			continue;
@@ -184,7 +201,7 @@ unique_ptr<FunctionData> ScanBind(ClientContext &context, TableFunctionBindInput
 		} else if (key == "maximum_object_size") {
 			auto v = kv.second.GetValue<int64_t>();
 			if (v <= 0) {
-				throw BinderException("read_document: maximum_object_size must be positive, got %lld", (long long)v);
+				throw BinderException("%s: maximum_object_size must be positive, got %lld", bind->caller, (long long)v);
 			}
 			bind->maximum_object_size = static_cast<idx_t>(v);
 		} else if (key == "include_raw") {
@@ -197,8 +214,8 @@ unique_ptr<FunctionData> ScanBind(ClientContext &context, TableFunctionBindInput
 		known |= bind->format == *f;
 	}
 	if (!known) {
-		throw BinderException("read_document: unknown format '%s' (use auto, zugferd, xrechnung, peppol, cii or ubl)",
-		                      bind->format);
+		throw BinderException("%s: unknown format '%s' (use auto, zugferd, xrechnung, peppol, cii or ubl)",
+		                      bind->caller, bind->format);
 	}
 	for (auto &n : COLUMN_NAMES) {
 		names.emplace_back(Identifier(n));
@@ -226,12 +243,28 @@ bool FormatMatches(const string &want, const edi::Detection &d) {
 	return want == "auto" || d.format == want || d.syntax == want;
 }
 
+edi::Diagnostic NotAnInvoice(const edi::Detection &d) {
+	edi::Diagnostic w;
+	w.kind = edi::DiagKind::Mapping;
+	w.severity = edi::Severity::Warning;
+	w.rule = "read.not_an_invoice";
+	w.message = d.format == "none" ? "the PDF has no embedded e-invoice"
+	                               : "a " + (d.document_class.empty() ? d.format : d.document_class) +
+	                                     ", not an invoice: invoice columns are NULL (see read_document)";
+	return w;
+}
+
 void ParseFile(ClientContext &context, const ScanBindData &bind, const string &path, vector<ScanRow> &rows) {
+	// Cancellation stops the query: never an error row, never the next (possibly remote) file.
+	if (context.IsInterrupted()) {
+		throw InterruptException();
+	}
 	try {
-		auto bytes = ReadWholeFile(context, path, bind.maximum_object_size);
+		auto bytes = ReadWholeFile(context, path, bind.maximum_object_size, bind.caller);
 		edi::Limits limits;
 		limits.max_input_bytes = bind.maximum_object_size;
 		edi::ParseContext ctx(limits);
+		ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
 		edi::ParseOptions options;
 		options.format = bind.format;
 		options.include_raw = bind.include_raw;
@@ -253,15 +286,20 @@ void ParseFile(ClientContext &context, const ScanBindData &bind, const string &p
 			row.document_json = std::move(doc.document_json);
 			row.raw_json = std::move(doc.raw_json);
 			row.warnings = std::move(doc.warnings);
+			if (bind.caller == "read_invoice" && row.detection.document_class != "invoice") {
+				row.warnings.push_back(NotAnInvoice(row.detection));
+			}
 			rows.push_back(std::move(row));
 		}
 	} catch (edi::EdiError &e) {
+		if (e.diag.rule == "limit.cancelled") {
+			throw InterruptException();
+		}
 		auto msg = string(e.diag.message) + " [" + e.diag.rule + "]" +
 		           (e.diag.location.empty() ? "" : " at " + e.diag.location);
 		if (!bind.ignore_errors) {
-			throw InvalidInputException("read_document: %s: %s (use ignore_errors := true to get an error row "
-			                            "instead)",
-			                            path, msg);
+			throw InvalidInputException("%s: %s: %s (use ignore_errors := true to get an error row instead)",
+			                            bind.caller, path, msg);
 		}
 		ScanRow row;
 		row.filename = path;
@@ -273,13 +311,48 @@ void ParseFile(ClientContext &context, const ScanBindData &bind, const string &p
 		}
 		ScanRow row;
 		row.filename = path;
-		row.error = e.what();
+		row.error = ErrorData(e).RawMessage(); // the message, not DuckDB's exception JSON
+		rows.push_back(std::move(row));
+	} catch (Exception &) {
+		throw; // DuckDB's own (interrupt, out of memory from the buffer manager, ...): never an error row
+	} catch (std::bad_alloc &) {
+		// Safety net: the core charges its budgets, but a library allocation can still fail.
+		if (!bind.ignore_errors) {
+			throw OutOfMemoryException("%s: %s: out of memory while parsing [limit.memory]", bind.caller, path);
+		}
+		ScanRow row;
+		row.filename = path;
+		row.error = "out of memory while parsing [limit.memory]";
+		rows.push_back(std::move(row));
+	} catch (std::exception &e) {
+		// Safety net for a core invariant violation: name it, keep the scan going under ignore_errors.
+		string what = e.what();
+		if (what.size() > 200) {
+			what = what.substr(0, 200) + "..."; // CONTRACTS §4: no unbounded text in errors
+		}
+		auto msg = "internal error while parsing: " + what + " [internal]";
+		if (!bind.ignore_errors) {
+			throw InternalException("%s: %s: %s", bind.caller, path, msg);
+		}
+		ScanRow row;
+		row.filename = path;
+		row.error = msg;
 		rows.push_back(std::move(row));
 	}
 }
 
+//! Everything the core returns should be valid UTF-8; this is the last line of defence before
+//! DuckDB's Value (which rejects invalid UTF-8 outside the per-file try block).
+//! Same repair as the core (U+FFFD per offending byte), so a value never depends on the layer.
+string ValidUtf8(string s) {
+	if (Utf8Proc::Analyze(s.data(), s.size()) == UnicodeType::INVALID) {
+		return edi::SanitizeUtf8(s.data(), s.size());
+	}
+	return s;
+}
+
 Value StrOrNull(const string &s) {
-	return s.empty() ? Value(LogicalType::VARCHAR) : Value(s);
+	return s.empty() ? Value(LogicalType::VARCHAR) : Value(ValidUtf8(s));
 }
 
 void ScanFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
@@ -335,7 +408,7 @@ TableFunctionSet ScanSet() {
 	vector<LogicalType> arg_types = {LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)};
 	for (auto &arg : arg_types) {
 		TableFunction f(Identifier("__erpl_edi_scan"), vector<LogicalType> {arg},
-		                DATAZOO_GUARD(ERPL_EDI_BANNER, ScanFunction), DATAZOO_GUARD(ERPL_EDI_BANNER, ScanBind),
+		                EDI_GUARD(ScanFunction), EDI_GUARD(ScanBind),
 		                ScanInitGlobal, ScanInitLocal);
 		// 2.0: optional named parameters are typed **kwargs on the signature (as read_csv).
 		f.GetSignature().WithTypedKwargs(Identifier("options"), [](auto &kwargs) {
@@ -343,6 +416,7 @@ TableFunctionSet ScanSet() {
 			kwargs.Add(Identifier("ignore_errors"), LogicalType::BOOLEAN);
 			kwargs.Add(Identifier("maximum_object_size"), LogicalType::BIGINT);
 			kwargs.Add(Identifier("include_raw"), LogicalType::BOOLEAN);
+			kwargs.Add(Identifier("caller"), LogicalType::VARCHAR);
 		});
 		set.AddFunction(std::move(f));
 	}
@@ -351,9 +425,9 @@ TableFunctionSet ScanSet() {
 
 // --- public macros -----------------------------------------------------------------
 
-#define EDI_SCAN_ARGS                                                                                             \
+#define EDI_SCAN_ARGS(caller)                                                                                     \
 	"files, format := format, ignore_errors := ignore_errors, maximum_object_size := maximum_object_size, "      \
-	"include_raw := include_raw"
+	"include_raw := include_raw, caller := '" caller "'"
 
 const DefaultTableMacro READ_MACROS[] = {
     {DEFAULT_SCHEMA,
@@ -368,7 +442,7 @@ const DefaultTableMacro READ_MACROS[] = {
      "SELECT s.filename, s.document_index, s.format, s.syntax, s.container, s.version, s.profile, s.\"class\", "
      "s.specification_id, s.document_json::JSON::VARIANT AS document, s.raw_json::JSON::VARIANT AS raw, "
      "s.warnings, s.error "
-     "FROM __erpl_edi_scan(" EDI_SCAN_ARGS ") AS s"},
+     "FROM __erpl_edi_scan(" EDI_SCAN_ARGS("read_document") ") AS s"},
     {DEFAULT_SCHEMA,
      "read_invoice",
      {"files", nullptr},
@@ -378,10 +452,12 @@ const DefaultTableMacro READ_MACROS[] = {
       {"include_raw", "false"},
       {nullptr, nullptr}},
      "SELECT s.filename, s.document_index, s.format, s.syntax, s.container, s.version, s.profile, "
-     "UNNEST(json_transform(s.document_json, @INVOICE_STRUCTURE@)::edi_invoice), "
+     // Every file is a row: a non-invoice (a plain PDF, an order) has NULL invoice columns and a
+     // read.not_an_invoice warning, so nothing in an inbox disappears silently.
+     "UNNEST(json_transform(CASE WHEN s.\"class\" = 'invoice' THEN s.document_json END, @INVOICE_STRUCTURE@)"
+     "::edi_invoice), "
      "s.raw_json::JSON::VARIANT AS raw, s.warnings, s.error "
-     "FROM __erpl_edi_scan(" EDI_SCAN_ARGS ") AS s "
-     "WHERE s.\"class\" = 'invoice' OR s.error IS NOT NULL"},
+     "FROM __erpl_edi_scan(" EDI_SCAN_ARGS("read_invoice") ") AS s"},
     {nullptr, nullptr, {nullptr}, {{nullptr, nullptr}}, nullptr}};
 
 FunctionDescription MacroDoc(string description, vector<string> examples, vector<string> params) {
