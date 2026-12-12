@@ -1775,7 +1775,7 @@ PdfInfo Doc::Run(const PdfSelection &sel) {
 		root = FindCatalogue();
 	}
 	if (xref_.empty() && scan_.empty()) {
-		Fail("pdf.malformed", "no PDF objects found", ByteLoc(h));
+		Fail("pdf.malformed", "the file starts like a PDF but contains no PDF objects (an empty or cut-off PDF); get a complete copy of the file", ByteLoc(h));
 	}
 	info.damaged = !damaged_reason_.empty();
 	info.damaged_reason = damaged_reason_;

@@ -206,7 +206,7 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 		w.severity = Severity::Info;
 		w.rule = "map.not_yet";
 		w.message = "no mapping to the " + d.document_class + " class for " + d.format +
-		            (d.version.empty() ? "" : " " + d.version) + " yet; raw is available";
+		            (d.version.empty() ? "" : " " + d.version) + " yet; its source tree is in the raw column (read_document, or read_invoice with include_raw := true)";
 		out.warnings.push_back(std::move(w));
 	}
 	return out;

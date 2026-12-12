@@ -79,6 +79,8 @@ def debris() -> None:
         # the same as XHTML, behind an XML declaration
         "xhtml_page.xml": b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" '
         b'"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">\n<html xmlns="http://www.w3.org/1999/xhtml"><body>Error 503</body></html>\n',
+        # a PDF with nothing in it but its header and trailer marker
+        "header_only.pdf": b"%PDF-1.4\n%%EOF\n",
         # an XML that is no business document
         "catalog.xml": b'<?xml version="1.0"?>\n<catalog xmlns="urn:example:books"><book id="1"/></catalog>\n',
         # a download cut off half-way: the XML ends inside an element
