@@ -41,24 +41,42 @@ ORDER BY segnam, qualifier, field_name;
 Dates show as `YYYY-MM-DD` here; they are written as `YYYYMMDD`. Amounts are written as they are, without
 rounding. A value too long for its field is never cut: the invoice is rejected (step 3).
 
+Not transferred, because SAP's documented invoice inbound does not read it or this mapping does not write it yet:
+
+| Content | What happens |
+|---|---|
+| allowances and charges on the whole invoice, another payee, prepaid, rounding or otherwise unexplained amounts due, negative amounts, values the reader warned about | a rejection until you accept it (["What INVOIC02 cannot carry"](#what-invoic02-cannot-carry)) |
+| payment terms and due date, bank accounts (IBAN), GTINs, notes, attachments, delivery details, preceding invoices, the VAT total in a second currency | left out without a rejection: take them from `read_invoice` if your process needs them |
+| sub-lines | left out; their amounts are part of the top-level lines |
+
 ## 2. The mapping table
 
-Every qualifier and code conversion is a row of a table, never part of the macro. The default is
-`invoic02_default_mapping()`; its `note` column says, row by row, whether the code is documented
+Every qualifier and code conversion is a row of a table, never part of the macro. The shipped rows are
+`invoic02_default_mapping()`; the `note` column says, row by row, whether the code is documented
 for inbound invoices, only a fixed value of its domain, or a choice:
 
 ```sql
 SELECT kind, source, target, note FROM invoic02_default_mapping() ORDER BY kind, source;
 ```
 
-Rules:
-- a row maps `(kind, source)` to `target`;
-- a `source` of `*` is the fallback for any value, and a `target` of `*` passes the value through;
-- an empty `target` means "do not write" (the field stays blank, or a qualified segment is left out);
-- a value with no row and no fallback rejects the invoice with the reason;
-- two rows for one `(kind, source)` stop the query.
+**Your table holds only your own rows.** It lies over the shipped one: a row of yours replaces the shipped row
+with the same `kind` and `source`, and everything else stays as shipped, also after an upgrade.
 
-The default knows none of your partners, so with it every invoice is rejected until you add them:
+Rules:
+- a row maps `(kind, source)` to `target`; the columns `kind`, `source` and `target` are required, others are ignored;
+- a `source` of `*` is the fallback for any value. An exact row always wins over a fallback, also a shipped exact
+  row over your fallback: `('unit', '*', 'EA')` leaves the shipped `C62` → `PCE` alone, so add a `C62` row to change it;
+- a `target` of `*` passes the value through (not for `vendor` and `buyer_partner`);
+- an empty `target` means "do not write": the field stays blank, or a qualified segment is left out. For `vendor`
+  and `buyer_partner` it means "not filled in yet" and rejects;
+- a value with no row and no fallback rejects the invoice with the reason;
+- a broken table stops the query and names the row: an unknown `kind` or `source`, a NULL target, two rows for one
+  `(kind, source)`, two sources with the same qualifier.
+
+The mapping can be a table, a view, a `.csv` file (an empty cell is an empty target) or a query in parentheses.
+Several company codes: keep one mapping per company code and make one call for each.
+
+No shipped row knows your partners, so without your table every invoice is rejected. What to add:
 
 | kind | source | target |
 |---|---|---|
@@ -66,13 +84,14 @@ The default knows none of your partners, so with it every invoice is rejected un
 | `buyer_partner` | the same for the buyer, or `*` | the partner number for the bill-to party (RE), from which SAP finds the company code |
 | `unit` | a UN/ECE Rec 20 unit (`C62`, `H87`, `XPP`, …) | the SAP ISO unit code; only C62 and H87 have defaults (PCE) |
 | `po_number` | `<vendor>\|<quoted order reference>`, tried as vendor\|ref, `*`\|ref, vendor\|`*`, `*`\|`*` | your SAP PO number for E1EDK02 (QUALF 001) and E1EDP02-BELNR, or `*` to keep the reference when this vendor quotes your own PO numbers |
+| `tax_code` | `<VAT category>/<rate>`: `S/19`, `E/0`, `O/` (no rate) | your tax code. With VAT the shipped row leaves it empty, so SAP derives it from the rate. At 0% the rate does not say which case it is (reverse charge `AE`, exempt `E`, zero-rated `Z`, intra-community `K`, export `G`), so each needs a row; an empty target leaves it to SAP |
 | `po_item_rule` | the SAP vendor number, or `*` | a comma-separated rule list for the line's order reference (E1EDP02-ZEILE), tried in order: `as_is` (1-6 digits), `po_dot_item` (`<PO>.<item>`: PO number before the last dot, item after it), `lookup` (a `po_item` row for the reference) |
 
 The raw seller id is never sent as the vendor number: no row is a rejection.
 
 ```sql
-CREATE TABLE my_map AS FROM invoic02_default_mapping();
-INSERT INTO my_map VALUES
+CREATE TABLE my_map (kind VARCHAR, source VARCHAR, target VARCHAR, note VARCHAR);
+INSERT INTO my_map (kind, source, target, note) VALUES
   ('vendor', '0088:587451236587', '0000100042', 'akretion, by GLN'),
   ('vendor', 'VAT:DE 123456789', '0000100001', 'KoSIT 01.01a seller'),
   ('vendor', 'VAT:DE123456789', '0000100002', 'KoSIT 01.02a seller'),
@@ -81,11 +100,12 @@ INSERT INTO my_map VALUES
   ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'this vendor writes <PO>.<item>'),
   ('po_number', '0000100042|*', '*', 'akretion quotes our PO numbers'),
   ('po_number', '0000100001|*', '*', 'the KoSIT 01.01a seller quotes our PO numbers'),
-  ('po_number', '0000100002|Dummywert', '4500000123', 'their reference for our PO 4500000123');
-
--- the samples name another payee and one has charges on the whole invoice: see "What INVOIC02 cannot carry"
-UPDATE my_map SET target = 'accept', note = 'the clerk books charges and sets the payee'
-WHERE kind = 'not_carried' AND source IN ('allowance_charge', 'payee');
+  ('po_number', '0000100002|Dummywert', '4500000123', 'their reference for our PO 4500000123'),
+  ('tax_code', 'E/0', 'V0', 'exempt'),
+  ('tax_code', 'K/0', 'VE', 'intra-community supply'),
+  -- the samples name another payee and one has charges on the whole invoice: see "What INVOIC02 cannot carry"
+  ('not_carried', 'allowance_charge', 'accept', 'the clerk books the charges'),
+  ('not_carried', 'payee', 'accept', 'the clerk sets the payee');
 
 SELECT number, segnam, qualifier, field_name, value FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
 WHERE field_name IN ('PARTN', 'MENEE', 'BELNR', 'ZEILE') AND segnam <> 'E1EDK01'
@@ -103,13 +123,17 @@ becomes PO `6171175` (kept by the `0000100001|*` row), item `1`. An order line r
 the line has to be matched against the purchase order's items by material and quantity, which needs reads
 from SAP. erpl_edi does not do that; it belongs to the runtime that talks to SAP.
 
-A gap is a rejection, never a guessed code:
+If the header names one PO and the line an item of another, the invoice is rejected (`invoice.po_conflict`): the two
+are never combined.
+
+A gap is a rejection, never a guessed code. `code`, `kind` and `source` say which row to add:
 
 ```sql
 DELETE FROM my_map WHERE kind = 'unit' AND source = 'XPP';
-SELECT DISTINCT number, rejection FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
-WHERE rejection IS NOT NULL ORDER BY ALL;
-INSERT INTO my_map VALUES ('unit', 'XPP', 'PCE', 'we book XPP as piece');
+SELECT code, kind, source, count(DISTINCT document_key) AS invoices, any_value(rejection) AS reason
+FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
+WHERE rejection IS NOT NULL GROUP BY ALL ORDER BY ALL;
+INSERT INTO my_map (kind, source, target, note) VALUES ('unit', 'XPP', 'PCE', 'we book XPP as piece');
 ```
 
 ### What INVOIC02 cannot carry
@@ -124,6 +148,8 @@ accept it with a `not_carried` row:
 | `payee` | a payee other than the seller, as with factoring | pay the vendor, not the payee |
 | `prepaid` | a prepaid amount | post and pay the gross amount |
 | `rounding` | a rounding amount | the amount due differs from the gross amount |
+| `payable` | an amount due that gross, prepaid and rounding do not explain (third-party payments) | pay the gross amount |
+| `reader_warning` | `read_invoice` warned: a value it could not take over or had to round, a damaged PDF, a doubtful encoding | post without that value, or with a doubtful one |
 | `negative_amount` | a negative gross or line amount | undocumented; a credit belongs in a credit memo (381) |
 
 ```sql
@@ -132,14 +158,39 @@ WHERE rejection LIKE '%not_carried%' ORDER BY ALL;
 ```
 
 - `reject` is the default. `accept` sends the IDoc without this content, so set it only when someone or
-  something handles it outside the IDoc. A missing row or any other target also rejects.
-- An invoice without lines, or whose lines do not add up to its line total, is always rejected.
-- These are not rejected and do not reach SAP either: notes, attachments, delivery details, payment terms
-  and due date, bank accounts, references to earlier invoices, and the VAT total in a second currency.
+  something handles it outside the IDoc. Any other target also rejects.
+- Always rejected, whatever the mapping says: an invoice without lines, whose lines do not add up to its line
+  total, or without a number, issue date, document type, currency, seller, buyer, net or gross total or amount due.
 
 A price per several units is written: KoSIT 03.05a's 386.52 per 366 days becomes VPREI `386.52`, PEINH `366`.
 
-## 3. Records, validation and the file
+## 3. Only what may be booked
+
+**No rejections means an invoice can be encoded, not that it is approved.** The IDoc macros do not check for
+duplicates, VAT arithmetic or the schema, and neither does `skip_rejected`. Convert only what passed the pre-booking
+checks of [guide 01, section 6](01-reading-an-inbox.md), and keep the rest with its reasons:
+
+```sql
+CREATE TABLE checked AS
+WITH findings AS (
+    SELECT filename, count(*) AS violations
+    FROM validate_document(['test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml',
+                            'test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml',
+                            'test/data/committed/akretion/pdf/invoice_EN16931.pdf'])
+    WHERE severity = 'error' GROUP BY filename
+)
+SELECT inv.*,
+       coalesce(violations, 0) = 0 AS valid,
+       abs(totals.tax_exclusive + totals.tax - totals.tax_inclusive) <= 0.01 AS vat_adds_up,
+       count(*) OVER (PARTITION BY coalesce(seller.vat_id, seller.name), number, currency) = 1 AS unique_in_batch
+FROM inv LEFT JOIN findings USING (filename);
+
+-- in a real run, also leave out what you have posted before (seller, number, currency)
+CREATE VIEW approved AS FROM checked WHERE valid AND vat_adds_up AND unique_in_batch;
+SELECT count(*) AS approved FROM approved;
+```
+
+## 4. Records, validation and the file
 
 With erpl_idoc loaded: check the rejections, build the records, validate them and write the file a
 Unicode file port reads.
@@ -148,11 +199,11 @@ Unicode file port reads.
 INSTALL erpl_idoc FROM community; LOAD erpl_idoc;
 SET VARIABLE run_at = TIMESTAMP '2026-12-11 09:30:00';
 
--- no rows: every invoice encodes
-SELECT * FROM invoice_to_invoic02_rejections('inv', 'test/data/committed/idoc/invoic02.dict.csv', mapping := 'my_map');
+-- no rows: every approved invoice encodes
+SELECT * FROM invoice_to_invoic02_rejections('approved', 'test/data/committed/idoc/invoic02.dict.csv', mapping := 'my_map');
 
 -- sender = the partner profile SAP knows (WE20), receiver = your SAP system, ports as in WE21
-CREATE TABLE recs AS FROM invoice_to_invoic02('inv', 'test/data/committed/idoc/invoic02.dict.csv',
+CREATE TABLE recs AS FROM invoice_to_invoic02('approved', 'test/data/committed/idoc/invoic02.dict.csv',
     'test/data/committed/idoc/invoic02.structure.csv', mapping := 'my_map',
     control := {mandt: '001', sndpor: 'EINVOICE', sndprt: 'LS', sndprn: 'EINVOICE',
                 rcvpor: 'SAPS4H', rcvprt: 'LS', rcvprn: 'S4HCLNT100', credat: DATE '2026-12-11'});
@@ -163,19 +214,31 @@ SELECT * FROM sap_idoc_validate('recs', 'test/data/committed/idoc/invoic02.struc
 
 COPY (SELECT raw_record FROM recs ORDER BY document_key, record_index)
   TO 'invoices.idoc' (FORMAT sap_idoc, framing 'lf', dict 'test/data/committed/idoc/invoic02.dict.csv');
+
+-- which invoice went into which IDoc: keep this with the run
+SELECT DISTINCT document_key, filename, document_index, number FROM recs ORDER BY document_key;
 ```
 
-- **Control record.** `control` sets `EDI_DC40` fields by name. `direct` defaults to `'2'` (inbound),
+- **Control record.** `control` sets `EDI_DC40` fields by name, in upper or lower case (`MANDT` or `mandt`). `direct` defaults to `'2'` (inbound),
   `mestyp` to `INVOIC`. The macro sets `idoctyp` (`INVOIC02`) and `arckey` (the invoice number, to find
   the IDoc in SAP later). DOCNUM stays empty: SAP numbers an inbound IDoc. An unknown field name stops
   the query.
 - **Rejections.** By default `invoice_to_invoic02` fails when any invoice is rejected and names
   `invoice_to_invoic02_rejections`. `skip_rejected := true` leaves the rejected invoices out (only
-  them); send those back to the supplier with their reason.
+  them). Keep those in a review queue and route them by `code`: `mapping.*` is yours to fix (add the row,
+  run again), `invoice.incomplete` and `invoice.lines_total` go back to the supplier, `invoice.not_carried`
+  needs a decision. [Every code](03-errors.md#rejections-an-invoice-that-cannot-become-an-idoc).
+- **Every invoice is accounted for.** Each input row ends either in `recs` or in the rejections, with its
+  `filename`, `document_index` and `number`. `document_key` numbers the invoices of one call: use it
+  within a run, not across runs.
+- **Batches, not single calls.** Planning costs a few seconds per call, the data little: 10,000 invoices with
+  10,000 vendor rows take about ten seconds and 5 GB. Convert a night's invoices in one call.
+- **Names are SQL.** `invoices`, `mapping`, `dict` and `structure` take a table or view name, a file, or a
+  query in parentheses, which runs with your connection's rights. Never fill them from untrusted input.
 - **Without erpl_idoc** the record macros fail with
   `invoice_to_invoic02 needs the erpl_idoc extension: INSTALL erpl_idoc FROM community; LOAD erpl_idoc;`.
 
-## 4. Before the first real posting
+## 5. Before the first real posting
 
 The INVOIC02 definition here is transcribed from documentation, and some qualifiers are only
 fixed values of their domain (see the `note` column and

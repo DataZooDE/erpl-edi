@@ -1,0 +1,291 @@
+# name: test/sql/invoic02_contract.test
+# description: The public contract of the INVOIC02 mapping, from the hands-on crew review of 2026-12-12: a
+#   customer's mapping overlays the shipped one, a broken mapping stops the query and says which row, an
+#   incomplete or doubtful invoice is a rejection with a stable code, and every input row is accounted for.
+#   Needs no erpl_idoc (the record half is in invoic02_records.test).
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+CREATE TABLE inv AS FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml');
+
+# --- the overlay: a customer's table holds only its own rows ------------------------------------------------
+statement ok
+CREATE TABLE my_map (kind VARCHAR, source VARCHAR, target VARCHAR, note VARCHAR);
+
+statement ok
+INSERT INTO my_map (kind, source, target) VALUES
+  ('vendor', '*', '0000100001'), ('buyer_partner', '*', '1000'), ('unit', 'XPP', 'PCE'),
+  ('po_item_rule', '0000100001', 'as_is,po_dot_item'), ('po_number', '0000100001|*', '*');
+
+query I
+SELECT count(rejection) FROM invoice_to_invoic02_fields('inv', mapping := 'my_map');
+----
+0
+
+# the same fields as with a full copy of the defaults plus these rows
+statement ok
+CREATE TABLE full_map AS FROM invoic02_default_mapping() UNION ALL FROM my_map;
+
+query I
+SELECT count(*) FROM (FROM invoice_to_invoic02_fields('inv', mapping := 'my_map') EXCEPT FROM invoice_to_invoic02_fields('inv', mapping := 'full_map'));
+----
+0
+
+# your row replaces the shipped row of the same kind and source
+statement ok
+CREATE TABLE ag_map AS FROM my_map;
+
+statement ok
+INSERT INTO ag_map (kind, source, target) VALUES ('partner_role', 'buyer', 'AG');
+
+query T
+SELECT value FROM invoice_to_invoic02_fields('inv', mapping := 'ag_map') WHERE field_name = 'PARVW' ORDER BY 1;
+----
+AG
+RS
+
+# an exact row beats a fallback, whoever wrote it: ('document_type', '*', 'INVO') cannot turn a credit note
+# (shipped row 381 -> CRME) into an invoice
+statement ok
+INSERT INTO ag_map (kind, source, target) VALUES ('document_type', '*', 'INVO');
+
+statement ok
+CREATE TABLE three AS SELECT * REPLACE (t AS type_code, 'N' || t AS number) FROM inv, unnest(['380', '381', '384']) u(t);
+
+query TT
+SELECT number, value FROM invoice_to_invoic02_fields('three', mapping := 'ag_map') WHERE field_name = 'BSART' ORDER BY 1;
+----
+N380	INVO
+N381	CRME
+N384	INVO
+
+# an explicit empty target leaves the segment out
+statement ok
+INSERT INTO ag_map (kind, source, target) VALUES ('summary_qualifier', 'tax', '');
+
+query T
+SELECT DISTINCT qualifier FROM invoice_to_invoic02_fields('inv', mapping := 'ag_map') WHERE segnam = 'E1EDS01' ORDER BY 1;
+----
+010
+011
+
+# a target of * passes the value through on an exact row too
+statement ok
+CREATE TABLE star_map AS FROM my_map;
+
+statement ok
+INSERT INTO star_map (kind, source, target) VALUES ('currency', 'EUR', '*');
+
+query T
+SELECT value FROM invoice_to_invoic02_fields('inv', mapping := 'star_map') WHERE field_name = 'CURCY';
+----
+EUR
+
+# --- a broken mapping stops the query: with an overlay a typo would otherwise silently mean "the default" ----
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''vendr'' AS kind, ''x'' AS source, ''1'' AS target)');
+----
+unknown kind 'vendr'
+
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''partner_role'' AS kind, ''seler'' AS source, ''LF'' AS target)');
+----
+partner_role has no source 'seler' (sources: buyer, seller)
+
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''unit'' AS kind, ''XPP'' AS source, NULL::VARCHAR AS target)');
+----
+unit 'XPP' has a NULL target
+
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := 'inv');
+----
+a mapping needs the columns kind, source and target
+
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''partner_role'' AS kind, ''buyer'' AS source, ''RS'' AS target)');
+----
+partner_role maps 2 sources to 'RS'
+
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''po_number'' AS kind, ''4711'' AS source, ''45'' AS target)');
+----
+po_number '4711' is not <vendor>|<order reference>
+
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''document_type'' AS kind, ''380'' AS source, '''' AS target)');
+----
+document_type '380' has an empty target
+
+# a vendor row still to be filled in rejects that vendor's invoices, not the batch, and never writes an empty vendor
+statement ok
+CREATE TABLE todo_map AS SELECT kind, source, CASE WHEN kind = 'vendor' THEN '' ELSE target END AS target, note FROM my_map;
+
+query TTT
+SELECT DISTINCT code, kind, source FROM invoice_to_invoic02_fields('inv', mapping := 'todo_map') WHERE field_name = 'PARTN' AND rejection IS NOT NULL;
+----
+mapping.missing	vendor	VAT:DE 123456789
+
+# in a CSV an empty cell is an empty target, and an empty line is nothing
+statement ok
+COPY (SELECT 'kind,source,target,note' UNION ALL SELECT 'vendor,*,0000100001,' UNION ALL SELECT 'buyer_partner,*,1000,'
+      UNION ALL SELECT 'unit,XPP,PCE,' UNION ALL SELECT 'summary_qualifier,tax,,we do not send the tax total'
+      UNION ALL SELECT 'po_item_rule,0000100001,"as_is,po_dot_item",' UNION ALL SELECT 'po_number,0000100001|*,*,' UNION ALL SELECT ',,,')
+  TO '{TEST_DIR}/hand.csv' (FORMAT csv, HEADER false, QUOTE '', DELIMITER '\t');
+
+query II
+SELECT count(rejection), count(*) FILTER (segnam = 'E1EDS01' AND qualifier = '005') FROM invoice_to_invoic02_fields('inv', mapping := '{TEST_DIR}/hand.csv');
+----
+0	0
+
+# --- what is missing is a list of rows to add ----------------------------------------------------------------
+query TTTT
+SELECT DISTINCT code, kind, source, segnam FROM invoice_to_invoic02_fields('inv') WHERE rejection IS NOT NULL ORDER BY ALL;
+----
+mapping.missing	buyer_partner	ID:[Buyer identifier]	E1EDKA1
+mapping.missing	po_item	6171175.1	E1EDP02
+mapping.missing	unit	XPP	E1EDP01
+mapping.missing	vendor	VAT:DE 123456789	E1EDKA1
+
+# --- an incomplete or doubtful invoice is a rejection ----------------------------------------------------------
+query TTT
+SELECT parse_filename(filename), code, rejection FROM invoice_to_invoic02_fields('test/data/xsd_mutants/{cii_missing_settlement,cii_missing_id,ubl_missing_issuedate,ubl_year_zero,ubl_no_lines}.xml', mapping := 'my_map')
+WHERE code LIKE 'invoice.%' ORDER BY ALL;
+----
+cii_missing_id.xml	invoice.incomplete	the invoice has no number (BT-1)
+cii_missing_settlement.xml	invoice.incomplete	the invoice has no amount due (BT-115)
+cii_missing_settlement.xml	invoice.incomplete	the invoice has no currency (BT-5)
+cii_missing_settlement.xml	invoice.incomplete	the invoice has no gross total (BT-112)
+cii_missing_settlement.xml	invoice.incomplete	the invoice has no net total (BT-109)
+ubl_missing_issuedate.xml	invoice.incomplete	the invoice has no issue date (BT-2)
+ubl_no_lines.xml	invoice.no_lines	the invoice has no lines; an invoice item of INVOIC02 needs one
+ubl_year_zero.xml	invoice.incomplete	the invoice has no issue date (BT-2)
+ubl_year_zero.xml	invoice.not_carried	the reader warned at issue_date: '0000-04-04' is not a plausible date (the year is outside 1900-2999); issue_date is NULL [map.value]; mapping my_map has not_carried 'reader_warning' = 'reject'
+
+query TT
+SELECT DISTINCT code, rejection FROM invoice_to_invoic02_fields('(SELECT * REPLACE (NULL AS seller, NULL AS buyer, NULL AS type_code) FROM inv)', mapping := 'my_map')
+WHERE code = 'invoice.incomplete' ORDER BY ALL;
+----
+invoice.incomplete	the invoice has no buyer (BG-7)
+invoice.incomplete	the invoice has no document type (BT-3)
+invoice.incomplete	the invoice has no seller (BG-4)
+
+# files that are no invoices say what they are; a broken file in a path list is a row, not the end of the query
+query TT
+SELECT parse_filename(filename), code FROM invoice_to_invoic02_fields(
+  ['test/data/debris/truncated_invoice.xml', 'test/data/committed/akretion/xml/order-x-basic.xml', 'test/data/hostile/pdf/plain.pdf'], mapping := 'my_map') ORDER BY ALL;
+----
+order-x-basic.xml	invoice.not_an_invoice
+plain.pdf	invoice.not_an_invoice
+truncated_invoice.xml	invoice.unreadable
+
+query I
+SELECT rejection LIKE 'read error: % [xml.malformed]%' FROM invoice_to_invoic02_fields('test/data/debris/truncated_invoice.xml');
+----
+true
+
+# KoSIT 05.01a: 366.86 due on a gross of 336.90, with no prepaid or rounding amount that explains it
+query TT
+SELECT source, rejection FROM invoice_to_invoic02_fields('test/data/committed/kosit/extension/05.01a-INVOICE_ubl.xml', mapping := 'my_map')
+WHERE code = 'invoice.not_carried';
+----
+payable	amount due 366.86 (gross 336.9, prepaid 0, rounding 0): not taken over by SAP's INVOIC02 invoice inbound; mapping my_map has not_carried 'payable' = 'reject'
+
+# the header names one PO, the line an item of another: never combined
+query TTT
+SELECT code, field_name, rejection FROM invoice_to_invoic02_fields('(SELECT * REPLACE (''4500000999'' AS order_reference) FROM inv)', mapping := 'my_map')
+WHERE rejection IS NOT NULL;
+----
+invoice.po_conflict	ZEILE	order line reference '6171175.1' names PO 6171175, the invoice's order reference is '4500000999': the item belongs to another purchase order
+
+# the same PO in both places is no conflict
+query I
+SELECT count(rejection) FROM invoice_to_invoic02_fields('(SELECT * REPLACE (''6171175'' AS order_reference) FROM inv)', mapping := 'my_map');
+----
+0
+
+# --- 0% VAT: the rate does not say which case it is, so SAP cannot derive the tax code ------------------------
+statement ok
+CREATE TABLE ae AS SELECT * REPLACE (list_transform(vat_breakdown, lambda v: struct_update(v, category := 'AE', rate := 0)) AS vat_breakdown,
+    list_transform(lines, lambda l: struct_update(l, vat := struct_update(l.vat, category := 'O', rate := NULL))) AS lines) FROM inv;
+
+query TTT
+SELECT DISTINCT segnam, kind, source FROM invoice_to_invoic02_fields('ae', mapping := 'my_map') WHERE rejection IS NOT NULL ORDER BY ALL;
+----
+E1EDK04	tax_code	AE/0
+E1EDP04	tax_code	O/
+
+# a row decides it: a code, or an explicit empty target to leave it to SAP
+statement ok
+CREATE TABLE tax_map AS FROM my_map;
+
+statement ok
+INSERT INTO tax_map (kind, source, target) VALUES ('tax_code', 'AE/0', 'VR'), ('tax_code', 'O/', '');
+
+query TT
+SELECT DISTINCT segnam, value FROM invoice_to_invoic02_fields('ae', mapping := 'tax_map') WHERE field_name = 'MWSKZ' ORDER BY ALL;
+----
+E1EDK04	VR
+E1EDP04	(empty)
+
+query I
+SELECT count(rejection) FROM invoice_to_invoic02_fields('ae', mapping := 'tax_map');
+----
+0
+
+# --- arguments ---------------------------------------------------------------------------------------------------
+# a list of files
+query I
+SELECT count(DISTINCT document_key) FROM invoice_to_invoic02_fields(['test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml',
+    'test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml']);
+----
+2
+
+# a table name that needs quotes, with or without them
+statement ok
+CREATE TABLE "my map (2026)" AS FROM my_map;
+
+query I
+SELECT count(rejection) FROM invoice_to_invoic02_fields('inv', mapping := '"my map (2026)"');
+----
+0
+
+# a file name with parentheses is a file name, not SQL
+query T
+SELECT code FROM invoice_to_invoic02_fields('{TEST_DIR}/no such invoice (1).xml');
+----
+invoice.unreadable
+
+# only a string in parentheses is SQL
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv WHERE error(''EXECUTED'')');
+----
+is not a file, a table or view name, or a query in parentheses
+
+# a relation without status, warnings, filename is fine
+query II
+SELECT count(rejection), count(*) > 20 FROM invoice_to_invoic02_fields('(SELECT * EXCLUDE (status, warnings, error, filename, document_index) FROM inv)', mapping := 'my_map');
+----
+0	true
+
+# --- a big mapping: every invoice looks up its own rows, the table is not carried along ----------------------------
+statement ok
+CREATE TABLE big_map AS FROM my_map WHERE kind <> 'vendor'
+UNION ALL SELECT 'vendor', 'VAT:X' || i, lpad(i::VARCHAR, 10, '0'), NULL FROM range(20000) t(i)
+UNION ALL SELECT 'vendor', 'VAT:DE 123456789', '0000100001', NULL;
+
+statement ok
+CREATE TABLE many AS SELECT inv.* REPLACE ('N' || r AS number) FROM inv, range(2000) t(r);
+
+statement ok
+SET memory_limit = '2GB';
+
+query III
+SELECT count(DISTINCT document_key), count(rejection), count(*) FILTER (field_name = 'PARTN' AND value = '0000100001')
+FROM invoice_to_invoic02_fields('many', mapping := 'big_map');
+----
+2000	0	2000

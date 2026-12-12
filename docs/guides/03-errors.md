@@ -130,6 +130,25 @@ The `xsd.*` rules and `xsd.no_schema` are explained in [02 Structural validation
 A file that cannot be read gives one row with the read rule from the tables above (`kind` `io`,
 `syntax`, `pdf` or `limit`, and a NULL `document_index`).
 
+## Rejections: an invoice that cannot become an IDoc
+
+`invoice_to_invoic02_fields` and `invoice_to_invoic02_rejections` ([guide 04](04-invoices-to-sap-idocs.md))
+give one row per problem with a stable `code`. For a mapping gap, `kind` and `source` are the row to add:
+
+| Code | Means | What to do |
+|---|---|---|
+| `mapping.missing` | a value has no row in your mapping or the shipped one | yours to fix: add a row for `kind`, `source` |
+| `mapping.invalid` | a row has a target the mapping does not know (a misspelt `po_item_rule`, a `not_carried` other than `reject`/`accept`) | yours to fix: correct the row |
+| `invoice.incomplete` | no number, issue date, document type, currency, seller, buyer, net total, gross total or amount due | ask the supplier for a correct invoice |
+| `invoice.no_lines` | a header-only invoice (Factur-X MINIMUM, BASIC WL) | book it by hand, or ask for a profile with lines |
+| `invoice.lines_total` | the lines do not add up to the line total | ask the supplier |
+| `invoice.not_carried` | content or a reader warning the IDoc would lose; `source` says which | look at the invoice; accept the kind only if someone handles it outside the IDoc |
+| `invoice.po_conflict` | a line names an item of another purchase order than the header | clarify the purchase order; map both references to the same PO if they are the same one |
+| `invoice.unreadable` | the file could not be read; the message ends with the reader's rule | see the error rows above |
+| `invoice.unmapped` | a recognised format without a mapping yet (ZUGFeRD 1.0, KSeF) | book it by hand |
+| `invoice.not_an_invoice` | another document, or a PDF without an e-invoice | nothing, or file it elsewhere |
+| `encode.value` | a value does not fit its SAP field (too long); it is never cut | shorten it at the source, or book it by hand |
+
 ## `internal`
 
 An error with the rule `internal` or `xml.internal` (or one that ends with a link to the issue tracker) is a bug in

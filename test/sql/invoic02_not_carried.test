@@ -25,8 +25,10 @@ SELECT kind, source, target FROM invoic02_default_mapping() WHERE kind = 'not_ca
 ----
 not_carried	allowance_charge	reject
 not_carried	negative_amount	reject
+not_carried	payable	reject
 not_carried	payee	reject
 not_carried	prepaid	reject
+not_carried	reader_warning	reject
 not_carried	rounding	reject
 
 # a customer that has mapped every partner, unit, document type and PO reference, so that only the content
@@ -38,7 +40,8 @@ statement ok
 INSERT INTO open_map VALUES
   ('vendor', '*', '0000100001', 'test'), ('buyer_partner', '*', '1000', 'test'), ('unit', '*', 'PCE', 'test'),
   ('po_number', '*|*', '*', 'test'), ('po_item_rule', '*', 'as_is,po_dot_item', 'test'),
-  ('document_type', '384', 'INVO', 'test');
+  ('document_type', '384', 'INVO', 'test'),
+  ('tax_code', 'E/0', '', 'test'), ('tax_code', 'AE/0', '', 'test'), ('tax_code', 'Z/0', '', 'test'), ('tax_code', 'K/0', '', 'test');
 
 statement ok
 CREATE TABLE r AS SELECT DISTINCT parse_filename(filename) AS file, segnam, field_name, rejection
@@ -52,6 +55,7 @@ SELECT file, rejection FROM r ORDER BY ALL;
 01.21a-INVOICE_ubl.xml	document-level allowances 0 and charges 25: not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'allowance_charge' = 'reject'
 02.05a-INVOICE_uncefact.xml	document-level allowances 100.29 and charges 920: not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'allowance_charge' = 'reject'
 03.01a-INVOICE_ubl.xml	prepaid amount 1030 (payable -225.14, gross 804.86): not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'prepaid' = 'reject'
+03.05a-INVOICE_uncefact.xml	the reader warned at lines[3].price.net: '0.061232374' has more than 6 decimal places; lines[3].price.net is rounded to 0.061232 [map.value]; mapping open_map has not_carried 'reader_warning' = 'reject'
 EN16931_AbweichenderZahlungsempf.cii.xml	payee 'Factoring GmbH' other than the seller 'Lieferant GmbH': not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'payee' = 'reject'
 EN16931_Rechnungskorrektur.cii.xml	document-level allowances -0.23 and charges 0: not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'allowance_charge' = 'reject'
 EN16931_Rechnungskorrektur.cii.xml	negative amounts (gross -8.79, 2 of 2 lines): not taken over by SAP's INVOIC02 invoice inbound; mapping open_map has not_carried 'negative_amount' = 'reject'
@@ -69,7 +73,7 @@ WITH o AS (
   UNION SELECT path, field FROM golden WHERE grp = 'totals' AND field IN ('prepaid', 'rounding') AND value::DECIMAL(19,4) <> 0
   UNION SELECT path, 'payee' FROM golden WHERE grp = 'payee'
   UNION SELECT path, 'negative_amount' FROM golden WHERE grp = 'totals' AND field = 'tax_inclusive' AND value::DECIMAL(19,4) < 0),
-a AS (SELECT file, regexp_extract(rejection, 'not_carried ''([a-z_]+)''', 1) AS what FROM r)
+a AS (SELECT file, regexp_extract(rejection, 'not_carried ''([a-z_]+)''', 1) AS what FROM r WHERE rejection NOT LIKE 'the reader warned%')
 (SELECT parse_filename(path) AS file, what FROM o EXCEPT FROM a) UNION ALL (FROM a EXCEPT SELECT parse_filename(path), what FROM o);
 ----
 
@@ -84,7 +88,7 @@ payee 'ID:4711' other than the seller 'Lieferant GmbH': not taken over by SAP's 
 
 # --- accepting content is a customer's decision, per kind --------------------------------------------------
 statement ok
-CREATE TABLE accept_map AS SELECT kind, source, CASE WHEN kind = 'not_carried' AND source = 'payee' THEN 'accept' ELSE target END AS target, note FROM open_map;
+CREATE TABLE accept_map AS SELECT kind, source, CASE WHEN kind = 'not_carried' AND source IN ('payee', 'reader_warning') THEN 'accept' ELSE target END AS target, note FROM open_map;
 
 query T
 SELECT DISTINCT parse_filename(filename) FROM invoice_to_invoic02_fields('inv', mapping := 'accept_map') f
@@ -95,12 +99,12 @@ WHERE NOT EXISTS (SELECT 1 FROM invoice_to_invoic02_fields('inv', mapping := 'ac
 EN16931_AbweichenderZahlungsempf.cii.xml
 ubl-tc434-creditnote1.xml
 
-# a mapping copied before these rows existed does not let the content through
+# a mapping without these rows does not let the content through: the shipped reject applies
 query T
 SELECT DISTINCT rejection FROM invoice_to_invoic02_fields('(FROM inv WHERE filename LIKE ''%01.21a%'')',
     mapping := '(FROM open_map WHERE kind <> ''not_carried'')') WHERE rejection IS NOT NULL;
 ----
-document-level allowances 0 and charges 25: not taken over by SAP's INVOIC02 invoice inbound; mapping (FROM open_map WHERE kind <> 'not_carried') has no not_carried for 'allowance_charge'
+document-level allowances 0 and charges 25: not taken over by SAP's INVOIC02 invoice inbound; mapping (FROM open_map WHERE kind <> 'not_carried') has not_carried 'allowance_charge' = 'reject'
 
 # a typo is not an acceptance
 statement ok

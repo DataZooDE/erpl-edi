@@ -259,10 +259,10 @@ static void MissingCoreFields(const Value &invoice, const LogicalType &T, std::v
 	struct Core {
 		const char *path, *label;
 	};
-	static const Core CORE[] = {{"number", "an invoice number (BT-1)"},
-	                            {"issue_date", "an issue date (BT-2)"},
-	                            {"currency", "a currency (BT-5)"},
-	                            {"totals.payable", "an amount due for payment (BT-115)"}};
+	static const Core CORE[] = {{"number", "number (BT-1)"},
+	                            {"issue_date", "issue date (BT-2)"},
+	                            {"currency", "currency (BT-5)"},
+	                            {"totals.payable", "amount due for payment (BT-115)"}};
 	auto field = [&](const string &path) -> Value {
 		if (invoice.IsNull()) {
 			return Value();
