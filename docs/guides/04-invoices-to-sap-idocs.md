@@ -124,8 +124,8 @@ becomes PO `6171175` (kept by the `0000100001|*` row), item `1`. An order line r
 the line has to be matched against the purchase order's items by material and quantity, which needs reads
 from SAP. erpl_edi does not do that; it belongs to the runtime that talks to SAP.
 
-If the header names one PO and the line an item of another, the invoice is rejected (`invoice.po_conflict`): the two
-are never combined.
+If the line references an item of one PO, but the line itself (or else the header) names another PO, the invoice is
+rejected (`invoice.po_conflict`): a PO is never combined with an item of another.
 
 A gap is a rejection, never a guessed code. `code`, `kind` and `source` say which row to add:
 

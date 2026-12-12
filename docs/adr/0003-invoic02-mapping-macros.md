@@ -143,7 +143,7 @@ rejected invoices out (and only them). A rejected invoice never yields a partial
   (`segnam`, `qualifier`, `seg_index`, `parent_index`). Match on the code; messages may change.
 - An invoice without number, issue date, document type, currency, seller, buyer, net or gross total or amount due is
   rejected. A reader warning and an unexplained amount due are `not_carried` kinds (`reader_warning`, `payable`).
-- `invoice.po_conflict`: the header's order reference and the `<PO>` of a `<PO>.<item>` line reference must map to
+- `invoice.po_conflict`: the order the line names itself, or else the header's order reference, and the `<PO>` of a `<PO>.<item>` line reference must map to
   the same PO. The header does not win over the line: the item number belongs to the line's PO.
 - At 0% VAT the category decides the tax code, not the rate, so the shipped empty `tax_code` fallback does not count
   there: the customer needs a row per category.

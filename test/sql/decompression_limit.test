@@ -5,11 +5,11 @@
 
 require erpl_edi
 
-# NULL: automatic, a few times the file size plus maximum_object_size, at most 256 MiB
+# 0: automatic, a few times the file size plus maximum_object_size, at most 256 MiB
 query I
 SELECT current_setting('erpl_edi_max_decompressed_size');
 ----
-NULL
+0
 
 # a value that is set is the limit, also 256 MiB (the automatic limit of this 1 MiB file is lower)
 statement ok
@@ -21,7 +21,7 @@ SELECT contains(error.message, 'exceeds 268435456 bytes') FROM read_invoice('tes
 true
 
 statement ok
-SET erpl_edi_max_decompressed_size = NULL;
+SET erpl_edi_max_decompressed_size = 0;
 
 query I
 SELECT contains(error.message, 'exceeds 268435456 bytes') FROM read_invoice('test/data/hostile/pdf/flate_bomb.pdf', ignore_errors := true);
@@ -69,9 +69,9 @@ SELECT number FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN1693
 F20260023
 
 statement error
-SET erpl_edi_max_decompressed_size = 0;
+SET erpl_edi_max_decompressed_size = NULL;
 ----
-erpl_edi_max_decompressed_size must be a positive number of bytes
+erpl_edi_max_decompressed_size must be a number of bytes, or 0 for the automatic limit
 
 statement error
 SET erpl_edi_max_decompressed_size = -1;

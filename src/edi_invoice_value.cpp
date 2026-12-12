@@ -369,7 +369,7 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 	            {"mandate", B::Struct(B::Child(pay_t, "mandate"),
 	                                  {{"reference", B::Str(inv.payment.mandate_reference)},
 	                                   {"creditor_id", B::Str(inv.payment.creditor_id)},
-	                                   {"debtor_iban", B::Str(inv.payment.debtor_iban)}})},
+	                                   {"debtor_account", B::Str(inv.payment.debtor_account)}})},
 	            {"terms", B::Str(inv.payment.terms)}});
 
 	auto &vat_t = B::Child(T, "vat_breakdown");

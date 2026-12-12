@@ -11,28 +11,40 @@
 
 namespace edi {
 
-//! BT-87 is a masked card number (EN 16931: the last 4 to 6 digits) and kept as written. A sender who wrote
-//! a full number breaks that rule: more than 10 digits (card standards show at most first 6 + last 4) are
-//! cut to the last four, so that a card number never ends up in a table. Returns true when it was cut.
+//! BT-87 is a masked card number (EN 16931: the last 4 to 6 digits) and kept as written. Card standards show at
+//! most the first 6 and last 4 digits; a value with more, or with characters that are not ASCII (other digits hide
+//! there), is cut to its last four, so that a card number never ends up in a table. Returns true when it was cut.
 inline bool MaskCardNumber(std::string &pan) {
 	std::string digits;
+	bool ascii = true;
 	for (char c : pan) {
 		if (c >= '0' && c <= '9') {
 			digits += c;
 		}
+		ascii = ascii && static_cast<unsigned char>(c) < 0x80;
 	}
-	if (digits.size() <= 10) {
+	if (ascii && digits.size() <= 10) {
 		return false;
 	}
-	pan = digits.substr(digits.size() - 4);
+	pan = digits.size() > 4 ? digits.substr(digits.size() - 4) : digits;
 	return true;
 }
 
-//! Does it look like an IBAN (country, check digits, account)? Spaces are allowed. Check digits are not verified.
+//! Does it look like an IBAN (country, check digits, account)? Spaces (also no-break ones) and hyphens between the
+//! groups are allowed. Check digits are not verified.
 inline bool LooksLikeIban(const std::string &s) {
 	size_t n = 0;
-	for (char c : s) {
-		if (c == ' ') {
+	for (size_t i = 0; i < s.size(); i++) {
+		char c = s[i];
+		if (c == ' ' || c == '-') {
+			continue;
+		}
+		if (s.compare(i, 2, "\xC2\xA0") == 0) { // U+00A0
+			i += 1;
+			continue;
+		}
+		if (s.compare(i, 3, "\xE2\x80\xAF") == 0) { // U+202F
+			i += 2;
 			continue;
 		}
 		bool digit = c >= '0' && c <= '9', upper = c >= 'A' && c <= 'Z', lower = c >= 'a' && c <= 'z';
@@ -42,6 +54,14 @@ inline bool LooksLikeIban(const std::string &s) {
 		n++;
 	}
 	return n >= 15 && n <= 34;
+}
+
+//! EN 16931 knows only VAT, so a missing tax type means VAT. Any other tax must not look like VAT (ADR 0004).
+inline bool IsVat(const std::string &type) {
+	if (type.empty()) {
+		return true;
+	}
+	return type.size() == 3 && (type[0] | 0x20) == 'v' && (type[1] | 0x20) == 'a' && (type[2] | 0x20) == 't';
 }
 
 //! Takes a value EN 16931 allows once per invoice or line. False: a second, different value does not fit the
@@ -54,7 +74,9 @@ inline bool TakeOnce(std::string &field, const std::string &value) {
 }
 
 constexpr const char *REPEATED = " occurs more than once with different values; EN 16931 allows one, the first is kept";
-constexpr const char *FULL_CARD_NUMBER = "the document contains a full card number; only the last four digits are kept";
+constexpr const char *FULL_CARD_NUMBER = "the card number is not masked as it must be (at most the first six and last four digits, the rest as * or x); "
+                                         "only the last four digits are kept";
+constexpr const char *OTHER_TAX = " is a tax other than VAT and is left out of the VAT fields; read it from raw";
 
 //! Strict base64: alphabet, padding only at the end, complete groups of four. Whitespace is skipped.
 bool DecodeBase64(const std::string &in, std::string &out);

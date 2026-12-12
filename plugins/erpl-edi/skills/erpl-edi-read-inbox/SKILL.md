@@ -107,8 +107,8 @@ review instead of dropping them. Export with `COPY`: Parquet keeps the nested ty
 (include `type_code`, `currency`, `due_date`, `payment.terms`).
 
 For a nightly job that reads only new files: `SET VARIABLE new_files = (SELECT list(file) FROM glob(...)
-WHERE file NOT IN (SELECT filename FROM ingested))`, then
-`read_invoice(getvariable('new_files'), ignore_errors := true, allow_empty := true)`; a NULL list with
+WHERE file NOT IN (SELECT filename FROM ingested))`, then `INSERT INTO ingested BY NAME SELECT * FROM
+read_invoice(getvariable('new_files'), ignore_errors := true, allow_empty := true)`; a NULL list with
 `allow_empty` reads nothing.
 
 ## Fields outside the model: `raw`
@@ -177,8 +177,9 @@ Warnings (the file reads; `status = 'warning'` unless the note is `info`):
 | `map.missing` | no number, issue date, currency or amount due: `location` names the column; the row is `warning` |
 | `map.value` | a value does not fit its column (not a number, too large, impossible date): NULL, `location` names the column (`totals.payable`); extra decimals are rounded with this warning |
 | `map.repeated` | a value EN 16931 allows once occurs again with another value: the first is kept, the rest is in `raw` |
-| `map.due_date` | `due_date` may be the cash discount deadline: read `payment.terms` |
-| `map.card_number` | a full card number was cut to the last four digits |
+| `map.due_date` | several dates, or one with a cash discount; `due_date` is the first and may be the discount deadline: read `payment.terms` |
+| `map.other_tax` | a tax other than VAT: not in the VAT fields, read it from `raw` |
+| `map.card_number` | a card number that was not masked was cut to the last four digits |
 | `map.base64` | an attachment is not valid base64: its content is NULL |
 | `map.not_yet` | recognised, no mapping yet: use `raw` |
 | `read.not_an_invoice` | `read_invoice` got a non-invoice: invoice columns NULL |

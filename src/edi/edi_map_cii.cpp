@@ -80,6 +80,19 @@ struct Ctx {
 		if (!TakeOnce(field, value))
 			Warn(path, "map.repeated", std::string(name) + REPEATED);
 	}
+	//! scheme and identifier belong together: the first identifier with its own scheme is kept
+	void Object(SchemeId &field, const SchemeId &value, const char *name, const std::string &path) {
+		if (field.id.empty())
+			field = value;
+		else
+			Once(field.id, value.id, name, path);
+	}
+	bool Vat(const std::string &type, const std::string &path) {
+		if (IsVat(type))
+			return true;
+		Warn(path, "map.other_tax", "'" + type + "'" + OTHER_TAX);
+		return false;
+	}
 };
 
 // ---------------------------------------------------------------------------
@@ -189,7 +202,7 @@ Party MapParty(V p) {
 	return party;
 }
 
-AllowanceCharge MapAllowanceCharge(V ac) {
+AllowanceCharge MapAllowanceCharge(V ac, const std::string &loc, Ctx &ctx) {
 	AllowanceCharge out;
 	std::string ind = ac.ram("ChargeIndicator").udt("Indicator").text();
 	out.is_charge = (ind == "true" || ind == "1");
@@ -199,8 +212,10 @@ AllowanceCharge MapAllowanceCharge(V ac) {
 	out.reason = ac.ram("Reason").text();
 	out.reason_code = ac.ram("ReasonCode").text();
 	V tax = ac.ram("CategoryTradeTax");
-	out.vat_category = tax.ram("CategoryCode").text();
-	out.vat_rate = tax.ram("RateApplicablePercent").text();
+	if (ctx.Vat(tax.ram("TypeCode").text(), loc + "/ram:CategoryTradeTax/ram:TypeCode")) {
+		out.vat_category = tax.ram("CategoryCode").text();
+		out.vat_rate = tax.ram("RateApplicablePercent").text();
+	}
 	return out;
 }
 
@@ -276,21 +291,22 @@ InvoiceLine MapLine(V li, const std::string &loc, Ctx &ctx) {
 
 	V st = li.ram("SpecifiedLineTradeSettlement");
 	V tax = st.ram("ApplicableTradeTax");
-	line.vat.category = tax.ram("CategoryCode").text();
-	line.vat.rate = tax.ram("RateApplicablePercent").text();
+	if (ctx.Vat(tax.ram("TypeCode").text(), loc + "/ram:SpecifiedLineTradeSettlement/ram:ApplicableTradeTax/ram:TypeCode")) {
+		line.vat.category = tax.ram("CategoryCode").text();
+		line.vat.rate = tax.ram("RateApplicablePercent").text();
+	}
 	MapPeriod(st.ram("BillingSpecifiedPeriod"),
 	          loc + "/ram:SpecifiedLineTradeSettlement/ram:BillingSpecifiedPeriod", ctx, line.period_start,
 	          line.period_end);
 	for (auto ac : st.all_ram("SpecifiedTradeAllowanceCharge"))
-		line.allowances_charges.push_back(MapAllowanceCharge(ac));
+		line.allowances_charges.push_back(
+		    MapAllowanceCharge(ac, loc + "/ram:SpecifiedLineTradeSettlement/ram:SpecifiedTradeAllowanceCharge", ctx));
 	line.buyer_accounting_reference = st.ram({"ReceivableSpecifiedTradeAccountingAccount", "ID"}).text();
 	for (auto ref : st.all_ram("AdditionalReferencedDocument")) {
 		if (ref.ram("TypeCode").text() != "130")
 			continue;
-		if (line.invoiced_object.id.empty())
-			line.invoiced_object = {ref.ram("ReferenceTypeCode").text(), ref.ram("IssuerAssignedID").text()};
-		else
-			ctx.Once(line.invoiced_object.id, ref.ram("IssuerAssignedID").text(), "line object identifier (BT-128)", loc + "/ram:SpecifiedLineTradeSettlement/ram:AdditionalReferencedDocument");
+		ctx.Object(line.invoiced_object, {ref.ram("ReferenceTypeCode").text(), ref.ram("IssuerAssignedID").text()},
+		           "line object identifier (BT-128)", loc + "/ram:SpecifiedLineTradeSettlement/ram:AdditionalReferencedDocument");
 	}
 	line.net_amount = st.ram({"SpecifiedTradeSettlementLineMonetarySummation", "LineTotalAmount"}).text();
 	return line;
@@ -357,10 +373,12 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 	// ---- BT-17 (type 50), BT-18 (type 130), attachments BG-24 (type 916)
 	for (auto ref : agr.all_ram("AdditionalReferencedDocument")) {
 		auto type = ref.ram("TypeCode").text();
-		if (type == "50" && inv.tender_reference.empty())
-			inv.tender_reference = ref.ram("IssuerAssignedID").text();
-		if (type == "130" && inv.invoiced_object.id.empty())
-			inv.invoiced_object = {ref.ram("ReferenceTypeCode").text(), ref.ram("IssuerAssignedID").text()};
+		const std::string REF = TX + "/ram:ApplicableHeaderTradeAgreement/ram:AdditionalReferencedDocument";
+		if (type == "50")
+			ctx.Once(inv.tender_reference, ref.ram("IssuerAssignedID").text(), "tender reference (BT-17)", REF);
+		if (type == "130")
+			ctx.Object(inv.invoiced_object, {ref.ram("ReferenceTypeCode").text(), ref.ram("IssuerAssignedID").text()},
+			           "invoiced object identifier (BT-18)", REF);
 		if (type != "916")
 			continue;
 		Attachment a;
@@ -419,13 +437,18 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 	// payment terms (due date, text, mandate)
 	// BT-9 is the net due date: a term carrying ApplicableTradePaymentDiscountTerms (EXTENDED
 	// Skonto) dates the discount deadline instead, so prefer a term without one.
-	std::string discount_due;
+	std::string discount_due, net_dates;
+	bool dates_differ = false;
 	for (auto terms : set.all_ram("SpecifiedTradePaymentTerms")) {
 		std::string due = ParseDate(terms.ram("DueDateDateTime"),
 		                            SET + "/ram:SpecifiedTradePaymentTerms/ram:DueDateDateTime", ctx);
 		if (!terms.ram("ApplicableTradePaymentDiscountTerms")) {
 			if (inv.due_date.empty())
 				inv.due_date = due;
+			if (!due.empty() && net_dates.find(due) == std::string::npos) {
+				dates_differ = !net_dates.empty();
+				net_dates += (net_dates.empty() ? "" : ", ") + due;
+			}
 		} else if (discount_due.empty())
 			discount_due = due;
 		std::string d = terms.ram("Description").text();
@@ -434,9 +457,13 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 				inv.payment.terms += "\n";
 			inv.payment.terms += d;
 		}
-		if (inv.payment.mandate_reference.empty())
-			inv.payment.mandate_reference = terms.ram("DirectDebitMandateID").text();
+		ctx.Once(inv.payment.mandate_reference, terms.ram("DirectDebitMandateID").text(), "mandate reference (BT-89)",
+		         SET + "/ram:SpecifiedTradePaymentTerms/ram:DirectDebitMandateID");
 	}
+	if (dates_differ)
+		ctx.Warn(SET + "/ram:SpecifiedTradePaymentTerms/ram:DueDateDateTime", "map.due_date",
+		         "the payment terms name different dates (" + net_dates +
+		             "), e.g. a cash discount or instalments; the first is kept, see payment.terms");
 	if (inv.due_date.empty() && !discount_due.empty()) {
 		inv.due_date = discount_due;
 		ctx.Warn(SET + "/ram:SpecifiedTradePaymentTerms/ram:DueDateDateTime", "map.due_date",
@@ -466,13 +493,15 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 			ctx.Once(inv.payment.card_number, pan, "card number (BT-87)", CARD + "/ram:ID");
 			ctx.Once(inv.payment.card_holder, card.ram("CardholderName").text(), "card holder (BT-88)", CARD + "/ram:CardholderName");
 		}
-		ctx.Once(inv.payment.debtor_iban, pm.ram({"PayerPartyDebtorFinancialAccount", "IBANID"}).text(), "debited account (BT-91)", PM + "/ram:PayerPartyDebtorFinancialAccount/ram:IBANID");
+		ctx.Once(inv.payment.debtor_account, pm.ram({"PayerPartyDebtorFinancialAccount", "IBANID"}).text(), "debited account (BT-91)", PM + "/ram:PayerPartyDebtorFinancialAccount/ram:IBANID");
 	}
 
 	for (auto ac : set.all_ram("SpecifiedTradeAllowanceCharge"))
-		inv.allowances_charges.push_back(MapAllowanceCharge(ac));
+		inv.allowances_charges.push_back(MapAllowanceCharge(ac, SET + "/ram:SpecifiedTradeAllowanceCharge", ctx));
 
 	for (auto t : set.all_ram("ApplicableTradeTax")) {
+		if (!ctx.Vat(t.ram("TypeCode").text(), SET + "/ram:ApplicableTradeTax/ram:TypeCode"))
+			continue;
 		VatBreakdown b;
 		b.category = t.ram("CategoryCode").text();
 		b.rate = t.ram("RateApplicablePercent").text();

@@ -119,10 +119,12 @@ BELNR	6171175	NULL
 ZEILE	1	NULL
 
 # two spellings of one SAP order are no conflict
+statement ok
+CREATE TABLE po_map2 AS FROM po_map UNION ALL VALUES ('po_number', '*|PO 6171175', '4500000777', ''), ('po_number', '*|6171175', '4500000777', '');
+
 query TTT
 SELECT field_name, "value", rejection FROM invoice_to_invoic02_fields(
-  '(SELECT * REPLACE ([struct_update(lines[1], purchase_order_reference := ''PO 6171175'')] AS lines) FROM po)',
-  mapping := '(FROM po_map UNION ALL VALUES (''po_number'', ''*|PO 6171175'', ''4500000777'', ), (po_number, *|6171175, 4500000777, ))')
+  '(SELECT * REPLACE ([struct_update(lines[1], purchase_order_reference := ''PO 6171175'')] AS lines) FROM po)', mapping := 'po_map2')
 WHERE segnam = 'E1EDP02' AND field_name IN ('BELNR', 'ZEILE') ORDER BY field_name;
 ----
 BELNR	4500000777	NULL

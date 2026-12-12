@@ -780,7 +780,7 @@ long CiiCount(const std::vector<Diagnostic> &w, const std::string &rule) {
 TEST_CASE("CII: dated payment terms, repeated references and mandates", "[map][cii][repeated]") {
 	const std::string xml = Slurp(FX + "factur-x-en16931.xml");
 	const std::string close = "</ram:SpecifiedTradePaymentTerms>";
-	auto term = [](const std::string &date, const std::string &mandate) {
+	auto term = [&](const std::string &date, const std::string &mandate) {
 		return "<ram:SpecifiedTradePaymentTerms><ram:Description>x</ram:Description><ram:DueDateDateTime><udt:DateTimeString format=\"102\">" +
 		       date + "</udt:DateTimeString></ram:DueDateDateTime>" +
 		       (mandate.empty() ? "" : "<ram:DirectDebitMandateID>" + mandate + "</ram:DirectDebitMandateID>") + close;

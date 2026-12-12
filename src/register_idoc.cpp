@@ -491,9 +491,10 @@ lns0 AS (SELECT document_key, __mp, __mname, __vendor, purchase_order_reference,
                 CASE WHEN list_contains(__rules, 'po_dot_item')
                      THEN nullif(regexp_extract(l.purchase_order_line_reference, '^(.+)\.[0-9]{1,6}$', 1), '') END AS line_po,
                 coalesce(l.purchase_order_reference, purchase_order_reference, line_po) AS quoted_po,
-                -- the line is an item of another purchase order than the header names
-                l.purchase_order_reference IS NULL AND purchase_order_reference IS NOT NULL AND line_po IS NOT NULL AND line_po <> purchase_order_reference
-                  AND __erpl_edi_po_number(__mp, __vendor, line_po) IS DISTINCT FROM __erpl_edi_po_number(__mp, __vendor, purchase_order_reference) AS po_conflict
+                -- the item belongs to another purchase order than the line itself, or else the header, names
+                coalesce(l.purchase_order_reference, purchase_order_reference) AS named_po,
+                named_po IS NOT NULL AND line_po IS NOT NULL AND line_po <> named_po
+                  AND __erpl_edi_po_number(__mp, __vendor, line_po) IS DISTINCT FROM __erpl_edi_po_number(__mp, __vendor, named_po) AS po_conflict
          FROM (SELECT document_key, __mp, __mname, __vendor, purchase_order_reference, __rules, __rule_text, unnest(lines) AS l,
                       generate_subscripts(lines, 1) AS idx FROM ok)
          WHERE l.parent_line_id IS NULL),
@@ -565,7 +566,7 @@ seg AS (
                         'mapping.missing', 'po_item', l.purchase_order_line_reference)
                WHEN po_conflict
                THEN __erpl_edi_gap('ZEILE', NULL, 'order line reference ''' || l.purchase_order_line_reference || ''' names PO ' || line_po
-                        || ', the invoice''s order reference is ''' || purchase_order_reference || ''': the item belongs to another purchase order',
+                        || ', the ' || CASE WHEN l.purchase_order_reference IS NULL THEN 'invoice' ELSE 'line' END || '''s order reference is ''' || named_po || ''': the item belongs to another purchase order',
                         'invoice.po_conflict', NULL, NULL)
                ELSE __erpl_edi_fld('ZEILE', po_item) END]
   FROM lns WHERE quoted_po IS NOT NULL OR l.purchase_order_line_reference IS NOT NULL

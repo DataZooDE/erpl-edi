@@ -180,7 +180,7 @@ SET VARIABLE new_files = (
     SELECT list(file ORDER BY file) FROM glob('test/data/committed/kosit/standard/*.xml')
     WHERE file NOT IN (SELECT filename FROM ingested));
 
-INSERT INTO ingested
+INSERT INTO ingested BY NAME
 SELECT * FROM read_invoice(getvariable('new_files'), ignore_errors := true, allow_empty := true);
 
 SELECT count(*) AS files_ingested FROM ingested;
@@ -188,7 +188,8 @@ SELECT count(*) AS files_ingested FROM ingested;
 
 Run it twice and the second run reads nothing. `filename` is the path as you passed it (`./x.xml` and
 `x.xml` are different strings), so build the list the same way every night. Rows come back in no fixed
-order: `ORDER BY filename, document_index` when the order matters.
+order: `ORDER BY filename, document_index` when the order matters. `BY NAME` lets you add columns of your own
+to the table, e.g. `loaded_at`.
 
 **After an update of the extension.** A new version can read more fields. A table you created before does not
 have them, and DuckDB does not always say so: a new column makes the `INSERT` fail, but a new field *inside*
@@ -197,7 +198,7 @@ have them, and DuckDB does not always say so: a new column makes the `INSERT` fa
 ```sql
 SELECT coalesce(string_agg(column_name, ', '), 'none: the table is up to date') AS columns_to_update
 FROM (DESCRIBE ingested) old
-FULL JOIN (DESCRIBE SELECT * FROM read_invoice([]::VARCHAR[], allow_empty := true)) new USING (column_name)
+RIGHT JOIN (DESCRIBE SELECT * FROM read_invoice([]::VARCHAR[], allow_empty := true)) new USING (column_name)
 WHERE old.column_type IS DISTINCT FROM new.column_type;
 ```
 
@@ -268,7 +269,7 @@ A corrected invoice (`384`) carries its own signs: take its amounts as they are.
 
 **Due dates.** Many invoices state the due date only as text in `payment.terms` ("netto bis
 04.07.2018"); `due_date` is then NULL. With the warning `map.due_date` the date may be the cash discount
-deadline. A payment run should not drop them silently:
+deadline or the first of several instalments. A payment run should not drop them silently:
 
 ```sql
 SELECT CASE WHEN due_date IS NULL THEN 'review terms'
@@ -298,7 +299,8 @@ TO '/tmp/inbox_export.csv' (HEADER);
 The columns hold every EN 16931 term and a few fields beyond it. Anything else is in `raw`, the source tree
 as VARIANT: most EXTENDED-profile fields and national extensions. `read_document` has the
 `raw` column by default; `read_invoice` only with `include_raw := true`, so its `SELECT *` stays narrow
-(without it, selecting `raw` is a binder error, never a silent NULL). Either way, `raw` is only built
+(without it, selecting `raw` is a binder error, never a silent NULL). `raw` is the source as it is: a card
+number the sender did not mask is in there in full, so leave `raw` out of tables you keep. Either way, `raw` is only built
 when the query selects it:
 
 ```sql
@@ -370,7 +372,33 @@ SELECT path, type, business_terms, description FROM erpl_edi_model()
 WHERE description ILIKE '%delivery note%' OR list_contains(business_terms, 'BT-10');
 ```
 
-All EN 16931 terms have a field. Fields with empty `business_terms` hold what EXTENDED invoices add:
+In a path, `[]` marks a list. In SQL, pick one element with `[1]`, or go through all with a list
+comprehension. `payment.accounts[].iban` and `lines[].buyer_accounting_reference`, for example:
+
+```sql
+SELECT number,
+       buyer_reference,                                                       -- Leitweg-ID of public buyers
+       replace(payment.accounts[1].iban, ' ', '') AS iban,                    -- some senders write spaces
+       coalesce(despatch_advice_reference,
+                [l.despatch_advice_reference FOR l IN lines IF l.despatch_advice_reference IS NOT NULL][1]) AS delivery_note,
+       buyer_accounting_reference AS cost_centre,
+       [l.buyer_accounting_reference FOR l IN lines] AS cost_centre_per_line,
+       payment.terms                                                          -- cash discount (Skonto), as text
+FROM read_invoice(['test/data/committed/kosit/standard/03.07a-INVOICE_ubl.xml',
+                   'test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml']);
+```
+
+XRechnung writes a cash discount into the terms as `#SKONTO#TAGE=14#PROZENT=2.00#`; one row per discount:
+
+```sql
+SELECT number, d[1]::INTEGER AS days, d[2]::DECIMAL(5, 2) AS percent
+FROM (SELECT number, unnest(regexp_extract_all(payment.terms, '#SKONTO#TAGE=(\d+)#PROZENT=([\d.]+)#', 0)) AS t
+      FROM read_invoice('test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml')),
+     LATERAL (SELECT [regexp_extract(t, 'TAGE=(\d+)', 1), regexp_extract(t, 'PROZENT=([\d.]+)', 1)] AS d);
+```
+
+All EN 16931 terms have a field. An empty `business_terms` marks a field EN 16931 does not have, or a group
+without a number of its own (`invoiced_object`: its `id` and `scheme` have one). Beyond EN 16931 there are
 the order and delivery note of each line (collective invoices) and `other_parties` (an invoice recipient
 who is not the buyer, for example).
 

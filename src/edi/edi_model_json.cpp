@@ -219,7 +219,7 @@ std::string InvoiceToJson(const Invoice &inv) {
 			p.obj("mandate", [&](Obj &m) {
 				m.str("reference", inv.payment.mandate_reference);
 				m.str("creditor_id", inv.payment.creditor_id);
-				m.str("debtor_iban", inv.payment.debtor_iban);
+				m.str("debtor_account", inv.payment.debtor_account);
 			});
 			p.str("terms", inv.payment.terms);
 		});

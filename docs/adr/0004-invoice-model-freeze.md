@@ -24,10 +24,13 @@ files from them. What a later change does to a stored table (DuckDB 2.0.1, `INSE
 4. Prices are DECIMAL(28,10): KoSIT 03.05a has nine decimals. Other amounts stay DECIMAL(19,4).
 5. `iban` holds an IBAN, `account_number` any other account. CII says which it is; in UBL the shape decides, not the check
    digits, so that a mistyped IBAN stays visible.
-6. `card.masked_number` is kept as written up to ten digits; a longer one is cut to the last four with `map.card_number`.
+6. `card.masked_number` is kept as written up to ten digits; a longer one is cut to the last four with `map.card_number`. So is one
+   with characters that are not ASCII, because other digits could hide there.
+   `mandate.debtor_account` is not called IBAN: BT-91 is any account identifier, and samples hold other values.
 7. `type_code` 50 is the project in a UBL credit note (BT-11) and the tender in CII (BT-17).
 8. The model speaks of VAT. Other taxes (US sales tax in X12 810) get a column of their own when X12 is built; a tax that
-   is no VAT must not look like one.
+   is no VAT must not look like one: it is left out with the warning `map.other_tax`.
+9. A structured cash discount, if it comes, is called `payment.cash_discounts[]`; `payment.terms` stays the text of BT-20.
 
 ## Consequences
 `other_parties`, the order and delivery note of a line, and `envelope` go beyond EN 16931. `envelope` is filled by

@@ -59,3 +59,33 @@ WHERE m.type IS DISTINCT FROM v1.type;
 query T
 SELECT path FROM m WHERE path NOT IN (SELECT path FROM read_csv('test/data/model/invoice_v1.csv'));
 ----
+
+# story: the stored table has a column of its own. The check of guide 01 compares only the extension's columns, so it clears.
+statement ok
+CREATE TABLE ingested AS SELECT * EXCLUDE (tax_point_date), now() AS loaded_at FROM read_invoice([]::VARCHAR[], allow_empty := true);
+
+statement ok
+CREATE VIEW to_update AS SELECT string_agg(column_name, ', ') AS c FROM (DESCRIBE ingested) old
+RIGHT JOIN (DESCRIBE SELECT * FROM read_invoice([]::VARCHAR[], allow_empty := true)) new USING (column_name)
+WHERE old.column_type IS DISTINCT FROM new.column_type;
+
+query I
+FROM to_update;
+----
+tax_point_date
+
+statement ok
+CREATE OR REPLACE TABLE ingested AS SELECT * FROM read_invoice([]::VARCHAR[], allow_empty := true) UNION ALL BY NAME SELECT * FROM ingested;
+
+query I
+FROM to_update;
+----
+NULL
+
+statement ok
+INSERT INTO ingested BY NAME SELECT * FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
+
+query III
+SELECT number, loaded_at, count(*) OVER () FROM ingested;
+----
+123456XX	NULL	1

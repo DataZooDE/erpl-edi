@@ -118,6 +118,16 @@ private:
 		}
 	}
 
+	//! `category` is a cac:TaxCategory or cac:ClassifiedTaxCategory
+	bool Vat(const XmlNode *category, const std::string &loc) {
+		auto scheme = Cbc(Cac(category, "TaxScheme"), "ID");
+		if (IsVat(scheme)) {
+			return true;
+		}
+		Warn(loc + "/cac:TaxScheme/cbc:ID", "'" + scheme + "'" + OTHER_TAX, "map.other_tax");
+		return false;
+	}
+
 	// ---- scalar readers that validate -----------------------------------
 	std::string Date(const XmlNode *p, const char *local, const std::string &loc) {
 		auto s = Cbc(p, local);
@@ -229,7 +239,7 @@ private:
 		return r;
 	}
 
-	Party PartyOf(const XmlNode *p, const std::string &, std::string *creditor_id = nullptr) {
+	Party PartyOf(const XmlNode *p, const std::string &loc, std::string *creditor_id = nullptr) {
 		Party r;
 		if (!p) {
 			return r;
@@ -249,8 +259,8 @@ private:
 			}
 			auto scheme = Attr(idn, "schemeID");
 			if (scheme == "SEPA") { // BT-90 creditor identifier, not a party id
-				if (creditor_id && creditor_id->empty()) {
-					*creditor_id = Txt(idn);
+				if (creditor_id) {
+					Once(*creditor_id, Txt(idn), "creditor identifier (BT-90)", loc + "/cac:PartyIdentification/cbc:ID");
 				}
 				continue;
 			}
@@ -333,7 +343,7 @@ private:
 			if (auto *pmd = Cac(pm, "PaymentMandate")) {
 				const std::string loc = "/cac:PaymentMeans/cac:PaymentMandate";
 				Once(p.mandate_reference, Cbc(pmd, "ID"), "mandate reference (BT-89)", loc + "/cbc:ID");
-				Once(p.debtor_iban, Cbc(Cac(pmd, "PayerFinancialAccount"), "ID"), "debited account (BT-91)",
+				Once(p.debtor_account, Cbc(Cac(pmd, "PayerFinancialAccount"), "ID"), "debited account (BT-91)",
 				     loc + "/cac:PayerFinancialAccount/cbc:ID");
 			}
 		}
@@ -356,7 +366,8 @@ private:
 		r.percent = Dec(ac, "MultiplierFactorNumeric", loc);
 		r.reason = Cbc(ac, "AllowanceChargeReason");
 		r.reason_code = Cbc(ac, "AllowanceChargeReasonCode");
-		if (auto *tc = Cac(ac, "TaxCategory")) {
+		auto *tc = Cac(ac, "TaxCategory");
+		if (tc && Vat(tc, loc + "/cac:TaxCategory")) {
 			r.vat_category = Cbc(tc, "ID");
 			r.vat_rate = Cbc(tc, "Percent");
 		}
@@ -388,10 +399,14 @@ private:
 				continue; // the BT-111 total carries no breakdown rows
 			}
 			for (auto *st : CacAll(tt, "TaxSubtotal")) {
+				auto *tc = Cac(st, "TaxCategory");
+				if (tc && !Vat(tc, "/cac:TaxTotal/cac:TaxSubtotal/cac:TaxCategory")) {
+					continue;
+				}
 				VatBreakdown v;
 				v.taxable = Dec(st, "TaxableAmount", "/cac:TaxTotal/cac:TaxSubtotal");
 				v.tax = Dec(st, "TaxAmount", "/cac:TaxTotal/cac:TaxSubtotal");
-				if (auto *tc = Cac(st, "TaxCategory")) {
+				if (tc) {
 					v.category = Cbc(tc, "ID");
 					v.rate = Cbc(tc, "Percent");
 					v.exemption_reason = Cbc(tc, "TaxExemptionReason");
@@ -464,7 +479,7 @@ private:
 			}
 		}
 		if (auto *it = Cac(ln, "Item")) {
-			ItemOf(it, l);
+			ItemOf(it, l, loc);
 		}
 		for (auto *ac : CacAll(ln, "AllowanceCharge")) {
 			l.allowances_charges.push_back(AllowanceChargeOf(ac, loc + "/cac:AllowanceCharge"));
@@ -481,7 +496,7 @@ private:
 		}
 	}
 
-	static void ItemOf(const XmlNode *it, InvoiceLine &l) {
+	void ItemOf(const XmlNode *it, InvoiceLine &l, const std::string &loc) {
 		auto &i = l.item;
 		i.name = Cbc(it, "Name");
 		i.description = Cbc(it, "Description");
@@ -501,7 +516,8 @@ private:
 		for (auto *ap : CacAll(it, "AdditionalItemProperty")) {
 			i.attributes.push_back({Cbc(ap, "Name"), Cbc(ap, "Value")});
 		}
-		if (auto *tc = Cac(it, "ClassifiedTaxCategory")) {
+		auto *tc = Cac(it, "ClassifiedTaxCategory");
+		if (tc && Vat(tc, loc + "/cac:Item/cac:ClassifiedTaxCategory")) {
 			l.vat.category = Cbc(tc, "ID");
 			l.vat.rate = Cbc(tc, "Percent");
 		}
@@ -513,13 +529,13 @@ private:
 		if (type == "130") { // invoiced object identifier (BT-18), not a document
 			if (inv.invoiced_object.id.empty()) {
 				inv.invoiced_object = {Attr(CbcN(ref, "ID"), "schemeID"), Cbc(ref, "ID")};
+			} else {
+				Once(inv.invoiced_object.id, Cbc(ref, "ID"), "invoiced object identifier (BT-18)", "/cac:AdditionalDocumentReference/cbc:ID");
 			}
 			return;
 		}
 		if (credit_ && type == "50") { // BT-11: a credit note has no cac:ProjectReference
-			if (inv.project_reference.empty()) {
-				inv.project_reference = Cbc(ref, "ID");
-			}
+			Once(inv.project_reference, Cbc(ref, "ID"), "project reference (BT-11)", "/cac:AdditionalDocumentReference/cbc:ID");
 			return;
 		}
 		Attachment a;

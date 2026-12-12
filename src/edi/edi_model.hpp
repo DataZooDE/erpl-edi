@@ -63,7 +63,7 @@ struct Payment {
 	std::string means_code, means_text, reference; // reference = BT-83 remittance information
 	std::vector<PaymentAccount> accounts;
 	std::string card_number, card_holder;
-	std::string mandate_reference, creditor_id, debtor_iban;
+	std::string mandate_reference, creditor_id, debtor_account;
 	std::string terms;
 };
 

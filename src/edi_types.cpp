@@ -36,7 +36,7 @@ string EdiInvoiceTypeSql() {
 	       "payment STRUCT(means_code VARCHAR, means_text VARCHAR, reference VARCHAR, "
 	       "accounts STRUCT(iban VARCHAR, account_number VARCHAR, bic VARCHAR, name VARCHAR)[], "
 	       "card STRUCT(masked_number VARCHAR, holder VARCHAR), "
-	       "mandate STRUCT(reference VARCHAR, creditor_id VARCHAR, debtor_iban VARCHAR), terms VARCHAR), "
+	       "mandate STRUCT(reference VARCHAR, creditor_id VARCHAR, debtor_account VARCHAR), terms VARCHAR), "
 	       "allowances_charges " + ac + "[], " +
 	       "vat_breakdown STRUCT(category VARCHAR, rate DECIMAL(7,4), taxable DECIMAL(19,4), tax DECIMAL(19,4), "
 	       "exemption_reason VARCHAR, exemption_code VARCHAR)[], "

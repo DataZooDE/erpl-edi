@@ -329,9 +329,9 @@ void RegisterScalarFunctions(ExtensionLoader &loader) {
 	                         TableFunction(Identifier("erpl_edi_model"), vector<LogicalType> {},
 	                                       EDI_GUARD(ModelFun), ModelBind, ModelInit),
 	                         "The canonical class models: one row per field and group with its class, dotted path ([] marks "
-	                         "a list), SQL type, EN 16931 business terms (empty: not in EN 16931), cardinality and "
+	                         "a list), SQL type, EN 16931 business terms (empty: not in EN 16931, or a group without a number of its own), cardinality and "
 	                         "description.",
-	                         {"SELECT * FROM erpl_edi_model() WHERE class = 'invoice'"}, {});
+	                         {"SELECT path, description FROM erpl_edi_model() WHERE description ILIKE '%iban%'"}, {});
 }
 
 } // namespace duckdb
