@@ -1,0 +1,167 @@
+# name: test/sql/write_files.test
+# description: W1 (ADR 0005, decision 13) — COPY writes one file per invoice, safely: sanitised names, nothing written
+#   when any invoice or name has a problem, existing files only with OVERWRITE, no staging left behind.
+#   Also the bind-time errors for input that does not fit the model (decision 1).
+# group: [erpl_edi]
+
+require erpl_edi
+
+statement ok
+CREATE MACRO inv(n) AS {
+  'number': n, 'issue_date': DATE '2026-12-15', 'due_date': DATE '2027-01-14', 'currency': 'EUR',
+  'buyer_reference': '04011000-12345-34',
+  'seller': {'name': 'Muster GmbH', 'vat_id': 'DE123456789', 'address': {'city': 'Berlin', 'postcode': '10115', 'country': 'DE'},
+             'contact': {'name': 'Erika Muster', 'phone': '+49 30 123', 'email': 'rechnung@muster.example'},
+             'electronic_address': {'scheme': 'EM', 'id': 'rechnung@muster.example'}},
+  'buyer': {'name': 'Kunde AG', 'address': {'city': 'Hamburg', 'postcode': '20095', 'country': 'DE'},
+            'electronic_address': {'scheme': 'EM', 'id': 'eingang@kunde.example'}},
+  'payment': {'means_code': '58', 'accounts': [{'iban': 'DE02120300000000202051'}]},
+  'lines': [{'quantity': 1, 'unit': 'H87', 'price': {'net': 100}, 'vat': {'category': 'S', 'rate': 19}, 'item': {'name': 'Pumpe'}}]};
+
+statement ok
+CREATE TABLE billing AS SELECT unnest(inv(n)) FROM (VALUES ('RE/2026/001'), ('../../etc/passwd'), ('CON')) t(n);
+
+# names: '/' becomes '_', a path cannot leave the directory, a Windows device name gets a '_'
+statement ok
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/out' (FORMAT xrechnung);
+
+query I
+SELECT parse_filename(file) FROM glob('{TEST_DIR}/out/*') ORDER BY 1;
+----
+.._.._etc_passwd.xml
+RE_2026_001.xml
+_CON.xml
+
+# no staging directory is left behind
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/.erpl_edi_stage_*');
+----
+0
+
+# existing files: refused, and the directory stays as it was
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/out' (FORMAT xrechnung);
+----
+<REGEX>:[\s\S]*RE_2026_001.xml' exists; pass OVERWRITE[\s\S]*Nothing was written[\s\S]*
+
+statement ok
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/out' (FORMAT xrechnung, OVERWRITE);
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/out/*');
+----
+3
+
+# two invoices with the same file name (also if only the case differs): an error, and nothing is written
+statement error
+COPY (SELECT * FROM (SELECT unnest(inv(n)) FROM (VALUES ('A/1'), ('a_1')) t(n))) TO '{TEST_DIR}/collide' (FORMAT xrechnung);
+----
+<REGEX>:[\s\S]*the file name 'a_1.xml' is already used by invoice 'A/1'[\s\S]*
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/collide/*');
+----
+0
+
+# one bad invoice among good ones: nothing is written
+statement error
+COPY (SELECT * FROM (SELECT unnest(inv(n)) FROM (VALUES ('G1'), (NULL), ('G2')) t(n))) TO '{TEST_DIR}/partial' (FORMAT xrechnung);
+----
+<REGEX>:[\s\S]*1 of 3 invoices cannot be written[\s\S]*write\.missing[\s\S]*
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/partial/*');
+----
+0
+
+# file_column: a safe name of one's own choosing; an unsafe one is an error
+statement ok
+COPY (SELECT *, 'inv-' || replace(number, '/', '-') AS target FROM billing WHERE number = 'RE/2026/001')
+TO '{TEST_DIR}/named' (FORMAT xrechnung, file_column 'target');
+
+query I
+SELECT parse_filename(file) FROM glob('{TEST_DIR}/named/*');
+----
+inv-RE-2026-001.xml
+
+statement error
+COPY (SELECT *, '../evil' AS target FROM billing WHERE number = 'RE/2026/001') TO '{TEST_DIR}/named2' (FORMAT xrechnung, file_column 'target');
+----
+<REGEX>:[\s\S]*file_column gives '../evil'[\s\S]*write\.file[\s\S]*
+
+# a .xml target takes exactly one invoice
+statement ok
+COPY (SELECT * FROM billing WHERE number = 'RE/2026/001') TO '{TEST_DIR}/one.xml' (FORMAT xrechnung, syntax 'cii');
+
+statement error
+COPY (SELECT * FROM billing WHERE number = 'RE/2026/001') TO '{TEST_DIR}/one.xml' (FORMAT xrechnung);
+----
+<REGEX>:[\s\S]*one.xml' exists; pass OVERWRITE[\s\S]*
+
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/two.xml' (FORMAT xrechnung);
+----
+<REGEX>:[\s\S]*takes one invoice[\s\S]*
+
+# zero rows write nothing
+statement ok
+COPY (SELECT * FROM billing WHERE false) TO '{TEST_DIR}/empty' (FORMAT xrechnung);
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/empty/*');
+----
+0
+
+# any other extension is not a target
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/out.json' (FORMAT xrechnung);
+----
+<REGEX>:[\s\S]*must end in .xml[\s\S]*
+
+# bind time: unknown names with the nearest name or the usual alias, and the EXCLUDE hint
+statement error
+COPY (SELECT *, 42 AS customer_id FROM billing) TO '{TEST_DIR}/x' (FORMAT xrechnung);
+----
+<REGEX>:[\s\S]*'customer_id' is not a field of the invoice model[\s\S]*EXCLUDE \(customer_id\)[\s\S]*
+
+statement error
+SELECT to_xrechnung({'number': 'R1', 'buyer': {'name': 'K', 'address': {'zip': '20095'}}});
+----
+<REGEX>:[\s\S]*'buyer.address.zip' is not a field[\s\S]*it is address.postcode[\s\S]*
+
+statement error
+SELECT to_xrechnung({'number': 'R1', 'curency': 'EUR'});
+----
+<REGEX>:[\s\S]*did you mean 'currency'\?[\s\S]*
+
+# a wrong shape says what to write
+statement error
+SELECT to_xrechnung({'number': 'R1', 'lines': [{'quantity': 1, 'price': 19.99}]});
+----
+<REGEX>:[\s\S]*lines\[\]\.price is a STRUCT, got DECIMAL\(4,2\): write \{'net': \.\.\.\}[\s\S]*
+
+# options
+statement error
+SELECT to_peppol(inv('R1'), syntax := 'cii');
+----
+<REGEX>:[\s\S]*peppol is written as ubl only[\s\S]*
+
+statement error
+SELECT check_invoice(inv('R1'), 'zugferd');
+----
+<REGEX>:[\s\S]*the formats are xrechnung, peppol, ubl and cii[\s\S]*
+
+query I
+SELECT len(check_invoice(inv('R1'), 'xrechnung', syntax := 'cii'));
+----
+0
+
+statement error
+SELECT to_xrechnung('RE-1');
+----
+<REGEX>:[\s\S]*the invoice is a row or a STRUCT, got VARCHAR: pass the row[\s\S]*
+
+query I
+SELECT to_xrechnung(NULL) IS NULL;
+----
+true

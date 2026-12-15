@@ -1,0 +1,101 @@
+# name: test/sql/write_billing.test
+# description: W1 stories (ADR 0005) — a billing table becomes XRechnung; a dirty one gets one problem per defect.
+#   Every expected value is worked out by hand in the comment next to it.
+# group: [erpl_edi]
+
+require erpl_edi
+
+statement ok
+CREATE TABLE dirty AS SELECT * FROM (VALUES
+  -- number, unit,  country,       rate, prepaid,                  due_date,     pos,  qty, type, category, means, card
+  ('D00', 'H87', 'DE',           19,   NULL,                     '2027-01-14', 1,    3,   NULL, 'S',  '58', NULL),
+  ('D01', 'Stk', 'DE',           19,   NULL,                     '2027-01-14', 1,    3,   NULL, 'S',  '58', NULL),
+  ('D02', 'H87', 'Deutschland',  19,   NULL,                     '2027-01-14', 1,    3,   NULL, 'S',  '58', NULL),
+  ('D03', 'H87', 'DE',           0.19, NULL,                     '2027-01-14', 1,    3,   NULL, 'S',  '58', NULL),
+  ('D04', 'H87', 'DE',           19,   0.1::DOUBLE + 0.2::DOUBLE, '2027-01-14', 1,    3,   NULL, 'S',  '58', NULL),
+  ('D05', 'H87', 'DE',           19,   NULL,                     '12.12.2026', 1,    3,   NULL, 'S',  '58', NULL),
+  ('D06', 'H87', 'DE',           19,   NULL,                     '2027-01-14', NULL, 3,   NULL, 'S',  '58', NULL),
+  ('D07', 'H87', 'DE',           19,   NULL,                     '2027-01-14', 1,    -3,  NULL, 'S',  '58', NULL),
+  ('D08', 'H87', 'DE',           NULL, NULL,                     '2027-01-14', 1,    3,   NULL, 'AE', '58', NULL),
+  ('D09', 'H87', 'DE',           19,   NULL,                     '2027-01-14', 1,    3,   NULL, 'S',  '48', '4111 1111 1111 1111')
+) t(number, unit, country, rate, prepaid, due_date, pos, qty, type_code, category, means, card);
+
+statement ok
+CREATE VIEW dirty_billing AS
+SELECT number, DATE '2026-12-15' AS issue_date, due_date, type_code, 'EUR' AS currency, '04011000-12345-34' AS buyer_reference,
+       {'name': 'Muster GmbH', 'vat_id': 'DE123456789',
+        'address': {'city': 'Berlin', 'postcode': '10115', 'country': 'DE'},
+        'contact': {'name': 'Erika Muster', 'phone': '+49 30 123', 'email': 'rechnung@muster.example'},
+        'electronic_address': {'scheme': 'EM', 'id': 'rechnung@muster.example'}} AS seller,
+       {'name': 'Kunde AG', 'address': {'city': 'Hamburg', 'postcode': '20095', 'country': country},
+        'electronic_address': {'scheme': 'EM', 'id': 'eingang@kunde.example'}} AS buyer,
+       {'means_code': means,
+        'accounts': CASE WHEN means = '58' THEN [{'iban': 'DE02120300000000202051'}] END,
+        'card': {'masked_number': card}} AS payment,
+       {'prepaid': prepaid} AS totals,
+       list({'quantity': qty, 'unit': unit, 'price': {'net': 10.00}, 'vat': {'category': category, 'rate': rate},
+             'item': {'name': 'Pumpe'}}) FILTER (pos IS NOT NULL) AS lines
+FROM dirty GROUP BY ALL;
+
+# every problem of every invoice at once, before anything is written ([] for a good one, never NULL)
+query III
+SELECT number, p.rule, p.location
+FROM dirty_billing b, unnest(check_invoice(b, 'xrechnung')) AS u(p)
+WHERE p.severity = 'error' ORDER BY ALL;
+----
+D01	write.code	lines[1].unit
+D02	write.code	buyer.address.country
+D03	write.value	lines[1].vat.rate
+D04	write.value	totals.prepaid
+D05	write.value	due_date
+D06	write.missing	lines
+D07	write.missing	type_code
+D08	write.missing	buyer.vat_id
+D09	write.value	payment.card.masked_number
+
+query II
+SELECT number, check_invoice(b, 'xrechnung') FROM dirty_billing b WHERE number = 'D00';
+----
+D00	[]
+
+# the messages carry the remedy
+query I
+SELECT p.message LIKE '%H87%' FROM dirty_billing b, unnest(check_invoice(b, 'xrechnung')) AS u(p) WHERE number = 'D01';
+----
+true
+
+query I
+SELECT p.message LIKE '%write 19%' FROM dirty_billing b, unnest(check_invoice(b, 'xrechnung')) AS u(p) WHERE number = 'D03';
+----
+true
+
+query I
+SELECT p.message LIKE '%round(x, 2)%' FROM dirty_billing b, unnest(check_invoice(b, 'xrechnung')) AS u(p) WHERE number = 'D04';
+----
+true
+
+query I
+SELECT p.message LIKE '%381%' FROM dirty_billing b, unnest(check_invoice(b, 'xrechnung')) AS u(p) WHERE number = 'D07';
+----
+true
+
+# a full card number is not repeated in the problem
+query I
+SELECT p.message LIKE '%4111%' FROM dirty_billing b, unnest(check_invoice(b, 'xrechnung')) AS u(p) WHERE number = 'D09';
+----
+false
+
+# to_xrechnung fails with the first problems, invoice and field named, and the query that lists them all
+statement error
+SELECT to_xrechnung(b) FROM dirty_billing b;
+----
+<REGEX>:[\s\S]*to_xrechnung: (an invoice|invoices) cannot be written as xrechnung:\n  invoice 'D0\d', [\s\S]*\[write\.[a-z_]+\][\s\S]*check_invoice\(b, 'xrechnung'\)[\s\S]*
+
+# the good invoice: 3 x 10.00 = 30.00, VAT 19 % = 5.70, due 35.70
+statement ok
+COPY (SELECT * FROM dirty_billing WHERE number = 'D00') TO '{TEST_DIR}/d00.xml' (FORMAT xrechnung);
+
+query IIIII
+SELECT status, number, totals.line_net, totals.tax, totals.payable FROM read_invoice('{TEST_DIR}/d00.xml');
+----
+ok	D00	30.0000	5.7000	35.7000

@@ -143,7 +143,9 @@ void CheckShape(const LogicalType &given, const LogicalType &model, const string
 	case LogicalTypeId::STRUCT: {
 		if (given.id() != LogicalTypeId::STRUCT) {
 			auto first = N(StructType::GetChildTypes(model)[0].first);
-			errors.push_back(at + " is a STRUCT, got " + given.ToString() + ": write {'" + first + "': ...}");
+			errors.push_back(path.empty() ? "the invoice is a row or a STRUCT, got " + given.ToString() +
+			                                    ": pass the row, as in SELECT to_xrechnung(b) FROM billing b"
+			                              : at + " is a STRUCT, got " + given.ToString() + ": write {'" + first + "': ...}");
 			return;
 		}
 		auto &known = StructType::GetChildTypes(model);
@@ -536,9 +538,12 @@ public:
 	bool Failed() const {
 		return failed_ > 0;
 	}
-	string Message(const string &caller, const string &format, const string &tail) const {
-		string msg = caller + ": " + std::to_string(failed_) + " of " + std::to_string(total_) +
-		             (total_ == 1 ? " invoice" : " invoices") + " cannot be written as " + format + ":";
+	//! counted: the caller saw every row (COPY); a scalar function sees one batch and names no totals.
+	string Message(const string &caller, const string &format, const string &tail, bool counted) const {
+		string msg = counted ? caller + ": " + std::to_string(failed_) + " of " + std::to_string(total_) +
+		                           (total_ == 1 ? " invoice" : " invoices") + " cannot be written as " + format + ":"
+		                     : caller + ": " + (failed_ == 1 ? string("an invoice") : string("invoices")) +
+		                           " cannot be written as " + format + ":";
 		for (auto &l : lines_) {
 			msg += "\n  " + ValidUtf8(l);
 		}
@@ -658,7 +663,7 @@ void ToFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	}
 	if (report.Failed()) {
 		throw InvalidInputException(
-		    report.Message(bind.caller, edi::FormatName(bind.request.format), CheckQuery(bind.request, "<your query>")));
+		    report.Message(bind.caller, edi::FormatName(bind.request.format), CheckQuery(bind.request, "<your query>"), false));
 	}
 	for (idx_t i = 0; i < count; i++) {
 		result.SetValue(i, out[i]);
@@ -1015,11 +1020,11 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 					state.staged.push_back({name, path});
 				}
 			}
-			if (o.ok() && bind.single) {
-				state.single_xml = std::move(o.write.xml);
-			}
 		}
 		state.report.Add(o, row);
+		if (o.ok() && bind.single) {
+			state.single_xml = std::move(o.write.xml);
+		}
 	}
 }
 
@@ -1034,7 +1039,7 @@ void CopyFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctio
 	if (state.report.Failed()) {
 		state.Cleanup();
 		auto msg = state.report.Message(bind.caller, edi::FormatName(bind.request.format),
-		                                "Nothing was written. " + CheckQuery(bind.request, "(<your query>)"));
+		                                "Nothing was written. " + CheckQuery(bind.request, "(<your query>)"), true);
 		if (!bind.existing_known) {
 			msg += "\n(The statement's options could not be read, so existing files are refused; run the COPY as plain SQL "
 			       "to use OVERWRITE.)";
@@ -1115,6 +1120,7 @@ void RegisterFormat(ExtensionLoader &loader) {
 	                   FunctionParameter(Identifier("allow_lossy"), LogicalType::BOOLEAN, Value::BOOLEAN(false))},
 	                  LogicalType::VARCHAR, ToFunction, ToBind<F>);
 	to.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	to.SetFallible(); // an invoice that cannot be written is an error
 	to.SetStability(FunctionStability::CONSISTENT);
 	loader.RegisterFunction(to);
 }
