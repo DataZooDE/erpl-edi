@@ -30,10 +30,14 @@ struct ParsedDocument {
 	std::string raw_json;        // grouped raw view ("" if not requested or not available)
 	std::vector<Diagnostic> warnings;
 	std::shared_ptr<const XmlDocument> xml; // the business document's XML tree, when keep_xml
+	//! One message of an EDI file that cannot be read (ADR 0006, decision 6): detection and the position in the file
+	//! are kept, the other messages are read. XML and PDF documents fail as a whole (EdiError) instead.
+	bool failed = false;
+	Diagnostic error;
 };
 
-//! Parse every business document in `bytes` (one for XML and PDF; EDI interchanges
-//! will give one per message). Throws EdiError for input that cannot be read at all.
+//! Parse every business document in `bytes` (one for XML and PDF; one per message for EDIFACT and X12, across all
+//! interchanges of the file). Throws EdiError for input that cannot be read at all.
 std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, const ParseOptions &options);
 
 //! Serialise an invoice as JSON for the edi_invoice SQL type. Empty strings and

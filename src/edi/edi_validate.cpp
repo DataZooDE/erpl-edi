@@ -3,6 +3,8 @@
 #include "edi_document.hpp"
 #include "edi_xsd.hpp"
 
+#include <cctype>
+
 namespace edi {
 
 std::string SchemaFor(const Detection &d, const XmlDocument &doc) {
@@ -47,7 +49,12 @@ std::string KnownSchemas() {
 namespace {
 ValidationRow FromDiagnostic(const Diagnostic &d) {
 	ValidationRow r;
-	r.kind = d.kind == DiagKind::Limit ? "limit" : d.kind == DiagKind::Pdf ? "pdf" : d.kind == DiagKind::Io ? "io" : "syntax";
+	r.kind = d.kind == DiagKind::Limit         ? "limit"
+	         : d.kind == DiagKind::Pdf         ? "pdf"
+	         : d.kind == DiagKind::Io          ? "io"
+	         : d.kind == DiagKind::EdiSyntax   ? "edi-syntax"
+	         : d.kind == DiagKind::EdiStructure ? "edi-structure"
+	                                            : "syntax";
 	r.severity = "error";
 	r.location = d.location;
 	r.rule = d.rule;
@@ -65,6 +72,38 @@ ValidationRow ErrorRowFor(const Diagnostic &w) {
 	r.rule = w.rule;
 	r.message = w.message;
 	return r;
+}
+} // namespace
+
+namespace {
+//! EDI (ADR 0006, decision 9): the envelope and message checks the tokeniser made. Counts and control references
+//! that disagree are errors (a partner rejects them); quirks we read through (line breaks, a charset that does not
+//! match the bytes, no envelope) are warnings. A message that could not be read is its error row.
+void ValidateEdi(const ParsedDocument &doc, DocumentValidation &v) {
+	auto &d = doc.detection;
+	std::string type = d.root;
+	for (auto &c : type) {
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	}
+	v.schema = d.syntax + "-" + type;
+	if (doc.failed) {
+		v.rows.push_back(FromDiagnostic(doc.error));
+	}
+	static const char *const ERRORS[] = {"edi.syntax.count", "edi.syntax.reference", "edi.syntax.truncated",
+	                                     "edi.syntax.tag", "edi.syntax.separator"};
+	for (auto &w : doc.warnings) {
+		if (w.kind != DiagKind::EdiSyntax && w.kind != DiagKind::EdiStructure) {
+			continue;
+		}
+		auto r = FromDiagnostic(w);
+		r.severity = "warning";
+		for (auto *e : ERRORS) {
+			if (w.rule == e) {
+				r.severity = "error";
+			}
+		}
+		v.rows.push_back(std::move(r));
+	}
 }
 } // namespace
 
@@ -106,6 +145,11 @@ std::vector<DocumentValidation> ValidateDocuments(ByteView bytes, ParseContext &
 	for (size_t i = 0; i < docs.size(); i++) {
 		DocumentValidation v;
 		v.document_index = i;
+		if (docs[i].detection.container == "edi") {
+			ValidateEdi(docs[i], v);
+			out.push_back(std::move(v));
+			continue;
+		}
 		for (auto &w : docs[i].warnings) {
 			if (w.rule == "xml.encoding" && (!docs[i].xml || docs[i].xml->invalid_utf8 > 0)) {
 				// libxml2/xmllint reject invalid UTF-8; reading repairs it, validation must not

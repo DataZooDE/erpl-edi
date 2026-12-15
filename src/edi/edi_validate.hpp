@@ -13,8 +13,8 @@
 namespace edi {
 
 struct ValidationRow {
-	std::string kind;     // "xsd", "syntax" (unreadable XML/PDF/unknown), "limit", "pdf"
-	std::string severity; // "error"
+	std::string kind;     // "xsd", "syntax" (unreadable XML/PDF/unknown), "limit", "pdf", "edi-syntax"
+	std::string severity; // "error"; EDI quirks read through: "warning"; not checked: "info"
 	std::string location; // XPath, or the parser's location
 	std::string rule;     // "xsd.*", or the parse rule ("xml.malformed", "limit.nodes", ...)
 	std::string message;

@@ -2,6 +2,7 @@
 #include "edi_segments.hpp"
 
 #include "edi_decimal.hpp"
+#include "edi_raw.hpp"
 
 #include <algorithm>
 
@@ -128,6 +129,62 @@ bool ImpliedDecimal(std::string_view text, int places, std::string &out) {
 	}
 	out = d.ToString();
 	return true;
+}
+
+} // namespace edi
+
+namespace edi {
+
+EdiElements Elements(const EdiSegmentRef &segment) {
+	EdiElements out(segment.ElementCount());
+	for (size_t e = 0; e < out.size(); e++) {
+		out[e].resize(std::max<size_t>(1, segment.RepetitionCount(e)));
+		for (size_t r = 0; r < out[e].size(); r++) {
+			auto n = std::max<size_t>(1, segment.ComponentCount(e, r));
+			for (size_t c = 0; c < n; c++) {
+				out[e][r].emplace_back(segment.Get(e, c, r));
+			}
+		}
+	}
+	return out;
+}
+
+namespace {
+void AppendSegments(std::string &out, const EdiMessage &m) {
+	out += '[';
+	for (size_t i = 0; i < m.SegmentCount(); i++) {
+		auto s = m.Seg(i);
+		out += i ? ",{\"tag\":" : "{\"tag\":";
+		AppendJsonString(out, std::string(s.tag()));
+		out += ",\"elements\":[";
+		auto elements = Elements(s);
+		for (size_t e = 0; e < elements.size(); e++) {
+			out += e ? ",[" : "[";
+			for (size_t r = 0; r < elements[e].size(); r++) {
+				out += r ? ",[" : "[";
+				for (size_t c = 0; c < elements[e][r].size(); c++) {
+					if (c) {
+						out += ',';
+					}
+					AppendJsonString(out, elements[e][r][c]);
+				}
+				out += ']';
+			}
+			out += ']';
+		}
+		out += "]}";
+	}
+	out += ']';
+}
+} // namespace
+
+std::string EdiRawJson(const EdiInterchange &interchange, const EdiMessage &message) {
+	std::string out = "{\"envelope\":";
+	AppendSegments(out, interchange.envelope_segments);
+	out += ",\"segments\":";
+	AppendSegments(out, message);
+	out += '}';
+	return out;
 }
 
 } // namespace edi

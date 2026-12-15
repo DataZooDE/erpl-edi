@@ -71,7 +71,7 @@ struct ReadGlobalState : public GlobalTableFunctionState {
 struct ReadRow {
 	string filename;
 	bool failed = false;
-	int64_t document_index = 0;
+	int64_t document_index = -1; // -1: the file failed as a whole (NULL); a failed EDI message keeps its index
 	edi::Detection detection;
 	string status;
 	Value invoice; // read_invoice: the edi_invoice struct (NULL when not an invoice)
@@ -305,6 +305,27 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 				            "; format := insists on a format, to filter use WHERE format = '" + bind.format + "'";
 				throw edi::EdiError(std::move(d));
 			}
+			if (doc.failed) { // one EDI message (ADR 0006, decision 6): the others of the file are still read
+				if (!bind.ignore_errors) {
+					auto where = doc.error.location.empty() ? "" : " at " + doc.error.location;
+					throw InvalidInputException("%s: %s: message %d: %s [%s]%s (use ignore_errors := true to get an "
+					                            "error row instead)",
+					                            bind.caller, path, index, doc.error.message, doc.error.rule, where);
+				}
+				ReadRow row;
+				row.filename = path;
+				row.failed = true;
+				row.status = "error";
+				row.document_index = index++;
+				row.detection = std::move(doc.detection);
+				row.warnings = std::move(doc.warnings);
+				row.error = std::move(doc.error);
+				if (bind.invoice) {
+					row.invoice = Value(bind.invoice_type);
+				}
+				parsed.push_back(std::move(row));
+				continue;
+			}
 			ReadRow row;
 			row.filename = path;
 			row.document_index = index++;
@@ -443,7 +464,7 @@ void ReadFunction(ClientContext &context, TableFunctionInput &input, DataChunk &
 				v = Value(ValidUtf8(row.filename));
 				break;
 			case Col::DocumentIndex:
-				v = row.failed ? Value(LogicalType::BIGINT) : Value::BIGINT(row.document_index);
+				v = row.document_index < 0 ? Value(LogicalType::BIGINT) : Value::BIGINT(row.document_index);
 				break;
 			case Col::Status:
 				v = Value(row.status);

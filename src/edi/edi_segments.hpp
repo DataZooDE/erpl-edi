@@ -115,6 +115,12 @@ bool LooksLikeX12(ByteView bytes);
 std::vector<EdiInterchange> ParseEdifact(ByteView bytes, ParseContext &ctx);
 std::vector<EdiInterchange> ParseX12(ByteView bytes, ParseContext &ctx);
 
+//! A segment's values as element → repetition → component, empty positions kept as "" (edi_segments().elements).
+using EdiElements = std::vector<std::vector<std::vector<std::string>>>;
+EdiElements Elements(const EdiSegmentRef &segment);
+//! The raw column for one message: {"envelope": [{"tag", "elements"}...], "segments": [...]} (ADR 0006, surface).
+std::string EdiRawJson(const EdiInterchange &interchange, const EdiMessage &message);
+
 //! A number as EDI writes it ("19,9" with mark ',', "-5", "1.179") → canonical decimal text ("19.9"); false if it is
 //! not a number. Both '.' and the given mark are accepted as the decimal separator; no thousands separators.
 bool EdiNumber(std::string_view text, char decimal_mark, std::string &out);
