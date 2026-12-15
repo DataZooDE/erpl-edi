@@ -1,0 +1,156 @@
+path,type_code,issue_date,due_dates,terms,means
+test/data/committed/akretion/xml/factur-x-basic.xml,380,20260131,20260302,PAIEMENT 30 JOURS NET,30
+test/data/committed/akretion/xml/factur-x-basicwl.xml,380,20260131,20260302,PAIEMENT 30 JOURS NET,30
+test/data/committed/akretion/xml/factur-x-en16931.xml,380,20260131,20260302,PAIEMENT 30 JOURS NET,30
+test/data/committed/akretion/xml/factur-x-extended.xml,380,20260131,20260302,PAIEMENT 30 JOURS NET,30
+test/data/committed/akretion/xml/factur-x-minimum.xml,380,20260131,,,
+test/data/committed/akretion/xml/ubl-21-en16931.xml,380,20260617,20260716,30 jours net,30
+test/data/committed/akretion/xml/ubl-21-extended-ctc-fr.xml,380,20260617,20260716,30 jours net,30
+test/data/committed/corpus/CII/EN16931_1_Teilrechnung.cii.xml,380,20180605,,"Zahlbar innerhalb 30 Tagen netto bis 04.07.2018, 3% Skonto innerhalb 10 Tagen bis 15.06.2018",
+test/data/committed/corpus/CII/EN16931_2_Teilrechnung.cii.xml,380,20180613,,"Zahlbar innerhalb 30 Tagen netto bis 04.07.2018, 3% Skonto innerhalb 10 Tagen bis 15.06.2018",
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,380,20180305,,"Zahlbar innerhalb 30 Tagen netto bis 04.04.2018, 3% Skonto innerhalb 10 Tagen bis 15.03.2018",58
+test/data/committed/corpus/CII/EN16931_Betriebskostenabrechnung.cii.xml,380,20180305,20180404,,
+test/data/committed/corpus/CII/EN16931_Einfach.cii.xml,380,20180305,,"Zahlbar innerhalb 30 Tagen netto bis 04.04.2018, 3% Skonto innerhalb 10 Tagen bis 15.03.2018",
+test/data/committed/corpus/CII/EN16931_Einfach_DueDate.cii.xml,380,20180305,20190305,,
+test/data/committed/corpus/CII/EN16931_Einfach_negativePaymentDue.cii.xml,380,20180305,,,
+test/data/committed/corpus/CII/EN16931_Elektron.cii.xml,204,20180425,,Zahlbar sofort rein netto,58
+test/data/committed/corpus/CII/EN16931_ElektronischeAdresse.cii.xml,387,20181001,,Die Leistung wurde erbracht im Zeitraum zwischen Übergabe und Rückgabe. Der Rechnungsbetrag wird über Ihre MasterCard-Kreditkarte abgebucht. Dies ist keine Aufforderung zur Zahlung. Rechnung für Ihre Unterlagen.,
+test/data/committed/corpus/CII/EN16931_Gutschrift.cii.xml,389,20180305,,Der Betrag wird ihrem Kundenkonto gutgeschrieben und mit der nächsten Rechnung verrechnet.,
+test/data/committed/corpus/CII/EN16931_Haftpflichtversicherung_Versicherungssteuer.cii.xml,575,20181206,,"Einen zu zahlenden Beitrag überweisen Sie bitte auf folgende Bankverbindung: IBAN DE75123456780000001234, BIC WELADED1MST, Sparkasse Musterstadt Ost.
+Einfacher für Sie ist es, wenn Sie uns ein SEPA-Lastschriftmandat erteilen. Wir würden dann zu der Fälligkeit 06.12.2018 den Beitrag von dem uns bekannten Konto abbuchen. In diesem Fall würden Sie, sofern sich keine Beitragsänderung ergibt, zukünftig keine Zwischenrechnung erhalten.
+
+Beitragsgutschriften aus Ihrem Vertrag erstatten wir per Scheck.",
+test/data/committed/corpus/CII/EN16931_Innergemeinschaftliche_Lieferungen.cii.xml,389,20181031,20181130,,58
+test/data/committed/corpus/CII/EN16931_Kraftfahrversicherung_Bruttopreise.cii.xml,575,20180311,,"Einen zu zahlenden Beitrag überweisen Sie bitte auf folgende Bankverbindung:
+DE75123456780000001234, BIC WELADED1MST, Sparkasse Musterstadt Ost. Einfacher für Sie ist es, wenn Sie uns ein SEPA-Lastschriftmandat erteilen. Wir würden dann zu den Fälligkeiten 01.07.2018, 01.10.2018 den jeweiligen Beitrag von dem uns bekannten Konto abbuchen. In diesem Fall würden Sie, sofern sich keine Beitragsänderung ergibt, zukünftig keine Zwischenrechnung erhalten.
+Beitragsgutschriften aus Ihrem Vertrag erstatten wir per Scheck.
+Rabattservice: Wenn Sie im laufenden Kalenderjahr nur einen Kfz-Haftpflichtschaden oder nur einen Vollkaskoschaden melden, gilt für Sie der Rabattretter.",
+test/data/committed/corpus/CII/EN16931_Miete.cii.xml,387,20181001,,Die Leistung wurde erbracht im Zeitraum zwischen Übergabe und Rückgabe. Der Rechnungsbetrag wird über Ihre MasterCard-Kreditkarte abgebucht. Dies ist keine Aufforderung zur Zahlung. Rechnung für Ihre Unterlagen.,
+test/data/committed/corpus/CII/EN16931_OEPNV.cii.xml,380,20180920,20181003,Zahlungsbedingungen: Der Rechnungsbetrag wurde bereits beglichen.,30
+test/data/committed/corpus/CII/EN16931_Physiotherapeut.cii.xml,380,20181003,20181121,Den Rechnungsbetrag überweisen Sie bitte bis zum 21.11.2018 auf das unten angegebene Konto.,30
+test/data/committed/corpus/CII/EN16931_Rabatte.cii.xml,380,20180605,,"Zahlbar innerhalb 30 Tagen netto bis 04.07.2018, 3% Skonto innerhalb 10 Tagen bis 15.06.2018",
+test/data/committed/corpus/CII/EN16931_RechnungsUebertragung.cii.xml,380,20181001,,Die Leistung wurde erbracht im Zeitraum zwischen Übergabe und Rückgabe. Der Rechnungsbetrag wird über Ihre MasterCard-Kreditkarte abgebucht. Dies ist keine Aufforderung zur Zahlung. Rechnung für Ihre Unterlagen.,
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,384,20180916,,,
+test/data/committed/corpus/CII/EN16931_Reisekostenabrechnung.cii.xml,380,20180713,,"Zahlbar innerhalb 30 Tagen netto bis 12.08.2018, 3% Skonto innerhalb 10 Tagen bis 15.03.2018",
+test/data/committed/corpus/CII/EN16931_SEPA_Prenotification.cii.xml,380,20180305,,"Der Betrag in Höhe von EUR 529,87 wird am 20.03.2018 von Ihrem Konto per SEPA-Lastschrift eingezogen.",59
+test/data/committed/corpus/CII/EN16931_Sachversicherung_berechneter_Steuersatz.cii.xml,575,20180418,,"Einen zu zahlenden Beitrag überweisen Sie bitte auf folgende Bankverbindung: IBAN DE75123456780000001234, BIC WELADED1MST, Sparkasse Musterstadt Ost.
+Einfacher für Sie ist es, wenn Sie uns ein SEPA-Lastschriftmandat erteilen. Wir würden dann zu der Fälligkeit 21.05.2018 den Beitrag von dem uns bekannten Konto abbuchen. In diesem Fall würden Sie, sofern sich keine Beitragsänderung ergibt, zukünftig keine Zwischenrechnung erhalten.
+Beitragsgutschriften aus Ihrem Vertrag erstatten wir per Scheck.",
+test/data/committed/corpus/CII/XRECHNUNG_Betriebskostenabrechnung.cii.xml,380,20241115,20241215,,58
+test/data/committed/corpus/CII/XRECHNUNG_Einfach.cii.xml,380,20241115,,"Zahlbar innerhalb 30 Tagen netto bis 15.12.2024, 3% Skonto innerhalb 10 Tagen bis 25.11.2024",58
+test/data/committed/corpus/CII/XRECHNUNG_Elektron.cii.xml,877,20241115,,Zahlbar sofort rein netto,58
+test/data/committed/corpus/CII/XRECHNUNG_Reisekostenabrechnung.cii.xml,380,20241115,,"Zahlbar innerhalb 30 Tagen netto bis 15.12.2024, 3% Skonto innerhalb 10 Tagen bis 25.11.2024",58
+test/data/committed/corpus/CII/not_validating_full_invoice_based_onTest_EeISI_300_CENfullmodel.cii.xml,380,20181112,20181130,total amount,4
+test/data/committed/corpus/UBL/EN16931_1_Teilrechnung.ubl.xml,380,20180605,,"Zahlbar innerhalb 30 Tagen netto bis 04.07.2018, 3% Skonto innerhalb 10 Tagen bis 15.06.2018",
+test/data/committed/corpus/UBL/EN16931_2_Teilrechnung.ubl.xml,380,20180613,,"Zahlbar innerhalb 30 Tagen netto bis 04.07.2018, 3% Skonto innerhalb 10 Tagen bis 15.06.2018",
+test/data/committed/corpus/UBL/EN16931_AbweichenderZahlungsempf.ubl.xml,380,20180305,,"Zahlbar innerhalb 30 Tagen netto bis 04.04.2018, 3% Skonto innerhalb 10 Tagen bis 15.03.2018",58
+test/data/committed/corpus/UBL/EN16931_Betriebskostenabrechnung.ubl.xml,380,20180305,20180404,,
+test/data/committed/corpus/UBL/EN16931_Einfach.ubl.xml,380,20180305,,"Zahlbar innerhalb 30 Tagen netto bis 04.04.2018, 3% Skonto innerhalb 10 Tagen bis 15.03.2018",
+test/data/committed/corpus/UBL/EN16931_Einfach_DueDate.ubl.xml,380,20180305,20190305,,
+test/data/committed/corpus/UBL/EN16931_Einfach_negativePaymentDue.ubl.xml,380,20180305,,,
+test/data/committed/corpus/UBL/EN16931_Elektron.ubl.xml,204,20180425,,Zahlbar sofort rein netto,58
+test/data/committed/corpus/UBL/EN16931_ElektronischeAdresse.ubl.xml,387,20181001,,Die Leistung wurde erbracht im Zeitraum zwischen Übergabe und Rückgabe. Der Rechnungsbetrag wird über Ihre MasterCard-Kreditkarte abgebucht. Dies ist keine Aufforderung zur Zahlung. Rechnung für Ihre Unterlagen.,
+test/data/committed/corpus/UBL/EN16931_Gutschrift.ubl.xml,389,20180305,,Der Betrag wird ihrem Kundenkonto gutgeschrieben und mit der nächsten Rechnung verrechnet.,
+test/data/committed/corpus/UBL/EN16931_Haftpflichtversicherung_Versicherungssteuer.ubl.xml,575,20181206,,"Einen zu zahlenden Beitrag überweisen Sie bitte auf folgende Bankverbindung: IBAN DE75123456780000001234, BIC WELADED1MST, Sparkasse Musterstadt Ost.
+Einfacher für Sie ist es, wenn Sie uns ein SEPA-Lastschriftmandat erteilen. Wir würden dann zu der Fälligkeit 06.12.2018 den Beitrag von dem uns bekannten Konto abbuchen. In diesem Fall würden Sie, sofern sich keine Beitragsänderung ergibt, zukünftig keine Zwischenrechnung erhalten.
+
+Beitragsgutschriften aus Ihrem Vertrag erstatten wir per Scheck.",
+test/data/committed/corpus/UBL/EN16931_Innergemeinschaftliche_Lieferungen.ubl.xml,389,20181031,20181130,,58
+test/data/committed/corpus/UBL/EN16931_Kraftfahrversicherung_Bruttopreise.ubl.xml,575,20180311,,"Einen zu zahlenden Beitrag überweisen Sie bitte auf folgende Bankverbindung:
+DE75123456780000001234, BIC WELADED1MST, Sparkasse Musterstadt Ost. Einfacher für Sie ist es, wenn Sie uns ein SEPA-Lastschriftmandat erteilen. Wir würden dann zu den Fälligkeiten 01.07.2018, 01.10.2018 den jeweiligen Beitrag von dem uns bekannten Konto abbuchen. In diesem Fall würden Sie, sofern sich keine Beitragsänderung ergibt, zukünftig keine Zwischenrechnung erhalten.
+Beitragsgutschriften aus Ihrem Vertrag erstatten wir per Scheck.
+Rabattservice: Wenn Sie im laufenden Kalenderjahr nur einen Kfz-Haftpflichtschaden oder nur einen Vollkaskoschaden melden, gilt für Sie der Rabattretter.",
+test/data/committed/corpus/UBL/EN16931_Miete.ubl.xml,387,20181001,,Die Leistung wurde erbracht im Zeitraum zwischen Übergabe und Rückgabe. Der Rechnungsbetrag wird über Ihre MasterCard-Kreditkarte abgebucht. Dies ist keine Aufforderung zur Zahlung. Rechnung für Ihre Unterlagen.,
+test/data/committed/corpus/UBL/EN16931_OEPNV.ubl.xml,380,20180920,20181003,Zahlungsbedingungen: Der Rechnungsbetrag wurde bereits beglichen.,30
+test/data/committed/corpus/UBL/EN16931_Physiotherapeut.ubl.xml,380,20181003,20181121,Den Rechnungsbetrag überweisen Sie bitte bis zum 21.11.2018 auf das unten angegebene Konto.,30
+test/data/committed/corpus/UBL/EN16931_Rabatte.ubl.xml,380,20180605,,"Zahlbar innerhalb 30 Tagen netto bis 04.07.2018, 3% Skonto innerhalb 10 Tagen bis 15.06.2018",
+test/data/committed/corpus/UBL/EN16931_RechnungsUebertragung.ubl.xml,380,20181001,,Die Leistung wurde erbracht im Zeitraum zwischen Übergabe und Rückgabe. Der Rechnungsbetrag wird über Ihre MasterCard-Kreditkarte abgebucht. Dies ist keine Aufforderung zur Zahlung. Rechnung für Ihre Unterlagen.,
+test/data/committed/corpus/UBL/EN16931_Rechnungskorrektur.ubl.xml,384,20180916,,,
+test/data/committed/corpus/UBL/EN16931_Reisekostenabrechnung.ubl.xml,380,20180713,,"Zahlbar innerhalb 30 Tagen netto bis 12.08.2018, 3% Skonto innerhalb 10 Tagen bis 15.03.2018",
+test/data/committed/corpus/UBL/EN16931_SEPA_Prenotification.ubl.xml,380,20180305,,"Der Betrag in Höhe von EUR 529,87 wird am 20.03.2018 von Ihrem Konto per SEPA-Lastschrift eingezogen.",59
+test/data/committed/corpus/UBL/EN16931_Sachversicherung_berechneter_Steuersatz.ubl.xml,575,20180418,,"Einen zu zahlenden Beitrag überweisen Sie bitte auf folgende Bankverbindung: IBAN DE75123456780000001234, BIC WELADED1MST, Sparkasse Musterstadt Ost.
+Einfacher für Sie ist es, wenn Sie uns ein SEPA-Lastschriftmandat erteilen. Wir würden dann zu der Fälligkeit 21.05.2018 den Beitrag von dem uns bekannten Konto abbuchen. In diesem Fall würden Sie, sofern sich keine Beitragsänderung ergibt, zukünftig keine Zwischenrechnung erhalten.
+Beitragsgutschriften aus Ihrem Vertrag erstatten wir per Scheck.",
+test/data/committed/corpus/UBL/XRECHNUNG_Betriebskostenabrechnung.ubl.xml,380,20241115,20241215,,58
+test/data/committed/corpus/UBL/XRECHNUNG_Einfach.ubl.xml,380,20241115,,"Zahlbar innerhalb 30 Tagen netto bis 15.12.2024, 3% Skonto innerhalb 10 Tagen bis 25.11.2024",58
+test/data/committed/corpus/UBL/XRECHNUNG_Elektron.ubl.xml,877,20241115,,Zahlbar sofort rein netto,58
+test/data/committed/corpus/UBL/XRECHNUNG_Reisekostenabrechnung.ubl.xml,380,20241115,,"Zahlbar innerhalb 30 Tagen netto bis 15.12.2024, 3% Skonto innerhalb 10 Tagen bis 25.11.2024",58
+test/data/committed/corpus/UBL/not_validating_full_invoice_based_onTest_EeISI_300_CENfullmodel.ubl.xml,380,20181112,20181130,total amount,
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,381,20190923,,,1
+test/data/committed/kosit/extension/04.01a-INVOICE_ubl.xml,380,20190515,,Zahlbar innerhalb 14 Tagen nach Erhalt der Rechnung.,31
+test/data/committed/kosit/extension/04.02a-INVOICE_ubl.xml,380,20190515,,Zahlbar innerhalb 14 Tagen nach Erhalt der Rechnung.,59
+test/data/committed/kosit/extension/04.03a-INVOICE_ubl.xml,877,20190515,,Zahlbar innerhalb 14 Tagen nach Erhalt der Rechnung.,31
+test/data/committed/kosit/extension/04.04a-INVOICE_ubl.xml,877,20210714,,"Zahlung ohne Abzug bis zum 13.08.2021 bei uns
+            eingehend.",58
+test/data/committed/kosit/extension/04.05a-INVOICE_uncefact.xml,380,20200103,20200117,,30
+test/data/committed/kosit/extension/05.01a-INVOICE_ubl.xml,380,20160404,,Zahlbar sofort ohne Abzug.,58
+test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml,380,20160404,,Zahlbar sofort ohne Abzug.,58
+test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,380,20160404,,Zahlbar sofort ohne Abzug.,58
+test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,380,20160621,,Bitte überweisen Sie den Betrag innerhalb von 14 Tagen auf unten stehendes Konto. Das Rechnungsdatum entspricht dem Versanddatum.,58
+test/data/committed/kosit/standard/01.02a-INVOICE_uncefact.xml,380,20160621,,Bitte überweisen Sie den Betrag innerhalb von 14 Tagen auf unten stehendes Konto. Das Rechnungsdatum entspricht dem Versanddatum.,58
+test/data/committed/kosit/standard/01.03a-INVOICE_ubl.xml,380,20160624,,"Fällig sofort, ohne Abzug",58
+test/data/committed/kosit/standard/01.03a-INVOICE_uncefact.xml,380,20160624,,"Fällig sofort, ohne Abzug",58
+test/data/committed/kosit/standard/01.04a-INVOICE_ubl.xml,380,20160616,,"Wir möchten Sie bitten, die Teilnahmegebühr iHv. 120,00 € innerhalb von 14 Tagen auf das oben genannte Konto unter Angabe der Rechnungsnummer 1234/78/901 zu überweisen.",58
+test/data/committed/kosit/standard/01.04a-INVOICE_uncefact.xml,380,20160616,,"Wir möchten Sie bitten, die Teilnahmegebühr iHv. 120,00 € innerhalb von 14 Tagen auf das oben genannte Konto unter Angabe der Rechnungsnummer 1234/78/901 zu überweisen.",58
+test/data/committed/kosit/standard/01.05a-INVOICE_ubl.xml,380,20150424,,14 Tage,58
+test/data/committed/kosit/standard/01.05a-INVOICE_uncefact.xml,380,20150424,,14 Tage,58
+test/data/committed/kosit/standard/01.06a-INVOICE_ubl.xml,380,20160706,,Bitte überweisen Sie den Gesamtbetrag in Höhe von EUR […] innerhalb von […] Tagen ohne Abzug auf unser Konto IBAN […] bei […] BIC […].,58
+test/data/committed/kosit/standard/01.06a-INVOICE_uncefact.xml,380,20160706,,Bitte überweisen Sie den Gesamtbetrag in Höhe von EUR […] innerhalb von […] Tagen ohne Abzug auf unser Konto IBAN […] bei […] BIC […].,58
+test/data/committed/kosit/standard/01.07a-INVOICE_ubl.xml,380,20160630,20160814,Bis zum 14.08.2016 ohne Abzug,58
+test/data/committed/kosit/standard/01.07a-INVOICE_uncefact.xml,380,20160630,20160814,Bis zum 14.08.2016 ohne Abzug,58
+test/data/committed/kosit/standard/01.08a-INVOICE_ubl.xml,380,20160118,20160201,Die Zahlung wird als Teilleistung monatl. Erbracht und ist monatl. zum letzten Werktag fällig. …,58
+test/data/committed/kosit/standard/01.08a-INVOICE_uncefact.xml,380,20160118,20160201,Die Zahlung wird als Teilleistung monatl. Erbracht und ist monatl. zum letzten Werktag fällig. …,58
+test/data/committed/kosit/standard/01.09a-INVOICE_ubl.xml,380,20160406,20160420,,58
+test/data/committed/kosit/standard/01.09a-INVOICE_uncefact.xml,380,20160406,20160420,,58
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,380,20160627,,"#SKONTO#TAGE=7#PROZENT=2.00#
+#SKONTO#TAGE=14#PROZENT=1.00#
+#SKONTO#TAGE=30#PROZENT=0.00#",58
+test/data/committed/kosit/standard/01.10a-INVOICE_uncefact.xml,380,20160627,,"#SKONTO#TAGE=7#PROZENT=2.00#
+#SKONTO#TAGE=14#PROZENT=1.00#
+#SKONTO#TAGE=30#PROZENT=0.00#",58
+test/data/committed/kosit/standard/01.11a-INVOICE_ubl.xml,380,20160223,20160308,,58
+test/data/committed/kosit/standard/01.11a-INVOICE_uncefact.xml,380,20160223,20160308,,58
+test/data/committed/kosit/standard/01.12a-INVOICE_ubl.xml,380,20160302,20160316,,58
+test/data/committed/kosit/standard/01.12a-INVOICE_uncefact.xml,380,20160302,20160316,,58
+test/data/committed/kosit/standard/01.13a-INVOICE_ubl.xml,380,20150109,20150124,Bitte überweisen Sie bis zum 24.01.2015 auf das unten aufgeführte Konto.,58
+test/data/committed/kosit/standard/01.13a-INVOICE_uncefact.xml,380,20150109,20150124,Bitte überweisen Sie bis zum 24.01.2015 auf das unten aufgeführte Konto.,58
+test/data/committed/kosit/standard/01.14a-INVOICE_ubl.xml,380,20180413,20180413,,58
+test/data/committed/kosit/standard/01.14a-INVOICE_uncefact.xml,380,20180413,20180413,,58
+test/data/committed/kosit/standard/01.15a-INVOICE_ubl.xml,380,20171211,20180110,"Bei Zahlungen binnen 14 Tagen, 2% Skonto",58
+test/data/committed/kosit/standard/01.15a-INVOICE_uncefact.xml,380,20171211,20180110,"Bei Zahlungen binnen 14 Tagen, 2% Skonto",58
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,380,20160404,,Zahlbar sofort ohne Abzug.,58
+test/data/committed/kosit/standard/01.17a-INVOICE_uncefact.xml,380,20160404,,Zahlbar sofort ohne Abzug.,58
+test/data/committed/kosit/standard/01.18a-INVOICE_ubl.xml,384,20150424,,14 Tage,58
+test/data/committed/kosit/standard/01.18a-INVOICE_uncefact.xml,384,20150424,,14 Tage,58
+test/data/committed/kosit/standard/01.19a-INVOICE_ubl.xml,380,20150424,,14 Tage; bitte die Zahlung per PayPal über die angegebene Email-Adresse durchführen,68
+test/data/committed/kosit/standard/01.19a-INVOICE_uncefact.xml,380,20150424,,14 Tage; bitte die Zahlung per PayPal über die angegebene Email-Adresse durchführen,68
+test/data/committed/kosit/standard/01.20a-INVOICE_ubl.xml,389,20210125,20210204,Zahlbar unter Angabe der Rechungs- und Debitornummer sofort netto Kasse; fällig zum 04.02.2021 ohne Abzug,42
+test/data/committed/kosit/standard/01.20a-INVOICE_uncefact.xml,389,20210125,20210204,Zahlbar unter Angabe der Rechungs- und Debitornummer sofort netto Kasse; fällig zum 04.02.2021 ohne Abzug,42
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,380,20201127,20201227,"10 Tage 3% Skonto, 30 Tage netto",58
+test/data/committed/kosit/standard/01.21a-INVOICE_uncefact.xml,380,20201127,20201227,"10 Tage 3% Skonto, 30 Tage netto",58
+test/data/committed/kosit/standard/02.01a-INVOICE_ubl.xml,380,20180413,20180413,Bitte überweisen Sie bis zum 24.01.2015 auf das unten aufgeführte Konto.,58
+test/data/committed/kosit/standard/02.01a-INVOICE_uncefact.xml,380,20180413,20180413,Bitte überweisen Sie bis zum 24.01.2015 auf das unten aufgeführte Konto.,58
+test/data/committed/kosit/standard/02.02a-INVOICE_ubl.xml,380,20180413,20180413,Bitte überweisen Sie bis zum 24.01.2015 auf das unten aufgeführte Konto.,58
+test/data/committed/kosit/standard/02.02a-INVOICE_uncefact.xml,380,20180413,20180413,Bitte überweisen Sie bis zum 24.01.2015 auf das unten aufgeführte Konto.,58
+test/data/committed/kosit/standard/02.03a-INVOICE_ubl.xml,380,20180413,20180413,Bitte überweisen Sie bis zum 24.01.2015 auf das unten aufgeführte Konto.,58
+test/data/committed/kosit/standard/02.03a-INVOICE_uncefact.xml,380,20180413,20180413,Bitte überweisen Sie bis zum 24.01.2015 auf das unten aufgeführte Konto.,58
+test/data/committed/kosit/standard/02.04a-INVOICE_ubl.xml,380,20180413,20180413,Bitte überweisen Sie bis zum 24.01.2015 auf das unten aufgeführte Konto.,58
+test/data/committed/kosit/standard/02.04a-INVOICE_uncefact.xml,380,20180413,20180413,Bitte überweisen Sie bis zum 24.01.2015 auf das unten aufgeführte Konto.,58
+test/data/committed/kosit/standard/02.05a-INVOICE_ubl.xml,380,20190820,20190829,Bitte überweisen Sie bis zum …,58
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,380,20190820,20190829,Bitte überweisen Sie bis zum …,58
+test/data/committed/kosit/standard/02.06a-INVOICE_ubl.xml,380,20190820,20190829,Bitte überweisen Sie bis zum …,58
+test/data/committed/kosit/standard/02.06a-INVOICE_uncefact.xml,380,20190820,20190829,Bitte überweisen Sie bis zum …,58
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,380,20190228,20190314,Dieses Guthaben werden wir auf Ihr Konto erstatten.,59
+test/data/committed/kosit/standard/03.01a-INVOICE_uncefact.xml,380,20190228,20190314,Dieses Guthaben werden wir auf Ihr Konto erstatten.,59
+test/data/committed/kosit/standard/03.02a-INVOICE_ubl.xml,380,20171211,20180110,"Bei Zahlungen binnen 14 Tagen, 2% Skonto",48
+test/data/committed/kosit/standard/03.02a-INVOICE_uncefact.xml,380,20171211,20180110,"Bei Zahlungen binnen 14 Tagen, 2% Skonto",48
+test/data/committed/kosit/standard/03.03a-INVOICE_ubl.xml,380,20171211,20180110,"Bei Zahlungen binnen 14 Tagen, 2% Skonto",48
+test/data/committed/kosit/standard/03.03a-INVOICE_uncefact.xml,380,20171211,20180110,"Bei Zahlungen binnen 14 Tagen, 2% Skonto",48
+test/data/committed/kosit/standard/03.04a-INVOICE_ubl.xml,380,20180605,20190314,Dieses Guthaben werden wir auf Ihr Konto erstatten.,59
+test/data/committed/kosit/standard/03.04a-INVOICE_uncefact.xml,380,20180605,20190314,Dieses Guthaben werden wir auf Ihr Konto erstatten.,59
+test/data/committed/kosit/standard/03.05a-INVOICE_ubl.xml,380,20180605,20190314,Dieses Guthaben werden wir auf Ihr Konto erstatten.,59
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,380,20180605,20190314,Dieses Guthaben werden wir auf Ihr Konto erstatten.,59
+test/data/committed/kosit/standard/03.06a-INVOICE_ubl.xml,380,20210423,20210428,,58
+test/data/committed/kosit/standard/03.06a-INVOICE_uncefact.xml,380,20210423,20210428,,58
+test/data/committed/kosit/standard/03.07a-INVOICE_ubl.xml,380,20180413,20180413,Beschreibung 1: Bitte überweisen Sie bis zum 13.04.2018 auf das unten aufgeführte Konto.,58
+test/data/committed/kosit/standard/03.07a-INVOICE_uncefact.xml,380,20180413,20180413,Beschreibung 1: Bitte überweisen Sie bis zum 13.04.2018 auf das unten aufgeführte Konto.,58
