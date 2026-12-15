@@ -77,13 +77,14 @@ It is part of the [erpl](https://erpl.io) family, next to
 ## 🚀 Install
 
 ```text
--- start DuckDB with `duckdb -unsigned`, or in a client: SET allow_unsigned_extensions = true (before any LOAD)
+-- start DuckDB with `duckdb -unsigned` (the setting cannot be changed while the database runs)
 INSTALL erpl_edi FROM 'https://get.erpl.io';
 LOAD erpl_edi;
 ```
 
 The builds on get.erpl.io are not signed by DuckDB, so DuckDB loads them only with unsigned extensions allowed. In
-Python: `duckdb.connect(config={'allow_unsigned_extensions': 'true'})`. Once erpl_edi is a DuckDB community extension,
+Python: `duckdb.connect(config={'allow_unsigned_extensions': 'true'})`; other clients take the same option when they open
+the database. Once erpl_edi is a DuckDB community extension,
 `INSTALL erpl_edi FROM community` installs a signed build and this setting is no longer needed.
 
 ## ⚡ Quick start

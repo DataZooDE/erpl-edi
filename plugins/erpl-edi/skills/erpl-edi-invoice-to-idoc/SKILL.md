@@ -15,6 +15,7 @@ description: >
 ## Setup
 
 ```text
+-- get.erpl.io builds are not DuckDB-signed: start `duckdb -unsigned` (Python: config={'allow_unsigned_extensions': 'true'})
 INSTALL erpl_edi FROM 'https://get.erpl.io';
 LOAD erpl_edi;
 INSTALL erpl_idoc FROM community;   -- only for records, rejections, validation and the file
