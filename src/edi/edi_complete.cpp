@@ -1124,17 +1124,19 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 	if (!v.lines.empty()) {
 		Settle(t.line_net, line_sum, "totals.line_net", "the sum of the lines (BT-106)", "adding the top-level lines", pr);
 	}
+	// a computed 0 without allowances (charges) is left out; a given one is kept, as the document had it
+	const bool allowances_given = !t.allowances.empty(), charges_given = !t.charges.empty();
 	if (!v.allowances_charges.empty() || !t.allowances.empty()) {
 		Settle(t.allowances, allowances, "totals.allowances", "the sum of allowances (BT-107)", "adding the allowances", pr);
 	}
 	if (!v.allowances_charges.empty() || !t.charges.empty()) {
 		Settle(t.charges, charges, "totals.charges", "the sum of charges (BT-108)", "adding the charges", pr);
 	}
-	if (t.allowances == "0.00" && allowances.IsZero() && std::none_of(v.allowances_charges.begin(), v.allowances_charges.end(),
+	if (!allowances_given && t.allowances == "0.00" && allowances.IsZero() && std::none_of(v.allowances_charges.begin(), v.allowances_charges.end(),
 	                                                                   [](const AllowanceCharge &a) { return !a.is_charge; })) {
 		t.allowances.clear();
 	}
-	if (t.charges == "0.00" && std::none_of(v.allowances_charges.begin(), v.allowances_charges.end(),
+	if (!charges_given && t.charges == "0.00" && std::none_of(v.allowances_charges.begin(), v.allowances_charges.end(),
 	                                        [](const AllowanceCharge &a) { return a.is_charge; })) {
 		t.charges.clear();
 	}

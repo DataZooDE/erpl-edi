@@ -125,6 +125,10 @@ TEST_CASE("complete: totals, line amounts and the VAT breakdown are computed", "
 	CHECK(v.totals.line_net == "239.97");
 	CHECK(v.totals.charges == "4.90");
 	CHECK(v.totals.allowances.empty()); // no document allowance: BT-107 stays out
+	auto given = Plain(); // ... unless the input gave it: a round trip keeps the document's 0.00
+	given.totals.allowances = "0.00";
+	CompleteInvoice(given, UBL);
+	CHECK(given.totals.allowances == "0.00");
 	CHECK(v.totals.tax_exclusive == "244.87");
 	CHECK(v.totals.tax == "46.53");
 	CHECK(v.totals.tax_inclusive == "291.40");
