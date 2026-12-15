@@ -49,10 +49,8 @@ TO '$RUN/lossless/manifest.csv' (HEADER false);
 " >/dev/null
 sed -i "s|,\([a-z-]*/\)|,$RUN/lossless/\1|" "$RUN/lossless/manifest.csv"
 
-if [ -f examples/05_billing_to_xrechnung.sql ]; then
-	mkdir -p "$RUN/example"
-	(cd "$RUN/example" && "$OLDPWD/$DUCKDB" -unsigned -no-agent -c "LOAD '$OLDPWD/$EXT'; .read $OLDPWD/examples/05_billing_to_xrechnung.sql" >/dev/null)
-fi
+# the example writes build/example-out/xrechnung/*.xml (and checks its own values)
+scripts/run_examples.sh examples/05_billing_to_xrechnung.sql >/dev/null || { echo "example 05 failed"; exit 1; }
 
 failed=0
 kosit() { # scenario dir files...
@@ -76,7 +74,7 @@ shopt -s nullglob
 # one report directory per input directory: the reports are named after the file
 kosit xrechnung "$RUN/report-xrechnung-ubl" "$RUN"/xrechnung-ubl/*.xml
 kosit xrechnung "$RUN/report-xrechnung-cii" "$RUN"/xrechnung-cii/*.xml
-kosit xrechnung "$RUN/report-example" "$RUN"/example/out/*.xml
+kosit xrechnung "$RUN/report-example" build/example-out/xrechnung/*.xml
 kosit peppol "$RUN/report-peppol" "$RUN"/peppol/*.xml
 cii=("$RUN"/cii/*.xml)
 if [ ${#cii[@]} -gt 0 ]; then

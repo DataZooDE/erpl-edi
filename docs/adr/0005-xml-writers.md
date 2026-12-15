@@ -9,7 +9,9 @@ than an error here, and a value that disappears without a word is worse than bot
 
 ## The surface
 
-```sql
+A sketch of the shape (`...` stands for more fields); runnable versions are in guide 05 and example 05.
+
+```text
 -- the usual source: an invoice header table and a line table
 CREATE VIEW billing AS
 SELECT h.number, h.issue_date, h.currency, h.buyer_reference,

@@ -50,6 +50,11 @@ It is part of the [erpl](https://erpl.io) family, next to
 - **Errors you can act on.** Every problem has a stable rule (`read.no_files`, `xml.doctype`,
   `map.value`, …), the file and, where there is one, the fix. `error` and `warnings` are structs, so
   an inbox report is a `GROUP BY error.rule`. [All rules](docs/guides/03-errors.md).
+- **Write e-invoices from billing tables.** `COPY (SELECT * FROM billing) TO 'out' (FORMAT xrechnung)`
+  writes one XRechnung per row; `peppol`, `ubl` and `cii` work the same way. Totals and the VAT breakdown
+  are computed when left out and checked when given. `check_invoice` lists every problem first, each with
+  field, business term and remedy (`'Stk' is not a UN/ECE unit; pieces are H87 or C62`). The official
+  KoSIT validator and Mustang accept every file written from the test corpus. [Guide](docs/guides/05-writing-invoices.md).
 - **Structural validation with an XPath.** `validate_document` checks each file against the XSD of its
   detected profile (Factur-X/ZUGFeRD MINIMUM … EXTENDED, XRechnung, UBL 2.1) and returns one row per
   violation. `document_valid(content)` is the boolean form. The rules are compiled in; nothing is downloaded.
@@ -61,7 +66,8 @@ It is part of the [erpl](https://erpl.io) family, next to
 | Read ZUGFeRD/Factur-X (PDF, XML), XRechnung CII/UBL, Peppol BIS invoices and credit notes | ✅ |
 | Detect Order-X, ZUGFeRD 1.0 | ✅ (detected, `raw` only) |
 | Structural (XSD) validation: CII profiles, XRechnung, UBL 2.1 (`validate_document`, `document_valid`) | ✅ |
-| Write XRechnung / Peppol / ZUGFeRD PDF/A-3, KSeF, XAdES | planned (P2) |
+| Write XRechnung (UBL, CII), Peppol BIS, EN 16931 UBL and CII (`COPY … (FORMAT xrechnung)`, `to_xrechnung`, `check_invoice`); every file accepted by KoSIT and Mustang in `make oracle` | ✅ |
+| Write ZUGFeRD PDF/A-3, KSeF, XAdES | planned |
 | EDIFACT / X12 / VDA, other document classes | planned (P3/P4) |
 | LLM extraction from plain PDFs | planned (P5) |
 | E-invoices → SAP INVOIC02 IDocs, composing [`erpl_idoc`](https://github.com/DataZooDE/erpl-idoc) | preview (P6 slice) |
@@ -155,6 +161,28 @@ FROM read_invoice('test/data/committed/**', ignore_errors := true)
 WHERE status = 'error';
 ```
 
+Writing goes the other way. One row per invoice, with columns named as in `erpl_edi_model()`; the totals and
+the VAT breakdown are computed. `check_invoice` lists what is missing before anything is written:
+
+```sql
+CREATE TABLE billing AS
+SELECT 'RE-2026-0001' AS number, DATE '2026-12-15' AS issue_date, DATE '2027-01-14' AS due_date, 'EUR' AS currency,
+       '04011000-12345-34' AS buyer_reference,
+       {'name': 'Muster GmbH', 'vat_id': 'DE123456789', 'address': {'city': 'Berlin', 'postcode': '10115', 'country': 'DE'},
+        'contact': {'name': 'Erika Muster', 'phone': '+49 30 123', 'email': 'rechnung@muster.example'},
+        'electronic_address': {'scheme': 'EM', 'id': 'rechnung@muster.example'}} AS seller,
+       {'name': 'Kunde AG', 'address': {'city': 'Hamburg', 'postcode': '20095', 'country': 'DE'},
+        'electronic_address': {'scheme': 'EM', 'id': 'eingang@kunde.example'}} AS buyer,
+       {'means_code': '58', 'accounts': [{'iban': 'DE02120300000000202051'}]} AS payment,
+       [{'quantity': 3, 'unit': 'H87', 'price': {'net': 19.99}, 'vat': {'category': 'S', 'rate': 19}, 'item': {'name': 'Pumpe'}}] AS lines;
+
+SELECT number, check_invoice(b, 'xrechnung') AS problems FROM billing b;
+
+COPY (SELECT * FROM billing) TO 'out/xrechnung' (FORMAT xrechnung);
+
+SELECT number, totals.tax, totals.payable FROM read_invoice('out/xrechnung/*.xml');
+```
+
 ## 🏭 Into SAP: invoices as INVOIC02 IDocs (preview)
 
 `invoice_to_invoic02` turns `read_invoice` rows into INVOIC02 IDoc records for SAP's inbound invoice
@@ -216,6 +244,7 @@ documented and which are still assumptions.
 | [02 Structural validation](docs/guides/02-validation.md) | `validate_document` / `document_valid`, schema per profile, XPath findings, rules |
 | [03 Errors and warnings](docs/guides/03-errors.md) | every rule: what it means, where it shows up, what to do |
 | [04 Invoices into SAP as INVOIC02 IDocs](docs/guides/04-invoices-to-sap-idocs.md) | `invoice_to_invoic02`, the mapping table, rejections, validating and writing with erpl_idoc |
+| [05 Writing e-invoices](docs/guides/05-writing-invoices.md) | billing tables to XRechnung, Peppol, UBL and CII: the row shape, `check_invoice`, `COPY … (FORMAT xrechnung)`, `to_xrechnung`, what is computed and checked |
 | [Contracts (developers)](docs/dev/CONTRACTS.md) | layers, limits, the raw view, errors, network policy |
 | [Fixture sources](docs/dev/FIXTURE-SOURCES.md) | where every test file comes from, and its licence |
 
@@ -230,6 +259,8 @@ results.
 - `erpl-edi-validate` checks e-invoices against their XSD and explains each finding.
 - `erpl-edi-invoice-to-idoc` turns invoices into SAP INVOIC02 IDocs with erpl_idoc, with a mapping
   table for qualifiers and codes.
+- `erpl-edi-write-invoices` turns billing tables into XRechnung, Peppol, UBL or CII files, checks
+  them first and explains each problem.
 
 ```text
 /plugin marketplace add DataZooDE/erpl-edi
@@ -252,6 +283,9 @@ results.
 | `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL)` | one row per invoice problem (`document_key`, `filename`, `document_index`, `number`, `code`, `segnam`, `qualifier`, `seg_index`, `parent_index`, `field_name`, `kind`, `source`, `rejection`): a missing mapping, an incomplete invoice, content the IDoc would lose, a value the field cannot hold, a file that is not an invoice ([codes](docs/guides/03-errors.md#rejections-an-invoice-that-cannot-become-an-idoc)). No rows means every invoice encodes, not that it is approved. Needs erpl_idoc. |
 | `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | INVOIC02 records (`document_key`, `filename`, `document_index`, `number`, `record_index`, `record_type`, `raw_record`) for `sap_idoc_validate` and `COPY … (FORMAT sap_idoc)`. `control` sets `EDI_DC40` fields by name, in any case (`direct` defaults to `'2'`, `mestyp` to `INVOIC`; `idoctyp` and `arckey` = invoice number are set by the macro). Fails when an invoice is rejected, unless `skip_rejected := true`. Needs erpl_idoc. |
 | `invoic02_default_mapping()` | the shipped mapping (`kind`, `source`, `target`, `note`). `mapping := 'my_map'` (a table, a view, a `.csv` or a query in parentheses) lies over it: keep only your own rows there (`vendor`, `buyer_partner`, `po_number`, `unit`, `tax_code`, …). |
+| `check_invoice(invoice, format, syntax := NULL, allow_lossy := false)` | every problem of one invoice before it is written: LIST(STRUCT(severity, rule, location, message)), `[]` when it can be written. `invoice` is a row (`SELECT check_invoice(b, 'xrechnung') FROM billing b`) or a STRUCT shaped like `erpl_edi_model()`; `format` (a constant) is `xrechnung`, `peppol`, `ubl` or `cii`; `syntax` `ubl` or `cii` for XRechnung. Rules: `write.missing`, `write.total`, `write.value`, `write.code`, `write.not_carried` ([guide 05](docs/guides/05-writing-invoices.md#rules)). A NULL invoice gives one `write.missing`. |
+| `to_xrechnung(invoice, syntax := NULL, allow_lossy := false)`, `to_peppol(…)`, `to_ubl(…)`, `to_cii(…)` | the XML of one invoice as VARCHAR, computed totals and VAT breakdown filled in, validated against the XSD. A problem fails the query with the `check_invoice` messages; a NULL invoice gives NULL. |
+| `COPY (query) TO 'dir' (FORMAT xrechnung \| peppol \| ubl \| cii, syntax, allow_lossy, file_column, OVERWRITE)` | one file per invoice, named after its number (or `file_column`), into a directory (created if missing), or one invoice into a file ending in `.xml`. All invoices are checked and staged before the first file appears; existing files need `OVERWRITE`. |
 | `erpl_edi_model()` | the data dictionary of the class models, one row per field and group: `class`, `path` (`[]` marks a list), `type`, `business_terms` (EN 16931 BT and BG numbers; empty for a field EN 16931 does not have, or a group without a number of its own), `cardinality`, `description` |
 | `erpl_edi_version()` | the extension version: the release tag (`v2026.12.12`), or the commit for a development build |
 
