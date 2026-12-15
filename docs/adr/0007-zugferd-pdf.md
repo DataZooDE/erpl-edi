@@ -47,7 +47,7 @@ SELECT check_invoice(b, 'zugferd') FROM billing b;                              
    | Profile | GuidelineID (BT-24) | Attachment `/F` `/UF`, `fx:DocumentFileName` | `fx:ConformanceLevel` | AFRelationship |
    |---|---|---|---|---|
    | en16931 | `urn:cen.eu:en16931:2017` | `factur-x.xml` | `EN 16931` | Alternative |
-   | xrechnung | `urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0` | `xrechnung.xml` (to confirm) | `XRECHNUNG` | Alternative |
+   | xrechnung | `urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0` | `xrechnung.xml` (as Mustang writes it, `ZUGFeRDExporterFromA3.getFilenameForVersion`) | `XRECHNUNG` | Alternative |
    | extended | `urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended` | `factur-x.xml` | `EXTENDED` | Alternative |
 
    A BT-24 in the row that disagrees with the profile is an error naming both, not a silent choice.
