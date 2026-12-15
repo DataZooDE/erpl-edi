@@ -27,7 +27,8 @@ Written WriteUbl(const Invoice &inv, bool extension);
 //! own order and delivery note, sub-lines); otherwise only EN 16931 content.
 Written WriteCii(const Invoice &inv, bool extended);
 
-//! UNTDID 1001 codes EN 16931 treats as credit notes (UBL CreditNote): 81, 83, 381, 396, 532, 261, 262, 296, 308, 420, 458.
+//! The UNTDID 1001 codes of a UBL CreditNote (EN 16931 BR-CL-01): 81, 83, 261, 262, 296, 308, 381, 396, 420, 458,
+//! 502, 503, 532.
 bool IsCreditNoteType(const std::string &type_code);
 
 //! A small XML builder: elements, attributes and escaped text, nothing inserted raw.

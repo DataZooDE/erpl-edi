@@ -151,3 +151,8 @@ goldens:
 	    test/data/committed/kosit/standard/*.xml test/data/committed/kosit/extension/*.xml \
 	    test/data/committed/corpus/CII/*.xml test/data/committed/corpus/UBL/*.xml test/data/committed/corpus/FX/*.pdf \
 	    test/data/committed/akretion/xml/factur-x-*.xml test/data/committed/akretion/xml/ubl-*.xml
+
+# Code lists for the writer checks from the pinned EN 16931 Schematron (needs `make oracle_tools`).
+.PHONY: codelists
+codelists:
+	python3 codegen/codelists.py

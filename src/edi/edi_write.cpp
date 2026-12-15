@@ -1,14 +1,11 @@
 #include "edi_write.hpp"
 
+#include "edi_codelists.hpp"
+
 namespace edi {
 
 bool IsCreditNoteType(const std::string &t) {
-	for (auto *c : {"81", "83", "381", "396", "532", "261", "262", "296", "308", "420", "458"}) {
-		if (t == c) {
-			return true;
-		}
-	}
-	return false;
+	return InCodeList(CodeList::CreditNoteType, t);
 }
 
 std::string EscapeXml(const std::string &text, bool attribute) {
