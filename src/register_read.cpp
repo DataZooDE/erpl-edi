@@ -85,29 +85,10 @@ struct ReadLocalState : public LocalTableFunctionState {
 	idx_t pos = 0;
 };
 
-LogicalType DiagnosticType() {
-	child_list_t<LogicalType> w;
-	w.emplace_back("kind", LogicalType::VARCHAR);
-	w.emplace_back("severity", LogicalType::VARCHAR);
-	w.emplace_back("rule", LogicalType::VARCHAR);
-	w.emplace_back("location", LogicalType::VARCHAR);
-	w.emplace_back("message", LogicalType::VARCHAR);
-	return LogicalType::STRUCT(std::move(w));
-}
-
 Value StrOrNull(const string &s) {
 	return s.empty() ? Value(LogicalType::VARCHAR) : Value(ValidUtf8(s));
 }
 
-Value DiagnosticValue(const edi::Diagnostic &d) {
-	child_list_t<Value> s;
-	s.emplace_back("kind", Value(edi::ToString(d.kind)));
-	s.emplace_back("severity", Value(edi::ToString(d.severity)));
-	s.emplace_back("rule", StrOrNull(d.rule));
-	s.emplace_back("location", StrOrNull(d.location));
-	s.emplace_back("message", StrOrNull(d.message));
-	return Value::STRUCT(std::move(s));
-}
 
 unique_ptr<FunctionData> ReadBind(ClientContext &context, TableFunctionBindInput &input,
                                   vector<LogicalType> &return_types, vector<Identifier> &names, bool invoice) {

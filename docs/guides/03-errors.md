@@ -157,6 +157,25 @@ Content that the IDoc leaves out without a rejection (bank accounts, notes, acce
 problem row: `invoice_to_invoic02_omitted` lists it. Internally those rows carry the code `invoice.omitted`, which
 `invoice_to_invoic02_fields` and `_rejections` never return.
 
+## Writing invoices
+
+`check_invoice` returns these as rows (the same STRUCT as `warnings`). COPY and the `to_*` functions fail with the
+first ten, each with invoice number, field (`location`), business term and remedy. See
+[05 Writing e-invoices](05-writing-invoices.md#rules).
+
+| Rule | Means | What to do |
+|---|---|---|
+| `write.missing` | a field the format requires is empty (BT number and rule in the message) | fill it; the message says with what |
+| `write.total` | a given amount differs from the one computed from the lines | correct it, or leave it out and it is computed |
+| `write.value` | a value that cannot be right: a VAT rate of 0.19, a DOUBLE amount or price, a date with a time of day, a VAT id without its country prefix, text that is not valid UTF-8, a sub-line before its parent, a full card number, a GLN with a wrong check digit | the message gives the remedy (`write 19`, `round(x, 2)`, `YYYY-MM-DD`) |
+| `write.code` | a code outside its list (unit, country, currency, scheme, payment means, …) | use the listed code; the message names the usual ones |
+| `write.not_carried` | the target format cannot hold a filled field, or the reader already lost it | write another format, leave the field out, or pass `allow_lossy` to make it a warning |
+| `write.schema` | the written XML failed its XSD | a defect of erpl_edi: please report it |
+| `write.file` | an unsafe or colliding file name, an existing file, or a failed write or rename | another `file_column`, `OVERWRITE`, or the file system's message |
+
+A warning (`severity = 'warning'`) does not stop the write: BR-CO-25 (no due date or terms), Peppol-only rules in
+another format, `write.not_carried` with `allow_lossy`.
+
 ## `internal`
 
 An error with the rule `internal` or `xml.internal` (or one that ends with a link to the issue tracker) is a bug in

@@ -29,6 +29,8 @@ const char *ToString(DiagKind kind) {
 		return "mapping";
 	case DiagKind::Io:
 		return "io";
+	case DiagKind::Write:
+		return "write";
 	}
 	return "unknown";
 }

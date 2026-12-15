@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Fetch the official validators, pinned by SHA-256, into build/oracle (make oracle_tools). Needs curl, unzip, Java 17+.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p build/oracle
+fetch() { # url file sha256
+	if [ ! -f "build/oracle/$2" ] || ! echo "$3  build/oracle/$2" | sha256sum -c --status; then
+		curl -fsSL "$1" -o "build/oracle/$2.part"
+		echo "$3  build/oracle/$2.part" | sha256sum -c --quiet
+		mv "build/oracle/$2.part" "build/oracle/$2"
+	fi
+}
+fetch https://github.com/itplr-kosit/validator/releases/download/v1.6.3/validator-1.6.3-standalone.jar \
+	kosit-validator.jar 799e64befca97d4080e03608c80b85dd5a5ecc5f4ae4f35d1116ec2855b9a7c9
+fetch https://github.com/itplr-kosit/validator-configuration-xrechnung/releases/download/v2026-08-31/xrechnung-3.0.2-validator-configuration-2026-08-31.zip \
+	xrechnung.zip 2530cd107c414511c5d0462ec10f886910395abfca820db82e83d70bf01221a8
+fetch https://github.com/itplr-kosit/validator-configuration-bis/releases/download/release-3.0.21/validation-configuration-bis-3.0.21.zip \
+	peppol.zip 399395de5f6240a76ccc5751e4ee9dd329e37f5f7cfe4ee5c93188294ce8cd68
+fetch https://github.com/ZUGFeRD/mustangproject/releases/download/core-2.27.0/Mustang-CLI-2.27.0.jar \
+	mustang.jar 731ec37f62048202ca28b0d05c4e66ec96363acd547ae0c39fec1d979a83bb70
+[ -d build/oracle/xrechnung ] || unzip -q build/oracle/xrechnung.zip -d build/oracle/xrechnung
+[ -d build/oracle/peppol ] || unzip -q build/oracle/peppol.zip -d build/oracle/peppol
+echo "validators ready in build/oracle"

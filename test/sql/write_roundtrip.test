@@ -1,0 +1,191 @@
+# name: test/sql/write_roundtrip.test
+# description: W1 (ADR 0005) read -> write -> read over the committed samples. Every sample that check_invoice accepts
+#   without loss is written in each format and read back; everything comes back equal, except what the specification
+#   or the ADR says changes, which is checked against that rule here:
+#   - specification_id: the format's own (plain UBL/CII: EN 16931; CII keeps EXTENDED; XRechnung keeps its extension);
+#   - vat_breakdown: an exemption code missing for K, O, AE or G is filled in (VATEX-EU-IC, -O, -AE, -G, ADR 0005 4);
+#   - notes: the CII reader trims a leading line break that a UBL note keeps after its subject code (#AAK#).
+# group: [erpl_edi]
+
+require erpl_edi
+
+statement ok
+CREATE TABLE src AS SELECT * FROM read_invoice('test/data/committed/**/*.xml', ignore_errors := true)
+WHERE status IN ('ok', 'warning');
+
+statement ok
+CREATE MACRO tgt(f) AS regexp_replace(replace(f, 'test/data/committed/', ''), '[^A-Za-z0-9._-]', '_', 'g');
+
+statement ok
+CREATE MACRO lossless(s, f, syn) AS
+    len(list_filter(check_invoice(s, f, syntax := syn), lambda p: p.severity = 'error' OR p.rule = 'write.not_carried')) = 0;
+
+statement ok
+CREATE MACRO exemption_codes(rows) AS list_transform(rows, lambda r: coalesce(r.exemption_code,
+    CASE r.category WHEN 'K' THEN 'VATEX-EU-IC' WHEN 'O' THEN 'VATEX-EU-O' WHEN 'AE' THEN 'VATEX-EU-AE' WHEN 'G' THEN 'VATEX-EU-G' END));
+
+statement ok
+CREATE MACRO without_codes(rows) AS list_transform(rows, lambda r: struct_update(r, exemption_code := NULL));
+
+statement ok
+CREATE MACRO trimmed(ns) AS list_transform(ns, lambda n: struct_update(n, text := trim(n.text, chr(10))));
+
+# ---- ubl 
+statement ok
+CREATE TABLE ok_ubl AS SELECT * FROM src s WHERE lossless(s, 'ubl', NULL);
+
+statement ok
+COPY (SELECT *, tgt(filename) AS target FROM ok_ubl) TO '{TEST_DIR}/rt_ubl' (FORMAT ubl, file_column 'target');
+
+statement ok
+CREATE TABLE back_ubl AS SELECT * FROM read_invoice('{TEST_DIR}/rt_ubl/*.xml');
+
+statement ok
+CREATE TABLE pairs_ubl AS SELECT a, b FROM ok_ubl a JOIN back_ubl b ON tgt(a.filename) = parse_filename(b.filename);
+
+# every invoice was written, came back as an invoice, and enough of them for the comparison to mean something
+query III
+SELECT (SELECT count(*) FROM ok_ubl) = count(*), count(*) FILTER (b.status NOT IN ('ok', 'warning')), count(*) >= 60
+FROM pairs_ubl;
+----
+true	0	true
+
+# all other columns equal, in both directions
+query II
+SELECT
+  (SELECT count(*) FROM (SELECT tgt(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM ok_ubl
+                         EXCEPT SELECT parse_filename(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM back_ubl)),
+  (SELECT count(*) FROM (SELECT parse_filename(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM back_ubl
+                         EXCEPT SELECT tgt(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM ok_ubl));
+----
+0	0
+
+# the documented changes, and nothing else in those columns
+query III
+SELECT count(*) FILTER (b.specification_id IS DISTINCT FROM 'urn:cen.eu:en16931:2017'),
+       count(*) FILTER (without_codes(a.vat_breakdown) IS DISTINCT FROM without_codes(b.vat_breakdown)
+                        OR exemption_codes(a.vat_breakdown) IS DISTINCT FROM list_transform(b.vat_breakdown, lambda r: r.exemption_code)),
+       count(*) FILTER (trimmed(a.notes) IS DISTINCT FROM trimmed(b.notes))
+FROM pairs_ubl;
+----
+0	0	0
+
+# ---- cii 
+statement ok
+CREATE TABLE ok_cii AS SELECT * FROM src s WHERE lossless(s, 'cii', NULL);
+
+statement ok
+COPY (SELECT *, tgt(filename) AS target FROM ok_cii) TO '{TEST_DIR}/rt_cii' (FORMAT cii, file_column 'target');
+
+statement ok
+CREATE TABLE back_cii AS SELECT * FROM read_invoice('{TEST_DIR}/rt_cii/*.xml');
+
+statement ok
+CREATE TABLE pairs_cii AS SELECT a, b FROM ok_cii a JOIN back_cii b ON tgt(a.filename) = parse_filename(b.filename);
+
+# every invoice was written, came back as an invoice, and enough of them for the comparison to mean something
+query III
+SELECT (SELECT count(*) FROM ok_cii) = count(*), count(*) FILTER (b.status NOT IN ('ok', 'warning')), count(*) >= 60
+FROM pairs_cii;
+----
+true	0	true
+
+# all other columns equal, in both directions
+query II
+SELECT
+  (SELECT count(*) FROM (SELECT tgt(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM ok_cii
+                         EXCEPT SELECT parse_filename(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM back_cii)),
+  (SELECT count(*) FROM (SELECT parse_filename(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM back_cii
+                         EXCEPT SELECT tgt(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM ok_cii));
+----
+0	0
+
+# the documented changes, and nothing else in those columns
+query III
+SELECT count(*) FILTER (b.specification_id IS DISTINCT FROM CASE WHEN a.specification_id ILIKE '%extended%' THEN a.specification_id ELSE 'urn:cen.eu:en16931:2017' END),
+       count(*) FILTER (without_codes(a.vat_breakdown) IS DISTINCT FROM without_codes(b.vat_breakdown)
+                        OR exemption_codes(a.vat_breakdown) IS DISTINCT FROM list_transform(b.vat_breakdown, lambda r: r.exemption_code)),
+       count(*) FILTER (trimmed(a.notes) IS DISTINCT FROM trimmed(b.notes))
+FROM pairs_cii;
+----
+0	0	0
+
+# ---- xrechnung 'ubl'
+statement ok
+CREATE TABLE ok_xr_ubl AS SELECT * FROM src s WHERE lossless(s, 'xrechnung', 'ubl');
+
+statement ok
+COPY (SELECT *, tgt(filename) AS target FROM ok_xr_ubl) TO '{TEST_DIR}/rt_xr_ubl' (FORMAT xrechnung, syntax 'ubl', file_column 'target');
+
+statement ok
+CREATE TABLE back_xr_ubl AS SELECT * FROM read_invoice('{TEST_DIR}/rt_xr_ubl/*.xml');
+
+statement ok
+CREATE TABLE pairs_xr_ubl AS SELECT a, b FROM ok_xr_ubl a JOIN back_xr_ubl b ON tgt(a.filename) = parse_filename(b.filename);
+
+# every invoice was written, came back as an invoice, and enough of them for the comparison to mean something
+query III
+SELECT (SELECT count(*) FROM ok_xr_ubl) = count(*), count(*) FILTER (b.status NOT IN ('ok', 'warning')), count(*) >= 60
+FROM pairs_xr_ubl;
+----
+true	0	true
+
+# all other columns equal, in both directions
+query II
+SELECT
+  (SELECT count(*) FROM (SELECT tgt(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM ok_xr_ubl
+                         EXCEPT SELECT parse_filename(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM back_xr_ubl)),
+  (SELECT count(*) FROM (SELECT parse_filename(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM back_xr_ubl
+                         EXCEPT SELECT tgt(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM ok_xr_ubl));
+----
+0	0
+
+# the documented changes, and nothing else in those columns
+query III
+SELECT count(*) FILTER (b.specification_id IS DISTINCT FROM CASE WHEN a.specification_id = 'urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0#conformant#urn:xeinkauf.de:kosit:extension:xrechnung_3.0' THEN a.specification_id ELSE 'urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0' END),
+       count(*) FILTER (without_codes(a.vat_breakdown) IS DISTINCT FROM without_codes(b.vat_breakdown)
+                        OR exemption_codes(a.vat_breakdown) IS DISTINCT FROM list_transform(b.vat_breakdown, lambda r: r.exemption_code)),
+       count(*) FILTER (trimmed(a.notes) IS DISTINCT FROM trimmed(b.notes))
+FROM pairs_xr_ubl;
+----
+0	0	0
+
+# ---- xrechnung 'cii'
+statement ok
+CREATE TABLE ok_xr_cii AS SELECT * FROM src s WHERE lossless(s, 'xrechnung', 'cii');
+
+statement ok
+COPY (SELECT *, tgt(filename) AS target FROM ok_xr_cii) TO '{TEST_DIR}/rt_xr_cii' (FORMAT xrechnung, syntax 'cii', file_column 'target');
+
+statement ok
+CREATE TABLE back_xr_cii AS SELECT * FROM read_invoice('{TEST_DIR}/rt_xr_cii/*.xml');
+
+statement ok
+CREATE TABLE pairs_xr_cii AS SELECT a, b FROM ok_xr_cii a JOIN back_xr_cii b ON tgt(a.filename) = parse_filename(b.filename);
+
+# every invoice was written, came back as an invoice, and enough of them for the comparison to mean something
+query III
+SELECT (SELECT count(*) FROM ok_xr_cii) = count(*), count(*) FILTER (b.status NOT IN ('ok', 'warning')), count(*) >= 60
+FROM pairs_xr_cii;
+----
+true	0	true
+
+# all other columns equal, in both directions
+query II
+SELECT
+  (SELECT count(*) FROM (SELECT tgt(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM ok_xr_cii
+                         EXCEPT SELECT parse_filename(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM back_xr_cii)),
+  (SELECT count(*) FROM (SELECT parse_filename(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM back_xr_cii
+                         EXCEPT SELECT tgt(filename) k, * EXCLUDE (filename, document_index, status, format, syntax, container, version, profile, warnings, error, envelope, specification_id, vat_breakdown, notes) FROM ok_xr_cii));
+----
+0	0
+
+# the documented changes, and nothing else in those columns
+query III
+SELECT count(*) FILTER (b.specification_id IS DISTINCT FROM CASE WHEN a.specification_id = 'urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0#conformant#urn:xeinkauf.de:kosit:extension:xrechnung_3.0' THEN a.specification_id ELSE 'urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0' END),
+       count(*) FILTER (without_codes(a.vat_breakdown) IS DISTINCT FROM without_codes(b.vat_breakdown)
+                        OR exemption_codes(a.vat_breakdown) IS DISTINCT FROM list_transform(b.vat_breakdown, lambda r: r.exemption_code)),
+       count(*) FILTER (trimmed(a.notes) IS DISTINCT FROM trimmed(b.notes))
+FROM pairs_xr_cii;
+----
+0	0	0

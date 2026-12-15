@@ -30,4 +30,9 @@ constexpr const char *MAX_DECOMPRESSED_SETTING = "erpl_edi_max_decompressed_size
 //! DuckDB's Value. Same repair as the core (one U+FFFD per maximal invalid subpart).
 string ValidUtf8(string s);
 
+//! The STRUCT of one problem (kind, severity, rule, location, message): the warnings and error columns of the
+//! readers, and the rows of check_invoice.
+LogicalType DiagnosticType();
+Value DiagnosticValue(const edi::Diagnostic &d);
+
 } // namespace duckdb

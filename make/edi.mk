@@ -62,6 +62,7 @@ process_tests:
 	scripts/test_hostile_ulimit.sh
 	scripts/test_remote.sh
 	scripts/test_telemetry_optout.sh
+	scripts/test_copy_permissions.sh
 	uv run --script scripts/test_interrupt.py
 
 .PHONY: fixtures fixtures_verify
@@ -151,3 +152,18 @@ goldens:
 	    test/data/committed/kosit/standard/*.xml test/data/committed/kosit/extension/*.xml \
 	    test/data/committed/corpus/CII/*.xml test/data/committed/corpus/UBL/*.xml test/data/committed/corpus/FX/*.pdf \
 	    test/data/committed/akretion/xml/factur-x-*.xml test/data/committed/akretion/xml/ubl-*.xml
+
+# Code lists for the writer checks from the pinned EN 16931 Schematron (needs `make oracle_tools`).
+.PHONY: codelists
+codelists:
+	python3 codegen/codelists.py
+
+# The official validators, pinned by SHA-256 (KoSIT 1.6.3 with XRechnung 2026-08-31 and Peppol 3.0.21, Mustang 2.27.0).
+.PHONY: oracle_tools
+oracle_tools:
+	scripts/oracle_tools.sh
+
+# Every invoice erpl_edi writes from the committed samples and the examples must pass them (ADR 0005). Needs Java 17+.
+.PHONY: oracle
+oracle: oracle_tools
+	scripts/oracle.sh
