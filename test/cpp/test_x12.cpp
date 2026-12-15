@@ -4,6 +4,7 @@
 #include "catch.hpp"
 #include "edi_core.hpp"
 #include "edi_segments.hpp"
+#include "edi_tokenise.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -43,6 +44,15 @@ Diagnostic Refusal(const std::string &bytes) {
 	}
 	FAIL("expected EdiError");
 	return Diagnostic();
+}
+
+//! The error of the failed message `index` of a file that is read without a file error (ADR 0006, decision 6).
+Diagnostic MessageError(const std::string &bytes, size_t index = 0) {
+	auto ics = Parse(bytes);
+	REQUIRE(ics.size() == 1);
+	REQUIRE(ics[0].messages.size() > index);
+	REQUIRE(ics[0].messages[index].failed);
+	return ics[0].messages[index].error;
 }
 
 double Seconds(std::chrono::steady_clock::time_point t0) {
@@ -610,7 +620,7 @@ TEST_CASE("x12: bytes that are not UTF-8 are read as Windows-1252, one warning p
 	auto &m = ics[0].messages[0];
 	CHECK(m.Seg(1).Get(1) == "AB\xC5\xB8");
 	CHECK(m.Seg(2).Get(1) == "caf\xC3\xA9 \xE2\x82\xAC");
-	CHECK(CountRule(ics[0].warnings, "edi.syntax.charset_mismatch") == 1);
+	CHECK(CountRule(ics[0].warnings, "edi.syntax.charset") == 1);
 	CHECK(ics[0].warnings[0].severity == Severity::Warning);
 	CHECK(ics[0].warnings[0].kind == DiagKind::EdiSyntax);
 	// offsets stay those of the original bytes
@@ -628,7 +638,7 @@ TEST_CASE("x12: the charset decision is per interchange", "[x12]") {
 	auto ics = Parse(ascii + latin);
 	REQUIRE(ics.size() == 2);
 	CHECK(ics[0].warnings.empty());
-	CHECK(CountRule(ics[1].warnings, "edi.syntax.charset_mismatch") == 1);
+	CHECK(CountRule(ics[1].warnings, "edi.syntax.charset") == 1);
 	CHECK(ics[1].messages[0].Seg(1).Get(1) == "J\xC3\xBCrgen");
 }
 
@@ -636,7 +646,7 @@ TEST_CASE("x12: the charset decision is per interchange", "[x12]") {
 
 TEST_CASE("x12: caps on components, elements and repetitions", "[x12][hostile]") {
 	auto refusal = [](const std::string &segment, char isa11 = 'U', const std::string &version = "00401") {
-		return Refusal(File("ST*810*0001~" + segment + "~SE*3*0001~", Isa("~", isa11, version)));
+		return MessageError(File("ST*810*0001~" + segment + "~SE*3*0001~", Isa("~", isa11, version)));
 	};
 	auto repeat = [](const std::string &unit, size_t n) {
 		std::string s;
@@ -649,27 +659,30 @@ TEST_CASE("x12: caps on components, elements and repetitions", "[x12][hostile]")
 	CHECK(Parse(File("ST*810*0001~REF*" + repeat("A:", 98) + "A~SE*3*0001~"))[0].messages[0].Seg(1).ComponentCount(0) == 99);
 	auto d = refusal("REF*" + repeat("A:", 99) + "A");
 	CHECK(d.kind == DiagKind::Limit);
-	CHECK(d.rule == "limit.edi_segment");
+	CHECK(d.rule == "limit.edi_components");
 	// 999 elements are fine, 1000 are not
 	CHECK(Parse(File("ST*810*0001~REF" + repeat("*A", 999) + "~SE*3*0001~"))[0].messages[0].Seg(1).ElementCount() == 999);
 	d = refusal("REF" + repeat("*A", 1000));
 	CHECK(d.kind == DiagKind::Limit);
-	CHECK(d.rule == "limit.edi_segment");
+	CHECK(d.rule == "limit.edi_elements");
 	// 999 repetitions are fine, 1000 are not
 	CHECK(Parse(File("ST*810*0001~REF*" + repeat("A^", 998) + "A~SE*3*0001~", Isa("~", '^', "00501")))[0]
 	          .messages[0].Seg(1).RepetitionCount(0) == 999);
 	d = refusal("REF*" + repeat("A^", 999) + "A", '^', "00501");
 	CHECK(d.kind == DiagKind::Limit);
-	CHECK(d.rule == "limit.edi_segment");
+	CHECK(d.rule == "limit.edi_repetitions");
 }
 
 TEST_CASE("x12: 60 MB without a terminator is refused fast", "[x12][hostile]") {
 	auto head = Isa() + "GS*IN*S*R*20240131*1230*1*X*004010~ST*810*0001~REF*";
 	auto t0 = std::chrono::steady_clock::now();
-	auto d = Refusal(head + std::string(60u << 20, 'A'));
+	auto d = MessageError(head + std::string(60u << 20, 'A'));
 	CHECK(d.kind == DiagKind::Limit);
 	CHECK(d.rule == "limit.edi_segment");
 	CHECK(Seconds(t0) < 2.0);
+	// before any transaction set it is a file error
+	d = Refusal(Isa() + "GS*IN*S*R*20240131*1230*1*X*004010~REF*" + std::string(60u << 20, 'A'));
+	CHECK(d.rule == "limit.edi_segment");
 }
 
 TEST_CASE("x12: 60 MB of separators is refused fast", "[x12][hostile]") {
@@ -678,9 +691,9 @@ TEST_CASE("x12: 60 MB of separators is refused fast", "[x12][hostile]") {
 		auto head = Isa() + "GS*IN*S*R*20240131*1230*1*X*004010~ST*810*0001~REF*";
 		auto t0 = std::chrono::steady_clock::now();
 		// unterminated, and terminated at the very end
-		auto d = Refusal(head + std::string(60u << 20, sep));
+		auto d = MessageError(head + std::string(60u << 20, sep));
 		CHECK(d.kind == DiagKind::Limit);
-		d = Refusal(head + std::string(60u << 20, sep) + "~");
+		d = MessageError(head + std::string(60u << 20, sep) + "~");
 		CHECK(d.kind == DiagKind::Limit);
 		CHECK(d.rule == "limit.edi_segment");
 		CHECK(Seconds(t0) < 3.0);
@@ -839,4 +852,188 @@ TEST_CASE("x12: mutated samples, long run", "[.fuzz]") {
 	size_t iterations = env ? static_cast<size_t>(atoll(env)) : 20000;
 	const char *seed_env = getenv("EDI_FUZZ_SEED");
 	FuzzSamples(iterations, seed_env ? static_cast<uint32_t>(atoll(seed_env)) : 7);
+}
+
+// ---- review findings: limits per message, capped diagnostics, locations -------------------------------------------
+
+namespace {
+std::string Repeat(const std::string &unit, size_t n) {
+	std::string s;
+	for (size_t i = 0; i < n; i++) {
+		s += unit;
+	}
+	return s;
+}
+std::string Set(const std::string &ref, const std::string &segment = "BIG*20240131*INV1") {
+	return "ST*810*" + ref + "~" + segment + "~SE*3*" + ref + "~";
+}
+} // namespace
+
+TEST_CASE("x12: a limit inside one transaction set fails that set, the others are read", "[x12][limits]") {
+	struct Case {
+		std::string segment, rule;
+		char isa11;
+		std::string version;
+	};
+	std::vector<Case> cases = {{"REF" + Repeat("*A", 1000), "limit.edi_elements", 'U', "00401"},
+	                           {"REF*" + Repeat("A:", 99) + "A", "limit.edi_components", 'U', "00401"},
+	                           {"REF*" + Repeat("A^", 999) + "A", "limit.edi_repetitions", '^', "00501"},
+	                           {"REF*" + std::string((1u << 20) + 10, 'A'), "limit.edi_segment", 'U', "00401"}};
+	for (auto &c : cases) {
+		INFO(c.rule);
+		auto ics = Parse(Isa("~", c.isa11, c.version) + "GS*IN*S*R*20240131*1230*1*X*004010~" + Set("0001") +
+		                 Set("0002", c.segment) + Set("0003") + "GE*3*1~IEA*1*000000001~");
+		REQUIRE(ics.size() == 1);
+		REQUIRE(ics[0].messages.size() == 3);
+		CHECK_FALSE(ics[0].messages[0].failed);
+		CHECK_FALSE(ics[0].messages[2].failed);
+		CHECK(ics[0].messages[2].reference == "0003");
+		CHECK(ics[0].messages[2].SegmentCount() == 3);
+		REQUIRE(ics[0].messages[1].failed);
+		CHECK(ics[0].messages[1].error.kind == DiagKind::Limit);
+		CHECK(ics[0].messages[1].error.rule == c.rule);
+		CHECK(ics[0].warnings.empty()); // GE and IEA are read and the counts agree
+	}
+}
+
+TEST_CASE("x12: a limit in the ST or the SE fails the set only", "[x12][limits]") {
+	auto ics = Parse(File(Set("0001") + "ST*810*0002" + Repeat("*A", 1000) + "~BIG*1~SE*3*0002~" + Set("0003")));
+	REQUIRE(ics[0].messages.size() == 3);
+	CHECK(ics[0].messages[1].error.rule == "limit.edi_elements");
+	CHECK_FALSE(ics[0].messages[2].failed);
+	ics = Parse(File(Set("0001") + "ST*810*0002~BIG*1~SE*3*0002" + Repeat("*A", 1000) + "~" + Set("0003")));
+	REQUIRE(ics[0].messages.size() == 3);
+	CHECK(ics[0].messages[1].error.rule == "limit.edi_elements");
+	CHECK_FALSE(ics[0].messages[2].failed);
+}
+
+TEST_CASE("x12: a limit outside a transaction set stays a file error", "[x12][limits]") {
+	CHECK(Refusal(Isa() + "GS" + Repeat("*A", 1000) + "~" + Set("0001")).rule == "limit.edi_elements");
+	CHECK(Refusal(File(Set("0001") + "REF" + Repeat("*A", 1000) + "~")).rule == "limit.edi_elements");
+	// the node budget and cancellation are file errors inside a set too
+	Limits limits;
+	limits.max_nodes = 10;
+	CHECK_THROWS_AS(Parse(File("ST*810*1~REF*A:B:C:D:E:F:G:H:I:J:K:L:M:N~SE*3*1~"), limits), EdiError);
+}
+
+TEST_CASE("x12: a 60 MB segment inside a set is skipped fast and not stored", "[x12][limits][hostile]") {
+	auto t0 = std::chrono::steady_clock::now();
+	auto ics = Parse(File(Set("0001") + Set("0002", "REF*" + std::string(60u << 20, 'A')) + Set("0003")));
+	CHECK(Seconds(t0) < 1.0);
+	REQUIRE(ics[0].messages.size() == 3);
+	CHECK(ics[0].messages[1].error.rule == "limit.edi_segment");
+	CHECK(ics[0].messages[1].text.size() < 1000);
+	CHECK_FALSE(ics[0].messages[2].failed);
+}
+
+TEST_CASE("x12: diagnostics lists are capped at kMaxEdiDiagnostics, the last says so", "[x12][limits]") {
+	// 150 groups, each with a GE that does not count its sets
+	std::string body;
+	for (int i = 0; i < 150; i++) {
+		body += "GS*IN*S*R*20240131*1230*1*X*004010~GE*7*1~";
+	}
+	auto ics = Parse(Isa() + body + "IEA*150*000000001~");
+	REQUIRE(ics[0].warnings.size() == kMaxEdiDiagnostics);
+	CHECK(ics[0].warnings.back().rule == "edi.diagnostics_capped");
+	CHECK(ics[0].warnings.back().severity == Severity::Info);
+}
+
+TEST_CASE("x12: locations name the tag and the element, never a qualifier", "[x12]") {
+	auto ics = Parse(File("ST*810*0001~TDS*255438~SE*9*0002~"));
+	auto &w = ics[0].messages[0].warnings;
+	REQUIRE(w.size() == 2);
+	CHECK(w[0].location == "SE01");
+	CHECK(w[1].location == "SE02");
+	auto bad = Parse(File("ST*810*0001~a*1~SE*3*0001~"));
+	CHECK(bad[0].messages[0].error.location == "ST");
+	auto wrapped = Parse(File("ST*810*0001~TDS*25\n5438~SE*3*0001~"));
+	REQUIRE(wrapped[0].messages[0].warnings.size() == 1);
+	CHECK(wrapped[0].messages[0].warnings[0].location == "TDS");
+}
+
+// ---- files that mix the two syntaxes ------------------------------------------------------------------------------
+
+namespace {
+const std::string kEdifactFile =
+    "UNB+UNOA:3+SENDER+RECEIVER+060515:1434+7'UNH+1+INVOIC:D:96A:UN'BGM+380+X'UNT+3+1'UNZ+1+7'";
+std::vector<EdiInterchange> ParseMixed(const std::string &bytes) {
+	ParseContext ctx;
+	return ParseEdiInterchanges(ByteView(bytes), ctx);
+}
+} // namespace
+
+TEST_CASE("mixed: an EDIFACT interchange followed by an X12 interchange gives both", "[x12][mixed]") {
+	std::string x12 = File(Ok("0001"));
+	for (std::string sep : {"", "\n", "\r\n  "}) {
+		auto bytes = kEdifactFile + sep + x12;
+		auto ics = ParseMixed(bytes);
+		REQUIRE(ics.size() == 2);
+		CHECK(ics[0].syntax == EdiSyntax::Edifact);
+		CHECK(ics[1].syntax == EdiSyntax::X12);
+		CHECK(ics[0].messages.size() == 1);
+		CHECK(ics[1].messages.size() == 1);
+		CHECK(ics[0].warnings.empty());
+		CHECK(ics[1].warnings.empty());
+		CHECK(ics[0].messages[0].warnings.empty());
+		CHECK(ics[1].messages[0].warnings.empty());
+		// offsets are absolute in the file
+		CHECK(ics[1].messages[0].offset == bytes.find("ST*810"));
+		CHECK(ics[1].envelope_segments.Seg(0).offset() == bytes.find("ISA*"));
+		CHECK(ics[0].messages[0].offset == bytes.find("UNH+"));
+	}
+}
+
+TEST_CASE("mixed: an X12 interchange followed by an EDIFACT interchange gives both", "[x12][mixed]") {
+	std::string x12 = File(Ok("0001"));
+	for (std::string una : {"", "UNA:+.? '"}) {
+		auto bytes = x12 + "\n" + una + kEdifactFile;
+		auto ics = ParseMixed(bytes);
+		REQUIRE(ics.size() == 2);
+		CHECK(ics[0].syntax == EdiSyntax::X12);
+		CHECK(ics[1].syntax == EdiSyntax::Edifact);
+		CHECK(ics[0].warnings.empty());
+		CHECK(ics[1].warnings.empty());
+		CHECK(ics[1].messages.size() == 1);
+		CHECK(ics[1].messages[0].offset == bytes.find("UNH+"));
+	}
+	// three interchanges, alternating
+	auto ics = ParseMixed(x12 + kEdifactFile + Isa("~", 'U', "00401", ':', "000000002") +
+	                       "GS*IN*S*R*20240131*1230*1*X*004010~" + Ok("0002") + "GE*1*1~IEA*1*000000002~");
+	REQUIRE(ics.size() == 3);
+	CHECK(ics[2].syntax == EdiSyntax::X12);
+	CHECK(ics[2].warnings.empty());
+}
+
+TEST_CASE("mixed: a single-syntax file reads as before, junk after it keeps the old diagnostics", "[x12][mixed]") {
+	auto only = ParseMixed(File(Ok("0001")));
+	REQUIRE(only.size() == 1);
+	CHECK(only[0].warnings.empty());
+	CHECK(ParseMixed(kEdifactFile).size() == 1);
+	// junk after X12: the same warning as ParseX12 alone
+	std::string junk = File(Ok("0001")) + "hello, this is not EDI";
+	auto a = ParseMixed(junk);
+	auto b = Parse(junk);
+	REQUIRE(a.size() == 1);
+	REQUIRE(a[0].warnings.size() == b[0].warnings.size());
+	CHECK(a[0].warnings[0].rule == b[0].warnings[0].rule);
+	// junk after EDIFACT: the same as ParseEdifact alone
+	ParseContext ctx;
+	std::string junk2 = kEdifactFile + "hello, this is not EDI";
+	auto c = ParseMixed(junk2);
+	auto d = ParseEdifact(ByteView(junk2), ctx);
+	REQUIRE(c.size() == d.size());
+	CHECK(c[0].warnings.size() == d[0].warnings.size());
+	// no EDI at all stays a file error
+	CHECK_THROWS_AS(ParseMixed("hello"), EdiError);
+	CHECK_THROWS_AS(ParseMixed(""), EdiError);
+	// a UNH-only file is EDIFACT
+	CHECK(ParseMixed("UNH+1+INVOIC:D:96A:UN'BGM+380+X'UNT+3+1'").size() == 1);
+}
+
+TEST_CASE("mixed: an EDIFACT message cut off by an ISA fails, the X12 interchange is read", "[x12][mixed]") {
+	auto ics = ParseMixed("UNB+UNOA:3+S+R+060515:1434+7'UNH+1+INVOIC:D:96A:UN'BGM+380+X'" + File(Ok("0001")));
+	REQUIRE(ics.size() == 2);
+	CHECK(ics[0].messages[0].failed);
+	CHECK(ics[1].syntax == EdiSyntax::X12);
+	CHECK_FALSE(ics[1].messages[0].failed);
 }

@@ -1,7 +1,7 @@
 // The ANSI X12 tokeniser (ADR 0006). Bytes in, EdiInterchange out: separators come from the ISA, values are stored as
 // flat spans, and every problem is either a file error (EdiError), a message error (EdiMessage::failed) or a
 // warning. Offsets are byte offsets in the original input, also after a BOM and after a Windows-1252 conversion.
-#include "edi_segments.hpp"
+#include "edi_tokenise.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -13,13 +13,13 @@ namespace {
 // ---- limits (ADR decision 2) -------------------------------------------------------------------------------------
 // The ADR's 99 elements per segment is sized for EDIFACT. X12 has segments with long repeating groups (PO1 and
 // CTP pairs) and user-defined ones, and the cap only has to bound memory, not validate: 999 elements of at most 99
-// components each stay far below what the 1 MiB segment limit and the node budget allow anyway.
+// components each stay far below what the 1 MiB segment limit and the node budget allow anyway. The rule ids are
+// the same as EDIFACT's (limit.edi_elements, _components, _repetitions, _segment).
 constexpr size_t kMaxElements = 999;
 constexpr size_t kMaxComponents = 99;
 constexpr size_t kMaxRepetitions = 999;
 constexpr size_t kMaxSegmentBytes = 1u << 20;
 constexpr size_t kCancelEveryBytes = 64u << 10;
-constexpr size_t kMaxDiagnostics = 100; // per list: a hostile file must not make the diagnostics the problem
 constexpr size_t kIsaScanWindow = 1024; // where the 16th element separator of an ISA is looked for
 constexpr size_t kNone = static_cast<size_t>(-1);
 
@@ -27,7 +27,9 @@ constexpr size_t kNone = static_cast<size_t>(-1);
 const char *const RULE_COUNT = "edi.syntax.count";
 const char *const RULE_REFERENCE = "edi.syntax.reference";
 const char *const RULE_SEPARATOR = "edi.syntax.separator";
-const char *const RULE_CHARSET = "edi.syntax.charset_mismatch";
+// Bytes that are not UTF-8 and were read as Windows-1252. (In EDIFACT edi.syntax.charset_mismatch means the opposite:
+// UTF-8 bytes under a single-byte declaration, which X12 cannot have: it declares no set.)
+const char *const RULE_CHARSET = "edi.syntax.charset";
 const char *const RULE_TRUNCATED = "edi.syntax.truncated";
 const char *const RULE_LINE_BREAKS = "edi.syntax.line_breaks";
 const char *const RULE_TAG = "edi.syntax.tag";
@@ -57,39 +59,10 @@ bool ValidTag(std::string_view tag) {
 	return tag.size() >= 2 && tag.size() <= 3 && std::all_of(tag.begin(), tag.end(), tag_char);
 }
 
-Diagnostic Syntax(Severity severity, const char *rule, std::string location, std::string message) {
-	Diagnostic d;
-	d.kind = DiagKind::EdiSyntax;
-	d.severity = severity;
-	d.location = std::move(location);
-	d.rule = rule;
-	d.message = std::move(message);
-	return d;
-}
-
-void AddDiagnostic(std::vector<Diagnostic> &list, Diagnostic d) {
-	if (list.size() < kMaxDiagnostics) {
-		list.push_back(std::move(d));
-	}
-}
+using tok::SyntaxDiag;
 
 [[noreturn]] void FileError(const char *rule, std::string message) {
-	throw EdiError(Syntax(Severity::Error, rule, "ISA", std::move(message)));
-}
-
-//! Digits only, at most 9 of them (the control counts). False for anything else.
-bool ParseCount(std::string_view text, uint64_t &out) {
-	if (text.empty() || text.size() > 9) {
-		return false;
-	}
-	out = 0;
-	for (char c : text) {
-		if (c < '0' || c > '9') {
-			return false;
-		}
-		out = out * 10 + static_cast<uint64_t>(c - '0');
-	}
-	return true;
+	throw EdiError(SyntaxDiag(Severity::Error, rule, "ISA", std::move(message)));
 }
 
 std::string Trimmed(std::string_view s) {
@@ -101,90 +74,6 @@ std::string Trimmed(std::string_view s) {
 		e--;
 	}
 	return std::string(s.substr(b, e - b));
-}
-
-bool AllDigits(std::string_view s, size_t length) {
-	return s.size() == length && std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; });
-}
-
-//! ISA09 YYMMDD → "YYYY-MM-DD", pivot 00-69 → 20xx (ADR decision 8); "" for anything that is not a calendar date.
-std::string IsoDate(std::string_view yymmdd) {
-	if (!AllDigits(yymmdd, 6)) {
-		return "";
-	}
-	auto two = [&](size_t at) { return (yymmdd[at] - '0') * 10 + (yymmdd[at + 1] - '0'); };
-	int year = (two(0) < 70 ? 2000 : 1900) + two(0), month = two(2), day = two(4);
-	static const int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-	bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-	if (month < 1 || month > 12 || day < 1 || day > days[month - 1] + (month == 2 && leap ? 1 : 0)) {
-		return "";
-	}
-	return std::to_string(year) + "-" + std::string(yymmdd.substr(2, 2)) + "-" + std::string(yymmdd.substr(4, 2));
-}
-
-//! ISA10 HHMM → "HH:MM", "" if not a time.
-std::string IsoTime(std::string_view hhmm) {
-	if (!AllDigits(hhmm, 4) || hhmm.substr(0, 2) > "23" || hhmm.substr(2, 2) > "59") {
-		return "";
-	}
-	return std::string(hhmm.substr(0, 2)) + ":" + std::string(hhmm.substr(2, 2));
-}
-
-// ---- Windows-1252 (decision 4: a file that is not UTF-8 is read as Windows-1252) ---------------------------------
-// 0x80..0x9F → code point; the five undefined bytes map to the C1 controls, as WHATWG does. The same table lives in
-// edi_xml.cpp (anonymous namespace there); a shared core helper is the clean fix, left out so that the two
-// tokenisers do not both edit edi_core in parallel.
-const uint16_t CP1252_HIGH[32] = {0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
-                                  0x2039, 0x0152, 0x008D, 0x017D, 0x008F, 0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022,
-                                  0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
-
-void AppendCp1252(std::string &out, std::string_view bytes) {
-	for (unsigned char c : bytes) {
-		uint32_t cp = c >= 0x80 && c < 0xA0 ? CP1252_HIGH[c - 0x80] : c;
-		if (cp < 0x80) {
-			out += static_cast<char>(cp);
-		} else if (cp < 0x800) {
-			out += static_cast<char>(0xC0 | (cp >> 6));
-			out += static_cast<char>(0x80 | (cp & 0x3F));
-		} else {
-			out += static_cast<char>(0xE0 | (cp >> 12));
-			out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-			out += static_cast<char>(0x80 | (cp & 0x3F));
-		}
-	}
-}
-
-std::string FromCp1252(std::string_view bytes) {
-	std::string out;
-	AppendCp1252(out, bytes);
-	return out;
-}
-
-//! Re-decode a message's text value by value. Tags are ASCII, so only spans move; segment offsets (original bytes)
-//! are untouched.
-void RecodeCp1252(EdiMessage &m, ParseContext &ctx) {
-	std::string out;
-	out.reserve(m.text.size() + m.text.size() / 4);
-	std::string_view old(m.text);
-	for (auto &s : m.segments) {
-		ctx.CheckCancel();
-		size_t tag_at = out.size();
-		AppendCp1252(out, old.substr(s.tag_start, s.tag_length));
-		s.tag_start = static_cast<uint32_t>(tag_at);
-		for (uint32_t i = 0; i < s.value_count; i++) {
-			auto &v = m.values[s.first_value + i];
-			size_t start = out.size();
-			AppendCp1252(out, old.substr(v.start, v.length));
-			v.start = static_cast<uint32_t>(start);
-			v.length = static_cast<uint32_t>(out.size() - start);
-		}
-	}
-	ctx.ChargeDecoded(out.size() > m.text.size() ? out.size() - m.text.size() : 0);
-	m.text = std::move(out);
-	m.reference = FromCp1252(m.reference);
-	m.type = FromCp1252(m.type);
-	m.version = FromCp1252(m.version);
-	m.association = FromCp1252(m.association);
 }
 
 // ---- where an interchange starts ---------------------------------------------------------------------------------
@@ -216,7 +105,8 @@ struct Group {
 
 class X12Reader {
 public:
-	X12Reader(ByteView in, ParseContext &ctx, size_t start) : in_(in), ctx_(ctx), start_(start), pos_(start) {}
+	X12Reader(ByteView in, ParseContext &ctx, size_t start, bool mixed)
+	    : in_(in), ctx_(ctx), start_(start), pos_(start), mixed_(mixed) {}
 
 	EdiInterchange Read();
 	//! Where the next interchange can start.
@@ -230,20 +120,22 @@ private:
 	// segments
 	void ReadSegments();
 	void SkipBlanks();
-	size_t FindSegmentEnd(size_t from) const;
+	size_t FindSegmentEnd(size_t from, bool capped) const;
+	bool OnMessageLimit(const Diagnostic &d, std::string_view tag);
 	size_t FindTagEnd(size_t from, size_t end) const;
 	void Account(size_t bytes);
 	bool AppendSegment(EdiMessage &target, const EdiSeparators &sep, size_t from, size_t tag_end, size_t end);
 	void Dispatch(size_t from, size_t tag_end, size_t end);
 	void AppendOutside(size_t from, size_t tag_end, size_t end);
 	void AppendInMessage(size_t from, size_t tag_end, size_t end);
-	void NoteLineBreaks(bool in_message);
+	void NoteLineBreaks(bool in_message, std::string_view tag);
 
 	// structure
 	void StartMessage(size_t from, size_t tag_end, size_t end);
 	void EndMessage(size_t from, size_t tag_end, size_t end);
 	void CloseMessage(bool truncated);
 	void FailMessage(const char *rule, const std::string &what);
+	void FailMessage(Diagnostic error);
 	void StartGroup(size_t from, size_t tag_end, size_t end);
 	void EndGroup(size_t from, size_t tag_end, size_t end);
 	void EndInterchange(size_t from, size_t tag_end, size_t end);
@@ -253,7 +145,7 @@ private:
 	void FillEnvelope();
 
 	void Warn(const char *rule, std::string location, std::string message) {
-		AddDiagnostic(ic_.warnings, Syntax(Severity::Warning, rule, std::move(location), std::move(message)));
+		AddEdiDiagnostic(ic_.warnings, SyntaxDiag(Severity::Warning, rule, std::move(location), std::move(message)));
 	}
 	EdiMessage &Open() { return ic_.messages[open_]; }
 	const char *chars() const { return reinterpret_cast<const char *>(in_.data); }
@@ -276,6 +168,8 @@ private:
 	uint64_t groups_ = 0;
 	bool closed_ = false; // IEA read
 	bool stop_ = false;   // the ISA of the next interchange came before an IEA
+	bool mixed_ = false;  // a UNA/UNB of an EDIFACT interchange ends this one (ParseEdiInterchanges)
+	bool foreign_ = false; // that happened
 };
 
 // ---- ISA ----------------------------------------------------------------------------------------------------------
@@ -363,8 +257,9 @@ void X12Reader::Account(size_t bytes) {
 
 //! The terminator of the segment that starts at `from`, looked for in a window of max_segment_bytes + 1, so that a
 //! file without terminators is refused after 1 MiB and not after 60 MB. kNone: the input ends first.
-size_t X12Reader::FindSegmentEnd(size_t from) const {
-	const size_t limit = std::min(in_.size, from + kMaxSegmentBytes + 1);
+size_t X12Reader::FindSegmentEnd(size_t from, bool capped) const {
+	// Uncapped (skipping a failed message): look in the whole rest, once. memchr, nothing is stored.
+	const size_t limit = capped ? std::min(in_.size, from + kMaxSegmentBytes + 1) : in_.size;
 	const unsigned char *begin = in_.data + from, *end = in_.data + limit, *hit = end;
 	if (newline_terminated_) {
 		hit = std::find_if(begin, end, [](unsigned char c) { return IsLineBreak(c); });
@@ -390,72 +285,55 @@ size_t X12Reader::FindTagEnd(size_t from, size_t end) const {
 //! addressable). Values are appended in (element, repetition, component) order, which the accessors binary-search.
 //! A cap is checked before the value that would exceed it is stored (decision 2). True if CR/LF were dropped.
 bool X12Reader::AppendSegment(EdiMessage &target, const EdiSeparators &sep, size_t from, size_t tag_end, size_t end) {
-	const size_t index = target.segments.size();
-	EdiMessage::Segment seg;
-	seg.tag_start = static_cast<uint32_t>(target.text.size());
-	seg.tag_length = static_cast<uint32_t>(tag_end - from);
-	seg.first_value = static_cast<uint32_t>(target.values.size());
-	seg.value_count = 0;
-	seg.offset = from;
-	target.text.append(chars() + from, tag_end - from);
-	target.segments.push_back(seg);
+	const auto mark = tok::MarkSegment(target);
+	const auto index = tok::BeginSegment(target, std::string_view(chars() + from, tag_end - from), from);
 	if (tag_end >= end) {
+		tok::EndSegment(ctx_, target, index);
 		return false; // a tag without elements
 	}
-
 	size_t element = 0, repetition = 0, component = 0;
 	size_t value_start = target.text.size();
 	bool dropped = false;
-	auto flush = [&]() {
-		ctx_.ChargeNodes(1);
-		EdiMessage::Value v;
-		v.segment = static_cast<uint32_t>(index);
-		v.element = static_cast<uint16_t>(element);
-		v.repetition = static_cast<uint16_t>(repetition);
-		v.component = static_cast<uint16_t>(component);
-		v.start = static_cast<uint32_t>(value_start);
-		v.length = static_cast<uint32_t>(target.text.size() - value_start);
-		target.values.push_back(v);
-		target.segments[index].value_count++;
-		value_start = target.text.size();
-	};
-	auto advance = [&](size_t &counter, size_t cap, const char *what) {
-		if (counter + 1 >= cap) {
-			ThrowLimit("limit.edi_segment", "a segment has more than " + std::to_string(cap) + " " + what);
+	auto flush = [&]() { tok::PushValue(ctx_, target, index, element, repetition, component, value_start); };
+	try {
+		for (size_t i = tag_end + 1; i < end; i++) {
+			unsigned char c = in_.data[i];
+			if (c == static_cast<unsigned char>(sep.element)) {
+				flush();
+				tok::CheckCap(++element, kMaxElements, "limit.edi_elements", "elements", from);
+				repetition = component = 0;
+			} else if (sep.repetition && c == static_cast<unsigned char>(sep.repetition)) {
+				flush();
+				tok::CheckCap(++repetition, kMaxRepetitions, "limit.edi_repetitions", "repetitions of one element", from);
+				component = 0;
+			} else if (sep.component && c == static_cast<unsigned char>(sep.component)) {
+				flush();
+				tok::CheckCap(++component, kMaxComponents, "limit.edi_components", "components in one element", from);
+			} else if (!newline_terminated_ && IsLineBreak(c)) {
+				dropped = true; // a hard wrap inside the segment (decision 5)
+			} else {
+				target.text += static_cast<char>(c);
+			}
 		}
-		flush();
-		counter++;
-	};
-	for (size_t i = tag_end + 1; i < end; i++) {
-		unsigned char c = in_.data[i];
-		if (c == static_cast<unsigned char>(sep.element)) {
-			advance(element, kMaxElements, "elements");
-			repetition = component = 0;
-		} else if (sep.repetition && c == static_cast<unsigned char>(sep.repetition)) {
-			advance(repetition, kMaxRepetitions, "repetitions of one element");
-			component = 0;
-		} else if (sep.component && c == static_cast<unsigned char>(sep.component)) {
-			advance(component, kMaxComponents, "components in one element");
-		} else if (!newline_terminated_ && IsLineBreak(c)) {
-			dropped = true; // a hard wrap inside the segment (decision 5)
-		} else {
-			target.text += static_cast<char>(c);
-		}
+	} catch (EdiError &) {
+		tok::Rollback(target, mark); // a limit: the half-read segment must not stay in a message that fails
+		throw;
 	}
 	flush();
+	tok::EndSegment(ctx_, target, index);
 	return dropped;
 }
 
 //! One warning per message (decision 5): the interchange for segments outside a transaction set.
-void X12Reader::NoteLineBreaks(bool in_message) {
+void X12Reader::NoteLineBreaks(bool in_message, std::string_view tag) {
 	bool &warned = in_message ? message_breaks_warned_ : interchange_breaks_warned_;
 	if (warned) {
 		return;
 	}
 	warned = true;
-	auto d = Syntax(Severity::Warning, RULE_LINE_BREAKS, "",
+	auto d = SyntaxDiag(Severity::Warning, RULE_LINE_BREAKS, std::string(tag),
 	                "line breaks inside segments were dropped; the segment terminator is not a newline");
-	AddDiagnostic(in_message ? Open().warnings : ic_.warnings, std::move(d));
+	AddEdiDiagnostic(in_message ? Open().warnings : ic_.warnings, std::move(d));
 }
 
 void X12Reader::ReadSegments() {
@@ -464,7 +342,21 @@ void X12Reader::ReadSegments() {
 		if (pos_ >= in_.size) {
 			return;
 		}
-		const size_t from = pos_, end = FindSegmentEnd(from);
+		if (mixed_ && tok::StartsEdifactInterchangeAt(in_, pos_)) {
+			foreign_ = true; // an EDIFACT interchange follows (the IEA is missing): it is not a segment of this one
+			return;
+		}
+		const size_t from = pos_;
+		size_t end;
+		try {
+			// While a failed message is skipped nothing is stored, so the segment size cap does not apply
+			end = FindSegmentEnd(from, !skipping_);
+		} catch (EdiError &e) {
+			if (!OnMessageLimit(e.diag, "")) {
+				throw;
+			}
+			end = FindSegmentEnd(from, false); // resynchronise: past the oversized segment, one memchr
+		}
 		if (end == kNone) {
 			return; // an unterminated tail is not trusted
 		}
@@ -473,11 +365,34 @@ void X12Reader::ReadSegments() {
 		if (end == from) {
 			continue; // a stray terminator
 		}
-		Dispatch(from, FindTagEnd(from, end), end);
+		const size_t tag_end = FindTagEnd(from, end);
+		try {
+			Dispatch(from, tag_end, end);
+		} catch (EdiError &e) {
+			if (!OnMessageLimit(e.diag, std::string_view(chars() + from, tag_end - from))) {
+				throw;
+			}
+		}
 		if (stop_) {
 			pos_ = from; // that ISA belongs to the next interchange
 		}
 	}
+}
+
+//! ADR 0006 decision 6: a limit hit inside ST..SE fails that transaction set; the rest of it is skipped up to the next
+//! ST (or SE, GE, IEA) and the other sets are read. Outside a set, and for the node budget and cancellation, it stays
+//! a file error: false.
+bool X12Reader::OnMessageLimit(const Diagnostic &d, std::string_view tag) {
+	if (!tok::IsMessageLimit(d.rule) || open_ == kNone) {
+		return false;
+	}
+	Diagnostic error = d;
+	error.location = tag.empty() ? "ST" : std::string(tag);
+	FailMessage(std::move(error));
+	if (tag == "SE") {
+		CloseMessage(false); // the SE itself was the oversized segment: the set ends here
+	}
+	return true;
 }
 
 // ---- what a segment means -----------------------------------------------------------------------------------------
@@ -513,23 +428,23 @@ void X12Reader::Dispatch(size_t from, size_t tag_end, size_t end) {
 
 void X12Reader::AppendOutside(size_t from, size_t tag_end, size_t end) {
 	if (AppendSegment(ic_.envelope_segments, ic_.separators, from, tag_end, end)) {
-		NoteLineBreaks(false);
+		NoteLineBreaks(false, std::string_view(chars() + from, tag_end - from));
 	}
 }
 
 void X12Reader::AppendInMessage(size_t from, size_t tag_end, size_t end) {
 	if (!skipping_ && AppendSegment(Open(), ic_.separators, from, tag_end, end)) {
-		NoteLineBreaks(true);
+		NoteLineBreaks(true, std::string_view(chars() + from, tag_end - from));
 	}
 }
 
 void X12Reader::FailMessage(const char *rule, const std::string &what) {
-	auto &m = Open();
-	if (!m.failed) {
-		m.failed = true;
-		m.error = Syntax(Severity::Error, rule, "ST",
-		                 what + " (the transaction set starts at byte " + std::to_string(m.offset) + ")");
-	}
+	FailMessage(SyntaxDiag(Severity::Error, rule, "ST",
+	                       what + " (the transaction set starts at byte " + std::to_string(Open().offset) + ")"));
+}
+
+void X12Reader::FailMessage(Diagnostic error) {
+	tok::FailMessage(Open(), std::move(error));
 	skipping_ = true;
 }
 
@@ -557,7 +472,7 @@ void X12Reader::StartMessage(size_t from, size_t tag_end, size_t end) {
 	m.association = group_.association;
 	group_.sets++;
 	if (AppendSegment(m, ic_.separators, from, tag_end, end)) {
-		NoteLineBreaks(true);
+		NoteLineBreaks(true, std::string_view(chars() + from, tag_end - from));
 	}
 	m.type = std::string(m.Seg(0).Get(0));
 	m.reference = std::string(m.Seg(0).Get(1));
@@ -576,19 +491,18 @@ void X12Reader::EndMessage(size_t from, size_t tag_end, size_t end) {
 		return;
 	}
 	if (AppendSegment(Open(), ic_.separators, from, tag_end, end)) {
-		NoteLineBreaks(true);
+		NoteLineBreaks(true, std::string_view(chars() + from, tag_end - from));
 	}
 	auto &m = Open();
 	auto se = m.Seg(m.SegmentCount() - 1);
-	uint64_t stated = 0;
-	if (!ParseCount(se.Get(0), stated) || stated != m.SegmentCount()) {
-		AddDiagnostic(m.warnings, Syntax(Severity::Warning, RULE_COUNT, "SE",
+	if (!tok::CountMatches(se.Get(0), m.SegmentCount(), 9)) {
+		AddEdiDiagnostic(m.warnings, SyntaxDiag(Severity::Warning, RULE_COUNT, "SE01",
 		                                 "SE01 does not match the " + std::to_string(m.SegmentCount()) +
 		                                     " segments from ST to SE"));
 	}
 	if (se.Get(1) != m.reference) {
-		AddDiagnostic(m.warnings,
-		              Syntax(Severity::Warning, RULE_REFERENCE, "SE", "SE02 is not the reference of the ST"));
+		AddEdiDiagnostic(m.warnings,
+		              SyntaxDiag(Severity::Warning, RULE_REFERENCE, "SE02", "SE02 is not the reference of the ST"));
 	}
 	CloseMessage(false);
 }
@@ -617,8 +531,7 @@ void X12Reader::EndGroup(size_t from, size_t tag_end, size_t end) {
 		Warn(RULE_COUNT, "GE", "a GE without a GS before it");
 		return;
 	}
-	uint64_t stated = 0;
-	if (!ParseCount(ge.Get(0), stated) || stated != group_.sets) {
+	if (!tok::CountMatches(ge.Get(0), group_.sets, 9)) {
 		Warn(RULE_COUNT, "GE01",
 		     "GE01 does not match the " + std::to_string(group_.sets) + " transaction sets of the group");
 	}
@@ -636,8 +549,7 @@ void X12Reader::EndInterchange(size_t from, size_t tag_end, size_t end) {
 		Warn(RULE_COUNT, "GE", "the interchange ends with a functional group that has no GE");
 		group_.open = false;
 	}
-	uint64_t stated = 0;
-	if (!ParseCount(iea.Get(0), stated) || stated != groups_) {
+	if (!tok::CountMatches(iea.Get(0), groups_, 9)) {
 		Warn(RULE_COUNT, "IEA01",
 		     "IEA01 does not match the " + std::to_string(groups_) + " functional groups of the interchange");
 	}
@@ -658,8 +570,8 @@ void X12Reader::FillEnvelope() {
 	env.sender = Trimmed(isa.Get(5));
 	env.receiver_qualifier = Trimmed(isa.Get(6));
 	env.receiver = Trimmed(isa.Get(7));
-	env.prepared_date = IsoDate(isa.Get(8));
-	env.prepared_time = IsoTime(isa.Get(9));
+	env.prepared_date = isa.Get(8).size() == 6 ? tok::IsoDate(isa.Get(8)) : std::string();
+	env.prepared_time = tok::IsoTime(isa.Get(9), false);
 	env.syntax_version = Trimmed(isa.Get(11));
 	env.control_reference = Trimmed(isa.Get(12));
 	env.test = isa.Get(14) == "T";
@@ -676,12 +588,18 @@ void X12Reader::Finish() {
 	}
 	// X12 declares no character set: valid UTF-8 (ASCII included) is taken as it is, anything else is Windows-1252
 	// (decision 4), with one warning for the interchange.
-	const size_t end = (closed_ || stop_) ? pos_ : in_.size;
+	const size_t end = (closed_ || stop_ || foreign_) ? pos_ : in_.size;
 	uint64_t first_invalid = 0;
 	if (CountInvalidUtf8(in_.data + start_, end - start_, first_invalid, &ctx_) > 0) {
-		RecodeCp1252(ic_.envelope_segments, ctx_);
+		tok::RecodeMessage(ic_.envelope_segments, tok::AppendCp1252, ctx_);
 		for (auto &m : ic_.messages) {
-			RecodeCp1252(m, ctx_);
+			tok::RecodeMessage(m, tok::AppendCp1252, ctx_);
+			// the header strings were copied out while tokenising: they are text too
+			for (std::string *h : {&m.reference, &m.type, &m.version, &m.association}) {
+				std::string decoded;
+				tok::AppendCp1252(*h, decoded);
+				*h = std::move(decoded);
+			}
 		}
 		Warn(RULE_CHARSET, "ISA",
 		     "the interchange is not valid UTF-8 (first bad byte at offset " + std::to_string(start_ + first_invalid) +
@@ -694,7 +612,7 @@ EdiInterchange X12Reader::Read() {
 	ReadIsa();
 	ReadSegments();
 	Finish();
-	if (!closed_ && !stop_) {
+	if (!closed_ && !stop_ && !foreign_) {
 		pos_ = in_.size;
 	}
 	return std::move(ic_);
@@ -708,27 +626,37 @@ bool LooksLikeX12(ByteView bytes) {
 	return StartsWithIsa(bytes, SkipSpace(bytes, BomLength(bytes)));
 }
 
-std::vector<EdiInterchange> ParseX12(ByteView bytes, ParseContext &ctx) {
+std::vector<EdiInterchange> ParseX12At(ByteView bytes, ParseContext &ctx, size_t start, bool mixed, size_t &end) {
 	ctx.CheckInput(bytes.size);
-	size_t pos = SkipSpace(bytes, BomLength(bytes));
+	size_t pos = SkipSpace(bytes, start == 0 ? BomLength(bytes) : start);
 	if (!StartsWithIsa(bytes, pos)) {
 		FileError(RULE_SEPARATOR, "the input does not start with an ISA segment");
 	}
 	std::vector<EdiInterchange> out;
+	end = bytes.size;
 	while (true) {
-		X12Reader reader(bytes, ctx, pos);
+		X12Reader reader(bytes, ctx, pos, mixed);
 		out.push_back(reader.Read());
 		pos = SkipSpace(bytes, reader.position());
 		if (pos >= bytes.size) {
 			break;
 		}
 		if (!StartsWithIsa(bytes, pos)) {
-			AddDiagnostic(out.back().warnings, Syntax(Severity::Warning, RULE_COUNT, "IEA",
+			if (mixed && tok::StartsEdifactInterchangeAt(bytes, pos)) {
+				end = pos; // an EDIFACT interchange: the caller reads it
+				break;
+			}
+			AddEdiDiagnostic(out.back().warnings, SyntaxDiag(Severity::Warning, RULE_COUNT, "IEA",
 			                                          "bytes after the last interchange are not an ISA and were ignored"));
 			break;
 		}
 	}
 	return out;
+}
+
+std::vector<EdiInterchange> ParseX12(ByteView bytes, ParseContext &ctx) {
+	size_t end = 0;
+	return ParseX12At(bytes, ctx, 0, false, end);
 }
 
 } // namespace edi
