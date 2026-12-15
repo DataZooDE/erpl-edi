@@ -3,11 +3,14 @@
 # linux_amd64 build with all sqllogictests (fixtures fetched and verified).
 # The platform matrix and the deploy live in MainDistributionPipeline.yml and
 # run only on tags, the full-ci label, or by hand.
+# The official validators (make oracle: KoSIT with XRechnung and Peppol, Mustang) run in the sql job,
+# on its build, only when writer code changes and on tags.
 #
 name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
     paths-ignore: ['**/*.txt', 'LICENSE', 'docs/adr/**']
   pull_request:
     paths-ignore: ['**/*.txt', 'LICENSE', 'docs/adr/**']
@@ -58,7 +61,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
+          fetch-depth: 0  # the oracle decision compares with the base
           persist-credentials: false
+      - name: Does the writer change? (decides whether the oracle runs)
+        id: writer
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ -z "$BASE_SHA" ] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if git diff --name-only "$BASE_SHA" HEAD | grep -Eq \
+              '^(src/edi/edi_(write|complete|decimal|codelists|xml|model)|src/register_write|codegen/codelists|scripts/(oracle|golden_write)|examples/05_|\.github/workflows/ci\.yml)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install build tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build ccache
       - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11.6
@@ -83,6 +102,20 @@ jobs:
         run: ERPL_EDI_REQUIRE_IDOC=1 make sql_tests
       - name: Story checks (ulimit battery, remote over loopback, telemetry sentinel)
         run: ERPL_EDI_REQUIRE_REMOTE=1 make process_tests
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        if: steps.writer.outputs.run == 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Cache the validators (pinned by SHA-256 in oracle_tools.sh)
+        if: steps.writer.outputs.run == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/oracle
+          key: oracle-${{ hashFiles('scripts/oracle_tools.sh') }}
+      - name: Official validators on every written invoice (make oracle)
+        if: steps.writer.outputs.run == 'true'
+        run: make -f make/edi.mk oracle
 
   ci-gate:
     name: ci-gate
