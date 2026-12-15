@@ -2,6 +2,7 @@
 // looking at what a partner sent and for what the invoice columns leave out (map.not_carried points here).
 
 #include "erpl_edi_functions.hpp"
+#include "erpl_edi_banner.hpp"
 #include "edi_doc.hpp"
 #include "edi_files.hpp"
 
@@ -71,7 +72,7 @@ unique_ptr<FunctionData> SegmentsBind(ClientContext &context, TableFunctionBindI
 		}
 	}
 	bind->files = ResolvePaths(context, input.inputs[0], CALLER, bind->allow_empty);
-	for (auto n : {"filename", "document_index", "segment_index", "offset", "tag", "elements"}) {
+	for (auto n : {"filename", "document_index", "segment_index", "byte_offset", "tag", "elements"}) {
 		names.emplace_back(Identifier(n));
 	}
 	return_types = {LogicalType::VARCHAR, LogicalType::BIGINT,  LogicalType::BIGINT,
@@ -204,7 +205,7 @@ void RegisterSegmentFunctions(ExtensionLoader &loader) {
 	RegisterDocTableFunctionSet(
 	    loader, SegmentsSet(),
 	    "The segments of EDIFACT and X12 files, one row each, in file order: document_index (NULL for envelope "
-	    "segments such as UNB or ISA), segment_index within its message, byte offset, tag, and elements as element "
+	    "segments such as UNB or ISA), segment_index within its message, byte_offset (from the start of the file), tag, and elements as element "
 	    "→ repetition → component with empty positions kept as ''. Values are decoded text, release characters "
 	    "removed; numbers are as written.",
 	    {"SELECT tag, elements FROM edi_segments('inbox/edi/invoice.edi') WHERE document_index = 0",

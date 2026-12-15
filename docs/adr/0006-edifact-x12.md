@@ -39,7 +39,7 @@ SELECT rule, location, message FROM validate_document('inbox/edi/**') WHERE kind
   (`004010`); `profile`: the association code (`EAN008`) or the X12 implementation reference (`X348`);
   `document_class`: from UNH 0065 / ST01; `schema` in `validate_document`: `edifact-invoic`, `x12-810`.
 - `document_index` is 0-based and counts messages across all interchanges of a file, as for XML (one document = 0).
-- `edi_segments` returns `filename, document_index, segment_index, offset, tag, elements` with
+- `edi_segments` returns `filename, document_index, segment_index, byte_offset, tag, elements` with
   `elements LIST<LIST<LIST<VARCHAR>>>` (element → repetition → component), empty positions kept as `''`. Envelope
   segments have `document_index` NULL. `raw` for EDI is `{"envelope": [...], "segments": [...]}` with the same nesting.
 

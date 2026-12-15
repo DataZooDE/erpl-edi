@@ -51,6 +51,13 @@ Provenance caveat: a repo licence covers the repo author's contribution, not nec
 | bots-edi/bots | master | GPL-3.0 | no standalone sample files located | UNUSABLE (GPL; do not copy) |
 | theMenschMaschine/EDIFACT-VAL, imapanda/libredi | | AGPL-3.0 | INVOIC roundtrip data | UNUSABLE |
 | UNECE UNTDID directories (D96A, D01B, D07A) | unece.org/trade/uncefact/unedifact/download ; service.unece.org/trade/untdid/<ver>/ | UNVERIFIED: unece.org returned HTTP 403 to automated curl/WebFetch; I did not bypass (browser UA spoof blocked by policy). Retry with `uvx rodney` per CLAUDE.md or manually | message/segment/element directory (trmd/trsd/tred) | FETCH (verify terms manually) |
+Committed for E1a (2026-12-15, pinned in `test/data/MANIFEST.toml` with SHA-256, under `test/data/committed/<source>/`
+with the source's LICENSE): staedi 0cbcfeec (invoic_d93a_una, invoic_d97b, invoic_d97b_bad, invoic_d97b_una,
+wrapped_invoic_d97b, orders-with-group; x12 simple810, invoice810_po850_dual), smooks (invoic.txt,
+INVOIC_D.03B_Interchange_with_UNA.txt; Apache-2.0 chosen of the dual licence), stupidedi (004010 IN810 pass 1; the
+X348/X357 technical-report fixtures stay fetch-only: derived from X12 material), EDI.Net (MIT: edifact.ORDRSP,
+edifact.Issue288.D01B.INVOIC, x12.810a). The hand-written error cases are in `test/data/edi_edge/` (README there).
+
 ENGDAT: only parser source (schlatterbeck/trackersync engdatv2.py) found; no sample interchange. DELJIT: only pdenno/moss. RECADV: smooks (permissive) + moss + edispark-v3 (unlicensed).
 
 ## 6. ANSI X12

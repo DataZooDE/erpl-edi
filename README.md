@@ -8,7 +8,8 @@
 
 `erpl_edi` is a DuckDB extension that reads business documents into tables. It reads:
 - **e-invoices**: ZUGFeRD / Factur-X PDFs and XML, XRechnung (CII and UBL) and Peppol BIS Billing 3;
-- **EDI** (on the roadmap): EDIFACT, X12, VDA.
+- **EDI**: EDIFACT INVOIC (D93A to D20B, EANCOM) and X12 810 invoices; other EDIFACT and X12 messages are detected
+  and shown segment by segment.
 
 Every format lands in **one canonical model**. A ZUGFeRD PDF from one supplier and a Peppol UBL file from
 another come back as the same typed row: number, dates, parties, VAT breakdown, totals and lines. The
@@ -27,7 +28,8 @@ It is part of the [erpl](https://erpl.io) family, next to
 ## ✨ Highlights
 
 - **One function for the whole AP inbox.** `read_invoice('inbox/**', ignore_errors := true)` reads
-  ZUGFeRD/Factur-X PDFs, CII and UBL XML in one query and returns one row per file, with a `status`
+  ZUGFeRD/Factur-X PDFs, CII and UBL XML, EDIFACT and X12 in one query and returns one row per invoice (an EDI
+  file can hold several), with a `status`
   (`ok`, `warning`, `unmapped`, `not_an_invoice`, `unrecognised`, `error`): nothing in an inbox
   disappears.
 - **The format comes from the content, never from the file name.** Each row states:
@@ -68,7 +70,9 @@ It is part of the [erpl](https://erpl.io) family, next to
 | Structural (XSD) validation: CII profiles, XRechnung, UBL 2.1 (`validate_document`, `document_valid`) | ✅ |
 | Write XRechnung (UBL, CII), Peppol BIS, EN 16931 UBL and CII (`COPY … (FORMAT xrechnung)`, `to_xrechnung`, `check_invoice`); every file accepted by KoSIT and Mustang in `make oracle` | ✅ |
 | Write ZUGFeRD PDF/A-3, KSeF, XAdES | planned |
-| EDIFACT / X12 / VDA, other document classes | planned (P3/P4) |
+| Read EDIFACT INVOIC and X12 810 into the same invoice model; `edi_segments()`; envelope checks in `validate_document` | ✅ |
+| Write EDIFACT and X12; orders, despatch advices, schedules | planned |
+| VDA, ENGDAT | parked until sample files exist |
 | LLM extraction from plain PDFs | planned (P5) |
 | E-invoices → SAP INVOIC02 IDocs, composing [`erpl_idoc`](https://github.com/DataZooDE/erpl-idoc) | preview (P6 slice) |
 
@@ -245,6 +249,7 @@ documented and which are still assumptions.
 | [03 Errors and warnings](docs/guides/03-errors.md) | every rule: what it means, where it shows up, what to do |
 | [04 Invoices into SAP as INVOIC02 IDocs](docs/guides/04-invoices-to-sap-idocs.md) | `invoice_to_invoic02`, the mapping table, rejections, validating and writing with erpl_idoc |
 | [05 Writing e-invoices](docs/guides/05-writing-invoices.md) | billing tables to XRechnung, Peppol, UBL and CII: the row shape, `check_invoice`, `COPY … (FORMAT xrechnung)`, `to_xrechnung`, what is computed and checked |
+| [06 EDIFACT and X12](docs/guides/06-edi.md) | INVOIC and 810 in `read_invoice`, how values are found, `edi_segments()`, partner quirks, envelope checks |
 | [Contracts (developers)](docs/dev/CONTRACTS.md) | layers, limits, the raw view, errors, network policy |
 | [Fixture sources](docs/dev/FIXTURE-SOURCES.md) | where every test file comes from, and its licence |
 
@@ -275,8 +280,9 @@ results.
 | `read_invoice(files, …)` | the same arguments; `include_raw` defaults to false, so `SELECT *` stays narrow. One row per document: `filename`, `document_index`, `status`, `format`, `syntax`, `container`, `version`, `profile`, every field of `edi_invoice`, then `raw` (only with `include_raw := true`), `warnings` and `error`. A file that is not an invoice (a PDF without embedded XML, an order) is still a row, with NULL invoice columns and the warning `read.not_an_invoice`. |
 | `document_detect(content)` | what a BLOB or XML text is: STRUCT(format, syntax, container, version, profile, class, specification_id, error). Unknown or hostile input never fails it; it gives `format = 'unknown'` and the reason in `error` (`[detect.unknown]` and others). |
 | `document_parse(content)` | the canonical document of a BLOB or XML text as VARIANT. Fails with the rule: `[detect.unknown]` for input that is not a supported document, `[map.not_yet]` for a document without a model yet; wrap it in `try()` to get NULL instead. It returns the document only: no `status`, no warnings and no column checks (an invalid date stays text). For those, use `read_document` / `read_invoice` on files. The `document_*` and `pdf_*` functions take at most 64 MiB. |
+| `edi_segments(files, allow_empty := false, maximum_object_size := 16777216)` | the segments of EDIFACT and X12 files, one row each in file order: `filename`, `document_index` (NULL for envelope segments such as UNB or ISA), `segment_index`, `byte_offset`, `tag`, `elements` (LIST of element → repetition → component, empty positions `''`). A file that is not EDI fails with `edi.syntax.not_edi`. |
 | `pdf_attachments(content)` | the embedded files of a PDF BLOB: LIST(STRUCT(name, mime, relationship, description, size, content)). An attachment that cannot be decoded has NULL size and content; input that is not a PDF gives NULL. |
-| `validate_document(files, schema := NULL, allow_empty := false, maximum_object_size := 16777216, max_violations := 1000)` | one row per structural (XSD) violation, none for a valid document: `filename`, `document_index` (NULL for a file-level row), `schema`, `kind` (`xsd`; `scope` for a document no schema covers; `io` for a file that cannot be opened, `syntax`/`limit`/`pdf` for one that does not parse), `severity`, `location` (XPath), `rule`, `message`, `scope` (`structural`). The schema follows the detected profile; `schema :=` names one (`cii-minimum`, `cii-basic-wl`, `cii-basic`, `cii-en16931`, `cii-extended`, `ubl-invoice`, `ubl-creditnote`). |
+| `validate_document(files, schema := NULL, allow_empty := false, maximum_object_size := 16777216, max_violations := 1000)` | one row per structural (XSD) violation, none for a valid document: `filename`, `document_index` (NULL for a file-level row), `schema`, `kind` (`xsd`; `edi-syntax` for EDIFACT/X12 envelope checks; `scope` for a document no schema covers; `io` for a file that cannot be opened, `syntax`/`limit`/`pdf` for one that does not parse), `severity`, `location` (XPath), `rule`, `message`, `scope` (`structural`). The schema follows the detected profile; `schema :=` names one (`cii-minimum`, `cii-basic-wl`, `cii-basic`, `cii-en16931`, `cii-extended`, `ubl-invoice`, `ubl-creditnote`). |
 | `document_valid(content [, schema])` | for a BLOB or XML text: true if it passes structural validation under its profile's schema (or the one named), false for any violation or unreadable input, NULL when no schema covers it |
 | `invoice_to_invoic02_fields(invoices, mapping := NULL)` | what will go into INVOIC02, before encoding: one row per segment field (`document_key`, `filename`, `document_index`, `number`, `segnam`, `qualifier`, `seg_index`, `parent_index`, `field_name`, `value`, and for a problem `code`, `kind`, `source`, `rejection`). `kind` and `source` name the mapping row to add. `invoices` is a table or view of `read_invoice` rows, a path, a glob or a list of e-invoice files, or a query in parentheses (runs as SQL: not for untrusted input). Needs no erpl_idoc. |
 | `invoice_to_invoic02_omitted(invoices, mapping := NULL)` | what the invoices say and their IDocs do not: one row per piece of content (`document_key`, `filename`, `document_index`, `number`, `line`, `kind`, `content`), such as bank accounts, notes, preceding invoices and every `not_carried` kind the mapping accepts. Needs no erpl_idoc. |
@@ -322,6 +328,9 @@ description and example.
 - **One embedded invoice per PDF.** The reader looks for `factur-x.xml`, `zugferd-invoice.xml`,
   `xrechnung.xml` or `order-x.xml`, and otherwise for an XML attached as `Alternative` or `Data`. A PDF
   with more than one gives the warning `pdf.multiple_candidates`; `pdf_attachments` lists them all.
+- **EDI reads invoices only, and checks only the envelope.** INVOIC and 810 map into the model; other messages are
+  `unmapped` with their segments in `raw` and `edi_segments()`. `validate_document` checks counts, references and
+  cut-off messages, not yet the segment order of each message. Writing EDI is planned.
 - **Encrypted PDFs are refused** (`pdf.encrypted`; an error row with `ignore_errors := true`).
 - **Formats without a mapping yet** (ZUGFeRD 1.0, Order-X) are detected and read into `raw`. The row
   carries the `map.not_yet` warning.

@@ -17,7 +17,7 @@ releases, rules stay.
 
 | Field | Content |
 |---|---|
-| `kind` | `io`, `parse`, `pdf`, `limit`, `mapping` |
+| `kind` | `io`, `parse`, `pdf`, `limit`, `mapping`, `edi-syntax` |
 | `severity` | `error`, `warning`, `info` (`info` is a note, not a problem; it does not make `status` a warning) |
 | `rule` | the stable id, listed below |
 | `location` | where: an XPath (`/rsm:CrossIndustryInvoice/…`), a column path (`totals.payable`, `lines[3].price.net`) or a PDF position (`pdf:obj 12`, `pdf:attachment factur-x.xml`) |
@@ -127,6 +127,34 @@ error row (`limit.cancelled` is the core's internal name for it).
 | `pdf.multiple_candidates` | the PDF carries more than one e-invoice attachment; the best-ranked one was read | `pdf_attachments()` lists them all |
 | `pdf.xmp_profile` | the PDF's XMP metadata names another profile than the XML | the XML wins; tell the sender their PDF metadata is inconsistent |
 | `pdf.hybrid_override` | a hybrid-reference PDF whose two cross-reference sections disagree; read as PDF 1.5 readers do | other readers may see a different file: treat with care |
+
+## EDIFACT and X12
+
+What the reader does with each case is in [06 EDIFACT and X12](06-edi.md#when-a-partners-file-is-not-quite-right).
+Warnings (`kind` `edi-syntax`; the message is read):
+
+| Rule | Means | What to do |
+|---|---|---|
+| `edi.syntax.count` | a UNT/SE, GE or UNZ/IEA count does not match what the file holds; also data after the last interchange | tell the partner; their translator counts wrong, and other receivers reject the file |
+| `edi.syntax.reference` | a UNT/SE, GE or UNZ/IEA control reference does not repeat its header | as for `count` |
+| `edi.syntax.charset_mismatch` | the bytes are UTF-8 although UNB declares another set (often UNOA with umlauts); read as UTF-8 | nothing to do for reading; tell the partner to declare UNOW |
+| `edi.syntax.charset` | a character set that is not built in (UNOD..UNOK: read as ISO 8859-1), X12 bytes that are not UTF-8 (read as Windows-1252); a file error for UNOX | check names with accents in `raw` |
+| `edi.syntax.line_breaks` | line breaks inside segments (a file wrapped at a fixed width) were dropped | nothing; the values are complete |
+| `edi.syntax.no_envelope` | the file starts at UNH, without UNB: read with default separators | ask for the full interchange if you need sender and receiver |
+| `edi.syntax.group` | UNG names another message version than UNH; UNH wins | nothing |
+| `edi.syntax.separator` | X12 ISA11 equals another separator, so the file has no repetition separator | nothing |
+| `edi.syntax.structure` | a segment outside any message (between UNZ and UNB, or before UNH) | tell the partner |
+| `edi.syntax.tag` | a segment tag outside a message is not 1-3 letters or digits | as above |
+| `map.not_carried` | a segment or qualifier the invoice model has no column for, once per tag and qualifier with a count | read it from `edi_segments()` or `raw` |
+| `map.totals` | the lines do not add up to the stated total; the stated total is kept | check the invoice before you pay it |
+
+Error rows: `edi.syntax.truncated` (a message without UNT/SE: only that message), `edi.syntax.tag` inside a message
+(only that message), `edi.syntax.start` (not EDIFACT or X12, or no segment at all), `edi.syntax.separator` (a UNA or
+ISA that cannot be read), `edi.syntax.release` (a release character at the end of the file), `edi.syntax.charset`
+for UNOX, `edi.syntax.no_message` (an envelope without a message), and the limits `limit.edi_elements`,
+`limit.edi_components`, `limit.edi_repetitions`, `limit.edi_segment`.
+
+`edi_segments()` on a file that is not EDIFACT or X12 fails with `edi.syntax.not_edi`.
 
 ## Structural validation (`validate_document` rows)
 

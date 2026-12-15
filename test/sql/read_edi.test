@@ -1,0 +1,146 @@
+# name: test/sql/read_edi.test
+# description: E1a stories (ADR 0006): EDIFACT INVOIC and X12 810 through read_invoice, read_document, validate_document
+#   and edi_segments. Every expected value is read by hand from the file; the segment is quoted next to it.
+# group: [erpl_edi]
+
+require erpl_edi
+
+# --- Story 1: the AP clerk reads an EDIFACT inbox -------------------------------------------------------------------
+
+# staedi D97B. BGM+380+342459+9 / DTM+3:20060515:102 / NAD+SE+005435656::16++BÜTTNER WIDGET COMPANY / MOA+39:2137.58
+query TTTTTT
+SELECT format, syntax, container, version, number, issue_date
+FROM read_invoice('test/data/committed/staedi/invoic_d97b.edi');
+----
+edifact	edifact	edi	D97B	342459	2006-05-15
+
+query T
+SELECT class FROM read_document('test/data/committed/staedi/invoic_d97b.edi');
+----
+invoice
+
+query TTT
+SELECT seller.name, buyer.name, currency
+FROM read_invoice('test/data/committed/staedi/invoic_d97b.edi');
+----
+BÜTTNER WIDGET COMPANY	CUMMINS MID-RANGE ENGINE PLANT	USD
+
+# MOA+203:1202.58 and MOA+203:410 on the lines; ALC+C+ABG / MOA+8:525 after UNS; MOA+39:2137.58 = 1202.58 + 410 + 525
+query TTTT
+SELECT lines[1].net_amount = 1202.58, lines[2].net_amount = 410, allowances_charges[1].amount = 525,
+       totals.payable = 2137.58
+FROM read_invoice('test/data/committed/staedi/invoic_d97b.edi');
+----
+true	true	true	true
+
+# UNB+UNOA says A-level characters, the bytes are UTF-8 (Ü): read as UTF-8, and the reader says so
+query TT
+SELECT status, list_contains([w.rule FOR w IN warnings], 'edi.syntax.charset_mismatch')
+FROM read_invoice('test/data/committed/staedi/invoic_d97b.edi');
+----
+warning	true
+
+# staedi D93A with UNA:+,? ' (decimal comma). MOA+66:19,9 / MOA+124:124,38 / MOA+128:901,78 / TAX+7+VAT+++:::16+S
+query TTTTT
+SELECT number, lines[2].net_amount = 19.9, totals.tax = 124.38, totals.payable = 901.78, vat_breakdown[1].rate = 16
+FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi');
+----
+9908001	true	true	true	true
+
+# RFF+ON:O0010001 / DTM+4:19999715:102: an order date with month 97 has no column, but the reader says it is wrong
+query T
+SELECT [w.location FOR w IN warnings IF w.rule = 'map.value' AND w.message LIKE '%19999715%']
+FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi');
+----
+[segment 5 DTM+4]
+
+# smooks D03B: IMD+F++::::Collectors edition of The Hobbit with Tolkien?'s ... (released apostrophe), MOA+66:49.15
+query TTT
+SELECT number, lines[1].item.name, lines[1].net_amount = 49.15
+FROM read_invoice('test/data/committed/smooks/invoic.txt');
+----
+539602	Collectors edition of The Hobbit with Tolkien's original colours on sleeve	true
+
+# --- Story 2: the AP clerk reads X12 810 ----------------------------------------------------------------------------
+
+# stupidedi IN810: TDS|28566 (two implied decimals); IT1||4||70 and IT1||1||5.66 make 280.00 + 5.66
+query TTTTT
+SELECT format, version, number, totals.payable = 285.66, lines[1].net_amount = 280
+FROM read_invoice('test/data/committed/stupidedi/004010__IN810__pass__1.edi');
+----
+x12	004010	00237058	true	true
+
+# staedi simple810: two transaction sets; the second's IT1 lines (50 and 100 × 12.34 = 1851.00) disagree with
+# TDS*255438, which is kept as stated
+query IITT
+SELECT document_index, len(lines), totals.payable = 2554.38,
+       list_contains([w.rule FOR w IN warnings], 'map.totals')
+FROM read_invoice('test/data/committed/staedi/simple810.edi') ORDER BY document_index;
+----
+0	7	true	false
+1	2	true	true
+
+# --- Story 3: one inbox, XML and EDI side by side ------------------------------------------------------------------
+
+query TI
+SELECT format, count(*)
+FROM read_invoice(['test/data/committed/staedi/invoic_d97b.edi', 'test/data/committed/staedi/simple810.edi',
+                   'test/data/committed/stupidedi/004010__IN810__pass__1.edi',
+                   'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml'])
+GROUP BY format ORDER BY format;
+----
+edifact	1
+x12	3
+xrechnung	1
+
+# --- Story 4: one broken message between two good ones --------------------------------------------------------------
+
+# UNH+2 has no UNT (UNH+3 starts after its DTM): two invoices and one error row that keeps its position
+query ITTT
+SELECT document_index, status, number, error.rule
+FROM read_invoice('test/data/edi_edge/broken_middle.edi', ignore_errors := true) ORDER BY document_index;
+----
+0	ok	INV-1	NULL
+1	error	NULL	edi.syntax.truncated
+2	ok	INV-3	NULL
+
+statement error
+SELECT * FROM read_invoice('test/data/edi_edge/broken_middle.edi');
+----
+message 1
+
+# --- validate_document: the envelope checks ------------------------------------------------------------------------
+
+# edinet ORDRSP: UNT+17 for a message of 31 segments (counted by hand)
+query TTT
+SELECT schema, kind, severity
+FROM validate_document('test/data/committed/edinet/edifact.ORDRSP.edi') WHERE rule = 'edi.syntax.count';
+----
+edifact-ordrsp	edi-syntax	error
+
+query II
+SELECT document_index, count(*)
+FROM validate_document('test/data/edi_edge/broken_middle.edi') WHERE rule = 'edi.syntax.truncated' GROUP BY ALL;
+----
+1	1
+
+# --- edi_segments: what the columns leave out ---------------------------------------------------------------------
+
+# the D97B file: UNB, UNH..UNT (24 segments, UNT+24), UNZ
+query IIT
+SELECT count(*) FILTER (WHERE document_index IS NULL), count(*) FILTER (WHERE document_index = 0),
+       string_agg(tag, ',' ORDER BY byte_offset) FILTER (WHERE document_index IS NULL)
+FROM edi_segments('test/data/committed/staedi/invoic_d97b.edi');
+----
+2	24	UNB,UNZ
+
+# DTM+3:20060515:102 -> element 1, repetition 1, components [3, 20060515, 102]
+query T
+SELECT elements[1][1] FROM edi_segments('test/data/committed/staedi/invoic_d97b.edi') WHERE tag = 'DTM';
+----
+[3, 20060515, 102]
+
+statement error
+SELECT * FROM edi_segments('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
+----
+edi.syntax.not_edi

@@ -90,7 +90,7 @@ void ValidateEdi(const ParsedDocument &doc, DocumentValidation &v) {
 		v.rows.push_back(FromDiagnostic(doc.error));
 	}
 	static const char *const ERRORS[] = {"edi.syntax.count", "edi.syntax.reference", "edi.syntax.truncated",
-	                                     "edi.syntax.tag", "edi.syntax.separator"};
+	                                     "edi.syntax.tag", "edi.syntax.structure"};
 	for (auto &w : doc.warnings) {
 		if (w.kind != DiagKind::EdiSyntax && w.kind != DiagKind::EdiStructure) {
 			continue;
