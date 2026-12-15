@@ -31,6 +31,7 @@ erpl-idoc-setup for dictionaries, erpl-idoc-send-and-monitor for sending and sta
 |---|---|---|
 | What will be written, field by field, with mapping gaps | `invoice_to_invoic02_fields(invoices, mapping := NULL)` | no |
 | The qualifier and code table to start from | `invoic02_default_mapping()` | no |
+| What the IDoc leaves out (bank accounts, notes, accepted content) | `invoice_to_invoic02_omitted(invoices, mapping := NULL)` | no |
 | Why invoices cannot be encoded | `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL)` | yes |
 | The IDoc records | `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | yes |
 
@@ -105,11 +106,13 @@ vendor|\*, \*|\*; target = your PO number, or `*` to keep the reference when the
 `po_item_rule` (source = vendor number or `*`; target =
 rules tried in order: `as_is` for 1-6 digits, `po_dot_item` for `<PO>.<item>`, `lookup` for `po_item`
 rows with source = the reference),
-`reference_qualifier` (E1EDK02), `date_qualifier` (E1EDK03), `item_reference_qualifier` (E1EDP02),
-`item_id_qualifier` (E1EDP19, `seller_item_id`/`buyer_item_id`), `line_amount_qualifier` (E1EDP26),
+`reference_qualifier` (E1EDK02), `date_qualifier` (E1EDK03, `issue_date`/`baseline_date`), `payment_term_qualifier` (E1EDK18,
+`discount_1`/`discount_2`/`net`), `item_reference_qualifier` (E1EDP02),
+`item_id_qualifier` (E1EDP19, `seller_item_id`/`buyer_item_id`/`standard_item_id` for GTINs), `line_amount_qualifier` (E1EDP26),
 `summary_qualifier` (E1EDS01, `tax`/`tax_exclusive`/`tax_inclusive`), `tax_code` (MWSKZ, source
 `<category>/<rate>` such as `S/19`, `O/` without a rate; every 0% category needs a row, `''` leaves it to SAP), `not_carried` (content SAP's invoice inbound does not read:
-`allowance_charge`, `payee`, `prepaid`, `rounding`, `payable`, `negative_amount`, `reader_warning`; target `reject` or `accept`), `unit` (UN/ECE → SAP ISO; defaults only C62 and H87 → PCE), `currency`,
+`allowance_charge`, `payee`, `prepaid`, `rounding`, `payable`, `negative_amount`, `reader_warning`, `payment_terms`,
+`cash_discount`, `due_date`, `seller_collects`; target `reject` or `accept`), `unit` (UN/ECE → SAP ISO; defaults only C62 and H87 → PCE), `currency`,
 `country`.
 
 - `source = '*'` is the fallback (an exact row always wins, also a shipped one); `target = '*'` passes the value through; an empty target writes nothing.
@@ -117,6 +120,8 @@ rows with source = the reference),
 - A broken table stops the query and names the row: an unknown kind or source, a NULL target, two rows for one
   `(kind, source)` (`partner_role 'seller' has 2 targets`), two sources with one qualifier.
 - An empty `vendor` or `buyer_partner` target is "still to fill in": those invoices are rejected.
+- The IDoc carries the due date as baseline date (issue date) plus net days; without them SAP uses the vendor's
+  terms. Bank accounts are never sent: SAP pays the master's account. `invoice_to_invoic02_omitted` lists both.
 - The `note` column of the default says which codes are documented for inbound invoices and which are
   only domain fixed values or choices: confirm those on the target system before the first posting.
 
@@ -135,6 +140,8 @@ and `invoice.no_lines` need a person; `invoice.unreadable` is the file; `encode.
 | `has no po_number for the order reference '…' of vendor …` | the vendor quoted a reference you have not mapped | add `po_number` `<vendor>\|<reference>` → your PO number, or `<vendor>\|*` → `*` if the vendor quotes your own numbers |
 | `has an unknown po_item_rule` | a typo in the rule list | use `as_is`, `po_dot_item`, `lookup` |
 | `… not taken over by SAP's INVOIC02 invoice inbound; mapping … has not_carried '<kind>' = 'reject'` | the invoice has content the IDoc cannot carry | book it by hand, or set that `not_carried` row to `accept` once someone handles it outside the IDoc; never accept it only to make the batch pass |
+| `payment terms '…' without a due date: SAP would take the vendor's terms` | terms only as text | accept `payment_terms` if you pay by the vendor's terms in SAP; otherwise ask for a due date. Discounts are written only from `#SKONTO#TAGE=..#PROZENT=..#` |
+| `the seller collects the amount (payment means 59)` | direct debit or card | book it without payment (payment block), never accept it blindly: SAP would pay twice |
 | `the invoice has no currency (BT-5)` (or number, issue date, seller, totals, …) | the invoice is incomplete | ask the supplier for a correct one; not configurable |
 | `has no tax_code for 'AE/0'; without VAT the rate does not tell SAP …` | a 0% category without a row | add a `tax_code` row with the customer's tax code (`''` leaves it to SAP) |
 | `the reader warned at …` | `read_invoice` lost or rounded a value, or the file is damaged | look at the value; `not_carried`/`reader_warning` = `accept` only if it does not matter |

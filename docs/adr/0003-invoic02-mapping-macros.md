@@ -90,9 +90,12 @@ None of these is confirmed on a live system yet.
 | po_item_rule | * | as_is | E1EDP02-ZEILE | choice: a 1-6 digit order line reference is the PO item |
 | reference_qualifier | invoice_number | 009 | E1EDK02-QUALF | documented (009 = invoice number) |
 | reference_qualifier | purchase_order_reference | 001 | E1EDK02-QUALF | domain only (001 = customer purchase order); inbound reads the PO per item from E1EDP02 |
-| date_qualifier | issue_date | 012 | E1EDK03-IDDAT | documented (012 = document date; 024 = baseline date, not mapped) |
+| date_qualifier | issue_date | 012 | E1EDK03-IDDAT | documented (012 = document date) |
+| date_qualifier | baseline_date | 024 | E1EDK03-IDDAT | documented (024 = baseline date for payment) |
+| payment_term_qualifier | discount_1, discount_2, net | 001, 002, 003 | E1EDK18-QUALF (TAGE, PRZNT) | documented (001/002 = days and percentage of cash discount 1/2, 003 = net days) |
 | item_reference_qualifier | purchase_order_reference | 001 | E1EDP02-QUALF (BELNR = PO, ZEILE = item) | documented (001; 016 = preceding document, not mapped) |
-| item_id_qualifier | seller_item_id | 002 | E1EDP19-QUALF | documented (002 = vendor material number; 003 = EAN, not mapped yet) |
+| item_id_qualifier | seller_item_id | 002 | E1EDP19-QUALF | documented (002 = vendor material number) |
+| item_id_qualifier | standard_item_id | 003 | E1EDP19-QUALF | documented (003 = EAN); written for GTINs (scheme 0160) only |
 | item_id_qualifier | buyer_item_id | 001 | E1EDP19-QUALF | domain only (001 = customer material number) |
 | line_amount_qualifier | net_amount | 003 | E1EDP26-QUALF | documented (003 = net value; 005 = absolute net value, not mapped) |
 | summary_qualifier | tax | 005 | E1EDS01-SUMID | domain only (005 = sales tax total) |
@@ -101,7 +104,7 @@ None of these is confirmed on a live system yet.
 | tax_code | * | (empty) | E1EDK04/E1EDP04-MWSKZ, source `<category>/<rate>` | choice; **assumption** that SAP derives the tax code from the rate |
 | unit | C62 | PCE | E1EDP01-MENEE | **assumption:** PCE is the ISO code of SAP's piece unit (T006/T006I) |
 | unit | H87 | PCE | E1EDP01-MENEE | as C62. No default for XPP: Rec 20's XPP is a package code (Rec 21 PP, piece) with no documented SAP ISO equivalent, so it is a rejection until a customer maps it |
-| not_carried | allowance_charge, payee, prepaid, rounding, negative_amount | reject | none | choice: see "Content the inbound does not read" |
+| not_carried | allowance_charge, payee, prepaid, rounding, payable, reader_warning, negative_amount, payment_terms, cash_discount, due_date, seller_collects | reject | none | choice: see "Content the inbound does not read" and "Payment terms" |
 | currency | * | * | E1EDK01-CURCY | choice: ISO 4217 |
 | country | * | * | E1EDKA1-LAND1 | choice: ISO 3166 alpha-2 |
 
@@ -115,12 +118,13 @@ amounts as their decimal text without trailing zeros, never rounded.
 | E1EDK01 | header | CURCY, BSART, BELNR |
 | E1EDKA1 ×2 | seller (RS, PARTN = vendor), buyer (RE, PARTN = buyer_partner) | PARVW, PARTN, NAME1, STRAS, ORT01, PSTLZ, LAND1 |
 | E1EDK02 | invoice number (009), order reference (001, if any) | QUALF, BELNR, DATUM |
-| E1EDK03 | issue date (012) | IDDAT, DATUM |
+| E1EDK03 | issue date (012), baseline date (024) | IDDAT, DATUM |
+| E1EDK18 ×≤3 | cash discounts 1 and 2 (001, 002), net days (003) | QUALF, TAGE, PRZNT |
 | E1EDK04 ×VAT rows | vat_breakdown | MWSKZ, MSATZ, MWSBT |
 | E1EDP01 ×lines | lines (top-level) | POSEX (line position 1..n), MENGE, MENEE, NETWR, VPREI, PEINH and PMENE (price base quantity and its unit) |
 | E1EDP02 | PO number (header order reference, else from `po_dot_item`) + PO item by the vendor's `po_item_rule` | QUALF, BELNR, ZEILE |
 | E1EDP04 | line VAT rate | MWSKZ, MSATZ |
-| E1EDP19 | seller id (002, with the item name in KTEXT), buyer id (001) | QUALF, IDTNR, KTEXT |
+| E1EDP19 | seller id (002, with the item name in KTEXT), buyer id (001), GTIN (003) | QUALF, IDTNR, KTEXT |
 | E1EDP26 | line net amount (003) | QUALF, BETRG |
 | E1EDS01 ×3 | totals.tax (005), tax_exclusive (010), tax_inclusive (011) | SUMID, SUMME |
 
@@ -168,9 +172,36 @@ KoSIT 01.02a, one of its own test invoices.
   code) can get a third `not_carried` target when a customer has one.
 - No lines, or top-level lines that do not add up to the line total, are always rejections: no configuration
   makes such an invoice postable.
-- Not rejected and not written, because they do not change what is posted or paid by default: notes,
-  attachments, delivery, payment terms and due date, bank accounts, preceding invoices, VAT in the tax currency.
-  E1EDK18 (payment terms) and E1EDK03 024 (baseline date) are documented and could be mapped next.
+- Not rejected and not written, because they do not change what is posted or paid: notes, attachments, delivery,
+  bank accounts, preceding invoices, VAT in the tax currency. `invoice_to_invoic02_omitted` lists them (below).
+
+### Payment terms (2026-12-15)
+SOURCE-4: E1EDK03 024 fills the baseline date (ZFBDT), E1EDK18 001/002 the days and percentages of the two cash
+discounts (ZBD1T/ZBD1P, ZBD2T/ZBD2P), 003 the net days (ZBD3T). If E1EDK18 has no values, the inbound takes the
+vendor's terms. Writing only the due date would therefore still pay by the vendor's terms; until 2026-12-15 the
+slice wrote neither, without a word, although 61 of 134 sample invoices give their terms only as text.
+
+- Baseline date = issue date, net days = due date - issue date. The discount days of EN 16931 and XRechnung count
+  from the issue date too.
+- Discounts only from the XRechnung form (BR-DE-18, `#SKONTO#TAGE=n#PROZENT=p#[BASISBETRAG=b#]`). Free text is never
+  parsed: "3% Skonto innerhalb 10 Tagen bis 15.03.2018" is not machine-readable with certainty. `PROZENT=0.00` is the
+  net term. `#VERZUG#` (default interest) is ignored.
+- Rejections (`not_carried`, default `reject`): `payment_terms` (text, no due date, no 0 % term), `cash_discount`
+  (a discount in the remaining text, recognised by `%`, Skonto, Prozent, percent, escompte, discount; a basis amount;
+  more than two; days beyond the net days), `due_date` (on or before the issue date: whether SAP reads 0 days as a
+  value is undocumented; `accept` writes 0), `seller_collects` (UNCL 4461 48, 49, 54, 55, 59: card and direct debit;
+  SAP would pay again). Credit notes (BSART CRME) are exempt from these four.
+- A customer who pays by the vendor's terms empties the qualifier rows and accepts the kinds (guide 04).
+
+### What the IDoc leaves out (2026-12-15)
+`invoice_to_invoic02_omitted(invoices, mapping := NULL)`: one row per piece of content the IDoc does not carry
+(`document_key, filename, document_index, number, line, kind, content`): bank accounts, notes, preceding invoices,
+attachments, delivery, period, tax point, references other than the PO, other parties, the tax representative, the
+VAT total in the tax currency, payment reference and mandate, text terms beside written ones, and per line notes,
+sub-lines, non-GTIN item ids, periods and references; plus every `not_carried` kind the mapping accepts. Not listed:
+party contacts and further address lines, item descriptions, classifications and attributes, gross prices, line
+allowances (already in the net amount). It reads the same relation as `_fields`, through the internal
+`__erpl_edi_invoic02_content`, so both always agree.
 
 ### Lazy binding and the error without erpl_idoc
 The macros are registered from C++ (`DefaultTableMacro`), which does not bind the body at load: in

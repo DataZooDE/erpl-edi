@@ -30,22 +30,31 @@ SELECT kind, source, target FROM invoic02_default_mapping() ORDER BY kind, sourc
 ----
 country	*	*
 currency	*	*
+date_qualifier	baseline_date	024
 date_qualifier	issue_date	012
 document_type	380	INVO
 document_type	381	CRME
 item_id_qualifier	buyer_item_id	001
 item_id_qualifier	seller_item_id	002
+item_id_qualifier	standard_item_id	003
 item_reference_qualifier	purchase_order_reference	001
 line_amount_qualifier	net_amount	003
 not_carried	allowance_charge	reject
+not_carried	cash_discount	reject
+not_carried	due_date	reject
 not_carried	negative_amount	reject
 not_carried	payable	reject
 not_carried	payee	reject
+not_carried	payment_terms	reject
 not_carried	prepaid	reject
 not_carried	reader_warning	reject
 not_carried	rounding	reject
+not_carried	seller_collects	reject
 partner_role	buyer	RE
 partner_role	seller	RS
+payment_term_qualifier	discount_1	001
+payment_term_qualifier	discount_2	002
+payment_term_qualifier	net	003
 po_item_rule	*	as_is
 reference_qualifier	invoice_number	009
 reference_qualifier	purchase_order_reference	001
@@ -80,22 +89,25 @@ kosit/standard/01.01a-INVOICE_uncefact.xml	mapping invoic02_default_mapping() ha
 kosit/standard/01.01a-INVOICE_uncefact.xml	mapping invoic02_default_mapping() has no unit for 'XPP'
 kosit/standard/01.01a-INVOICE_uncefact.xml	mapping invoic02_default_mapping() has no vendor for the seller (VAT:DE 123456789, LEGAL:[HRA-Eintrag])
 kosit/standard/01.01a-INVOICE_uncefact.xml	order line reference '6171175.1' gives no PO item by the po_item_rule 'as_is' of mapping invoic02_default_mapping(); it needs matching against the purchase order's items (material, quantity), which reads SAP and is not done by erpl_edi
+kosit/standard/01.01a-INVOICE_uncefact.xml	payment terms 'Zahlbar sofort ohne Abzug.' without a due date: SAP would take the vendor's terms; mapping invoic02_default_mapping() has not_carried 'payment_terms' = 'reject'
 kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no buyer_partner for the buyer (ID:BI12345678)
 kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no po_number for the order reference 'Dummywert' of vendor (unmapped); a quoted reference is never sent as the PO number
 kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no unit for 'XPP'
 kosit/standard/01.02a-INVOICE_ubl.xml	mapping invoic02_default_mapping() has no vendor for the seller (VAT:DE123456789, LEGAL:[HRB-Eintrag])
 kosit/standard/01.02a-INVOICE_ubl.xml	payee 'VSB - Verlagsservice Braunschweig GmbH' other than the seller '[Seller name]': not taken over by SAP's INVOIC02 invoice inbound; mapping invoic02_default_mapping() has not_carried 'payee' = 'reject'
+kosit/standard/01.02a-INVOICE_ubl.xml	payment terms 'Bitte überweisen Sie den Betrag innerhalb von 14 Tagen auf unten stehendes Konto. Das Rechnungsdatum entspricht dem Versanddatum.' without a due date: SAP would take the vendor's terms; mapping invoic02_default_mapping() has not_carried 'payment_terms' = 'reject'
 
 # --- a customer's mapping: its vendors, its company code, its reading of XPP and of KoSIT's PO lines -
 # The akretion seller is found by its GLN (0088), the second of its ids with a row; VAT comes first but has none.
 # KoSIT 01.01a's seller writes order lines as <PO>.<item> ('6171175.1'): po_dot_item for that vendor only.
 statement ok
-CREATE TABLE test_map AS FROM invoic02_default_mapping() WHERE NOT (kind = 'not_carried' AND source IN ('allowance_charge', 'payee'));
+CREATE TABLE test_map AS FROM invoic02_default_mapping() WHERE NOT (kind = 'not_carried' AND source IN ('allowance_charge', 'payee', 'payment_terms'));
 
 statement ok
 INSERT INTO test_map VALUES
   ('not_carried', 'allowance_charge', 'accept', 'test: akretion has allowances and charges of the whole invoice'),
   ('not_carried', 'payee', 'accept', 'test: akretion and KoSIT 01.02a name another payee'),
+  ('not_carried', 'payment_terms', 'accept', 'test: KoSIT 01.01a and 01.02a give their terms as text only'),
   ('tax_code', 'E/0', '', 'test: akretion''s exempt lines, the tax code is left to SAP'),
   ('tax_code', 'K/0', '', 'test: akretion''s intra-community lines, the same'),
   ('vendor', 'VAT:DE 123456789', '0000100001', 'KoSIT 01.01a seller'),
@@ -156,13 +168,14 @@ FROM f GROUP BY ALL ORDER BY ALL;
 ----
 akretion/pdf/invoice_EN16931.pdf	E1EDK01	1
 akretion/pdf/invoice_EN16931.pdf	E1EDK02	2
-akretion/pdf/invoice_EN16931.pdf	E1EDK03	1
+akretion/pdf/invoice_EN16931.pdf	E1EDK03	2
 akretion/pdf/invoice_EN16931.pdf	E1EDK04	4
+akretion/pdf/invoice_EN16931.pdf	E1EDK18	1
 akretion/pdf/invoice_EN16931.pdf	E1EDKA1	2
 akretion/pdf/invoice_EN16931.pdf	E1EDP01	3
 akretion/pdf/invoice_EN16931.pdf	E1EDP02	3
 akretion/pdf/invoice_EN16931.pdf	E1EDP04	3
-akretion/pdf/invoice_EN16931.pdf	E1EDP19	5
+akretion/pdf/invoice_EN16931.pdf	E1EDP19	6
 akretion/pdf/invoice_EN16931.pdf	E1EDP26	3
 akretion/pdf/invoice_EN16931.pdf	E1EDS01	3
 kosit/standard/01.01a-INVOICE_uncefact.xml	E1EDK01	1
@@ -197,11 +210,14 @@ E1EDK01	BSART	INVO
 E1EDK02	QUALF	001
 E1EDK02	QUALF	009
 E1EDK03	IDDAT	012
+E1EDK03	IDDAT	024
+E1EDK18	QUALF	003
 E1EDKA1	PARVW	RE
 E1EDKA1	PARVW	RS
 E1EDP02	QUALF	001
 E1EDP19	QUALF	001
 E1EDP19	QUALF	002
+E1EDP19	QUALF	003
 E1EDP26	QUALF	003
 E1EDS01	SUMID	005
 E1EDS01	SUMID	010
@@ -279,12 +295,13 @@ SELECT count(*) FROM expected;
 ----
 125
 
-# lines without a buyer item id get no E1EDP19 001; a line with neither seller id nor name gets no 002
+# lines without a buyer item id get no E1EDP19 001; a line with neither seller id nor name gets no 002; akretion's line 1
+# also has a GTIN (003)
 query TI
 SELECT replace(filename, 'test/data/committed/', ''), count(*) FROM f
 WHERE segnam = 'E1EDP19' AND field_name = 'QUALF' GROUP BY ALL ORDER BY ALL;
 ----
-akretion/pdf/invoice_EN16931.pdf	5
+akretion/pdf/invoice_EN16931.pdf	6
 kosit/standard/01.01a-INVOICE_uncefact.xml	2
 kosit/standard/01.02a-INVOICE_ubl.xml	1
 

@@ -299,8 +299,13 @@ SELECT * FROM (VALUES
   ('reference_qualifier', 'invoice_number', '009', 'E1EDK02-QUALF. Documented: LIV inbound, 009 = invoice number'),
   ('reference_qualifier', 'purchase_order_reference', '001', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 001 = customer purchase order); LIV reads the PO per item (E1EDP02)'),
   ('date_qualifier', 'issue_date', '012', 'E1EDK03-IDDAT. Documented: LIV inbound, 012 = document date'),
+  ('date_qualifier', 'baseline_date', '024', 'E1EDK03-IDDAT. Documented: LIV inbound, 024 = baseline date for payment; the issue date is written, the terms count from it'),
+  ('payment_term_qualifier', 'discount_1', '001', 'E1EDK18-QUALF. Documented: LIV inbound, 001 = days and percentage of cash discount 1'),
+  ('payment_term_qualifier', 'discount_2', '002', 'E1EDK18-QUALF. Documented: LIV inbound, 002 = days and percentage of cash discount 2'),
+  ('payment_term_qualifier', 'net', '003', 'E1EDK18-QUALF. Documented: LIV inbound, 003 = net days; without values in E1EDK18 SAP takes the vendor''s terms'),
   ('item_reference_qualifier', 'purchase_order_reference', '001', 'E1EDP02-QUALF. Documented: LIV inbound, 001 = purchase order number and item'),
   ('item_id_qualifier', 'seller_item_id', '002', 'E1EDP19-QUALF. Documented: LIV inbound, 002 = vendor material number'),
+  ('item_id_qualifier', 'standard_item_id', '003', 'E1EDP19-QUALF. Documented: LIV inbound, 003 = EAN, used to find the item of a delivery note; written for GTINs (scheme 0160) only'),
   ('item_id_qualifier', 'buyer_item_id', '001', 'E1EDP19-QUALF. Domain fixed value only (EDI_QUALFI 001 = customer material number)'),
   ('line_amount_qualifier', 'net_amount', '003', 'E1EDP26-QUALF. Documented: LIV inbound, 003 = net value'),
   ('summary_qualifier', 'tax', '005', 'E1EDS01-SUMID. Domain fixed value only (SUMID 005 = sales tax total)'),
@@ -313,6 +318,10 @@ SELECT * FROM (VALUES
   ('not_carried', 'payable', 'reject', 'An amount due that gross, prepaid and rounding do not explain (third-party payments). reject or accept'),
   ('not_carried', 'reader_warning', 'reject', 'A warning of read_invoice: a value it could not take over, or a doubtful file. reject or accept'),
   ('not_carried', 'negative_amount', 'reject', 'A negative gross or line amount. Undocumented for the LIV inbound; a credit belongs in a credit memo. reject or accept'),
+  ('not_carried', 'payment_terms', 'reject', 'Payment terms as text without a due date. SAP would take the vendor''s terms. reject or accept'),
+  ('not_carried', 'cash_discount', 'reject', 'A cash discount that is only text, has a basis amount of its own, is the third or ends after the due date. SAP would pay without it. reject or accept'),
+  ('not_carried', 'due_date', 'reject', 'A due date on or before the issue date. SAP may read 0 net days as no terms and take the vendor''s. reject, or accept to write 0 days'),
+  ('not_carried', 'seller_collects', 'reject', 'Direct debit or card payment (UNCL 4461 48, 49, 54, 55, 59): the seller collects the amount and SAP would pay it again. reject or accept'),
   ('tax_code', '*', '', 'E1EDK04/E1EDP04-MWSKZ, source <category>/<rate>. Choice: empty, SAP derives the tax code from the rate (assumption)'),
   ('unit', 'C62', 'PCE', 'E1EDP01-MENEE. UN/ECE Rec 20 C62 (one) -> PCE. Assumption: PCE is the ISO code of the SAP piece unit (check T006/T006I)'),
   ('unit', 'H87', 'PCE', 'E1EDP01-MENEE. UN/ECE Rec 20 H87 (piece) -> PCE. Assumption as for C62'),
@@ -360,7 +369,8 @@ eff AS (SELECT * FROM m3
 -- one segment per qualifier: two sources must not share one
 rows AS MATERIALIZED (SELECT kind, source, target FROM (SELECT *, count(*) OVER (PARTITION BY kind, target) AS same FROM eff)
        WHERE CASE WHEN same > 1 AND target <> ''
-                       AND kind IN ('partner_role', 'reference_qualifier', 'item_id_qualifier', 'summary_qualifier')
+                       AND kind IN ('partner_role', 'reference_qualifier', 'date_qualifier', 'payment_term_qualifier', 'item_id_qualifier',
+                                'summary_qualifier')
                   THEN CAST(error('mapping ' || coalesce(mapping, 'invoic02_default_mapping()') || ': ' || kind || ' maps ' || same
                                   || ' sources to ''' || target || '''; each needs a qualifier of its own') AS BOOLEAN)
                   ELSE true END),
@@ -416,6 +426,26 @@ ok AS (SELECT *,
        FROM (SELECT *, coalesce(__erpl_edi_lookup(__mp, 'po_item_rule', __vendor), '') AS __rule_text
              FROM (SELECT *, coalesce(__erpl_edi_party_lookup(__mp, 'vendor', __erpl_edi_party_keys(seller)), '') AS __vendor
                    FROM inv WHERE number IS NOT NULL))),
+-- payment terms: SAP counts days from the baseline date, so the IDoc carries the issue date (024) and the days up to
+-- the due date (BT-9). Cash discounts come only from the structured text of XRechnung (BR-DE-18), one
+-- #SKONTO#TAGE=n#PROZENT=p# per line, where 0.00 % means net days; a discount in free text is never guessed.
+pt0 AS (SELECT document_key, __mp, __mname, issue_date, due_date, payment, trim(coalesce(payment.terms, ''), chr(10) || chr(13) || chr(9) || ' ') AS __text,
+               coalesce(__erpl_edi_lookup(__mp, 'document_type', type_code), '') = 'CRME' AS __credit,
+               regexp_extract_all(__text, '#SKONTO#TAGE=[0-9]{1,3}#PROZENT=[0-9]{1,2}\.[0-9]{2}#(?:BASISBETRAG=[-0-9.]+#)?') AS __sk
+        FROM ok),
+pt1 AS (SELECT *, list_transform(__sk, lambda s: {'days': regexp_extract(s, 'TAGE=([0-9]+)', 1)::INTEGER,
+                                                  'pct': regexp_extract(s, 'PROZENT=([0-9.]+)', 1)::DECIMAL(5,2),
+                                                  'basis': contains(s, 'BASISBETRAG')}) AS __all,
+               trim(regexp_replace(__text, '#(SKONTO#TAGE=[0-9]{1,3}#PROZENT=[0-9]{1,2}\.[0-9]{2}|VERZUG#TAGE=[0-9]+#PROZENT=[0-9.]+)#(BASISBETRAG=[-0-9.]+#)?', '', 'g'),
+                    chr(10) || chr(13) || chr(9) || ' ') AS __rest FROM pt0),
+pt AS (SELECT *, coalesce(due_date - issue_date, list_max(list_transform(list_filter(__all, lambda s: s.pct = 0), lambda s: s.days))) AS __net,
+              -- a discount needs its own days within the net days; one with its own basis amount cannot be written
+              list_sort(list_filter(__all, lambda s: s.pct > 0 AND NOT s.basis
+                                    AND s.days <= coalesce(due_date - issue_date, list_max(list_transform(list_filter(__all, lambda z: z.pct = 0), lambda z: z.days))))) AS __disc,
+              regexp_matches(__rest, '(?i)%|skonto|prozent|percent|pour ?cent|escompte|discount')
+                OR len(list_filter(__all, lambda s: s.pct > 0)) > 2
+                OR len(list_filter(__all, lambda s: s.pct > 0 AND (s.basis OR s.days > __net))) > 0 AS __lost,
+              replace(replace(__text, chr(13), ''), chr(10), ' ') AS __line FROM pt1),
 -- what SAP's documented invoice inbound does not read from an INVOIC02: a rejection unless the mapping's
 -- not_carried row for it says accept. Another target is a rejection too.
 nc0 AS (SELECT document_key, __mp, __mname, totals,
@@ -427,7 +457,7 @@ nc0 AS (SELECT document_key, __mp, __mname, totals,
                coalesce(list_filter(lines, lambda l: l.parent_line_id IS NULL), []) AS __top FROM ok),
 nc1 AS (SELECT *, list_sum(list_transform(__top, lambda l: l.net_amount)) AS __sum,
                len(list_filter(__top, lambda l: l.net_amount < 0 OR l.quantity < 0)) AS __neg FROM nc0),
-nc AS (SELECT document_key, __mp, __mname, x.k AS k, x.what || ': not taken over by SAP''s INVOIC02 invoice inbound' AS what
+nc AS (SELECT document_key, __mp, __mname, x.k AS k, x.what || ': not taken over by SAP''s INVOIC02 invoice inbound' AS what, x.what AS content
        FROM nc1, UNNEST([
          {'k': 'allowance_charge', 'is': __has_ac,
           'what': 'document-level allowances ' || __erpl_edi_num(__allow) || ' and charges ' || __erpl_edi_num(__charge)},
@@ -447,9 +477,22 @@ nc AS (SELECT document_key, __mp, __mname, x.k AS k, x.what || ': not taken over
                   || len(__top) || ' lines)'}]) AS t(x)
        WHERE x."is"
        UNION ALL
+       SELECT document_key, __mp, __mname, x.k, x.what || ': ' || x.why, x.what
+       FROM pt, UNNEST([
+         {'k': 'payment_terms', 'is': __text <> '' AND __net IS NULL,
+          'what': 'payment terms ''' || __line || ''' without a due date', 'why': 'SAP would take the vendor''s terms'},
+         {'k': 'cash_discount', 'is': __lost, 'what': 'cash discount in the payment terms ''' || __line || '''',
+          'why': 'not in the form #SKONTO#TAGE=..#PROZENT=..# that can be written'},
+         {'k': 'due_date', 'is': due_date <= issue_date,
+          'what': 'due date ' || due_date || ' is not after the issue date ' || issue_date,
+          'why': 'SAP may read 0 net days as no terms and take the vendor''s'},
+         {'k': 'seller_collects', 'is': payment.means_code IN ('48', '49', '54', '55', '59'),
+          'what': 'the seller collects the amount (payment means ' || payment.means_code || ')', 'why': 'SAP would pay it again'}]) AS t(x)
+       WHERE x."is" AND NOT __credit
+       UNION ALL
        -- map.missing is the invoice.incomplete below, with or without this row
        SELECT document_key, __mp, __mname, 'reader_warning', 'the reader warned' || coalesce(' at ' || w.location, '') || ': '
-              || w.message || ' [' || w.rule || ']'
+              || w.message || ' [' || w.rule || ']' AS what, what
        FROM (SELECT document_key, __mp, __mname, unnest(warnings) AS w FROM inv)
        WHERE w.rule <> 'map.missing' AND CAST(w.severity AS VARCHAR) <> 'info'),
 whole AS (
@@ -480,6 +523,52 @@ whole AS (
            WHEN 'invoice.unmapped' THEN coalesce(warnings[1].message, 'this format is not mapped yet')
            ELSE 'not an invoice' || coalesce(': ' || list_filter(warnings, lambda w: w.rule = 'read.not_an_invoice')[1].message, '') END
   FROM d WHERE __not IS NOT NULL),
+-- what the IDoc leaves out: accepted not_carried content, and content that is no reason to reject
+oml AS (SELECT document_key, unnest(lines) AS l, generate_subscripts(lines, 1) AS n FROM ok),
+om AS (SELECT document_key, NULL::BIGINT AS line, k AS kind, content FROM nc WHERE __erpl_edi_lookup(__mp, 'not_carried', k) = 'accept'
+       UNION ALL
+       SELECT pt.document_key, NULL, 'payment_terms', __line FROM pt
+       WHERE (__rest <> '' OR __credit AND __text <> '') AND NOT EXISTS (SELECT 1 FROM nc WHERE nc.document_key = pt.document_key AND nc.k IN ('payment_terms', 'cash_discount'))
+       UNION ALL
+       SELECT document_key, NULL, x.k, x.v
+       FROM ok, UNNEST([
+         {'k': 'payment_reference', 'v': payment.reference},
+         {'k': 'payment_mandate', 'v': payment.mandate.reference},
+         {'k': 'delivery', 'v': nullif(concat_ws(', ', delivery.date::VARCHAR, delivery.party.name), '')},
+         {'k': 'period', 'v': nullif(concat_ws(' to ', period_start::VARCHAR, period_end::VARCHAR), '')},
+         {'k': 'tax_point', 'v': coalesce(tax_point_date::VARCHAR, tax_point_code)},
+         {'k': 'tax_in_tax_currency', 'v': __erpl_edi_num(totals.tax_in_tax_currency) || coalesce(' ' || tax_currency, '')},
+         {'k': 'tax_representative', 'v': tax_representative.name},
+         {'k': 'buyer_reference', 'v': buyer_reference}, {'k': 'sales_order_reference', 'v': sales_order_reference},
+         {'k': 'contract_reference', 'v': contract_reference}, {'k': 'project_reference', 'v': project_reference},
+         {'k': 'tender_reference', 'v': tender_reference}, {'k': 'despatch_advice_reference', 'v': despatch_advice_reference},
+         {'k': 'receiving_advice_reference', 'v': receiving_advice_reference},
+         {'k': 'buyer_accounting_reference', 'v': buyer_accounting_reference}, {'k': 'invoiced_object', 'v': invoiced_object.id}]) AS t(x)
+       WHERE x.v IS NOT NULL
+       UNION ALL
+       SELECT document_key, NULL, 'bank_account', concat_ws(' ', coalesce(a.iban, a.account_number), a.bic, a.name)
+       FROM (SELECT document_key, unnest(payment.accounts) AS a FROM ok)
+       UNION ALL
+       SELECT document_key, NULL, 'note', coalesce('#' || a.subject_code || '# ', '') || a.text FROM (SELECT document_key, unnest(notes) AS a FROM ok)
+       UNION ALL
+       SELECT document_key, NULL, 'preceding_invoice', concat_ws(' of ', a.number, a.issue_date::VARCHAR)
+       FROM (SELECT document_key, unnest(preceding_invoices) AS a FROM ok)
+       UNION ALL
+       SELECT document_key, NULL, 'attachment', coalesce(a.filename, a.uri, a.id, a.description, '?') FROM (SELECT document_key, unnest(attachments) AS a FROM ok)
+       UNION ALL
+       SELECT document_key, NULL, 'other_party', coalesce(a.party.name, '?') || coalesce(' (' || a.role || ')', '') FROM (SELECT document_key, unnest(other_parties) AS a FROM ok)
+       UNION ALL
+       SELECT document_key, n, 'sub_line', coalesce(l.id, '?') || coalesce(' ' || l.item.name, '') FROM oml WHERE l.parent_line_id IS NOT NULL
+       UNION ALL
+       SELECT document_key, n, 'note', coalesce('#' || a.subject_code || '# ', '') || a.text FROM (SELECT document_key, n, unnest(l.notes) AS a FROM oml)
+       UNION ALL
+       SELECT document_key, n, x.k, x.v
+       FROM oml, UNNEST([
+         {'k': 'standard_item_id', 'v': CASE WHEN l.item.standard_id.scheme IS DISTINCT FROM '0160'
+                                             THEN coalesce(l.item.standard_id.scheme || ':', '') || l.item.standard_id.id END}, {'k': 'despatch_advice_reference', 'v': l.despatch_advice_reference},
+         {'k': 'buyer_accounting_reference', 'v': l.buyer_accounting_reference}, {'k': 'invoiced_object', 'v': l.invoiced_object.id},
+         {'k': 'period', 'v': nullif(concat_ws(' to ', l.period_start::VARCHAR, l.period_end::VARCHAR), '')}]) AS t(x)
+       WHERE x.v IS NOT NULL),
 vats AS (SELECT document_key, __mp, __mname, unnest(vat_breakdown) AS v, generate_subscripts(vat_breakdown, 1) AS n
          FROM ok),
 -- the PO number as the sender quotes it: the order the line names itself (a collective invoice), else the
@@ -537,6 +626,19 @@ seg AS (
           __erpl_edi_fld('DATUM', issue_date)]
   FROM ok WHERE issue_date IS NOT NULL
   UNION ALL
+  SELECT document_key, 'E1EDK03', __erpl_edi_lookup(__mp, 'date_qualifier', 'baseline_date'), true, 1, NULL,
+         [__erpl_edi_mfld('IDDAT', __mp, 'date_qualifier', 'baseline_date', __mname),
+          __erpl_edi_fld('DATUM', least(issue_date, due_date))]
+  FROM pt WHERE issue_date IS NOT NULL AND __net IS NOT NULL
+  UNION ALL
+  SELECT document_key, 'E1EDK18', __erpl_edi_lookup(__mp, 'payment_term_qualifier', x.k), true, 1, NULL,
+         [__erpl_edi_mfld('QUALF', __mp, 'payment_term_qualifier', x.k, __mname),
+          __erpl_edi_fld('TAGE', x.days), __erpl_edi_fld('PRZNT', __erpl_edi_num(x.pct))]
+  FROM pt, UNNEST([{'k': 'discount_1', 'days': __disc[1].days, 'pct': __disc[1].pct},
+                   {'k': 'discount_2', 'days': __disc[2].days, 'pct': __disc[2].pct},
+                   {'k': 'net', 'days': greatest(__net, 0), 'pct': NULL}]) AS t(x)
+  WHERE issue_date IS NOT NULL AND __net IS NOT NULL AND x.days IS NOT NULL
+  UNION ALL
   SELECT document_key, 'E1EDK04', '', false, n, NULL,
          [__erpl_edi_tax_fld(__mp, v, __mname),
           __erpl_edi_fld('MSATZ', __erpl_edi_num(v.rate)), __erpl_edi_fld('MWSBT', __erpl_edi_num(v.tax))]
@@ -580,7 +682,9 @@ seg AS (
          [__erpl_edi_mfld('QUALF', __mp, 'item_id_qualifier', x.k, __mname),
           __erpl_edi_fld('IDTNR', x.id), __erpl_edi_fld('KTEXT', x.txt)]
   FROM lns, UNNEST([{'k': 'seller_item_id', 'id': l.item.seller_item_id, 'txt': l.item.name},
-                    {'k': 'buyer_item_id', 'id': l.item.buyer_item_id, 'txt': NULL::VARCHAR}]) AS t(x)
+                    {'k': 'buyer_item_id', 'id': l.item.buyer_item_id, 'txt': NULL::VARCHAR},
+                    {'k': 'standard_item_id', 'id': CASE WHEN l.item.standard_id.scheme = '0160' THEN l.item.standard_id.id END,
+                     'txt': NULL::VARCHAR}]) AS t(x)
   WHERE x.id IS NOT NULL OR x.txt IS NOT NULL
   UNION ALL
   SELECT document_key, 'E1EDP26', __erpl_edi_lookup(__mp, 'line_amount_qualifier', 'net_amount'), true, n, n,
@@ -603,6 +707,19 @@ UNION ALL
 SELECT w.document_key, d.filename, d.document_index, d.number, NULL, NULL, NULL, NULL, NULL, NULL, w.code, w.kind, w.source,
        w.rejection
 FROM whole w JOIN d ON d.document_key = w.document_key
+UNION ALL
+SELECT o.document_key, d.filename, d.document_index, d.number, NULL, NULL, o.line, NULL, NULL, o.content, 'invoice.omitted', o.kind,
+       NULL, NULL
+FROM om o JOIN d ON d.document_key = o.document_key
+)SQL";
+
+const char *PUBLIC_FIELDS_SQL = R"SQL(
+SELECT * FROM __erpl_edi_invoic02_content(invoices, mapping) WHERE code IS DISTINCT FROM 'invoice.omitted'
+)SQL";
+
+const char *OMITTED_SQL = R"SQL(
+SELECT document_key, filename, document_index, number, seg_index AS line, kind, value AS content
+FROM __erpl_edi_invoic02_content(invoices, mapping) WHERE code = 'invoice.omitted'
 )SQL";
 
 // Internal: segments encoded with erpl_idoc. Rows of clean invoices carry sdata and ord (from the structure's
@@ -622,6 +739,7 @@ ka1 AS (SELECT *, {parvw: fv['PARVW'], partn: fv['PARTN'], name1: fv['NAME1'], s
 k02 AS (SELECT *, {qualf: fv['QUALF'], belnr: fv['BELNR'], datum: __erpl_edi_d8(fv['DATUM'])} AS v
         FROM inst WHERE segnam = 'E1EDK02'),
 k03 AS (SELECT *, {iddat: fv['IDDAT'], datum: __erpl_edi_d8(fv['DATUM'])} AS v FROM inst WHERE segnam = 'E1EDK03'),
+k18 AS (SELECT *, {qualf: fv['QUALF'], tage: fv['TAGE'], prznt: fv['PRZNT']} AS v FROM inst WHERE segnam = 'E1EDK18'),
 k04 AS (SELECT *, {mwskz: fv['MWSKZ'], msatz: fv['MSATZ'], mwsbt: fv['MWSBT']} AS v FROM inst WHERE segnam = 'E1EDK04'),
 p01 AS (SELECT *, {posex: fv['POSEX'], menge: fv['MENGE'], menee: fv['MENEE'], netwr: fv['NETWR'],
                    vprei: fv['VPREI'], peinh: fv['PEINH'], pmene: fv['PMENE']} AS v FROM inst WHERE segnam = 'E1EDP01'),
@@ -636,6 +754,7 @@ errs AS (
   UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDK02', v, dict) FROM k02 WHERE rej IS NULL
   UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDK03', v, dict) FROM k03 WHERE rej IS NULL
   UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDK04', v, dict) FROM k04 WHERE rej IS NULL
+  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDK18', v, dict) FROM k18 WHERE rej IS NULL
   UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDP01', v, dict) FROM p01 WHERE rej IS NULL
   UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDP02', v, dict) FROM p02 WHERE rej IS NULL
   UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDP04', v, dict) FROM p04 WHERE rej IS NULL
@@ -654,6 +773,7 @@ enc AS (
   UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDK02', v, dict) FROM k02 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
   UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDK03', v, dict) FROM k03 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
   UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDK04', v, dict) FROM k04 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
+  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDK18', v, dict) FROM k18 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
   UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDP01', v, dict) FROM p01 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
   UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDP02', v, dict) FROM p02 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
   UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDP04', v, dict) FROM p04 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
@@ -805,7 +925,16 @@ void RegisterIdocFunctions(ExtensionLoader &loader) {
 	                   "target of * passes the value through, an empty target leaves the field or segment out; a value "
 	                   "without a row rejects the invoice.",
 	                   "SELECT kind, source, target, note FROM invoic02_default_mapping()");
-	RegisterTableMacro(loader, "invoice_to_invoic02_fields", {"invoices"}, {{"mapping", "NULL"}}, FIELDS_SQL,
+	RegisterTableMacro(loader, "__erpl_edi_invoic02_content", {"invoices", "mapping"}, {}, FIELDS_SQL,
+	                   "Internal to invoice_to_invoic02; may change without notice. The segment fields, the rejections "
+	                   "and the omitted content (code invoice.omitted) of invoices.",
+	                   "SELECT * FROM __erpl_edi_invoic02_content('inv', NULL)");
+	RegisterTableMacro(loader, "invoice_to_invoic02_omitted", {"invoices"}, {{"mapping", "NULL"}}, OMITTED_SQL,
+	                   "What an invoice says and its INVOIC02 does not: one row per piece of content the IDoc leaves out "
+	                   "(bank accounts, notes, preceding invoices, attachments, delivery, references, and everything the "
+	                   "mapping accepts as not_carried), with the line it belongs to. Needs no erpl_idoc.",
+	                   "SELECT number, line, kind, content FROM invoice_to_invoic02_omitted('inv')");
+	RegisterTableMacro(loader, "invoice_to_invoic02_fields", {"invoices"}, {{"mapping", "NULL"}}, PUBLIC_FIELDS_SQL,
 	                   "What invoice_to_invoic02 will write, before encoding: one row per INVOIC02 segment field "
 	                   "(segment, qualifier, field name, value) for every invoice of a table, view or file list of "
 	                   "read_invoice rows. A row with a rejection says why the invoice cannot be sent: a stable code, the "
