@@ -287,7 +287,7 @@ results.
 | `to_xrechnung(invoice, syntax := NULL, allow_lossy := false)`, `to_peppol(…)`, `to_ubl(…)`, `to_cii(…)` | the XML of one invoice as VARCHAR, computed totals and VAT breakdown filled in, validated against the XSD. A problem fails the query with the `check_invoice` messages; a NULL invoice gives NULL. |
 | `COPY (query) TO 'dir' (FORMAT xrechnung \| peppol \| ubl \| cii, syntax, allow_lossy, file_column, OVERWRITE)` | one file per invoice, named after its number (or `file_column`), into a directory (created if missing), or one invoice into a file ending in `.xml`. All invoices are checked and staged before the first file appears; existing files, local or remote, need `OVERWRITE`, which replaces files of the same name and deletes nothing else. |
 | `erpl_edi_model()` | the data dictionary of the class models, one row per field and group: `class`, `path` (`[]` marks a list), `type`, `business_terms` (EN 16931 BT and BG numbers; empty for a field EN 16931 does not have, or a group without a number of its own), `cardinality`, `description` |
-| `erpl_edi_version()` | the extension version: the release tag (`v2026.12.12`), or the commit for a development build |
+| `erpl_edi_version()` | the extension version: the release tag (`v2026.12.15`), or the commit for a development build |
 
 **Arguments**
 - `files` is a path, a glob or a list of paths. `{a,b}` alternatives expand; `**` reaches subfolders.
