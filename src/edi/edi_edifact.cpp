@@ -5,7 +5,7 @@
 // comes afterwards in Finish*: decoding the character set (one decision per interchange), reading the UNB/UNH fields
 // and checking the UNT/UNZ counts and references. Separators, release characters and the character set never leave
 // this file (decision 1); text is only decoded, never rewritten (decision 3).
-#include "edi_segments.hpp"
+#include "edi_tokenise.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -25,28 +25,14 @@ constexpr size_t kPollBytes = 64 * 1024; // CheckCancel at least this often whil
 constexpr uint64_t kNone = ~uint64_t(0);
 
 // ---- diagnostics ----------------------------------------------------------------------------------------------------
+using tok::WarnOnce;
+
 Diagnostic MakeDiag(Severity severity, const char *rule, std::string location, std::string message) {
-	Diagnostic d;
-	d.kind = DiagKind::EdiSyntax;
-	d.severity = severity;
-	d.location = std::move(location);
-	d.rule = rule;
-	d.message = std::move(message);
-	return d;
+	return tok::SyntaxDiag(severity, rule, std::move(location), std::move(message));
 }
 
 [[noreturn]] void ThrowSyntax(const char *rule, std::string location, std::string message) {
 	throw EdiError(MakeDiag(Severity::Error, rule, std::move(location), std::move(message)));
-}
-
-//! A warning is reported once per rule and list: a message with 40 wrapped lines gets one line_breaks warning.
-void WarnOnce(std::vector<Diagnostic> &into, const char *rule, std::string location, std::string message) {
-	for (auto &d : into) {
-		if (d.rule == rule) {
-			return;
-		}
-	}
-	into.push_back(MakeDiag(Severity::Warning, rule, std::move(location), std::move(message)));
 }
 
 std::string At(uint64_t offset) {
@@ -81,16 +67,9 @@ EdiSeparators SeparatorsFromUna(const uint8_t *s, uint64_t offset) {
 	sep.decimal_mark = static_cast<char>(s[2]);
 	sep.release = static_cast<char>(s[3]);
 	sep.segment = static_cast<char>(s[5]);
-	const uint8_t structural[] = {s[0], s[1], s[3], s[5]};
-	for (size_t i = 0; i < 4; i++) {
-		bool clash = !IsSeparatorChar(structural[i]);
-		for (size_t j = i + 1; j < 4; j++) {
-			clash = clash || structural[i] == structural[j];
-		}
-		if (clash) {
-			ThrowSyntax("edi.syntax.separator", At(offset),
-			            "the UNA service string advice does not hold four different separator characters");
-		}
+	if (!tok::IsUnaServiceString(s)) {
+		ThrowSyntax("edi.syntax.separator", At(offset),
+		            "the UNA service string advice does not hold four different separator characters");
 	}
 	// a space in the fifth place is the reserved character of syntax 3 and means "no repetition separator"
 	bool free = IsSeparatorChar(s[4]) && s[4] != s[0] && s[4] != s[1] && s[4] != s[3] && s[4] != s[5];
@@ -117,6 +96,11 @@ public:
 	const EdiSeparators &separators() const { return sep_; }
 	//! Byte offset of the first line break dropped from the segment read last, kNone if there was none.
 	uint64_t line_break() const { return line_break_; }
+	//! False while a failed message is skipped: nothing is stored then, so the 1 MiB segment cap is not needed (the
+	//! skip is one pass over the bytes and allocates nothing) and a hostile segment cannot end the file.
+	void SetCapped(bool capped) { capped_ = capped; }
+	//! True between the first byte of a tag and its terminator: a throw there left the scanner inside a segment.
+	bool in_segment() const { return in_segment_; }
 
 	bool Match(const char *prefix, size_t length) const {
 		return pos_ + length <= in_.size && std::equal(prefix, prefix + length, in_.data + pos_);
@@ -142,9 +126,11 @@ public:
 		tag.offset = pos_;
 		seg_start_ = pos_;
 		line_break_ = kNone;
+		in_segment_ = true;
 		while (!AtEnd()) {
 			uint8_t c = in_.data[pos_];
 			if (c == static_cast<uint8_t>(sep_.segment)) {
+				in_segment_ = false;
 				Take();
 				tag.terminated = true;
 				break;
@@ -173,15 +159,13 @@ public:
 	void ScanBody(EdiMessage &m, uint32_t segment) {
 		size_t element = 0, repetition = 0, component = 0;
 		size_t start = m.text.size();
-		auto flush = [&]() {
-			ctx_.ChargeNodes(1);
-			m.values.push_back({segment, static_cast<uint16_t>(element), static_cast<uint16_t>(repetition),
-			                    static_cast<uint16_t>(component), static_cast<uint32_t>(start),
-			                    static_cast<uint32_t>(m.text.size() - start)});
-			start = m.text.size();
-		};
+		auto flush = [&]() { tok::PushValue(ctx_, m, segment, element, repetition, component, start); };
+		const uint64_t at = seg_start_;
 		while (!AtEnd()) {
 			uint8_t c = in_.data[pos_];
+			if (c == static_cast<uint8_t>(sep_.segment)) {
+				in_segment_ = false;
+			}
 			Take();
 			if (c == static_cast<uint8_t>(sep_.segment)) {
 				break;
@@ -190,14 +174,14 @@ public:
 				m.text += static_cast<char>(TakeReleased());
 			} else if (c == static_cast<uint8_t>(sep_.element)) {
 				flush();
-				Advance(++element, kMaxElements, "limit.edi_elements", "elements");
+				tok::CheckCap(++element, kMaxElements, "limit.edi_elements", "elements", at);
 				repetition = component = 0;
 			} else if (c == static_cast<uint8_t>(sep_.component)) {
 				flush();
-				Advance(++component, kMaxComponents, "limit.edi_components", "components in one element");
+				tok::CheckCap(++component, kMaxComponents, "limit.edi_components", "components in one element", at);
 			} else if (sep_.repetition && c == static_cast<uint8_t>(sep_.repetition)) {
 				flush();
-				Advance(++repetition, kMaxRepetitions, "limit.edi_repetitions", "repetitions of one element");
+				tok::CheckCap(++repetition, kMaxRepetitions, "limit.edi_repetitions", "repetitions of one element", at);
 				component = 0;
 			} else if (IsLineBreak(c)) {
 				NoteLineBreak(1); // dropped: a hard-wrapped file (decision 5)
@@ -212,6 +196,9 @@ public:
 	void SkipBody() {
 		while (!AtEnd()) {
 			uint8_t c = in_.data[pos_];
+			if (c == static_cast<uint8_t>(sep_.segment)) {
+				in_segment_ = false;
+			}
 			Take();
 			if (c == static_cast<uint8_t>(sep_.segment)) {
 				return;
@@ -234,7 +221,7 @@ private:
 	//! Bump inside a segment: also enforces the segment size cap (the cheapest guard against a terminator that never comes).
 	void Take() {
 		Bump();
-		if (pos_ - seg_start_ > kMaxSegmentBytes) {
+		if (capped_ && pos_ - seg_start_ > kMaxSegmentBytes) {
 			ThrowLimit("limit.edi_segment", "a segment is longer than " + std::to_string(kMaxSegmentBytes) +
 			                                    " bytes without a terminator (" + At(seg_start_) + ")");
 		}
@@ -247,11 +234,6 @@ private:
 		uint8_t c = in_.data[pos_];
 		Take();
 		return c;
-	}
-	void Advance(size_t index, size_t cap, const char *rule, const char *what) {
-		if (index >= cap) {
-			ThrowLimit(rule, "a segment has more than " + std::to_string(cap) + " " + what + " (" + At(seg_start_) + ")");
-		}
 	}
 	//! `behind`: the line break byte was already consumed.
 	void NoteLineBreak(size_t behind = 0) {
@@ -266,6 +248,8 @@ private:
 	size_t next_poll_;
 	size_t seg_start_ = 0;
 	uint64_t line_break_ = kNone;
+	bool capped_ = true;
+	bool in_segment_ = false;
 	EdiSeparators sep_;
 };
 
@@ -299,92 +283,18 @@ size_t FindSegment(const EdiMessage &m, const char *tag) {
 }
 
 void FailMessage(EdiMessage &m, const char *rule, const std::string &message) {
-	if (!m.failed) {
-		m.failed = true;
-		m.error = MakeDiag(Severity::Error, rule, "", message);
-	}
+	tok::FailMessage(m, MakeDiag(Severity::Error, rule, "", message));
 }
 
 // ---- stage 2: decoding and reading the envelope ---------------------------------------------------------------------
-//! "20060515" or "060515" -> "2006-05-15"; two-digit years pivot at 70 (00-69 -> 20xx); "" if it is no date.
-std::string IsoDate(std::string_view s) {
-	if ((s.size() != 6 && s.size() != 8) || !std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; })) {
-		return "";
-	}
-	std::string year;
-	if (s.size() == 6) {
-		year = (std::stoi(std::string(s.substr(0, 2))) < 70 ? "20" : "19") + std::string(s.substr(0, 2));
-		s.remove_prefix(2);
-	} else {
-		year = std::string(s.substr(0, 4));
-		s.remove_prefix(4);
-	}
-	int month = std::stoi(std::string(s.substr(0, 2))), day = std::stoi(std::string(s.substr(2, 2)));
-	if (month < 1 || month > 12 || day < 1 || day > 31) {
-		return "";
-	}
-	return year + "-" + std::string(s.substr(0, 2)) + "-" + std::string(s.substr(2, 2));
-}
-
-//! "1434" or "143412" -> "14:34"; "" if it is no time.
-std::string IsoTime(std::string_view s) {
-	if ((s.size() != 4 && s.size() != 6) || !std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; })) {
-		return "";
-	}
-	if (std::stoi(std::string(s.substr(0, 2))) > 23 || std::stoi(std::string(s.substr(2, 2))) > 59) {
-		return "";
-	}
-	return std::string(s.substr(0, 2)) + ":" + std::string(s.substr(2, 2));
-}
-
-bool ParseCount(std::string_view s, uint64_t &out) {
-	if (s.empty() || s.size() > 18 || !std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; })) {
-		return false;
-	}
-	out = std::stoull(std::string(s));
-	return true;
-}
-
-//! Re-encodes every stored string of `m` with `convert`, which appends the UTF-8 form of its input to its output.
-//! Tags and values are stored in the order they were read, so one pass over them rebuilds the text buffer.
-void Recode(EdiMessage &m, const std::function<void(std::string_view, std::string &)> &convert) {
-	std::string out;
-	out.reserve(m.text.size() + m.text.size() / 8);
-	auto move_span = [&](uint32_t &start, uint32_t &length) {
-		size_t begin = out.size();
-		convert(std::string_view(m.text).substr(start, length), out);
-		start = static_cast<uint32_t>(begin);
-		length = static_cast<uint32_t>(out.size() - begin);
-	};
-	for (auto &s : m.segments) {
-		move_span(s.tag_start, s.tag_length);
-		for (uint32_t i = 0; i < s.value_count; i++) {
-			move_span(m.values[s.first_value + i].start, m.values[s.first_value + i].length);
-		}
-	}
-	m.text = std::move(out);
-}
-
-void RecodeInterchange(EdiInterchange &ic, const std::function<void(std::string_view, std::string &)> &convert) {
-	Recode(ic.envelope_segments, convert);
+void RecodeInterchange(EdiInterchange &ic, tok::ConvertFn convert, ParseContext &ctx) {
+	tok::RecodeMessage(ic.envelope_segments, convert, ctx);
 	for (auto &m : ic.messages) {
-		Recode(m, convert);
+		tok::RecodeMessage(m, convert, ctx);
 	}
 }
 
-void Latin1ToUtf8(std::string_view in, std::string &out) {
-	for (char ch : in) {
-		auto c = static_cast<uint8_t>(ch);
-		if (c < 0x80) {
-			out += ch;
-		} else {
-			out += static_cast<char>(0xC0 | (c >> 6));
-			out += static_cast<char>(0x80 | (c & 0x3F));
-		}
-	}
-}
-
-void RepairUtf8(std::string_view in, std::string &out) {
+void AppendRepairedUtf8(std::string_view in, std::string &out) {
 	out += ToValidUtf8(std::string(in));
 }
 
@@ -412,7 +322,7 @@ bool IsKnownSet(const std::string &set) {
 
 //! Decision 4: tokenising worked on bytes; now the text gets its encoding. Valid UTF-8 wins over the declared set (with
 //! one warning per interchange), otherwise the declared single-byte set is decoded.
-void DecodeText(OpenInterchange &o, ByteView in, uint64_t end, const ParseContext &ctx) {
+void DecodeText(OpenInterchange &o, ByteView in, uint64_t end, ParseContext &ctx) {
 	EdiInterchange &ic = o.ic;
 	const uint8_t *p = in.data + o.begin;
 	size_t n = static_cast<size_t>(end - o.begin);
@@ -425,9 +335,11 @@ void DecodeText(OpenInterchange &o, ByteView in, uint64_t end, const ParseContex
 	bool valid_utf8 = CountInvalidUtf8(p, n, first_bad, &ctx) == 0;
 	if (valid_utf8) {
 		if (!IsUtf8Set(set) && !set.empty()) {
+			// Info: real files nearly always do this and the reader can do nothing about it
 			WarnOnce(ic.warnings, "edi.syntax.charset_mismatch", "UNB",
 			         "UNB 0001 says " + set + " but the file is UTF-8 (first non-ASCII byte at offset " +
-			             std::to_string(o.begin + high) + "); read as UTF-8");
+			             std::to_string(o.begin + high) + "); read as UTF-8",
+			         Severity::Info);
 		}
 		return;
 	}
@@ -435,14 +347,14 @@ void DecodeText(OpenInterchange &o, ByteView in, uint64_t end, const ParseContex
 		WarnOnce(ic.warnings, "edi.syntax.charset_mismatch", "UNB",
 		         "UNB 0001 says " + set + " but the bytes are not valid UTF-8 (first invalid byte at offset " +
 		             std::to_string(o.begin + first_bad) + "); invalid sequences were replaced by U+FFFD");
-		RecodeInterchange(ic, RepairUtf8);
+		RecodeInterchange(ic, AppendRepairedUtf8, ctx);
 		return;
 	}
 	if (IsOtherSingleByteSet(set)) {
 		WarnOnce(ic.warnings, "edi.syntax.charset", "UNB",
 		         "UNB 0001 says " + set + ", whose table is not built in; read as ISO 8859-1");
 	}
-	RecodeInterchange(ic, Latin1ToUtf8);
+	RecodeInterchange(ic, tok::AppendLatin1, ctx);
 }
 
 //! UNB: S001 (0001 charset, 0002 syntax version), S002 sender, S003 receiver, S004 date and time, 0020 reference,
@@ -460,8 +372,8 @@ void ReadEnvelope(EdiInterchange &ic) {
 	e.sender_qualifier = std::string(unb.Get(1, 1));
 	e.receiver = std::string(unb.Get(2, 0));
 	e.receiver_qualifier = std::string(unb.Get(2, 1));
-	e.prepared_date = IsoDate(unb.Get(3, 0));
-	e.prepared_time = IsoTime(unb.Get(3, 1));
+	e.prepared_date = tok::IsoDate(unb.Get(3, 0));
+	e.prepared_time = tok::IsoTime(unb.Get(3, 1), true);
 	e.control_reference = std::string(unb.Get(4));
 	e.test = unb.Get(10) == "1";
 }
@@ -485,8 +397,8 @@ void CheckMessageTrailer(EdiMessage &m) {
 	}
 	auto unt = m.Seg(m.SegmentCount() - 1);
 	uint64_t said = 0;
-	bool numeric = ParseCount(unt.Get(0), said);
-	if (!numeric || said != m.SegmentCount()) {
+	bool numeric = tok::ParseCount(unt.Get(0), 18, said);
+	if (!tok::CountMatches(unt.Get(0), m.SegmentCount(), 18)) {
 		std::string msg = "UNT says " + (numeric ? std::to_string(said) : "'" + std::string(unt.Get(0)) + "'") +
 		                  " segments, the message has " + std::to_string(m.SegmentCount()) + " (UNH to UNT inclusive)";
 		if (m.text.find("\xE2\x80\x99") != std::string::npos) {
@@ -526,8 +438,8 @@ void CheckInterchangeTrailer(EdiInterchange &ic) {
 	for (size_t k = 0; k < ic.envelope_segments.SegmentCount(); k++) {
 		groups += ic.envelope_segments.Seg(k).tag() == "UNG";
 	}
-	uint64_t expected = groups ? groups : ic.messages.size(), said = 0;
-	if (!ParseCount(unz.Get(0), said) || said != expected) {
+	uint64_t expected = groups ? groups : ic.messages.size();
+	if (!tok::CountMatches(unz.Get(0), expected, 18)) {
 		WarnOnce(ic.warnings, "edi.syntax.count", "UNZ",
 		         "UNZ says " + std::string(unz.Get(0)) + " " + (groups ? "groups" : "messages") + ", the interchange has " +
 		             std::to_string(expected));
@@ -540,15 +452,34 @@ void CheckInterchangeTrailer(EdiInterchange &ic) {
 // ---- the tokeniser --------------------------------------------------------------------------------------------------
 class EdifactTokeniser {
 public:
-	EdifactTokeniser(ByteView in, ParseContext &ctx, size_t start) : in_(in), ctx_(ctx), scan_(in, ctx, start) {}
+	EdifactTokeniser(ByteView in, ParseContext &ctx, size_t start, bool mixed)
+	    : in_(in), ctx_(ctx), scan_(in, ctx, start), mixed_(mixed) {}
+
+	//! Where reading stopped: the end of the input, or (mixed) the ISA of an X12 interchange.
+	size_t end() const { return end_; }
 
 	std::vector<EdiInterchange> Run() {
+		end_ = in_.size;
 		for (;;) {
 			scan_.SkipBetweenSegments();
 			if (scan_.AtEnd()) {
 				break;
 			}
-			ReadSegment();
+			if (mixed_ && (cur_ || !out_.empty()) && tok::LooksLikeIsaAt(in_, scan_.pos())) {
+				end_ = scan_.pos(); // an X12 interchange follows: it is not a segment of this one
+				if (cur_) {
+					CloseOpen(end_, "an ISA follows");
+				}
+				return std::move(out_);
+			}
+			scan_.SetCapped(!skipping_);
+			try {
+				ReadSegment();
+			} catch (EdiError &e) {
+				if (!OnMessageLimit(e.diag)) {
+					throw;
+				}
+			}
 		}
 		CloseAtEnd();
 		if (out_.empty()) {
@@ -558,6 +489,23 @@ public:
 	}
 
 private:
+	//! ADR 0006 decision 6: a limit hit inside UNH..UNT fails that message and the tokeniser resynchronises at the next
+	//! UNH (the segment is skipped without a cap: one pass, nothing stored). In the envelope or between messages it is a
+	//! file error, as are the file-wide budget and cancellation.
+	bool OnMessageLimit(const Diagnostic &d) {
+		if (!tok::IsMessageLimit(d.rule) || !cur_ || !cur_->message_open) {
+			return false;
+		}
+		tok::FailMessage(cur_->ic.messages.back(), d);
+		cur_->message_open = false;
+		skipping_ = true;
+		scan_.SetCapped(false);
+		if (scan_.in_segment()) {
+			scan_.SkipBody();
+		}
+		return true;
+	}
+
 	void ReadSegment() {
 		if (!cur_ && scan_.Match("UNA", 3)) {
 			ReadUna();
@@ -767,7 +715,7 @@ private:
 	void Orphan(const Tag &tag) {
 		if (cur_) {
 			AppendSegment(cur_->ic.envelope_segments, cur_->ic.warnings, tag);
-			WarnOnce(cur_->ic.warnings, "edi.syntax.structure", tag.text,
+			tok::WarnOncePerLocation(cur_->ic.warnings, "edi.syntax.structure", tag.text,
 			         "segment " + tag.text + " is outside a message (" + At(tag.offset) + ")");
 			return;
 		}
@@ -775,13 +723,13 @@ private:
 		if (out_.empty()) {
 			ThrowSyntax("edi.syntax.start", At(tag.offset), "the input does not start with UNA, UNB or UNH");
 		}
-		WarnOnce(out_.back().warnings, "edi.syntax.structure", tag.text,
+		tok::WarnOncePerLocation(out_.back().warnings, "edi.syntax.structure", tag.text,
 		         "segment " + tag.text + " after the end of the interchange was ignored (" + At(tag.offset) + ")");
 	}
 
 	void OnBadTag(const Tag &tag) {
-		SkipRest(tag);
 		if (skipping_) {
+			SkipRest(tag);
 			return;
 		}
 		std::string message = "a segment tag is not 1-3 uppercase letters or digits (" + At(tag.offset) + ")";
@@ -789,7 +737,12 @@ private:
 			FailMessage(cur_->ic.messages.back(), "edi.syntax.tag", message);
 			cur_->message_open = false;
 			skipping_ = true;
-		} else if (cur_) {
+			scan_.SetCapped(false); // the failed message's rest is skipped, not stored
+			SkipRest(tag);
+			return;
+		}
+		SkipRest(tag);
+		if (cur_) {
 			WarnOnce(cur_->ic.warnings, "edi.syntax.tag", "", message);
 		} else if (out_.empty()) {
 			ThrowSyntax("edi.syntax.start", At(tag.offset), "the input does not start with UNA, UNB or UNH");
@@ -807,22 +760,17 @@ private:
 	//! Reads the body of `tag` into `to`: one Segment record, values in (element, repetition, component) order, which
 	//! is the order the accessors binary-search. A hard wrap inside the segment is reported once per target.
 	void AppendSegment(EdiMessage &to, std::vector<Diagnostic> &warnings, const Tag &tag) {
-		EdiMessage::Segment s;
-		s.tag_start = static_cast<uint32_t>(to.text.size());
-		s.tag_length = static_cast<uint32_t>(tag.text.size());
-		s.first_value = static_cast<uint32_t>(to.values.size());
-		s.value_count = 0;
-		s.offset = tag.offset;
-		to.text += tag.text;
-		to.segments.push_back(s);
-		auto index = static_cast<uint32_t>(to.segments.size() - 1);
+		auto mark = tok::MarkSegment(to);
+		auto index = tok::BeginSegment(to, tag.text, tag.offset);
 		if (tag.has_body) {
-			scan_.ScanBody(to, index);
+			try {
+				scan_.ScanBody(to, index);
+			} catch (EdiError &) {
+				tok::Rollback(to, mark); // a limit: the half-read segment must not stay in a message that fails
+				throw;
+			}
 		}
-		to.segments[index].value_count = static_cast<uint32_t>(to.values.size() - s.first_value);
-		if (to.segments[index].value_count == 0) {
-			ctx_.ChargeNodes(1); // a bare "XXX'" holds no component but still costs memory
-		}
+		tok::EndSegment(ctx_, to, index);
 		if (scan_.line_break() != kNone) {
 			WarnOnce(warnings, "edi.syntax.line_breaks", tag.text,
 			         "line breaks inside segments were dropped (first at " + At(scan_.line_break()) + ")");
@@ -834,14 +782,17 @@ private:
 	Scanner scan_;
 	std::optional<PendingUna> pending_una_;
 	std::optional<OpenInterchange> cur_;
+	bool mixed_ = false;
+	size_t end_ = 0;
 	bool skipping_ = false; // inside a failed message: segments are skipped until the next UNH/UNZ/...
 	std::vector<EdiInterchange> out_;
 };
 
-//! Offset after an optional UTF-8 BOM (the bytes stay in the input: offsets count them) and ASCII whitespace.
-size_t SkipBomAndBlanks(ByteView bytes) {
-	size_t i = 0;
-	if (bytes.size >= 3 && bytes.data[0] == 0xEF && bytes.data[1] == 0xBB && bytes.data[2] == 0xBF) {
+//! Offset after an optional UTF-8 BOM (only at the start of the file; the bytes stay in the input: offsets count them)
+//! and ASCII whitespace.
+size_t SkipBomAndBlanks(ByteView bytes, size_t from) {
+	size_t i = from;
+	if (from == 0 && bytes.size >= 3 && bytes.data[0] == 0xEF && bytes.data[1] == 0xBB && bytes.data[2] == 0xBF) {
 		i = 3;
 	}
 	while (i < bytes.size && IsBlank(bytes.data[i])) {
@@ -850,34 +801,50 @@ size_t SkipBomAndBlanks(ByteView bytes) {
 	return i;
 }
 
+bool StartsWithUna(ByteView bytes, size_t i) {
+	return i + 3 <= bytes.size && std::equal(bytes.data + i, bytes.data + i + 3, reinterpret_cast<const uint8_t *>("UNA"));
+}
+
 } // namespace
 
 bool LooksLikeEdifact(ByteView bytes) {
-	size_t i = SkipBomAndBlanks(bytes);
+	size_t i = SkipBomAndBlanks(bytes, 0);
 	if (i + 4 > bytes.size) {
 		return false;
 	}
 	const uint8_t *p = bytes.data + i;
-	bool una = std::equal(p, p + 3, reinterpret_cast<const uint8_t *>("UNA")) && i + 9 <= bytes.size;
-	bool segment = (std::equal(p, p + 3, reinterpret_cast<const uint8_t *>("UNB")) ||
-	                std::equal(p, p + 3, reinterpret_cast<const uint8_t *>("UNH"))) && p[3] == '+';
-	return una || segment;
+	if (StartsWithUna(bytes, i)) {
+		// prose like "UNAVAILABLE ..." or "UNA is ..." has no service string behind it
+		return i + 9 <= bytes.size && tok::IsUnaServiceString(p + 3);
+	}
+	// UNB / UNH and a separator: not "UNBELIEVABLE", not "UNHAPPY"
+	bool segment = std::equal(p, p + 3, reinterpret_cast<const uint8_t *>("UNB")) ||
+	               std::equal(p, p + 3, reinterpret_cast<const uint8_t *>("UNH"));
+	return segment && p[3] > ' ' && p[3] < 0x7F && !IsAlnum(p[3]);
 }
 
-std::vector<EdiInterchange> ParseEdifact(ByteView bytes, ParseContext &ctx) {
+std::vector<EdiInterchange> ParseEdifactAt(ByteView bytes, ParseContext &ctx, size_t start, bool mixed, size_t &end) {
 	ctx.CheckInput(bytes.size);
 	if (bytes.size >= 0xFFFFFFFFull) {
 		ThrowLimit("limit.input_bytes", "an EDIFACT file of 4 GiB or more cannot be addressed by the segment model");
 	}
-	size_t start = SkipBomAndBlanks(bytes);
-	if (start + 3 <= bytes.size && std::equal(bytes.data + start, bytes.data + start + 3, reinterpret_cast<const uint8_t *>("UNA")) &&
-	    start + 9 > bytes.size) {
-		ThrowSyntax("edi.syntax.separator", At(start), "the UNA service string advice is cut off (needs six characters)");
+	size_t from = SkipBomAndBlanks(bytes, start);
+	// a UNA is read by the UNA parser, which says what is wrong with its service string (separator, not start)
+	if (StartsWithUna(bytes, from) && from + 9 > bytes.size) {
+		ThrowSyntax("edi.syntax.separator", At(from), "the UNA service string advice is cut off (needs six characters)");
 	}
-	if (!LooksLikeEdifact(bytes)) {
-		ThrowSyntax("edi.syntax.start", At(start), "the input does not start with UNA, UNB or UNH");
+	if (!StartsWithUna(bytes, from) && !LooksLikeEdifact(ByteView(bytes.data + from, bytes.size - from))) {
+		ThrowSyntax("edi.syntax.start", At(from), "the input does not start with UNA, UNB or UNH");
 	}
-	return EdifactTokeniser(bytes, ctx, start).Run();
+	EdifactTokeniser tokeniser(bytes, ctx, from, mixed);
+	auto out = tokeniser.Run();
+	end = tokeniser.end();
+	return out;
+}
+
+std::vector<EdiInterchange> ParseEdifact(ByteView bytes, ParseContext &ctx) {
+	size_t end = 0;
+	return ParseEdifactAt(bytes, ctx, 0, false, end);
 }
 
 } // namespace edi

@@ -103,6 +103,16 @@ std::string Replace(std::string s, const std::string &from, const std::string &t
 	return s;
 }
 
+//! The error of the only failed message of a file that is read without a file error (ADR 0006, decision 6): a limit
+//! inside UNH..UNT fails that message, not the file.
+Diagnostic MessageError(const std::string &bytes, size_t failed_index = 0, Limits limits = Limits()) {
+	auto ics = Parse(bytes, limits);
+	REQUIRE(ics.size() == 1);
+	REQUIRE(ics[0].messages.size() > failed_index);
+	REQUIRE(ics[0].messages[failed_index].failed);
+	return ics[0].messages[failed_index].error;
+}
+
 double Seconds(std::chrono::steady_clock::time_point t0) {
 	return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
@@ -189,7 +199,7 @@ TEST_CASE("staedi INVOIC D97B: envelope, message, values, UTF-8 name with a char
 	auto &w = ic.warnings[0];
 	CHECK(w.rule == "edi.syntax.charset_mismatch");
 	CHECK(w.kind == DiagKind::EdiSyntax);
-	CHECK(w.severity == Severity::Warning);
+	CHECK(w.severity == Severity::Info); // real files nearly always have it and the reader can do nothing about it
 	CHECK(w.message.find("UNOA") != std::string::npos);
 	CHECK(w.message.find(std::to_string(raw.find("\xC3\x9C"))) != std::string::npos); // the first offset
 }
@@ -636,6 +646,7 @@ TEST_CASE("valid UTF-8 under UNOA/UNOC warns once per interchange, under UNOW no
 	auto c = ParseOne("UNB+UNOC:3+S+R+060515:1434+1'" + Msg("1", body, 1) + kUnz);
 	CHECK(CountRule(c.warnings, "edi.syntax.charset_mismatch") == 1);
 	CHECK(Rule(c.warnings, "edi.syntax.charset_mismatch").message.find("UNOC") != std::string::npos);
+	CHECK(Rule(c.warnings, "edi.syntax.charset_mismatch").severity == Severity::Info);
 	for (const char *set : {"UNOW", "UNOY"}) {
 		auto w = ParseOne(std::string("UNB+") + set + ":3+S+R+060515:1434+1'" + Msg("1", body, 1) + kUnz);
 		CHECK(w.warnings.empty());
@@ -714,7 +725,7 @@ TEST_CASE("60 MB of ':' in one element hits the component cap fast and without a
 	std::string hostile = kUnb + "UNH+1+INVOIC:D:96A:UN'BGM+" + std::string(60u << 20, ':');
 	long before = PeakRssKb();
 	auto t0 = std::chrono::steady_clock::now();
-	auto d = Refusal(hostile);
+	auto d = MessageError(hostile);
 	CHECK(Seconds(t0) < 5.0);
 	CHECK(d.kind == DiagKind::Limit);
 	CHECK(d.rule == "limit.edi_components");
@@ -725,7 +736,7 @@ TEST_CASE("60 MB of '*' with a repetition separator hits the repetition cap", "[
 	std::string hostile = "UNA:+.?*'" + kUnb + "UNH+1+INVOIC:D:96A:UN'BGM+" + std::string(60u << 20, '*');
 	long before = PeakRssKb();
 	auto t0 = std::chrono::steady_clock::now();
-	auto d = Refusal(hostile);
+	auto d = MessageError(hostile);
 	CHECK(Seconds(t0) < 5.0);
 	CHECK(d.kind == DiagKind::Limit);
 	CHECK(d.rule == "limit.edi_repetitions");
@@ -734,14 +745,17 @@ TEST_CASE("60 MB of '*' with a repetition separator hits the repetition cap", "[
 
 TEST_CASE("60 MB of '+' hits the element cap, 60 MB of data without a separator the segment cap", "[edifact][hostile]") {
 	auto t0 = std::chrono::steady_clock::now();
-	auto plus = Refusal(kUnb + "UNH+1+INVOIC:D:96A:UN'BGM" + std::string(60u << 20, '+'));
+	auto plus = MessageError(kUnb + "UNH+1+INVOIC:D:96A:UN'BGM" + std::string(60u << 20, '+'));
 	CHECK(plus.kind == DiagKind::Limit);
 	CHECK(plus.rule == "limit.edi_elements");
-	auto bare = Refusal(kUnb + "UNH+1+INVOIC:D:96A:UN'BGM+" + std::string(60u << 20, 'A')); // no terminator at all
+	auto bare = MessageError(kUnb + "UNH+1+INVOIC:D:96A:UN'BGM+" + std::string(60u << 20, 'A')); // no terminator at all
 	CHECK(bare.kind == DiagKind::Limit);
 	CHECK(bare.rule == "limit.edi_segment");
-	auto tag = Refusal(kUnb + "UNH+1+INVOIC:D:96A:UN'b@d" + std::string(60u << 20, 'A')); // skipped, still bounded
-	CHECK(tag.rule == "limit.edi_segment");
+	// a bad tag fails the message; the 60 MB after it are skipped without a cap and without being stored
+	auto tag = MessageError(kUnb + "UNH+1+INVOIC:D:96A:UN'b@d" + std::string(60u << 20, 'A'));
+	CHECK(tag.rule == "edi.syntax.tag");
+	// outside a message the same is still a file error
+	CHECK(Refusal(kUnb + "b@d" + std::string(60u << 20, 'A')).rule == "limit.edi_segment");
 	CHECK(Seconds(t0) < 10.0);
 }
 
@@ -751,7 +765,7 @@ TEST_CASE("the caps are exact: 99 elements, 99 components, 999 repetitions", "[e
 		return ParseOne(una + kUnb + "UNH+1+INVOIC:D:96A:UN'" + segment + "UNT+3+1'" + kUnz);
 	};
 	auto refused = [](const std::string &una, const std::string &segment) {
-		return Refusal(una + kUnb + "UNH+1+INVOIC:D:96A:UN'" + segment).rule;
+		return MessageError(una + kUnb + "UNH+1+INVOIC:D:96A:UN'" + segment).rule;
 	};
 	auto ic = bgm("", "BGM" + std::string(99, '+') + "'");
 	CHECK(Nth(ic.messages[0], "BGM").ElementCount() == 99);
@@ -912,4 +926,133 @@ TEST_CASE("long EDIFACT mutation run", "[edifact_fuzz][.fuzz]") {
 	const char *seed_env = getenv("EDI_FUZZ_SEED");
 	const char *iter_env = getenv("EDI_FUZZ_ITERS");
 	RunFuzz(iter_env ? atoi(iter_env) : 200000, seed_env ? strtoull(seed_env, nullptr, 10) : 20261215ull);
+}
+
+// ---- review findings: limits per message, capped diagnostics, detection --------------------------------------------
+
+namespace {
+std::string ThreeMessages(const std::string &second_body) {
+	return kUnb + Msg("1") + Msg("2", second_body) + Msg("3") + "UNZ+3+1'";
+}
+} // namespace
+
+TEST_CASE("a limit inside one message fails that message, the others are read", "[edifact][limits]") {
+	struct Case {
+		std::string una, segment, rule;
+	};
+	std::vector<Case> cases = {{"", "FTX" + std::string(150, '+') + "'", "limit.edi_elements"},
+	                           {"", "FTX+" + std::string(120, ':') + "'", "limit.edi_components"},
+	                           {"UNA:+.?*'", "FTX+" + std::string(1200, '*') + "'", "limit.edi_repetitions"},
+	                           {"", "FTX+" + std::string((1u << 20) + 10, 'A') + "'", "limit.edi_segment"}};
+	for (auto &c : cases) {
+		INFO(c.rule);
+		auto ics = Parse(c.una + ThreeMessages(c.segment));
+		REQUIRE(ics.size() == 1);
+		REQUIRE(ics[0].messages.size() == 3);
+		CHECK_FALSE(ics[0].messages[0].failed);
+		CHECK_FALSE(ics[0].messages[2].failed);
+		CHECK(ics[0].messages[0].reference == "1");
+		CHECK(ics[0].messages[2].reference == "3");
+		CHECK(ics[0].messages[2].SegmentCount() == 3);
+		REQUIRE(ics[0].messages[1].failed);
+		CHECK(ics[0].messages[1].error.kind == DiagKind::Limit);
+		CHECK(ics[0].messages[1].error.rule == c.rule);
+		// the interchange itself is intact: UNZ is read and counts three messages
+		CHECK(CountRule(ics[0].warnings, "edi.syntax.count") == 0);
+		CHECK(ics[0].envelope_segments.Seg(ics[0].envelope_segments.SegmentCount() - 1).tag() == "UNZ");
+	}
+}
+
+TEST_CASE("a limit in the UNH itself or the UNT fails the message only", "[edifact][limits]") {
+	auto ics = Parse(kUnb + Msg("1") + "UNH+2+INVOIC:D:96A:UN" + std::string(150, '+') + "'BGM+1'UNT+3+2'" + Msg("3") + kUnz);
+	REQUIRE(ics[0].messages.size() == 3);
+	CHECK_FALSE(ics[0].messages[0].failed);
+	CHECK(ics[0].messages[1].error.rule == "limit.edi_elements");
+	CHECK_FALSE(ics[0].messages[2].failed);
+	ics = Parse(kUnb + Msg("1") + "UNH+2+INVOIC:D:96A:UN'BGM+1'UNT+3+2" + std::string(150, '+') + "'" + Msg("3") + kUnz);
+	REQUIRE(ics[0].messages.size() == 3);
+	CHECK(ics[0].messages[1].error.rule == "limit.edi_elements");
+	CHECK_FALSE(ics[0].messages[2].failed);
+}
+
+TEST_CASE("a limit outside a message stays a file error", "[edifact][limits]") {
+	CHECK(Refusal("UNB+UNOA:3+S" + std::string(150, '+') + "'" + Msg("1") + kUnz).rule == "limit.edi_elements");
+	CHECK(Refusal(kUnb + "XXX" + std::string(150, '+') + "'" + Msg("1") + kUnz).rule == "limit.edi_elements");
+	CHECK(Refusal(kUnb + Msg("1") + "UNZ" + std::string(150, '+') + "'").rule == "limit.edi_elements");
+	// the whole-file budget and cancellation are file errors even inside a message
+	Limits limits;
+	limits.max_nodes = 10;
+	CHECK(Refusal(kUnb + Msg("1", "FTX+A:B:C:D:E:F:G:H:I:J:K:L'") + kUnz, limits).rule == "limit.nodes");
+	std::atomic<bool> cancel(true);
+	CHECK(Refusal(kUnb + Msg("1", "FTX+" + std::string(900000, 'A') + "'") + kUnz, Limits(), &cancel).rule == "limit.cancelled");
+}
+
+TEST_CASE("a 60 MB segment inside a message is skipped fast and not stored", "[edifact][limits][hostile]") {
+	std::string raw = kUnb + Msg("1") + Msg("2", "FTX+" + std::string(60u << 20, 'A') + "'") + Msg("3") + "UNZ+3+1'";
+	auto t0 = std::chrono::steady_clock::now();
+	long before = PeakRssKb();
+	auto ics = Parse(raw);
+	CHECK(Seconds(t0) < 1.0);
+	REQUIRE(ics[0].messages.size() == 3);
+	CHECK(ics[0].messages[1].error.rule == "limit.edi_segment");
+	CHECK(ics[0].messages[1].values.size() < 20);
+	CHECK(ics[0].messages[1].text.size() < 1000);
+	CHECK_FALSE(ics[0].messages[2].failed);
+	CHECK(PeakRssKb() - before < 150 * 1024);
+}
+
+TEST_CASE("an unterminated 60 MB segment in the last message fails it and ends the file", "[edifact][limits][hostile]") {
+	auto t0 = std::chrono::steady_clock::now();
+	auto ics = Parse(kUnb + Msg("1") + "UNH+2+INVOIC:D:96A:UN'FTX+" + std::string(60u << 20, 'A'));
+	CHECK(Seconds(t0) < 1.0);
+	REQUIRE(ics[0].messages.size() == 2);
+	CHECK_FALSE(ics[0].messages[0].failed);
+	CHECK(ics[0].messages[1].error.rule == "limit.edi_segment");
+}
+
+TEST_CASE("diagnostics lists are capped at kMaxEdiDiagnostics, the last says so", "[edifact][limits]") {
+	// 150 stray segments with different tags between UNB and the first UNH: one structure warning per tag
+	std::string raw = kUnb;
+	for (int i = 0; i < 150; i++) {
+		raw += "X" + std::string(1, char('A' + i / 26)) + std::string(1, char('A' + i % 26)) + "+1'";
+	}
+	auto ic = ParseOne(raw + Msg("1") + kUnz);
+	REQUIRE(ic.warnings.size() == kMaxEdiDiagnostics);
+	CHECK(ic.warnings.back().rule == "edi.diagnostics_capped");
+	CHECK(ic.warnings.back().severity == Severity::Info);
+	CHECK(ic.warnings[0].rule == "edi.syntax.structure");
+}
+
+TEST_CASE("LooksLikeEdifact rejects prose that starts like a service segment", "[edifact]") {
+	auto looks = [](const std::string &s) { return LooksLikeEdifact(ByteView(s)); };
+	CHECK_FALSE(looks("UNAVAILABLE for the moment, sorry"));
+	CHECK_FALSE(looks("UNA is not a segment here"));
+	CHECK_FALSE(looks("UNA:+.?  UNB+1"));  // the terminator must be a separator, not a blank
+	CHECK_FALSE(looks("UNA::.? ' UNB"));   // component and element separator equal
+	CHECK_FALSE(looks("UNBELIEVABLE"));
+	CHECK_FALSE(looks("UNH is a segment"));
+	CHECK_FALSE(looks("UNHAPPY+1"));
+	CHECK(looks("UNA:+.? 'UNB+UNOA:3"));
+	CHECK(looks("UNA:+,? 'UNH+1"));
+	CHECK(looks("UNA=*.? ~UNB*UNOA=3"));
+	CHECK(looks("UNB+UNOA:3+A"));
+	CHECK(looks("UNH+1+INVOIC"));
+	CHECK(looks("UNB*UNOA:3"));
+	CHECK(looks(std::string("UNA:+.?*'") + "UNB+UNOA:3"));
+}
+
+TEST_CASE("a UNA with bad separators is still a separator error from ParseEdifact", "[edifact]") {
+	CHECK(Refusal("UNAA+.? 'UNB+UNOA:3+A+B+060515:1434+1'").rule == "edi.syntax.separator");
+}
+
+TEST_CASE("dates of UNB are checked against the calendar", "[edifact]") {
+	auto date = [](const std::string &d) {
+		return ParseOne("UNB+UNOA:3+A+B+" + d + ":1434+1'" + Msg("1") + kUnz).envelope.prepared_date;
+	};
+	CHECK(date("060515") == "2006-05-15");
+	CHECK(date("20240229") == "2024-02-29");
+	CHECK(date("700101") == "1970-01-01");
+	CHECK(date("20230229") == "");
+	CHECK(date("060431") == "");
+	CHECK(date("061301") == "");
 }
