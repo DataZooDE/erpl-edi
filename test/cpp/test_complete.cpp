@@ -1,0 +1,451 @@
+// CompleteInvoice (ADR 0005, decisions 2-10). Every expected amount below is worked out by hand in the comment
+// next to it, never taken from the code's own output.
+#include "catch.hpp"
+#include "edi_complete.hpp"
+
+#include <algorithm>
+
+using namespace edi;
+
+namespace {
+
+// A plain invoice with what EN 16931 needs and nothing computed:
+//   line 1: 3 × 19.99 at S 19 %                         = 59.97
+//   line 2: 2.5 HUR × 80.00, allowance 10 % of 200.00   = 200.00 - 20.00 = 180.00
+//   document charge 4.90 (shipping) at S 19 %
+//   lines 239.97, charges 4.90, without VAT 244.87, VAT 244.87 × 0.19 = 46.5253 → 46.53,
+//   with VAT 291.40, due 291.40
+Invoice Plain() {
+	Invoice v;
+	v.number = "RE-2026-001";
+	v.issue_date = "2026-12-15";
+	v.due_date = "2027-01-14";
+	v.currency = "EUR";
+	v.seller.name = "Muster GmbH";
+	v.seller.vat_id = "DE123456789";
+	v.seller.address.country = "DE";
+	v.buyer.name = "Kunde AG";
+	v.buyer.address.country = "DE";
+	InvoiceLine a;
+	a.quantity = "3";
+	a.unit = "H87";
+	a.item.name = "Pumpe";
+	a.price.net = "19.99";
+	a.vat.category = "S";
+	a.vat.rate = "19";
+	InvoiceLine b;
+	b.quantity = "2.5";
+	b.unit = "HUR";
+	b.item.name = "Montage";
+	b.price.net = "80";
+	b.vat.category = "S";
+	b.vat.rate = "19.00";
+	AllowanceCharge discount;
+	discount.base_amount = "200";
+	discount.percent = "10";
+	discount.reason = "Rabatt";
+	b.allowances_charges.push_back(discount);
+	v.lines = {a, b};
+	AllowanceCharge shipping;
+	shipping.is_charge = true;
+	shipping.amount = "4.9";
+	shipping.reason = "Versand";
+	shipping.vat_category = "S";
+	shipping.vat_rate = "19";
+	v.allowances_charges.push_back(shipping);
+	return v;
+}
+
+// XRechnung adds the buyer reference, contacts, cities, electronic addresses and payment instructions.
+Invoice ForXRechnung() {
+	auto v = Plain();
+	v.buyer_reference = "04011000-12345-34";
+	v.seller.address.city = "Berlin";
+	v.seller.address.postcode = "10115";
+	v.seller.contact = {"Erika Muster", "+49 30 123", "rechnung@muster.example"};
+	v.seller.electronic_address = {"EM", "rechnung@muster.example"};
+	v.buyer.address.city = "Hamburg";
+	v.buyer.address.postcode = "20095";
+	v.buyer.electronic_address = {"EM", "eingang@kunde.example"};
+	v.payment.means_code = "58";
+	PaymentAccount acc;
+	acc.iban = "DE02120300000000202051";
+	v.payment.accounts.push_back(acc);
+	return v;
+}
+
+const WriteRequest UBL = ParseWriteRequest("ubl", "", false);
+const WriteRequest XR = ParseWriteRequest("xrechnung", "", false);
+
+const Diagnostic *Find(const std::vector<Diagnostic> &ds, const std::string &rule, const std::string &at) {
+	for (auto &d : ds) {
+		if (d.rule == rule && d.location == at) {
+			return &d;
+		}
+	}
+	return nullptr;
+}
+
+size_t Errors(const std::vector<Diagnostic> &ds) {
+	return std::count_if(ds.begin(), ds.end(), [](const Diagnostic &d) { return d.severity == Severity::Error; });
+}
+
+std::string Dump(const std::vector<Diagnostic> &ds) {
+	std::string s;
+	for (auto &d : ds) {
+		s += std::string(ToString(d.severity)) + " " + d.rule + " @" + d.location + ": " + d.message + "\n";
+	}
+	return s;
+}
+
+} // namespace
+
+TEST_CASE("complete: totals, line amounts and the VAT breakdown are computed", "[complete]") {
+	auto v = Plain();
+	auto ds = CompleteInvoice(v, UBL);
+	INFO(Dump(ds));
+	REQUIRE(Errors(ds) == 0);
+	CHECK(v.type_code == "380");
+	CHECK(v.specification_id == "urn:cen.eu:en16931:2017");
+	REQUIRE(v.lines.size() == 2);
+	CHECK(v.lines[0].id == "1");
+	CHECK(v.lines[1].id == "2");
+	CHECK(v.lines[0].net_amount == "59.97");
+	CHECK(v.lines[1].allowances_charges[0].amount == "20.00");
+	CHECK(v.lines[1].net_amount == "180.00");
+	CHECK(v.lines[1].vat.rate == "19"); // 19.00 normalised
+	CHECK(v.allowances_charges[0].amount == "4.90");
+	REQUIRE(v.vat_breakdown.size() == 1);
+	CHECK(v.vat_breakdown[0].category == "S");
+	CHECK(v.vat_breakdown[0].rate == "19");
+	CHECK(v.vat_breakdown[0].taxable == "244.87");
+	CHECK(v.vat_breakdown[0].tax == "46.53");
+	CHECK(v.totals.line_net == "239.97");
+	CHECK(v.totals.charges == "4.90");
+	CHECK(v.totals.allowances.empty()); // no document allowance: BT-107 stays out
+	CHECK(v.totals.tax_exclusive == "244.87");
+	CHECK(v.totals.tax == "46.53");
+	CHECK(v.totals.tax_inclusive == "291.40");
+	CHECK(v.totals.payable == "291.40");
+}
+
+TEST_CASE("complete: VAT is rounded half up per rate, one breakdown row per rate", "[complete]") {
+	auto v = Plain();
+	v.allowances_charges.clear();
+	v.lines.resize(1);
+	v.lines[0].quantity = "10"; // 10 × 4.15 = 41.50 at 7 %: 2.905 → 2.91
+	v.lines[0].price.net = "4.15";
+	v.lines[0].vat.rate = "7";
+	InvoiceLine c = v.lines[0]; // 1 × 100.00 at 19 %: 19.00
+	c.quantity = "1";
+	c.price.net = "100";
+	c.vat.rate = "19";
+	v.lines.push_back(c);
+	auto ds = CompleteInvoice(v, UBL);
+	INFO(Dump(ds));
+	REQUIRE(Errors(ds) == 0);
+	REQUIRE(v.vat_breakdown.size() == 2);
+	auto row = [&](const char *rate) {
+		for (auto &b : v.vat_breakdown) {
+			if (b.rate == rate) {
+				return b;
+			}
+		}
+		FAIL("no row at " << rate);
+		return VatBreakdown();
+	};
+	CHECK(row("7").taxable == "41.50");
+	CHECK(row("7").tax == "2.91");
+	CHECK(row("19").tax == "19.00");
+	CHECK(v.totals.tax == "21.91");
+	CHECK(v.totals.payable == "163.41"); // 141.50 + 21.91
+}
+
+TEST_CASE("complete: given values that match are kept, wrong ones name the field and the computed value", "[complete]") {
+	auto v = Plain();
+	v.totals.payable = "291.40";
+	v.totals.tax = "46.53";
+	auto ds = CompleteInvoice(v, UBL);
+	CHECK(Errors(ds) == 0);
+
+	v = Plain();
+	v.totals.payable = "290.00";
+	ds = CompleteInvoice(v, UBL);
+	auto *d = Find(ds, "write.total", "totals.payable");
+	REQUIRE(d);
+	CHECK(d->message.find("290.00") != std::string::npos);
+	CHECK(d->message.find("291.40") != std::string::npos);
+
+	v = Plain(); // a line net amount may differ by 0.02 at most (rounding in the source system)
+	v.lines[0].net_amount = "59.99";
+	CHECK(!Find(CompleteInvoice(v, UBL), "write.total", "lines[1].net_amount"));
+	v = Plain();
+	v.lines[0].net_amount = "60.00";
+	CHECK(Find(CompleteInvoice(v, UBL), "write.total", "lines[1].net_amount"));
+
+	v = Plain(); // a VAT total may differ by less than one unit (BR-CO-17 allows it)
+	v.vat_breakdown.push_back({"S", "19", "", "47.52", "", ""});
+	CHECK(!Find(CompleteInvoice(v, UBL), "write.total", "vat_breakdown[1].tax"));
+	v = Plain();
+	v.vat_breakdown.push_back({"S", "19", "", "47.53", "", ""});
+	CHECK(Find(CompleteInvoice(v, UBL), "write.total", "vat_breakdown[1].tax"));
+
+	v = Plain(); // a breakdown row for a rate no line has
+	v.vat_breakdown.push_back({"S", "7", "", "", "", ""});
+	CHECK(Find(CompleteInvoice(v, UBL), "write.total", "vat_breakdown[1]"));
+}
+
+TEST_CASE("complete: numbers and dates in the wrong form", "[complete]") {
+	auto v = Plain();
+	v.lines[0].price.net = "19,99";
+	auto ds = CompleteInvoice(v, UBL);
+	REQUIRE(Find(ds, "write.value", "lines[1].price.net"));
+
+	v = Plain();
+	v.allowances_charges[0].amount = "4.905";
+	ds = CompleteInvoice(v, UBL);
+	auto *d = Find(ds, "write.value", "allowances_charges[1].amount");
+	REQUIRE(d);
+	CHECK(d->message.find("round(x, 2)") != std::string::npos);
+
+	v = Plain();
+	v.lines[0].vat.rate = "0.19";
+	ds = CompleteInvoice(v, UBL);
+	d = Find(ds, "write.value", "lines[1].vat.rate");
+	REQUIRE(d);
+	CHECK(d->message.find("write 19") != std::string::npos);
+
+	v = Plain();
+	v.issue_date = "2026-02-29"; // 2026 is no leap year
+	CHECK(Find(CompleteInvoice(v, UBL), "write.value", "issue_date"));
+	v = Plain();
+	v.issue_date = "15.12.2026";
+	CHECK(Find(CompleteInvoice(v, UBL), "write.value", "issue_date"));
+	v = Plain();
+	v.issue_date = "2024-02-29 00:00:00"; // a DATE cast through TIMESTAMP
+	ds = CompleteInvoice(v, UBL);
+	CHECK(Errors(ds) == 0);
+	CHECK(v.issue_date == "2024-02-29");
+
+	v = Plain();
+	v.lines[0].item.name = "Pumpe\x01";
+	ds = CompleteInvoice(v, UBL);
+	d = Find(ds, "write.value", "lines[1].item.name");
+	REQUIRE(d);
+	CHECK(d->message.find("control character") != std::string::npos);
+}
+
+TEST_CASE("complete: missing and absent data", "[complete]") {
+	auto v = Plain();
+	v.lines.push_back(InvoiceLine()); // the phantom line of a LEFT JOIN with no match
+	v.notes.push_back(Note());
+	v.seller.name = "   ";
+	auto ds = CompleteInvoice(v, UBL);
+	CHECK(v.lines.size() == 2);
+	CHECK(v.notes.empty());
+	CHECK(Find(ds, "write.missing", "seller.name"));
+
+	v = Plain();
+	v.lines.clear();
+	ds = CompleteInvoice(v, UBL);
+	auto *d = Find(ds, "write.missing", "lines");
+	REQUIRE(d);
+	CHECK(d->message.find("FILTER") != std::string::npos);
+
+	v = Plain();
+	v.lines[1].unit = "Std";
+	ds = CompleteInvoice(v, UBL);
+	d = Find(ds, "write.code", "lines[2].unit");
+	REQUIRE(d);
+	CHECK(d->message.find("HUR") != std::string::npos);
+
+	v = Plain();
+	v.lines[0].id = "10"; // some ids but not all
+	CHECK(Find(CompleteInvoice(v, UBL), "write.missing", "lines[2].id"));
+
+	v = Plain();
+	v.due_date.clear(); // BR-CO-25: something due needs a due date or terms
+	CHECK(Find(CompleteInvoice(v, UBL), "write.missing", "due_date"));
+	v.payment.terms = "30 Tage netto";
+	v.due_date.clear();
+	CHECK(!Find(CompleteInvoice(v, UBL), "write.missing", "due_date"));
+}
+
+TEST_CASE("complete: XRechnung requirements name field, BT and rule", "[complete]") {
+	auto v = ForXRechnung();
+	auto ds = CompleteInvoice(v, XR);
+	INFO(Dump(ds));
+	CHECK(Errors(ds) == 0);
+	CHECK(v.specification_id == "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0");
+	CHECK(v.business_process == "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0");
+
+	v = Plain(); // the plain invoice lacks all of these
+	ds = CompleteInvoice(v, XR);
+	for (auto at : {"buyer_reference", "seller.address.city", "seller.contact.name", "seller.contact.phone",
+	                "seller.contact.email", "buyer.address.postcode", "seller.electronic_address", "buyer.electronic_address",
+	                "payment.means_code"}) {
+		INFO(at);
+		CHECK(Find(ds, "write.missing", at));
+	}
+	auto *d = Find(ds, "write.missing", "buyer_reference");
+	REQUIRE(d);
+	CHECK(d->message.find("BR-DE-15") != std::string::npos);
+	CHECK(d->message.find("Leitweg") != std::string::npos);
+	d = Find(ds, "write.missing", "seller.electronic_address");
+	REQUIRE(d);
+	CHECK(d->message.find("'EM'") != std::string::npos);
+	// the plain format does not ask for them
+	v = Plain();
+	CHECK(!Find(CompleteInvoice(v, UBL), "write.missing", "buyer_reference"));
+
+	v = ForXRechnung(); // a credit transfer needs an account; a card number does not fit next to it
+	v.payment.accounts.clear();
+	v.payment.card_number = "1234";
+	ds = CompleteInvoice(v, XR);
+	CHECK(Find(ds, "write.missing", "payment.accounts"));
+	CHECK(Find(ds, "write.value", "payment"));
+
+	v = ForXRechnung();
+	v.type_code = "393"; // a factored invoice: valid UNTDID 1001, not allowed by XRechnung
+	CHECK(Find(CompleteInvoice(v, XR), "write.code", "type_code"));
+}
+
+TEST_CASE("complete: VAT categories", "[complete]") {
+	auto v = Plain();
+	v.allowances_charges.clear();
+	v.lines[0].vat = {"E", ""};
+	v.lines[1].vat = {"E", ""};
+	auto ds = CompleteInvoice(v, UBL);
+	REQUIRE(v.vat_breakdown.size() == 1);
+	CHECK(v.vat_breakdown[0].rate == "0");
+	CHECK(v.vat_breakdown[0].tax == "0.00");
+	CHECK(Find(ds, "write.missing", "vat_breakdown[1].exemption_reason"));
+	v = Plain();
+	v.allowances_charges.clear();
+	v.lines[0].vat = {"E", ""};
+	v.lines[1].vat = {"E", ""};
+	v.vat_breakdown.push_back({"E", "", "", "", "Kleinunternehmer gemäß § 19 UStG", ""});
+	ds = CompleteInvoice(v, UBL);
+	INFO(Dump(ds));
+	CHECK(Errors(ds) == 0);
+	CHECK(v.vat_breakdown[0].taxable == "239.97");
+	CHECK(v.totals.payable == "239.97");
+
+	v = Plain(); // reverse charge: VATEX default, buyer VAT number required, rate 0
+	v.allowances_charges.clear();
+	v.lines[0].vat = {"AE", ""};
+	v.lines[1].vat = {"AE", "19"};
+	ds = CompleteInvoice(v, UBL);
+	CHECK(Find(ds, "write.value", "lines[2].vat.rate"));
+	v.lines[1].vat = {"AE", ""};
+	v.buyer.vat_id = "ATU12345678";
+	ds = CompleteInvoice(v, UBL);
+	INFO(Dump(ds));
+	CHECK(Errors(ds) == 0);
+	CHECK(v.vat_breakdown[0].exemption_code == "VATEX-EU-AE");
+	CHECK(v.totals.tax == "0.00");
+
+	v = Plain();
+	v.lines[0].vat.category = "X";
+	CHECK(Find(CompleteInvoice(v, UBL), "write.code", "lines[1].vat.category"));
+}
+
+TEST_CASE("complete: type code and sign", "[complete]") {
+	auto v = Plain();
+	v.lines[0].quantity = "-3";
+	v.lines[1].quantity = "-2.5"; // line 2: -200.00 - 20.00 = -220.00 ... the allowance is still an allowance
+	v.allowances_charges.clear();
+	auto ds = CompleteInvoice(v, UBL);
+	auto *d = Find(ds, "write.missing", "type_code");
+	REQUIRE(d);
+	CHECK(d->message.find("381") != std::string::npos);
+
+	v = Plain();
+	v.type_code = "381";
+	ds = CompleteInvoice(v, UBL);
+	CHECK(Errors(ds) == 0);
+}
+
+TEST_CASE("complete: sub-lines form a tree, totals count top-level lines", "[complete]") {
+	auto v = Plain();
+	v.allowances_charges.clear();
+	v.lines[0].id = "1";
+	v.lines[1].id = "1.1";
+	v.lines[1].parent_line_id = "1";
+	auto ds = CompleteInvoice(v, UBL);
+	INFO(Dump(ds));
+	CHECK(Errors(ds) == 0);
+	CHECK(v.totals.line_net == "59.97");
+
+	v.lines[0].parent_line_id = "1.1";
+	CHECK(Find(CompleteInvoice(v, UBL), "write.value", "lines[1].parent_line_id"));
+	v = Plain();
+	v.lines[0].id = "1";
+	v.lines[1].id = "2";
+	v.lines[1].parent_line_id = "9";
+	CHECK(Find(CompleteInvoice(v, UBL), "write.value", "lines[2].parent_line_id"));
+	v.lines[1].parent_line_id.clear();
+	v.lines[1].id = "1";
+	CHECK(Find(CompleteInvoice(v, UBL), "write.value", "lines[2].id"));
+}
+
+TEST_CASE("complete: an unmasked card number is refused and not echoed", "[complete]") {
+	auto v = ForXRechnung();
+	v.payment.means_code = "48";
+	v.payment.accounts.clear();
+	v.payment.card_number = "4111 1111 1111 1111";
+	auto ds = CompleteInvoice(v, XR);
+	auto *d = Find(ds, "write.value", "payment.card.masked_number");
+	REQUIRE(d);
+	CHECK(d->message.find("4111") == std::string::npos);
+	v.payment.card_number = "411111******1111";
+	ds = CompleteInvoice(v, XR);
+	INFO(Dump(ds));
+	CHECK(Errors(ds) == 0);
+}
+
+TEST_CASE("complete: the specification id is set by the format", "[complete]") {
+	auto v = ForXRechnung();
+	v.specification_id = "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended";
+	auto ds = CompleteInvoice(v, XR);
+	auto *d = Find(ds, "write.not_carried", "specification_id");
+	REQUIRE(d);
+	CHECK(d->severity == Severity::Error);
+	v = ForXRechnung();
+	v.specification_id = "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended";
+	auto lossy = ParseWriteRequest("xrechnung", "cii", true);
+	ds = CompleteInvoice(v, lossy);
+	d = Find(ds, "write.not_carried", "specification_id");
+	REQUIRE(d);
+	CHECK(d->severity == Severity::Warning);
+	CHECK(Errors(ds) == 0);
+
+	v = ForXRechnung(); // the XRechnung extension stays
+	v.specification_id = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0#conformant#"
+	                     "urn:xeinkauf.de:kosit:extension:xrechnung_3.0";
+	ds = CompleteInvoice(v, XR);
+	CHECK(Errors(ds) == 0);
+	CHECK(UsesExtension(v, XR));
+
+	v = Plain(); // an XRechnung id replaced by plain EN 16931 is not an extension: nothing is lost
+	v.specification_id = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0";
+	ds = CompleteInvoice(v, UBL);
+	CHECK(!Find(ds, "write.not_carried", "specification_id"));
+}
+
+TEST_CASE("complete: format and syntax arguments", "[complete]") {
+	CHECK(ParseWriteRequest("xrechnung", "", false).syntax == WriteSyntax::Ubl);
+	CHECK(ParseWriteRequest("xrechnung", "cii", false).syntax == WriteSyntax::Cii);
+	CHECK(ParseWriteRequest("cii", "", false).syntax == WriteSyntax::Cii);
+	auto usage = [](const char *f, const char *s) {
+		try {
+			ParseWriteRequest(f, s, false);
+		} catch (const EdiError &e) {
+			return e.diag.rule + ": " + e.diag.message;
+		}
+		return std::string("no error");
+	};
+	CHECK(usage("zugferd", "").find("xrechnung, peppol, ubl and cii") != std::string::npos);
+	CHECK(usage("peppol", "cii").find("write.usage") == 0);
+	CHECK(usage("xrechnung", "json").find("ubl or cii") != std::string::npos);
+}
