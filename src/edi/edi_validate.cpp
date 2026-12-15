@@ -161,6 +161,17 @@ std::vector<DocumentValidation> ValidateDocuments(ByteView bytes, ParseContext &
 			if (EnvelopeRows(docs[i], envelope)) {
 				out.push_back(std::move(envelope));
 			}
+			if (!docs[i].orphan_envelope_warnings.empty()) {
+				DocumentValidation orphan;
+				orphan.file_level = true;
+				orphan.schema = docs[i].detection.syntax;
+				for (auto &w : docs[i].orphan_envelope_warnings) {
+					AddEdiRow(w, orphan);
+				}
+				if (!orphan.rows.empty()) {
+					out.push_back(std::move(orphan));
+				}
+			}
 			ValidateEdi(docs[i], v);
 			if (forced) { // an XSD says nothing about an EDI message: refuse rather than report a clean result
 				ValidationRow r;

@@ -3,6 +3,8 @@
 #include "catch.hpp"
 #include "edi_groups.hpp"
 #include "edi_map.hpp"
+#include "edi_document.hpp"
+#include "edi_validate.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -243,8 +245,8 @@ TEST_CASE("F2: every stated total relationship is checked on its own", "[edi_map
 		CHECK(Count(r.warnings[0], "map.totals") == 0);
 	}
 	SECTION("a summary ALC repeating a header ALC is not counted twice") {
-		auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "ALC+C+++FC", "MOA+8:10", "LIN+1", "QTY+47:1",
-		                         "MOA+203:100", "UNS+S", "MOA+79:100", "MOA+9:110", "ALC+C+++FC", "MOA+8:10"}),
+		auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "ALC+C++++FC", "MOA+8:10", "LIN+1", "QTY+47:1",
+		                         "MOA+203:100", "UNS+S", "MOA+79:100", "MOA+9:110", "ALC+C++++FC", "MOA+8:10"}),
 		                 false);
 		CHECK(r.invoices[0].allowances_charges.size() == 1);
 		CHECK(Count(r.warnings[0], "map.totals") == 0);
@@ -391,11 +393,146 @@ TEST_CASE("mapper warnings are capped", "[edi_map]") {
 }
 
 TEST_CASE("X12 CTT01 is checked against the IT1 lines", "[edi_map]") {
-	auto ok = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*10", "TDS*1000", "CTT*1"}), true);
-	CHECK(Count(ok.warnings[0], "edi.structure.line_count") == 0);
-	auto bad = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*10", "TDS*1000", "CTT*999"}), true);
-	auto *w = Find(bad.warnings[0], "edi.structure.line_count", "999");
+	auto check = [](const std::string &file) {
+		ParseContext ctx;
+		auto ics = ParseX12(ByteView(file), ctx);
+		std::vector<Diagnostic> found;
+		CheckEdiStructure(ics.at(0).messages.at(0), found);
+		return found;
+	};
+	CHECK(check(X12({"BIG*20260110*INV1", "IT1*1*1*EA*10", "TDS*1000", "CTT*1"})).empty());
+	auto bad = check(X12({"BIG*20260110*INV1", "IT1*1*1*EA*10", "TDS*1000", "CTT*999"}));
+	auto *w = Find(bad, "edi.structure.line_count", "999");
 	REQUIRE(w != nullptr);
 	CHECK(w->kind == DiagKind::EdiStructure);
 	CHECK(EdiValidationError(w->rule)); // an error row in validate_document
+}
+
+// ---- follow-up crew 2026-12-15 (E1a fixes) -------------------------------------------------------------------------
+
+TEST_CASE("follow-up F1: VAT stated only in the summary TAX groups is used for the check", "[edi_map]") {
+	// 100 + TAX+7+VAT 19 (MOA+124 in the TAX group) = MOA+77 119: correct, no map.totals
+	auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "LIN+1", "QTY+47:1", "MOA+203:100", "UNS+S", "MOA+79:100",
+	                         "MOA+77:119", "TAX+7+VAT+++:::19+S", "MOA+124:19"}),
+	                 false);
+	CHECK(Count(r.warnings[0], "map.totals") == 0);
+	CHECK(r.invoices[0].totals.tax.empty()); // stated values are not corrected: no MOA+124 directly under UNS
+}
+
+TEST_CASE("follow-up F2: the amount due is checked without lines or allowances", "[edi_map]") {
+	SECTION("no line amounts") {
+		auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "LIN+1", "QTY+47:1", "UNS+S", "MOA+77:119", "MOA+113:20",
+		                         "MOA+9:999"}),
+		                 false);
+		CHECK(Find(r.warnings[0], "map.totals", "999") != nullptr); // 119 - 20 = 99, not 999
+	}
+	SECTION("a percentage-only allowance") {
+		auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "ALC+A+++95", "PCD+3:2", "LIN+1", "QTY+47:1",
+		                         "MOA+203:100", "UNS+S", "MOA+79:100", "MOA+77:98", "MOA+113:0", "MOA+9:500"}),
+		                 false);
+		CHECK(Find(r.warnings[0], "map.totals_unchecked", "allowance") != nullptr);
+		CHECK(Find(r.warnings[0], "map.totals", "500") != nullptr); // 98 - 0 = 98, not 500
+	}
+}
+
+TEST_CASE("follow-up F3: IT105 per hundred is the price's base quantity", "[edi_map]") {
+	auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*250*EA*4*HP", "TDS*1000"}), true);
+	auto &l = r.invoices[0].lines[0];
+	CHECK(l.price.net == "4");
+	CHECK(l.price.base_quantity == "100");
+	CHECK(l.price.base_unit == "EA");
+	CHECK(l.net_amount == "10.00");
+}
+
+TEST_CASE("follow-up F4: a TXI VA amount that is not a number is not a tax of 0", "[edi_map]") {
+	SECTION("line TXI") {
+		auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*100", "TXI*VA*bogus*19", "TDS*10000"}), true);
+		CHECK(r.invoices[0].totals.tax.empty());
+		CHECK(Find(r.warnings[0], "map.value", "bogus") != nullptr);
+		CHECK(Count(r.warnings[0], "map.totals") == 0);
+		CHECK(Find(r.warnings[0], "map.totals_unchecked", "TXI") != nullptr);
+	}
+	SECTION("summary TXI without an amount") {
+		auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*100", "TDS*11900", "TXI*VA**19"}), true);
+		CHECK(r.invoices[0].totals.tax.empty());
+		CHECK(Count(r.warnings[0], "map.totals") == 0);
+	}
+}
+
+TEST_CASE("follow-up F5: CTT is a structure check, also without mapping", "[edi_map]") {
+	auto file = X12({"BIG*20260110*INV1", "IT1*1*1*EA*10", "TDS*1000", "CTT*2"});
+	ParseContext ctx;
+	ParseOptions opts;
+	opts.map = false;
+	auto docs = ParseDocuments(ByteView(file), ctx, opts);
+	REQUIRE(docs.size() == 1);
+	CHECK(Find(docs[0].warnings, "edi.structure.line_count", "2") != nullptr);
+	ParseContext vctx;
+	auto v = ValidateDocuments(ByteView(file), vctx);
+	bool error_row = false;
+	for (auto &d : v) {
+		for (auto &row : d.rows) {
+			error_row |= row.rule == "edi.structure.line_count" && row.severity == "error";
+		}
+	}
+	CHECK(error_row);
+	ParseContext ok_ctx;
+	auto ok = ParseDocuments(ByteView(X12({"BIG*20260110*INV1", "IT1*1*1*EA*10", "TDS*1000", "CTT*01"})), ok_ctx, opts);
+	CHECK(Find(ok[0].warnings, "edi.structure.line_count") == nullptr); // 01 is 1
+}
+
+TEST_CASE("follow-up F6: a gross PRI never lends its base quantity to the net price", "[edi_map]") {
+	auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "LIN+1", "QTY+47:1", "MOA+203:10", "PRI+AAA:10",
+	                         "PRI+AAB:1200:::100:EA", "UNS+S", "MOA+9:10"}),
+	                 false);
+	auto &p = r.invoices[0].lines[0].price;
+	CHECK(p.net == "10");
+	CHECK(p.base_quantity.empty());
+	CHECK(Find(r.warnings[0], "map.value", "PRI+AAB") != nullptr);
+}
+
+TEST_CASE("follow-up F8: noise never crowds out a totals finding", "[edi_map]") {
+	std::vector<std::string> body {"BGM+380+1+9", "CUX+2:EUR:4"};
+	for (int i = 1; i <= 150; i++) {
+		body.push_back("LIN+" + std::to_string(i));
+		body.push_back("QTY+47:1");
+		body.push_back("MOA+203:1,00"); // a decimal comma under the default point: one map.value each
+	}
+	body.push_back("UNS+S");
+	body.push_back("MOA+79:999"); // the lines add up to 150
+	auto file = Invoic(body);
+	ParseContext ctx;
+	auto docs = ParseDocuments(ByteView(file), ctx, ParseOptions());
+	REQUIRE(docs.size() == 1);
+	CHECK(Find(docs[0].warnings, "map.totals", "999") != nullptr);
+}
+
+TEST_CASE("follow-up F11: summary ALCs with another amount are kept", "[edi_map]") {
+	auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "ALC+C++++FC", "MOA+8:10", "LIN+1", "QTY+47:1",
+	                         "MOA+203:100", "UNS+S", "MOA+79:100", "MOA+9:125", "ALC+C++++FC", "MOA+8:15"}),
+	                 false);
+	CHECK(r.invoices[0].allowances_charges.size() == 2);
+	CHECK(Count(r.warnings[0], "map.totals") == 0);
+}
+
+TEST_CASE("follow-up F12: SAC*N is information, not an allowance", "[edi_map]") {
+	auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*100", "SAC*N*D240***500", "TDS*10000"}), true);
+	CHECK(r.invoices[0].lines[0].allowances_charges.empty());
+	CHECK(r.invoices[0].lines[0].net_amount == "100.00");
+	CHECK(Find(r.warnings[0], "map.not_carried", "SAC+N") != nullptr);
+}
+
+TEST_CASE("follow-up F13: an interchange without messages still reports its envelope", "[edi_map]") {
+	// interchange 2 has no message but UNZ says 1
+	std::string file = Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "UNS+S", "MOA+9:1"}) +
+	                   "UNB+UNOC:3+S:14+R:14+260110:0900+2'UNZ+1+2'";
+	ParseContext ctx;
+	auto v = ValidateDocuments(ByteView(file), ctx);
+	bool envelope = false;
+	for (auto &d : v) {
+		for (auto &row : d.rows) {
+			envelope |= d.file_level && row.rule == "edi.syntax.count";
+		}
+	}
+	CHECK(envelope);
 }

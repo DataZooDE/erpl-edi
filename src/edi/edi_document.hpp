@@ -39,6 +39,9 @@ struct ParsedDocument {
 	//! validate_document reports them for, once, as an envelope row.
 	size_t envelope_warnings = 0;
 	bool first_of_interchange = false;
+	//! Findings of interchanges that hold no message (UNB..UNZ with UNZ+1): validate_document reports them as envelope
+	//! rows with the next message, or the last one of the file.
+	std::vector<Diagnostic> orphan_envelope_warnings;
 };
 
 //! Parse every business document in `bytes` (one for XML and PDF; one per message for EDIFACT and X12, across all

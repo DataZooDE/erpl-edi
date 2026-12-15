@@ -1,4 +1,5 @@
 #include "edi_document.hpp"
+#include "edi_groups.hpp"
 #include "edi_tokenise.hpp"
 #include "edi_segments.hpp"
 
@@ -236,8 +237,13 @@ std::string EdiClass(const std::string &type) {
 std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const ParseOptions &options) {
 	auto interchanges = ParseEdiInterchanges(bytes, ctx); // a file may hold EDIFACT and X12 interchanges
 	std::vector<ParsedDocument> docs;
+	std::vector<Diagnostic> orphans; // findings of interchanges without a message
 	for (auto &ic : interchanges) {
 		bool x12 = ic.syntax == EdiSyntax::X12;
+		if (ic.messages.empty()) {
+			orphans.insert(orphans.end(), ic.warnings.begin(), ic.warnings.end());
+			continue;
+		}
 		for (auto &m : ic.messages) {
 			ParsedDocument doc;
 			doc.envelope_warnings = ic.warnings.size();
@@ -251,6 +257,13 @@ std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const Par
 			d.root = m.type; // the message type (INVOIC, 810): what the root element is for XML
 			doc.warnings = ic.warnings;
 			doc.warnings.insert(doc.warnings.end(), m.warnings.begin(), m.warnings.end());
+			if (doc.first_of_interchange) {
+				doc.orphan_envelope_warnings = std::move(orphans);
+				orphans.clear();
+			}
+			if (!m.failed) {
+				CheckEdiStructure(m, doc.warnings);
+			}
 			if (m.failed) {
 				doc.failed = true;
 				doc.error = m.error;
@@ -261,8 +274,10 @@ std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const Par
 				doc.raw_json = EdiRawJson(ic, m);
 			}
 			if (options.map && d.document_class == "invoice") {
-				doc.invoice = std::make_shared<const Invoice>(x12 ? MapX12Invoice(ic, m, doc.warnings)
-				                                                  : MapEdifactInvoic(ic, m, doc.warnings));
+				std::vector<Diagnostic> mapped; // its own capped list: tokeniser noise must not crowd out mapping findings
+				doc.invoice = std::make_shared<const Invoice>(x12 ? MapX12Invoice(ic, m, mapped)
+				                                                  : MapEdifactInvoic(ic, m, mapped));
+				doc.warnings.insert(doc.warnings.end(), mapped.begin(), mapped.end());
 				if (options.document_json) {
 					doc.document_json = InvoiceToJson(*doc.invoice);
 				}
@@ -278,6 +293,10 @@ std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const Par
 			}
 			docs.push_back(std::move(doc));
 		}
+	}
+	if (!docs.empty() && !orphans.empty()) { // empty interchanges after the last message
+		auto &last = docs.back().orphan_envelope_warnings;
+		last.insert(last.end(), orphans.begin(), orphans.end());
 	}
 	if (docs.empty()) { // an envelope without a message (UNB..UNZ, ISA..IEA): nothing to read
 		Diagnostic e;

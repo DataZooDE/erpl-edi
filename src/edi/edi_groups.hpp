@@ -42,4 +42,9 @@ EdiGroup BuildGroups(const EdiMessage &message, const EdiGroupSpec &root, std::v
 const EdiGroupSpec &InvoicGroups();
 const EdiGroupSpec &X12InvoiceGroups();
 
+//! Structure checks on a message, independent of mapping (so validate_document sees them too): X12 CTT01 against the
+//! number of line segments of the transaction set (810 IT1, 850/855 PO1, 856 HL, 830 LIN), as
+//! edi.structure.line_count. The first of the ADR 0006 edi-structure rules; segment order follows in E1b.
+void CheckEdiStructure(const EdiMessage &message, std::vector<Diagnostic> &into);
+
 } // namespace edi

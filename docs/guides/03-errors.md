@@ -144,7 +144,7 @@ Warnings (`kind` `edi-syntax`; the message is read):
 | `edi.syntax.group` | UNG names another message version than UNH; UNH wins | nothing |
 | `edi.syntax.separator` | X12 ISA11 equals another separator, so the file has no repetition separator | nothing |
 | `edi.syntax.structure` | a segment outside any message (between UNZ and UNB, or before UNH), once per tag | tell the partner |
-| `edi.structure.line_count` | X12 `CTT01` is not the number of `IT1` lines (kind `edi-structure`) | tell the partner |
+| `edi.structure.line_count` | X12 `CTT01` is not the number of line segments (810 `IT1`, 850/855 `PO1`, 856 `HL`, 830 `LIN`; kind `edi-structure`), also without mapping | tell the partner |
 | `edi.diagnostics_capped` | info: more than 99 findings for one message or interchange; the rest are not listed | look at the file with `edi_segments()` |
 | `edi.syntax.tag` | a segment tag outside a message is not 1-3 letters or digits | as above |
 | `map.not_carried` | a segment or qualifier the invoice model has no column for, once per tag and qualifier with a count | read it from `edi_segments()` or `raw` |

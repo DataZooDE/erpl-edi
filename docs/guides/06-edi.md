@@ -63,7 +63,7 @@ directory, and `NAD+SU` the supplier. So D93A and D20B files map the same way. T
 | `currency` | `CUX` | `CUR02`; without `CUR`, `USD` with the info `map.assumed` |
 | party ids | `NAD` C082 with agency `9` → GLN (`0088`), `16` → D-U-N-S (`0060`) | `N103` `UL` → GLN, `1`/`9` → D-U-N-S |
 | `purchase_order_reference` | `RFF+ON` or `RFF+CO`, also on lines | `BIG04`, `REF*PO` |
-| lines | `LIN`, `IMD`, `QTY+47`, `PRI+AAA` (net) or else `PRI+INV`, with the base quantity of the same `PRI`; `MOA+203`, else `MOA+66` | `IT1`, `PID`, `SAC`, `TXI`; the line amount is quantity × price (per `IT105`: each, `HP` per hundred, `TP` per thousand) ± the line's `SAC`, to the cent |
+| lines | `LIN`, `IMD`, `QTY+47`, `PRI+AAA` (net) or else `PRI+INV`, with the base quantity of the same `PRI` (a `PRI+AAB` gross price on another base is left out with `map.value`); `MOA+203`, else `MOA+66` | `IT1`, `PID`, `SAC` (`A`, `C`; `N` is information only), `TXI`; the line amount is quantity × price (per `IT105`: each, or `HP`/`TP`, which also set the base quantity 100/1000) ± the line's `SAC`, to the cent |
 | `totals.line_net` | `MOA+79`, else `MOA+66` | — |
 | `totals.payable` | `MOA+9`; without it and without prepaid or rounding, the total with tax (`MOA+77`, `128`, `39`, `86`) | `TDS01`, two implied decimals (`28566` → 285.66) |
 | `totals.tax`, `vat_breakdown` | `MOA+124`; `TAX` with its `MOA+124` after `UNS` | the sum of `TXI*VA`, one row each; other taxes (`TXI*ST`, …) give `map.other_tax` and count only in the totals check |
@@ -81,8 +81,9 @@ value keeps the first and gives `map.repeated`. Warning locations read `segment 
   X12 has no decimal comma: `1,5` is not a number there. An X12 N2 amount that is not digits (`12.34` in `TDS`) is
   NULL with `map.value`.
 - **Stated totals are kept and checked.** Each relationship is checked on its own: the lines against the line total,
-  the line total − allowances + charges + tax against the total with tax, and that − prepaid + rounding against the
-  amount due. A mismatch keeps the stated values and gives `map.totals` with both sides. When a check cannot be made
+  the line total − allowances + charges + tax against the total with tax (the tax is the stated total, else the sum
+  of the VAT breakdown; it is used for the check, not filled in), and that − prepaid + rounding against the amount
+  due. A mismatch keeps the stated values and gives `map.totals` with both sides. When a check cannot be made
   (a line without an amount), the info `map.totals_unchecked` says why.
 - **Impossible dates.** `DTM+4:19999715:102` (month 97) gives `map.value`, even for a date the model has no column
   for, because nobody would look for it in `raw`.

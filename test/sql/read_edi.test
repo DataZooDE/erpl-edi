@@ -209,3 +209,16 @@ SELECT severity, rule FROM validate_document('test/data/edi_edge/mixed_syntax.ed
 WHERE rule = 'validate.schema' LIMIT 1;
 ----
 error	validate.schema
+
+# edi_edge/ctt_wrong.edi: one IT1, CTT*2: a structure error in validation, a warning on read
+query ITT
+SELECT document_index, severity, rule FROM validate_document('test/data/edi_edge/ctt_wrong.edi')
+WHERE kind = 'edi-structure';
+----
+0	error	edi.structure.line_count
+
+query TT
+SELECT status, list_contains([w.rule FOR w IN warnings], 'edi.structure.line_count')
+FROM read_invoice('test/data/edi_edge/ctt_wrong.edi');
+----
+warning	true
