@@ -172,3 +172,220 @@ TEST_CASE("X12 810 (staedi simple810): the second invoice's lines disagree with 
 	CHECK(w->message.find("1851.00") != std::string::npos);
 	CHECK(w->message.find("2554.38") != std::string::npos);
 }
+
+// ---- crew review 2026-12-15 (E1a): each case is a small hand-written message ---------------------------------------
+
+namespace {
+Mapped MapText(const std::string &text, bool x12) {
+	ParseContext ctx;
+	auto interchanges = x12 ? ParseX12(ByteView(text), ctx) : ParseEdifact(ByteView(text), ctx);
+	Mapped out;
+	for (auto &ic : interchanges) {
+		for (auto &m : ic.messages) {
+			REQUIRE_FALSE(m.failed);
+			out.warnings.emplace_back();
+			out.invoices.push_back(x12 ? MapX12Invoice(ic, m, out.warnings.back())
+			                           : MapEdifactInvoic(ic, m, out.warnings.back()));
+		}
+	}
+	REQUIRE(out.invoices.size() == 1);
+	return out;
+}
+
+//! UNB..UNZ around the segments, with a correct UNT count.
+std::string Invoic(const std::vector<std::string> &body) {
+	std::string m = "UNH+1+INVOIC:D:96A:UN'";
+	for (auto &s : body) {
+		m += s + "'";
+	}
+	m += "UNT+" + std::to_string(body.size() + 2) + "+1'";
+	return "UNB+UNOC:3+S:14+R:14+260110:0900+1'" + m + "UNZ+1+1'";
+}
+
+std::string X12(const std::vector<std::string> &body) {
+	std::string isa = "ISA*00*          *00*          *ZZ*SENDER         *ZZ*RECEIVER       *260110*0900*U*00401*000000001*0*P*>~";
+	std::string st = "ST*810*0001~";
+	for (auto &s : body) {
+		st += s + "~";
+	}
+	st += "SE*" + std::to_string(body.size() + 2) + "*0001~";
+	return isa + "GS*IN*S*R*20260110*0900*1*X*004010~" + st + "GE*1*1~IEA*1*000000001~";
+}
+
+size_t Count(const std::vector<Diagnostic> &ws, const std::string &rule) {
+	return std::count_if(ws.begin(), ws.end(), [&](const Diagnostic &w) { return w.rule == rule; });
+}
+} // namespace
+
+TEST_CASE("F1: only the seller's and payee's bank accounts are payment accounts", "[edi_map]") {
+	auto r = MapText(Invoic({"BGM+380+1+9", "DTM+137:20260110:102", "NAD+SU+++Seller", "FII+RB+DE02100500000024290661",
+	                         "NAD+BY+++Buyer", "FII+RB+DE89370400440532013000", "CUX+2:EUR:4", "UNS+S", "MOA+9:10"}),
+	                 false);
+	auto &accounts = r.invoices[0].payment.accounts;
+	REQUIRE(accounts.size() == 1);
+	CHECK(accounts[0].iban == "DE02100500000024290661");
+	CHECK(Find(r.warnings[0], "map.not_carried", "FII+RB") != nullptr); // the buyer's FII is reported, not paid to
+}
+
+TEST_CASE("F2: every stated total relationship is checked on its own", "[edi_map]") {
+	SECTION("the line total matches, the invoice total does not") {
+		// lines 100 = MOA+79, tax 19, but MOA+77 says 900
+		auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "LIN+1", "QTY+47:1", "MOA+203:100", "UNS+S", "MOA+79:100",
+		                         "MOA+124:19", "MOA+77:900", "MOA+9:900"}),
+		                 false);
+		CHECK(Find(r.warnings[0], "map.totals", "900") != nullptr);
+	}
+	SECTION("prepaid amounts are subtracted before the amount due") {
+		// 100 + 19 = 119 inclusive, 20 prepaid, 99 due: correct, no warning
+		auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "LIN+1", "QTY+47:1", "MOA+203:100", "UNS+S", "MOA+79:100",
+		                         "MOA+124:19", "MOA+77:119", "MOA+113:20", "MOA+9:99"}),
+		                 false);
+		CHECK(Count(r.warnings[0], "map.totals") == 0);
+	}
+	SECTION("a summary ALC repeating a header ALC is not counted twice") {
+		auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "ALC+C+++FC", "MOA+8:10", "LIN+1", "QTY+47:1",
+		                         "MOA+203:100", "UNS+S", "MOA+79:100", "MOA+9:110", "ALC+C+++FC", "MOA+8:10"}),
+		                 false);
+		CHECK(r.invoices[0].allowances_charges.size() == 1);
+		CHECK(Count(r.warnings[0], "map.totals") == 0);
+	}
+}
+
+TEST_CASE("F3: repeated values are reported, never silently replaced", "[edi_map]") {
+	auto r = MapText(Invoic({"BGM+380+FIRST+9", "BGM+380+LAST+9", "CUX+2:EUR:4", "LIN+1", "QTY+47:1", "MOA+203:5",
+	                         "MOA+106:7", "UNS+S", "MOA+9:5", "MOA+9:6"}),
+	                 false);
+	CHECK(r.invoices[0].number == "FIRST");
+	CHECK(Find(r.warnings[0], "map.repeated", "number") != nullptr);
+	CHECK(r.invoices[0].totals.payable == "5");
+	CHECK(Find(r.warnings[0], "map.repeated", "MOA+9") != nullptr);
+	CHECK(Find(r.warnings[0], "map.not_carried", "MOA+106") != nullptr); // a line amount nobody reads
+}
+
+TEST_CASE("F6: X12 taxes add up, line SAC and price basis count", "[edi_map]") {
+	SECTION("two VAT TXI and one sales tax") {
+		// lines 100; TXI VA 10 + VA 20 + ST 5 = 35; TDS 135.00
+		auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*100", "TDS*13500", "TXI*VA*10", "TXI*VA*20", "TXI*ST*5"}), true);
+		CHECK(r.invoices[0].totals.tax == "30");
+		CHECK(r.invoices[0].vat_breakdown.size() == 2);
+		CHECK(Find(r.warnings[0], "map.other_tax", "TXI") != nullptr);
+		CHECK(Count(r.warnings[0], "map.totals") == 0);
+	}
+	SECTION("IT105 HP: the price is per hundred") {
+		// 250 × 4.00 per hundred = 10.00
+		auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*250*EA*4*HP", "TDS*1000"}), true);
+		CHECK(r.invoices[0].lines[0].net_amount == "10.00");
+		CHECK(Count(r.warnings[0], "map.totals") == 0);
+	}
+	SECTION("an unknown price basis derives no line amount and skips the check") {
+		auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*2*EA*4*ZZ", "TDS*999"}), true);
+		CHECK(r.invoices[0].lines[0].net_amount.empty());
+		CHECK(Count(r.warnings[0], "map.totals") == 0);
+	}
+	SECTION("a line SAC charge is part of the line") {
+		// 1 × 100 + charge 5.00 = 105.00
+		auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*100", "SAC*C*D240***500", "TDS*10500"}), true);
+		REQUIRE(r.invoices[0].lines[0].allowances_charges.size() == 1);
+		CHECK(r.invoices[0].lines[0].allowances_charges[0].amount == "5"); // SAC05 500, N2
+		CHECK(Count(r.warnings[0], "map.totals") == 0);
+	}
+}
+
+TEST_CASE("F7: numbers are never read differently without a word", "[edi_map]") {
+	SECTION("EDIFACT: a comma under the default point is read, with a warning") {
+		auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "UNS+S", "MOA+9:1,234"}), false);
+		CHECK(r.invoices[0].totals.payable == "1.234");
+		CHECK(Find(r.warnings[0], "map.value", "1,234") != nullptr);
+	}
+	SECTION("X12: a comma is not a decimal mark") {
+		auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*1,5", "TDS*150"}), true);
+		CHECK(r.invoices[0].lines[0].price.net == "1,5"); // kept as text: the SQL layer reports map.value at the column
+	}
+	SECTION("X12: an N2 value with a decimal point is not two implied decimals") {
+		auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*12.34", "TDS*12.34"}), true);
+		CHECK(r.invoices[0].totals.payable.empty());
+		CHECK(Find(r.warnings[0], "map.value", "12.34") != nullptr);
+	}
+}
+
+TEST_CASE("X12 without CUR is in US dollars, with a note", "[edi_map]") {
+	auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*10", "TDS*1000"}), true);
+	CHECK(r.invoices[0].currency == "USD");
+	auto *note = Find(r.warnings[0], "map.assumed", "USD");
+	REQUIRE(note != nullptr);
+	CHECK(note->severity == Severity::Info);
+}
+
+TEST_CASE("PRI: price and base quantity come from the same segment", "[edi_map]") {
+	auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "LIN+1", "QTY+47:100", "MOA+203:100", "PRI+AAA:100:::1:EA",
+	                         "PRI+INV:200:::100:EA", "UNS+S", "MOA+9:100"}),
+	                 false);
+	auto &price = r.invoices[0].lines[0].price;
+	CHECK(price.net == "100");
+	CHECK(price.base_quantity == "1");
+	CHECK(Find(r.warnings[0], "map.not_carried", "PRI+INV") != nullptr);
+}
+
+TEST_CASE("map.not_carried names a qualifier only where the segment has one", "[edi_map]") {
+	auto r = MapText(X12({"BIG*20260110*INV1", "N1*BY*Buyer", "N2*Aaron Copeland", "N3*123 Symphony Street",
+	                      "IT1*1*1*EA*10", "TDS*1000"}),
+	                 true);
+	CHECK(Find(r.warnings[0], "map.not_carried", "Aaron") == nullptr);
+	CHECK(Find(r.warnings[0], "map.not_carried", "Symphony") == nullptr);
+}
+
+TEST_CASE("parties: the first per role wins, SF is not the seller, SO is a buyer", "[edi_map]") {
+	SECTION("EDIFACT two suppliers") {
+		auto r = MapText(Invoic({"BGM+380+1+9", "NAD+SU+++First", "NAD+SU+++Second", "CUX+2:EUR:4", "UNS+S", "MOA+9:1"}),
+		                 false);
+		CHECK(r.invoices[0].seller.name == "First");
+		CHECK(Find(r.warnings[0], "map.repeated", "NAD+SU") != nullptr);
+	}
+	SECTION("X12 ship-from and sold-to") {
+		auto r = MapText(X12({"BIG*20260110*INV1", "N1*SF*Warehouse", "N1*SE*Seller", "N1*SO*Sold To", "IT1*1*1*EA*10",
+		                      "TDS*1000"}),
+		                 true);
+		CHECK(r.invoices[0].seller.name == "Seller");
+		CHECK(r.invoices[0].buyer.name == "Sold To");
+	}
+	SECTION("X12 an N2 repeating the N1 name is not appended") {
+		auto r = MapText(X12({"BIG*20260110*INV1", "N1*SE*XYZ Bank", "N2*XYZ Bank", "IT1*1*1*EA*10", "TDS*1000"}), true);
+		CHECK(r.invoices[0].seller.name == "XYZ Bank");
+	}
+}
+
+TEST_CASE("a skipped totals check says why", "[edi_map]") {
+	auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "LIN+1", "QTY+47:1", "LIN+2", "QTY+47:1", "MOA+203:5", "UNS+S",
+	                         "MOA+9:999"}),
+	                 false);
+	auto *note = Find(r.warnings[0], "map.totals_unchecked", "");
+	REQUIRE(note != nullptr);
+	CHECK(note->severity == Severity::Info);
+}
+
+TEST_CASE("line RFF+CO is the line's order reference", "[edi_map]") {
+	auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "LIN+1", "QTY+47:1", "MOA+203:5", "PRI+AAA:5", "RFF+CO:PO-7:3",
+	                         "UNS+S", "MOA+9:5"}),
+	                 false);
+	CHECK(r.invoices[0].lines[0].purchase_order_line_reference == "3");
+	CHECK(Find(r.warnings[0], "map.not_carried", "RFF+CO") == nullptr);
+}
+
+TEST_CASE("mapper warning locations count segments from 0 like edi_segments", "[edi_map]") {
+	auto r = MapText(Invoic({"BGM+380+1+9", "DTM+4:20261399:102", "CUX+2:EUR:4", "UNS+S", "MOA+9:1"}), false);
+	// UNH is segment 0, BGM 1, DTM 2 (an order date the invoice has no column for, so the mapper checks it)
+	REQUIRE(Find(r.warnings[0], "map.value", "20261399") != nullptr);
+	CHECK(Find(r.warnings[0], "map.value", "20261399")->location == "segment 2 DTM+4");
+}
+
+TEST_CASE("mapper warnings are capped", "[edi_map]") {
+	std::vector<std::string> body {"BGM+380+1+9", "CUX+2:EUR:4"};
+	for (int i = 0; i < 500; i++) {
+		body.push_back("ZZZ+Q" + std::to_string(i));
+	}
+	body.push_back("UNS+S");
+	body.push_back("MOA+9:1");
+	auto r = MapText(Invoic(body), false);
+	CHECK(r.warnings[0].size() == kMaxEdiDiagnostics);
+	CHECK(r.warnings[0].back().rule == "edi.diagnostics_capped");
+}

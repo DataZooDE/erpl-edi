@@ -5,6 +5,7 @@
 #include "edi_groups.hpp"
 #include "edi_map.hpp"
 
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -14,10 +15,20 @@ namespace {
 
 bool PlausibleDate(std::string_view v);
 
+//! X12 segments whose first element is a code. Elsewhere it is data (N2, N3: names and addresses), which must not
+//! become part of a warning's key.
+bool X12Qualified(std::string_view tag) {
+	static const std::set<std::string, std::less<>> tags {"AMT", "CAD", "CTP", "CUR", "DTM", "FOB", "ITD", "LM",  "LQ",
+	                                                      "MEA", "N1",  "N9",  "NTE", "PER", "PID", "PKG", "PWK", "REF",
+	                                                      "SAC", "TXI"};
+	return tags.count(tag) != 0;
+}
+
 //! Shared state of one message: warnings, the segments read, the decimal mark.
 class EdiCtx {
 public:
-	EdiCtx(const EdiMessage &m, char mark, std::vector<Diagnostic> &warnings) : msg(m), mark_(mark), warnings_(warnings) {
+	EdiCtx(const EdiMessage &m, char mark, bool x12, std::vector<Diagnostic> &warnings)
+	    : msg(m), mark_(mark), x12_(x12), warnings_(warnings) {
 	}
 	const EdiMessage &msg;
 
@@ -25,24 +36,40 @@ public:
 		used_.insert(i);
 		return msg.Seg(i);
 	}
-	std::string Location(size_t i) const {
+	//! "DTM+137", or only the tag where the first value is not a code.
+	std::string Key(size_t i) const {
 		auto s = msg.Seg(i);
-		std::string q(s.Qualifier());
-		return "segment " + std::to_string(i + 1) + " " + std::string(s.tag()) + (q.empty() ? "" : "+" + q);
+		std::string tag(s.tag()), q(s.Qualifier());
+		return q.empty() || (x12_ && !X12Qualified(tag)) ? tag : tag + "+" + q;
 	}
-	void Warn(size_t i, const std::string &message, const char *rule = "map.value") {
+	//! Counted from 0, like edi_segments().segment_index, so that the two can be joined.
+	std::string Location(size_t i) const {
+		return "segment " + std::to_string(i) + " " + Key(i);
+	}
+	void Warn(size_t i, const std::string &message, const char *rule = "map.value", Severity severity = Severity::Warning,
+	          DiagKind kind = DiagKind::Mapping) {
 		Diagnostic d;
-		d.kind = DiagKind::Mapping;
-		d.severity = Severity::Warning;
+		d.kind = kind;
+		d.severity = severity;
 		d.rule = rule;
 		d.location = Location(i);
 		d.message = message;
-		warnings_.push_back(std::move(d));
+		AddEdiDiagnostic(warnings_, std::move(d));
 	}
-	//! A number as written; text that is not a number stays as written (the SQL layer reports it at its column).
-	std::string Number(std::string_view text) const {
+	//! A number as written in segment `i`; text that is not a number stays as written (the SQL layer reports it at its
+	//! column). X12 numbers have no decimal comma. EDIFACT allows both marks in data (ISO 9735), but a mark other than
+	//! the declared one can be a thousands separator ("1,234"), so reading it is said.
+	std::string Number(size_t i, std::string_view text) {
 		std::string out;
-		return text.empty() ? std::string() : (EdiNumber(text, mark_, out) ? out : std::string(text));
+		if (text.empty() || (x12_ && text.find(',') != std::string_view::npos) || !EdiNumber(text, mark_, out)) {
+			return std::string(text);
+		}
+		char other = mark_ == '.' ? ',' : '.';
+		if (!x12_ && text.find(other) != std::string_view::npos) {
+			Warn(i, "'" + std::string(text) + "' is read as " + out + ": its decimal mark is not the declared '" +
+			            std::string(1, mark_) + "'; check that it is not a thousands separator");
+		}
+		return out;
 	}
 	//! A DTM the invoice has no column for can still hold an impossible date (staedi D93A: DTM+4:19999715). The
 	//! reader says so, because it is the sender's mistake and nobody would look for it in raw.
@@ -66,17 +93,11 @@ public:
 		static const std::set<std::string> structural {"UNH", "UNT", "UNS", "CNT", "ST", "SE", "CTT"};
 		std::map<std::string, std::pair<size_t, size_t>> seen; // key -> (first index, count)
 		for (size_t i = 0; i < msg.SegmentCount(); i++) {
-			std::string tag(msg.Seg(i).tag());
-			if (used_.count(i) || structural.count(tag)) {
+			if (used_.count(i) || structural.count(std::string(msg.Seg(i).tag()))) {
 				continue;
 			}
-			std::string key = tag + (msg.Seg(i).Qualifier().empty() ? "" : "+" + std::string(msg.Seg(i).Qualifier()));
-			auto it = seen.find(key);
-			if (it == seen.end()) {
-				seen.emplace(key, std::make_pair(i, size_t(1)));
-			} else {
-				it->second.second++;
-			}
+			auto it = seen.emplace(Key(i), std::make_pair(i, size_t(0))).first;
+			it->second.second++;
 		}
 		for (auto &k : seen) {
 			auto n = k.second.second;
@@ -89,6 +110,7 @@ public:
 
 private:
 	char mark_;
+	bool x12_;
 	std::vector<Diagnostic> &warnings_;
 	std::set<size_t> used_;
 };
@@ -163,30 +185,66 @@ void Take(std::string &field, const std::string &value, EdiCtx &ctx, size_t seg,
 
 // ---- EDIFACT INVOIC ---------------------------------------------------------------------------------------------
 
-struct Amounts { // MOA by qualifier, in the order found
-	std::map<std::string, std::pair<std::string, size_t>> by_code;
-	void Add(EdiCtx &ctx, size_t i) {
-		auto s = ctx.Use(i);
-		by_code.emplace(std::string(s.Get(0, 0)), std::make_pair(ctx.Number(s.Get(0, 1)), i));
+//! MOA by qualifier. An amount counts as read only when a column takes it, so a code nobody reads is reported as not
+//! carried; a second, different value for a code is map.repeated (the first is kept).
+class Amounts {
+public:
+	explicit Amounts(EdiCtx &ctx) : ctx_(ctx) {
 	}
-	//! The first present of `codes` (precedence order).
-	std::string First(std::initializer_list<const char *> codes) const {
+	void Read(const EdiGroup &g) {
+		for (auto *m : g.Children("MOA")) {
+			Add(m->trigger());
+		}
+		for (auto i : g.Segments(ctx_.msg, "MOA")) {
+			Add(i);
+		}
+	}
+	//! The first present of `codes` (precedence order); the others stay unread.
+	std::string First(std::initializer_list<const char *> codes) {
 		for (auto c : codes) {
-			auto it = by_code.find(c);
-			if (it != by_code.end() && !it->second.first.empty()) {
+			auto it = by_code_.find(c);
+			if (it != by_code_.end() && !it->second.first.empty()) {
+				ctx_.Use(it->second.second);
 				return it->second.first;
 			}
 		}
 		return std::string();
 	}
+
+private:
+	void Add(size_t i) {
+		auto s = ctx_.msg.Seg(i);
+		std::string code(s.Get(0, 0));
+		auto value = ctx_.Number(i, s.Get(0, 1));
+		auto it = by_code_.find(code);
+		if (it == by_code_.end()) {
+			by_code_.emplace(code, std::make_pair(value, i));
+			return;
+		}
+		ctx_.Use(i); // read: either the same value again or reported here
+		if (value != it->second.first) {
+			ctx_.Warn(i, "MOA+" + code + REPEATED, "map.repeated");
+		}
+	}
+	EdiCtx &ctx_;
+	std::map<std::string, std::pair<std::string, size_t>> by_code_;
 };
 
-void ReadMoas(const EdiGroup &g, EdiCtx &ctx, Amounts &into) {
-	for (auto *m : g.Children("MOA")) {
-		into.Add(ctx, m->trigger());
-	}
-	for (auto i : g.Segments(ctx.msg, "MOA")) {
-		into.Add(ctx, i);
+//! FII where the invoice says where to pay: RB (receiving bank) and BF (beneficiary's bank). Other qualifiers, such as
+//! the payer's own bank, are not a payment target and stay unread (map.not_carried).
+void ReadAccounts(const EdiGroup &g, EdiCtx &ctx, std::vector<PaymentAccount> &into) {
+	for (auto f : g.Segments(ctx.msg, "FII")) {
+		auto q = ctx.msg.Seg(f).Get(0);
+		if (q != "RB" && q != "BF") {
+			continue;
+		}
+		auto fs = ctx.Use(f);
+		PaymentAccount a;
+		std::string account(fs.Get(1, 0));
+		(LooksLikeIban(account) ? a.iban : a.account_number) = account;
+		a.name = std::string(fs.Get(1, 1));
+		a.bic = std::string(fs.Get(2, 0));
+		into.push_back(a);
 	}
 }
 
@@ -238,9 +296,10 @@ void ReadParty(const EdiGroup &nad, EdiCtx &ctx, Party &p) {
 	}
 }
 
-void ReadTax(const EdiSegmentRef &tax, std::string &category, std::string &rate, EdiCtx &ctx) {
+void ReadTax(size_t i, std::string &category, std::string &rate, EdiCtx &ctx) {
+	auto tax = ctx.Use(i);
 	category = std::string(tax.Get(5));
-	rate = ctx.Number(tax.Get(4, 3));
+	rate = ctx.Number(i, tax.Get(4, 3));
 }
 
 void ReadAllowance(const EdiGroup &alc, EdiCtx &ctx, AllowanceCharge &a) {
@@ -248,15 +307,15 @@ void ReadAllowance(const EdiGroup &alc, EdiCtx &ctx, AllowanceCharge &a) {
 	a.is_charge = s.Get(0) == "C";
 	a.reason_code = std::string(s.Has(4, 0) ? s.Get(4, 0) : s.Get(1, 1));
 	a.reason = Join({s.Get(4, 3), s.Get(4, 4)});
-	Amounts m;
-	ReadMoas(alc, ctx, m);
+	Amounts m(ctx);
+	m.Read(alc);
 	a.amount = m.First({"8", "23", "204", "131"});
 	a.base_amount = m.First({"25"});
 	for (auto *p : alc.Children("PCD")) {
-		a.percent = ctx.Number(ctx.Use(p->trigger()).Get(0, 1));
+		a.percent = ctx.Number(p->trigger(), ctx.Use(p->trigger()).Get(0, 1));
 	}
 	for (auto *t : alc.Children("TAX")) {
-		ReadTax(ctx.Use(t->trigger()), a.vat_category, a.vat_rate, ctx);
+		ReadTax(t->trigger(), a.vat_category, a.vat_rate, ctx);
 	}
 }
 
@@ -298,33 +357,38 @@ void ReadLine(const EdiGroup &lin, EdiCtx &ctx, InvoiceLine &l) {
 		auto q = ctx.msg.Seg(i);
 		if (q.Get(0, 0) == "47") { // invoiced quantity
 			ctx.Use(i);
-			l.quantity = ctx.Number(q.Get(0, 1));
-			l.unit = std::string(q.Get(0, 2));
+			Take(l.quantity, ctx.Number(i, q.Get(0, 1)), ctx, i, "the invoiced quantity");
+			Take(l.unit, std::string(q.Get(0, 2)), ctx, i, "the quantity unit");
 		}
 	}
-	std::string net_price, inv_price;
+	// the net price is AAA, else INV; its base quantity comes from the same segment, never from another PRI
+	const EdiGroup *aaa = nullptr, *inv = nullptr, *aab = nullptr;
 	for (auto *p : lin.Children("PRI")) {
-		auto ps = ctx.Use(p->trigger());
-		auto q = ps.Get(0, 0);
-		auto value = ctx.Number(ps.Get(0, 1));
-		if (q == "AAA") {
-			net_price = value;
-		} else if (q == "INV") {
-			inv_price = value;
-		} else if (q == "AAB") {
-			l.price.gross = value;
+		auto q = ctx.msg.Seg(p->trigger()).Get(0, 0);
+		auto &slot = q == "AAA" ? aaa : q == "INV" ? inv : q == "AAB" ? aab : aaa;
+		if ((q == "AAA" || q == "INV" || q == "AAB") && slot == nullptr) {
+			slot = p;
 		}
-		if (ps.Has(0, 4)) {
-			l.price.base_quantity = ctx.Number(ps.Get(0, 4));
+	}
+	auto take_price = [&](const EdiGroup *p, std::string &into) {
+		auto ps = ctx.Use(p->trigger());
+		into = ctx.Number(p->trigger(), ps.Get(0, 1));
+		if (ps.Has(0, 4) && l.price.base_quantity.empty()) {
+			l.price.base_quantity = ctx.Number(p->trigger(), ps.Get(0, 4));
 			l.price.base_unit = std::string(ps.Get(0, 5));
 		}
+	};
+	if (aaa != nullptr || inv != nullptr) {
+		take_price(aaa != nullptr ? aaa : inv, l.price.net);
 	}
-	l.price.net = !net_price.empty() ? net_price : inv_price;
-	Amounts m;
-	ReadMoas(lin, ctx, m);
+	if (aab != nullptr) {
+		take_price(aab, l.price.gross);
+	}
+	Amounts m(ctx);
+	m.Read(lin);
 	l.net_amount = m.First({"203", "66"});
 	for (auto *t : lin.Children("TAX")) {
-		ReadTax(ctx.Use(t->trigger()), l.vat.category, l.vat.rate, ctx);
+		ReadTax(t->trigger(), l.vat.category, l.vat.rate, ctx);
 	}
 	for (auto *a : lin.Children("ALC")) {
 		AllowanceCharge ac;
@@ -333,7 +397,7 @@ void ReadLine(const EdiGroup &lin, EdiCtx &ctx, InvoiceLine &l) {
 	}
 	for (auto *r : lin.Children("RFF")) {
 		auto rs = ctx.msg.Seg(r->trigger());
-		if (rs.Get(0, 0) == "ON") {
+		if (rs.Get(0, 0) == "ON" || rs.Get(0, 0) == "CO") { // as in the header: both are the buyer's order
 			ctx.Use(r->trigger());
 			l.purchase_order_reference = std::string(rs.Get(0, 1));
 			l.purchase_order_line_reference = std::string(rs.Get(0, 2));
@@ -345,44 +409,70 @@ void ReadLine(const EdiGroup &lin, EdiCtx &ctx, InvoiceLine &l) {
 	}
 }
 
-//! Lines plus allowances minus charges against the stated totals; the stated total is kept either way.
-void CheckTotals(Invoice &v, EdiCtx &ctx, size_t at) {
-	if (v.lines.empty()) {
-		return;
-	}
+bool ParseAmount(const std::string &text, Decimal &d) {
+	return !text.empty() && Decimal::Parse(text, d);
+}
+
+//! The stated totals against the lines and against each other, each relationship on its own: lines = line total;
+//! line total - allowances + charges + tax (+ `other_tax`, taxes other than VAT that the amount due includes) = total
+//! with tax; total with tax - prepaid + rounding = amount due. Stated values are never corrected. A check that cannot
+//! be made says why (info map.totals_unchecked), so a missing warning means checked and fine.
+void CheckTotals(const Invoice &v, EdiCtx &ctx, size_t at, const Decimal &other_tax = Decimal()) {
+	auto mismatch = [&](const std::string &what) {
+		ctx.Warn(at, what + "; both are kept as written", "map.totals");
+	};
+	auto unchecked = [&](const std::string &why) {
+		ctx.Warn(at, why, "map.totals_unchecked", Severity::Info);
+	};
 	Decimal sum;
+	bool have_sum = !v.lines.empty();
 	for (auto &l : v.lines) {
 		Decimal d;
-		if (!Decimal::Parse(l.net_amount, d)) {
-			return;
+		if (!ParseAmount(l.net_amount, d)) {
+			unchecked("line " + l.id + " has no amount, so the lines are not added up against the totals");
+			have_sum = false;
+			break;
 		}
 		sum = sum + d;
 	}
-	Decimal stated;
-	if (Decimal::Parse(v.totals.line_net, stated)) {
-		if (sum != stated) {
-			ctx.Warn(at, "the lines add up to " + sum.ToString(2) + ", the invoice states a line total of " +
-			                 stated.ToString(2) + "; both are kept as written", "map.totals");
-		}
-		return;
+	Decimal line_net;
+	bool have_line_net = ParseAmount(v.totals.line_net, line_net);
+	if (have_sum && have_line_net && sum != line_net) {
+		mismatch("the lines add up to " + sum.ToString(2) + ", the invoice states a line total of " +
+		         line_net.ToString(2));
 	}
-	// no line total: lines + charges - allowances + tax against the payable amount, when all are known
-	Decimal expected = sum;
+	if (!have_sum && !have_line_net) {
+		return; // nothing to start from
+	}
+	Decimal base = have_line_net ? line_net : sum, allowances, charges, tax, inclusive, prepaid, rounding, payable;
+	bool stated_allowances = ParseAmount(v.totals.allowances, allowances);
+	bool stated_charges = ParseAmount(v.totals.charges, charges);
 	for (auto &a : v.allowances_charges) {
 		Decimal d;
-		if (!Decimal::Parse(a.amount, d)) {
+		if ((a.is_charge ? stated_charges : stated_allowances)) {
+			continue;
+		}
+		if (!ParseAmount(a.amount, d)) {
+			unchecked("a document " + std::string(a.is_charge ? "charge" : "allowance") +
+			          " has no amount, so the totals are not checked");
 			return;
 		}
-		expected = a.is_charge ? expected + d : expected - d;
+		(a.is_charge ? charges : allowances) = (a.is_charge ? charges : allowances) + d;
 	}
-	Decimal tax, payable;
-	if (!v.totals.tax.empty() && Decimal::Parse(v.totals.tax, tax)) {
-		expected = expected + tax;
+	ParseAmount(v.totals.tax, tax);
+	Decimal expected = base - allowances + charges + tax + other_tax;
+	if (ParseAmount(v.totals.tax_inclusive, inclusive)) {
+		if (inclusive != expected) {
+			mismatch("the line total " + base.ToString(2) + " with allowances, charges and tax gives " +
+			         expected.ToString(2) + ", the invoice states " + inclusive.ToString(2) + " as total with tax");
+		}
+		expected = inclusive;
 	}
-	if (Decimal::Parse(v.totals.payable, payable) && payable != expected) {
-		ctx.Warn(at, "the lines add up to " + sum.ToString(2) + " and with allowances, charges and tax to " +
-		                 expected.ToString(2) + ", the invoice states " + payable.ToString(2) +
-		                 " to pay; both are kept as written", "map.totals");
+	ParseAmount(v.totals.prepaid, prepaid);
+	ParseAmount(v.totals.rounding, rounding);
+	expected = expected - prepaid + rounding;
+	if (ParseAmount(v.totals.payable, payable) && payable != expected) {
+		mismatch("the totals give " + expected.ToString(2) + " to pay, the invoice states " + payable.ToString(2));
 	}
 }
 
@@ -399,15 +489,15 @@ void FillEnvelope(const EdiInterchange &ic, Invoice &v) {
 } // namespace
 
 Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vector<Diagnostic> &warnings) {
-	EdiCtx ctx(m, ic.separators.decimal_mark, warnings);
+	EdiCtx ctx(m, ic.separators.decimal_mark, false, warnings);
 	Invoice v;
 	FillEnvelope(ic, v);
 	auto tree = BuildGroups(m, InvoicGroups());
 
 	for (auto i : tree.Segments(m, "BGM")) {
 		auto s = ctx.Use(i);
-		v.type_code = std::string(s.Get(0, 0));
-		v.number = std::string(s.Get(1, 0));
+		Take(v.type_code, std::string(s.Get(0, 0)), ctx, i, "the document type");
+		Take(v.number, std::string(s.Get(1, 0)), ctx, i, "the invoice number");
 	}
 	std::string issue_3;
 	for (auto i : tree.Segments(m, "DTM")) {
@@ -416,19 +506,19 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 		auto date = EdiDate(s.Get(0, 1), s.Get(0, 2));
 		if (q == "137") {
 			ctx.Use(i);
-			v.issue_date = date;
+			Take(v.issue_date, date, ctx, i, "the invoice date");
 		} else if (q == "3") {
 			ctx.Use(i);
-			issue_3 = date;
+			Take(issue_3, date, ctx, i, "the invoice date (DTM+3)");
 		} else if (q == "35") {
 			ctx.Use(i);
-			v.delivery.date = date;
+			Take(v.delivery.date, date, ctx, i, "the delivery date");
 		} else if (q == "13") {
 			ctx.Use(i);
-			v.due_date = date;
+			Take(v.due_date, date, ctx, i, "the due date");
 		} else if (q == "131") {
 			ctx.Use(i);
-			v.tax_point_date = date;
+			Take(v.tax_point_date, date, ctx, i, "the tax point date");
 		} else if (q == "263" && s.Get(0, 2) == "718") {
 			ctx.Use(i);
 			std::string range(s.Get(0, 1));
@@ -444,7 +534,7 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 		v.issue_date = issue_3; // DTM+3 (invoice date) where there is no 137 (document date)
 	}
 	for (auto i : tree.Segments(m, "PAI")) {
-		v.payment.means_code = std::string(ctx.Use(i).Get(0, 2));
+		Take(v.payment.means_code, std::string(ctx.Use(i).Get(0, 2)), ctx, i, "the payment means");
 	}
 	for (auto i : tree.Segments(m, "FTX")) {
 		auto f = ctx.Use(i);
@@ -476,39 +566,50 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 		}
 	}
 
-	// parties: SU before SE for the seller, BY before IV for the buyer
-	Party su, se, by, iv;
+	// parties: the first per role; SU before SE for the seller, BY before IV for the buyer, DP before ST for delivery
+	static const std::set<std::string> roles {"SU", "SE", "BY", "IV", "DP", "ST", "PE"};
+	std::map<std::string, Party> party;
+	std::vector<PaymentAccount> party_accounts;
 	for (auto *n : tree.Children("NAD")) {
-		auto role = m.Seg(n->trigger()).Get(0);
+		std::string role(m.Seg(n->trigger()).Get(0));
+		if (roles.count(role) && party.count(role)) {
+			ctx.Use(n->trigger());
+			ctx.Warn(n->trigger(), "NAD+" + role + " occurs more than once; the first party is kept, the others are in raw",
+			         "map.repeated");
+			continue;
+		}
 		Party p;
 		ReadParty(*n, ctx, p);
-		if (role == "SU") {
-			su = p;
-		} else if (role == "SE") {
-			se = p;
-		} else if (role == "BY") {
-			by = p;
-		} else if (role == "IV") {
-			iv = p;
-		} else if (role == "DP" || role == "ST") {
-			v.delivery.party = p;
-		} else if (role == "PE") {
-			v.payee = p;
-		} else {
-			v.other_parties.push_back({std::string(role), p});
+		if (!roles.count(role)) {
+			v.other_parties.push_back({role, p});
+			continue;
 		}
+		if (role == "SU" || role == "SE" || role == "PE") { // where the invoice says to pay; never the buyer's bank
+			ReadAccounts(*n, ctx, party_accounts);
+		}
+		party[role] = std::move(p);
 	}
-	v.seller = !su.empty() ? su : se;
-	if (!su.empty() && !se.empty()) {
-		v.other_parties.push_back({"SE", se});
-	}
-	v.buyer = !by.empty() ? by : iv;
-	if (!by.empty() && !iv.empty()) {
-		v.other_parties.push_back({"IV", iv});
+	// one of two roles is the column; the other, if also present, stays visible in other_parties
+	auto pick = [&](const char *first, const char *second, Party &into) {
+		auto a = party.find(first), b = party.find(second);
+		if (a != party.end()) {
+			into = a->second;
+			if (b != party.end()) {
+				v.other_parties.push_back({second, b->second});
+			}
+		} else if (b != party.end()) {
+			into = b->second;
+		}
+	};
+	pick("SU", "SE", v.seller);
+	pick("BY", "IV", v.buyer);
+	pick("DP", "ST", v.delivery.party);
+	if (party.count("PE")) {
+		v.payee = party["PE"];
 	}
 
 	for (auto *c : tree.Children("CUX")) {
-		v.currency = std::string(ctx.Use(c->trigger()).Get(0, 1));
+		Take(v.currency, std::string(ctx.Use(c->trigger()).Get(0, 1)), ctx, c->trigger(), "the currency");
 	}
 	for (auto *p : tree.Children("PAT")) {
 		auto s = ctx.Use(p->trigger());
@@ -518,29 +619,13 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 		}
 		for (auto d : p->Segments(m, "DTM")) {
 			if (m.Seg(d).Get(0, 0) == "13") {
-				v.due_date = EdiDate(ctx.Use(d).Get(0, 1), m.Seg(d).Get(0, 2));
+				Take(v.due_date, EdiDate(ctx.Use(d).Get(0, 1), m.Seg(d).Get(0, 2)), ctx, d, "the due date");
 			}
 		}
-		for (auto f : p->Segments(m, "FII")) {
-			auto fs = ctx.Use(f);
-			PaymentAccount a;
-			std::string account(fs.Get(1, 0));
-			(LooksLikeIban(account) ? a.iban : a.account_number) = account;
-			a.name = std::string(fs.Get(1, 1));
-			a.bic = std::string(fs.Get(2, 0));
-			v.payment.accounts.push_back(a);
-		}
+		ReadAccounts(*p, ctx, v.payment.accounts);
 	}
-	for (auto *n : tree.Children("NAD")) { // FII under the seller's or payee's NAD (SG2)
-		for (auto f : n->Segments(m, "FII")) {
-			auto fs = ctx.Use(f);
-			PaymentAccount a;
-			std::string account(fs.Get(1, 0));
-			(LooksLikeIban(account) ? a.iban : a.account_number) = account;
-			a.name = std::string(fs.Get(1, 1));
-			a.bic = std::string(fs.Get(2, 0));
-			v.payment.accounts.push_back(a);
-		}
+	for (auto &a : party_accounts) {
+		v.payment.accounts.push_back(a);
 	}
 	for (auto *a : tree.Children("ALC")) {
 		AllowanceCharge ac;
@@ -558,41 +643,40 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 	for (auto *uns : tree.Children("UNS")) {
 		ctx.Use(uns->trigger());
 		summary_at = uns->trigger();
-		Amounts moa;
-		ReadMoas(*uns, ctx, moa);
+		Amounts moa(ctx);
+		moa.Read(*uns);
 		v.totals.line_net = moa.First({"79", "66"});
 		v.totals.tax_exclusive = moa.First({"125", "389"});
 		v.totals.tax = moa.First({"124", "176"});
 		v.totals.tax_inclusive = moa.First({"77", "128", "39", "86"});
 		v.totals.payable = moa.First({"9"});
-		if (v.totals.payable.empty()) {
-			v.totals.payable = v.totals.tax_inclusive;
-		}
 		v.totals.allowances = moa.First({"260"});
 		v.totals.charges = moa.First({"259"});
 		v.totals.prepaid = moa.First({"113"});
 		v.totals.rounding = moa.First({"165"});
+		if (v.totals.payable.empty() && v.totals.prepaid.empty() && v.totals.rounding.empty()) {
+			v.totals.payable = v.totals.tax_inclusive; // nothing paid ahead: the total with tax is due
+		}
 		for (auto *t : uns->Children("TAX")) {
 			VatBreakdown b;
-			ReadTax(ctx.Use(t->trigger()), b.category, b.rate, ctx);
-			Amounts tm;
-			ReadMoas(*t, ctx, tm);
+			ReadTax(t->trigger(), b.category, b.rate, ctx);
+			Amounts tm(ctx);
+			tm.Read(*t);
 			b.tax = tm.First({"124", "176"});
 			b.taxable = tm.First({"125", "79"});
 			v.vat_breakdown.push_back(std::move(b));
 		}
+		// an ALC after UNS repeats a header ALC as a total (same kind and reason) or stands on its own
+		size_t header_alcs = v.allowances_charges.size();
 		for (auto *a : uns->Children("ALC")) {
 			AllowanceCharge ac;
 			ReadAllowance(*a, ctx, ac);
-			v.allowances_charges.push_back(std::move(ac));
-		}
-		// MOA codes read but not placed in a column (EANCOM 64, 131, ...) are reported like unread segments
-		for (auto &k : moa.by_code) {
-			static const std::set<std::string> placed {"79", "66", "125", "389", "124", "176", "77", "128",
-			                                            "39", "86", "9", "260", "259", "113", "165"};
-			if (!placed.count(k.first)) {
-				ctx.Warn(k.second.second, "MOA+" + k.first + " has no place in the invoice columns; it is in raw and in "
-				                          "edi_segments()", "map.not_carried");
+			bool repeats = std::any_of(v.allowances_charges.begin(), v.allowances_charges.begin() + header_alcs,
+			                           [&](const AllowanceCharge &h) {
+				                           return h.is_charge == ac.is_charge && h.reason_code == ac.reason_code;
+			                           });
+			if (!repeats) {
+				v.allowances_charges.push_back(std::move(ac));
 			}
 		}
 	}
@@ -610,6 +694,17 @@ std::string X12Date(std::string_view v) {
 	return v.size() == 8 && Digits(v) ? EdiDate(v, "102") : std::string(v);
 }
 
+//! An N2 amount (digits with two implied decimals, X12 type N2). Anything else is left empty with map.value: reading
+//! "12.34" as 12.34 would be a guess, and as 0.1234 wrong.
+std::string N2(EdiCtx &ctx, size_t i, std::string_view text) {
+	std::string out;
+	if (text.empty() || ImpliedDecimal(text, 2, out)) {
+		return out;
+	}
+	ctx.Warn(i, "'" + std::string(text) + "' is not an N2 amount (digits, two implied decimals); the amount is left empty");
+	return std::string();
+}
+
 void ReadX12Party(const EdiGroup &n1, EdiCtx &ctx, Party &p) {
 	auto s = ctx.Use(n1.trigger());
 	p.name = std::string(s.Get(1));
@@ -618,7 +713,10 @@ void ReadX12Party(const EdiGroup &n1, EdiCtx &ctx, Party &p) {
 		p.ids.push_back({q == "UL" ? "0088" : q == "1" || q == "9" ? "0060" : std::string(q), std::string(s.Get(3))});
 	}
 	for (auto i : n1.Segments(ctx.msg, "N2")) {
-		p.name = Join({p.name, ctx.Use(i).Get(0), ctx.msg.Seg(i).Get(1)});
+		auto more = Join({ctx.Use(i).Get(0), ctx.msg.Seg(i).Get(1)});
+		if (more != p.name) { // senders often repeat the N1 name
+			p.name = Join({p.name, more});
+		}
 	}
 	for (auto i : n1.Segments(ctx.msg, "N3")) {
 		auto a = ctx.Use(i);
@@ -656,36 +754,75 @@ void ReadX12Party(const EdiGroup &n1, EdiCtx &ctx, Party &p) {
 	}
 }
 
-AllowanceCharge ReadSac(EdiSegmentRef s, EdiCtx &ctx) {
+AllowanceCharge ReadSac(size_t i, EdiCtx &ctx) {
+	auto s = ctx.Use(i);
 	AllowanceCharge a;
 	a.is_charge = s.Get(0) == "C";
 	a.reason_code = std::string(s.Get(1));
-	std::string amount;
-	a.amount = ImpliedDecimal(s.Get(4), 2, amount) ? amount : std::string(s.Get(4)); // SAC05 is N2
-	a.percent = ctx.Number(s.Get(6));
+	a.amount = N2(ctx, i, s.Get(4)); // SAC05
+	a.percent = ctx.Number(i, s.Get(6));
 	a.reason = std::string(s.Get(14));
 	return a;
+}
+
+//! TXI amounts: VAT into `vat` (one breakdown row each), any other tax into `other` with map.other_tax.
+struct X12Taxes {
+	Decimal vat, other;
+	bool any_vat = false;
+	void Read(size_t i, EdiCtx &ctx, std::vector<VatBreakdown> *rows, std::string *line_rate) {
+		auto s = ctx.Use(i);
+		auto amount = ctx.Number(i, s.Get(1));
+		Decimal d;
+		bool known = ParseAmount(amount, d);
+		if (s.Get(0) == "VA") {
+			any_vat = true;
+			vat = known ? vat + d : vat;
+			if (rows != nullptr) {
+				VatBreakdown b;
+				b.tax = amount;
+				b.rate = ctx.Number(i, s.Get(2));
+				rows->push_back(b);
+			}
+			if (line_rate != nullptr) {
+				*line_rate = ctx.Number(i, s.Get(2));
+			}
+		} else {
+			other = known ? other + d : other;
+			ctx.Warn(i, "TXI+" + std::string(s.Get(0)) + OTHER_TAX, "map.other_tax");
+		}
+	}
+};
+
+//! IT104 per IT105 price basis: PE (each) or none is per unit, HP per hundred, TP per thousand. Another basis is not
+//! guessed: false, and the line has no amount.
+bool UnitPriceFactor(std::string_view basis, Decimal &factor) {
+	const char *f = basis.empty() || basis == "PE" ? "1" : basis == "HP" ? "0.01" : basis == "TP" ? "0.001" : nullptr;
+	return f != nullptr && Decimal::Parse(f, factor);
 }
 
 } // namespace
 
 Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector<Diagnostic> &warnings) {
-	EdiCtx ctx(m, '.', warnings);
+	EdiCtx ctx(m, '.', true, warnings);
 	Invoice v;
 	FillEnvelope(ic, v);
 	v.type_code = "380";
 	auto tree = BuildGroups(m, X12InvoiceGroups());
 	for (auto i : tree.Segments(m, "BIG")) {
 		auto s = ctx.Use(i);
-		v.issue_date = X12Date(s.Get(0));
-		v.number = std::string(s.Get(1));
-		v.purchase_order_reference = std::string(s.Get(3));
+		Take(v.issue_date, X12Date(s.Get(0)), ctx, i, "the invoice date");
+		Take(v.number, std::string(s.Get(1)), ctx, i, "the invoice number");
+		Take(v.purchase_order_reference, std::string(s.Get(3)), ctx, i, "the order reference");
 		if (s.Get(6) == "CR") {
 			v.type_code = "381"; // BIG07 transaction type: credit memo
 		}
 	}
 	for (auto i : tree.Segments(m, "CUR")) {
-		v.currency = std::string(ctx.Use(i).Get(1));
+		Take(v.currency, std::string(ctx.Use(i).Get(1)), ctx, i, "the currency");
+	}
+	if (v.currency.empty()) {
+		v.currency = "USD";
+		ctx.Warn(0, "no CUR segment: the amounts are taken as USD, the X12 default", "map.assumed", Severity::Info);
 	}
 	for (auto i : tree.Segments(m, "REF")) {
 		auto r = m.Seg(i);
@@ -701,37 +838,57 @@ Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector
 			Take(v.contract_reference, std::string(r.Get(1)), ctx, i, "the contract reference");
 		}
 	}
-	Party se, ri, by, bt;
+	// parties: the first per role. Seller SE > SU > remit-to (RI/RE), which is the payee when a seller is named;
+	// buyer BY > SO (sold to) > BT (bill to). SF (ship from) is a warehouse, not the seller.
+	static const std::set<std::string> roles {"SE", "SU", "RI", "RE", "BY", "SO", "BT", "ST"};
+	std::map<std::string, Party> party;
 	for (auto *n : tree.Children("N1")) {
-		auto role = m.Seg(n->trigger()).Get(0);
+		std::string role(m.Seg(n->trigger()).Get(0));
+		if (roles.count(role) && party.count(role)) {
+			ctx.Use(n->trigger());
+			ctx.Warn(n->trigger(), "N1*" + role + " occurs more than once; the first party is kept, the others are in raw",
+			         "map.repeated");
+			continue;
+		}
 		Party p;
 		ReadX12Party(*n, ctx, p);
-		if (role == "SE" || role == "SU" || role == "SF") {
-			se = p;
-		} else if (role == "RI" || role == "RE") {
-			ri = p;
-		} else if (role == "BY") {
-			by = p;
-		} else if (role == "BT") {
-			bt = p;
-		} else if (role == "ST") {
-			v.delivery.party = p;
+		if (roles.count(role)) {
+			party[role] = std::move(p);
 		} else {
-			v.other_parties.push_back({std::string(role), p});
+			v.other_parties.push_back({role, p});
 		}
 	}
-	v.seller = !se.empty() ? se : ri;
-	if (!se.empty() && !ri.empty()) {
-		v.payee = ri; // remit-to differs from the seller
+	auto first_of = [&](std::initializer_list<const char *> order, Party &into) -> std::string {
+		std::string chosen;
+		for (auto r : order) {
+			auto it = party.find(r);
+			if (it == party.end()) {
+				continue;
+			}
+			if (chosen.empty()) {
+				into = it->second;
+				chosen = r;
+			} else {
+				v.other_parties.push_back({r, it->second});
+			}
+		}
+		return chosen;
+	};
+	auto seller_role = first_of({"SE", "SU"}, v.seller);
+	Party remit;
+	auto remit_role = first_of({"RI", "RE"}, remit);
+	if (seller_role.empty()) {
+		v.seller = remit;
+	} else if (!remit_role.empty()) {
+		v.payee = remit; // remit-to differs from the seller
 	}
-	v.buyer = !by.empty() ? by : bt;
-	if (!by.empty() && !bt.empty()) {
-		v.other_parties.push_back({"BT", bt});
-	}
+	first_of({"BY", "SO", "BT"}, v.buyer);
+	first_of({"ST"}, v.delivery.party);
+
 	for (auto i : tree.Segments(m, "ITD")) {
 		auto s = ctx.Use(i);
 		if (s.Has(5)) {
-			v.due_date = X12Date(s.Get(5)); // ITD06 net due date
+			Take(v.due_date, X12Date(s.Get(5)), ctx, i, "the due date"); // ITD06 net due date
 		}
 		v.payment.terms = Join({v.payment.terms, s.Get(11)}); // ITD12 description
 	}
@@ -739,20 +896,22 @@ Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector
 		auto s = m.Seg(i);
 		if (s.Get(0) == "011") { // shipped
 			ctx.Use(i);
-			v.delivery.date = X12Date(s.Get(1));
+			Take(v.delivery.date, X12Date(s.Get(1)), ctx, i, "the delivery date");
 		}
 	}
 	for (auto i : tree.Segments(m, "NTE")) {
 		auto s = ctx.Use(i);
 		v.notes.push_back({std::string(s.Get(0)), std::string(s.Get(1))});
 	}
+	X12Taxes line_taxes;
 	for (auto *it : tree.Children("IT1")) {
-		auto s = ctx.Use(it->trigger());
+		auto at = it->trigger();
+		auto s = ctx.Use(at);
 		InvoiceLine l;
 		l.id = std::string(s.Get(0));
-		l.quantity = ctx.Number(s.Get(1));
+		l.quantity = ctx.Number(at, s.Get(1));
 		l.unit = std::string(s.Get(2));
-		l.price.net = ctx.Number(s.Get(3)); // IT104 is R: written with its decimal point
+		l.price.net = ctx.Number(at, s.Get(3)); // IT104 is R: written with its decimal point
 		for (size_t e = 5; e + 1 < s.ElementCount() + 1; e += 2) {
 			auto q = s.Get(e);
 			std::string id(s.Get(e + 1));
@@ -767,11 +926,6 @@ Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector
 				l.item.standard_id = {"0160", id};
 			}
 		}
-		// an 810 line has no amount of its own: quantity × unit price, to the cent
-		Decimal q, p;
-		if (Decimal::Parse(l.quantity, q) && Decimal::Parse(l.price.net, p)) {
-			l.net_amount = (q * p).Round(2).ToString(2);
-		}
 		for (auto *pid : it->Children("PID")) {
 			auto ps = ctx.Use(pid->trigger());
 			auto text = std::string(ps.Get(4));
@@ -782,7 +936,32 @@ Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector
 			}
 		}
 		for (auto *sac : it->Children("SAC")) {
-			l.allowances_charges.push_back(ReadSac(ctx.Use(sac->trigger()), ctx));
+			l.allowances_charges.push_back(ReadSac(sac->trigger(), ctx));
+		}
+		for (auto i : it->Segments(m, "TXI")) {
+			line_taxes.Read(i, ctx, nullptr, &l.vat.rate);
+		}
+		// an 810 line has no amount of its own: quantity × unit price (per IT105) ± line SAC, to the cent
+		Decimal q, p, factor, amount;
+		bool known = Decimal::Parse(l.quantity, q) && Decimal::Parse(l.price.net, p);
+		if (known && !UnitPriceFactor(s.Get(4), factor)) {
+			known = false;
+			ctx.Warn(at, "IT105 price basis '" + std::string(s.Get(4)) +
+			                 "' is not per unit, hundred or thousand; the line has no amount");
+		}
+		if (known) {
+			amount = (q * p * factor).Round(2);
+			for (auto &a : l.allowances_charges) {
+				Decimal d;
+				if (!ParseAmount(a.amount, d)) {
+					known = false; // a percentage-only SAC: not computed here
+					break;
+				}
+				amount = a.is_charge ? amount + d : amount - d;
+			}
+		}
+		if (known) {
+			l.net_amount = amount.ToString(2);
 		}
 		v.lines.push_back(std::move(l));
 	}
@@ -790,28 +969,28 @@ Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector
 	for (auto i : tree.Segments(m, "TDS")) {
 		auto s = ctx.Use(i);
 		summary_at = i;
-		std::string total;
-		v.totals.payable = ImpliedDecimal(s.Get(0), 2, total) ? total : std::string(s.Get(0)); // TDS01 is N2
+		Take(v.totals.payable, N2(ctx, i, s.Get(0)), ctx, i, "the invoice total"); // TDS01
 		v.totals.tax_inclusive = v.totals.payable;
 	}
 	for (auto i : tree.Segments(m, "SAC")) {
-		v.allowances_charges.push_back(ReadSac(ctx.Use(i), ctx));
+		v.allowances_charges.push_back(ReadSac(i, ctx));
 	}
+	X12Taxes taxes;
 	for (auto i : tree.Segments(m, "TXI")) {
-		auto s = m.Seg(i);
-		if (s.Get(0) == "VA") { // value added tax
-			ctx.Use(i);
-			VatBreakdown b;
-			b.tax = ctx.Number(s.Get(1));
-			b.rate = ctx.Number(s.Get(2));
-			v.vat_breakdown.push_back(b);
-			v.totals.tax = b.tax;
-		} else {
-			ctx.Use(i);
-			ctx.Warn(i, "TXI+" + std::string(s.Get(0)) + OTHER_TAX, "map.other_tax");
+		taxes.Read(i, ctx, &v.vat_breakdown, nullptr);
+	}
+	auto &used = taxes.any_vat || !tree.Segments(m, "TXI").empty() ? taxes : line_taxes; // summary wins over lines
+	if (used.any_vat) {
+		v.totals.tax = used.vat.ToString();
+	}
+	for (auto i : tree.Segments(m, "CTT")) {
+		auto s = ctx.Use(i);
+		if (s.Get(0) != std::to_string(v.lines.size())) {
+			ctx.Warn(i, "CTT01 says " + std::string(s.Get(0)) + " lines, the invoice has " + std::to_string(v.lines.size()),
+			         "edi.structure.line_count", Severity::Warning, DiagKind::EdiStructure);
 		}
 	}
-	CheckTotals(v, ctx, summary_at);
+	CheckTotals(v, ctx, summary_at, used.other);
 	ctx.ReportNotCarried();
 	return v;
 }
