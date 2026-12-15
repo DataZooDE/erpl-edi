@@ -4138,3 +4138,160 @@ path = "ZF_260/MINIMUM/Factur-X_MINIMUM_urn_un_unece_uncefact_data_standard_Unqu
 url = "https://raw.githubusercontent.com/ZUGFeRD/mustangproject/9728e23956a93bf312dfde66aaded2cd415c6484/validator/src/main/resources/schema/ZF_260/MINIMUM/Factur-X_MINIMUM_urn_un_unece_uncefact_data_standard_UnqualifiedDataType_100.xsd"
 sha256 = "786a0464b95bd2869eead66373647b43e4f9f3ecf051c3b22f27b77c53c6b8fe"
 bytes = 1577
+
+[source.staedi]
+repo = "xlate/staedi"
+commit = "0cbcfeecedc91b3a281281dee67754faac653944"
+licence = "Apache-2.0"
+mode = "commit"
+
+[[file]]
+source = "staedi"
+path = "LICENSE"
+url = "https://raw.githubusercontent.com/xlate/staedi/0cbcfeecedc91b3a281281dee67754faac653944/LICENSE"
+sha256 = "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+bytes = 11357
+
+[[file]]
+source = "staedi"
+path = "invoic_d93a_una.edi"
+url = "https://raw.githubusercontent.com/xlate/staedi/0cbcfeecedc91b3a281281dee67754faac653944/src/test/resources/EDIFACT/invoic_d93a_una.edi"
+sha256 = "a577023c28ad30bfe1379b56d7b06f6ae79398ae98a0e5e0578b74b4bb85768a"
+bytes = 640
+
+[[file]]
+source = "staedi"
+path = "invoic_d97b.edi"
+url = "https://raw.githubusercontent.com/xlate/staedi/0cbcfeecedc91b3a281281dee67754faac653944/src/test/resources/EDIFACT/invoic_d97b.edi"
+sha256 = "b4a66e29af88e6b471fbd379cd055f9ff859236c1fc260d1c945faa4a47c670b"
+bytes = 541
+
+[[file]]
+source = "staedi"
+path = "invoic_d97b_bad.edi"
+url = "https://raw.githubusercontent.com/xlate/staedi/0cbcfeecedc91b3a281281dee67754faac653944/src/test/resources/EDIFACT/invoic_d97b_bad.edi"
+sha256 = "848ad6f04f6da733d609be494783fbc052fe9f12bdb9ccfbee1cf7f979ce5a47"
+bytes = 551
+
+[[file]]
+source = "staedi"
+path = "invoic_d97b_una.edi"
+url = "https://raw.githubusercontent.com/xlate/staedi/0cbcfeecedc91b3a281281dee67754faac653944/src/test/resources/EDIFACT/invoic_d97b_una.edi"
+sha256 = "87fa8914da2db2e14d49f191252af2950f57a8b237a147863adbe5020cfc37c5"
+bytes = 551
+
+[[file]]
+source = "staedi"
+path = "wrapped_invoic_d97b.edi"
+url = "https://raw.githubusercontent.com/xlate/staedi/0cbcfeecedc91b3a281281dee67754faac653944/src/test/resources/EDIFACT/issue128/wrapped_invoic_d97b.edi"
+sha256 = "8d69c3976d8e8d5f1ba8ed800494a1b53a7b64f5e8c26033d336df31473eb90f"
+bytes = 525
+
+[[file]]
+source = "staedi"
+path = "simple810.edi"
+url = "https://raw.githubusercontent.com/xlate/staedi/0cbcfeecedc91b3a281281dee67754faac653944/src/test/resources/x12/simple810.edi"
+sha256 = "8f1a7356e8b116e46ed59f543d615dbe67ac568b29d6eaf93051998b6d54c6ee"
+bytes = 1498
+
+[[file]]
+source = "staedi"
+path = "invoice810_po850_dual.edi"
+url = "https://raw.githubusercontent.com/xlate/staedi/0cbcfeecedc91b3a281281dee67754faac653944/src/test/resources/x12/invoice810_po850_dual.edi"
+sha256 = "73f7e6b643a6af319306f3d88fb6cd9b33fa8053be28c972a44bf7c61ef20399"
+bytes = 1942
+
+[[file]]
+source = "staedi"
+path = "orders-with-group.edi"
+url = "https://raw.githubusercontent.com/xlate/staedi/0cbcfeecedc91b3a281281dee67754faac653944/src/test/resources/EDIFACT/orders-with-group.edi"
+sha256 = "29f651ab95bd4d28ff52c45fb75cfe86bba1c00175d60883cabd590113319188"
+bytes = 584
+
+[source.smooks]
+repo = "smooks/smooks-edi-cartridge"
+commit = "b60b715cfc84cfffdecb1cfbbf7065af08107ecd"
+licence = "Apache-2.0"
+mode = "commit"
+
+[[file]]
+source = "smooks"
+path = "LICENSE"
+url = "https://raw.githubusercontent.com/smooks/smooks-edi-cartridge/b60b715cfc84cfffdecb1cfbbf7065af08107ecd/LICENSE"
+sha256 = "7c8c1332ce82dde4ebaa5905c6e6249a22d9510fcf5e60483d914cc5469a7e11"
+bytes = 31
+
+[[file]]
+source = "smooks"
+path = "LICENSE.Apache-2.0"
+url = "https://raw.githubusercontent.com/smooks/smooks-edi-cartridge/b60b715cfc84cfffdecb1cfbbf7065af08107ecd/LICENSE.Apache-2.0"
+sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+bytes = 11358
+
+[[file]]
+source = "smooks"
+path = "invoic.txt"
+url = "https://raw.githubusercontent.com/smooks/smooks-edi-cartridge/b60b715cfc84cfffdecb1cfbbf7065af08107ecd/edg/src/test/resources/invoic/invoic.txt"
+sha256 = "db0996d44a0aca40000fb7ef21086abcaf1b5a55c3951f64daab96395aa3c9a4"
+bytes = 801
+
+[[file]]
+source = "smooks"
+path = "INVOIC_D.03B_Interchange_with_UNA.txt"
+url = "https://raw.githubusercontent.com/smooks/smooks-edi-cartridge/b60b715cfc84cfffdecb1cfbbf7065af08107ecd/edifact-cartridge/src/test/resources/data/INVOIC_D.03B_Interchange_with_UNA.txt"
+sha256 = "50df7d01571d292c96460eea2cd2016431bc0c4d6d616fd038e17a977a0839f7"
+bytes = 790
+
+[source.stupidedi]
+repo = "kputnam/stupidedi"
+commit = "6ba837e6afabcb560885c14fc8307529985e337f"
+licence = "BSD-3-Clause"
+mode = "commit"
+
+[[file]]
+source = "stupidedi"
+path = "LICENSE"
+url = "https://raw.githubusercontent.com/kputnam/stupidedi/6ba837e6afabcb560885c14fc8307529985e337f/LICENSE"
+sha256 = "15967c62cd21f846f78018733d15d79c25081cb2bbe2b8f73c05edae497e33a2"
+bytes = 1483
+
+[[file]]
+source = "stupidedi"
+path = "004010__IN810__pass__1.edi"
+url = "https://raw.githubusercontent.com/kputnam/stupidedi/6ba837e6afabcb560885c14fc8307529985e337f/spec/fixtures/004010/IN810/pass/1.edi"
+sha256 = "917e38d21f570c5fdfb94b7b20632481b19863e26939c20abdf893e8d651c1cb"
+bytes = 564
+
+[source.edinet]
+repo = "indice-co/EDI.Net"
+commit = "4c3bd14fd385a1ad8e8f650f09c0f39da7e3c5ab"
+licence = "MIT"
+mode = "commit"
+
+[[file]]
+source = "edinet"
+path = "LICENSE"
+url = "https://raw.githubusercontent.com/indice-co/EDI.Net/4c3bd14fd385a1ad8e8f650f09c0f39da7e3c5ab/LICENSE"
+sha256 = "c2c90f8ddbaf960ff19d62192164bb4dedefa638b2af0d897b9a63e5f4d55123"
+bytes = 1074
+
+[[file]]
+source = "edinet"
+path = "edifact.ORDRSP.edi"
+url = "https://raw.githubusercontent.com/indice-co/EDI.Net/4c3bd14fd385a1ad8e8f650f09c0f39da7e3c5ab/test/indice.Edi.Tests/Samples/edifact.ORDRSP.edi"
+sha256 = "c0cc377da8c28495836ae48c0f16d1cba08fbb8a1e8928520a56e5f3961cbf12"
+bytes = 703
+
+[[file]]
+source = "edinet"
+path = "edifact.Issue288.D01B.INVOIC.edi"
+url = "https://raw.githubusercontent.com/indice-co/EDI.Net/4c3bd14fd385a1ad8e8f650f09c0f39da7e3c5ab/test/indice.Edi.Tests/Samples/edifact.Issue288.D01B.INVOIC.edi"
+sha256 = "f72e37ed445c0489464c9c924e21b9cd67e1aad708c5e7a8eb024833340f382f"
+bytes = 509
+
+[[file]]
+source = "edinet"
+path = "x12.810a.edi"
+url = "https://raw.githubusercontent.com/indice-co/EDI.Net/4c3bd14fd385a1ad8e8f650f09c0f39da7e3c5ab/test/indice.Edi.Tests/Samples/x12.810a.edi"
+sha256 = "57c80833d26032d0284b26030706c084ed90c142a1f995926cbd64f6ebcc1f00"
+bytes = 2255
