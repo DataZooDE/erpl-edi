@@ -18,6 +18,7 @@
 #include "duckdb/parser/statement/copy_statement.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
+#include <cstdio>
 #include <algorithm>
 #include <filesystem>
 #include <mutex>
@@ -787,6 +788,18 @@ string ParentDir(const string &path) {
 	return pos == 0 ? path.substr(0, 1) : path.substr(0, pos);
 }
 
+//! mkdir -p for a local directory: 'out/2026/12' works when 'out' does not exist yet, as 'out' alone does.
+void CreateDirectories(FileSystem &fs, const string &dir) {
+	if (dir.empty() || dir == "." || fs.DirectoryExists(dir)) {
+		return;
+	}
+	auto parent = ParentDir(dir);
+	if (parent != dir) {
+		CreateDirectories(fs, parent);
+	}
+	fs.CreateDirectory(dir);
+}
+
 template <WriteFormat F>
 unique_ptr<FunctionData> CopyBind(ClientContext &context, CopyFunctionBindInput &input, const vector<Identifier> &names,
                                   const vector<LogicalType> &sql_types) {
@@ -937,9 +950,10 @@ void FileProblem(Outcome &o, const string &message) {
 }
 
 string StageDirFor(const CopyBindData &bind) {
-	auto suffix = StringUtil::Format("%016llx", (unsigned long long)RandomEngine().NextRandomInteger64());
+	char suffix[17];
+	std::snprintf(suffix, sizeof(suffix), "%016llx", static_cast<unsigned long long>(RandomEngine().NextRandomInteger64()));
 	if (FileSystem::IsRemoteFile(bind.target)) {
-		return (std::filesystem::temp_directory_path() / (".erpl_edi_stage_" + suffix)).string();
+		return (std::filesystem::temp_directory_path() / (string(".erpl_edi_stage_") + suffix)).string();
 	}
 	return ParentDir(bind.target) + "/.erpl_edi_stage_" + suffix;
 }
@@ -1016,6 +1030,9 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 				if (o.ok() && !state.report.Failed()) { // after the first problem nothing more is staged
 					if (state.stage_dir.empty()) {
 						auto dir = StageDirFor(bind);
+						if (!FileSystem::IsRemoteFile(bind.target)) {
+							CreateDirectories(fs, ParentDir(bind.target)); // the stage sits next to the target
+						}
 						fs.CreateDirectory(dir);
 						state.stage_dir = dir;
 					}

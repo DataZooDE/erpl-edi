@@ -38,6 +38,26 @@ SELECT count(*) FROM glob('{TEST_DIR}/.erpl_edi_stage_*');
 ----
 0
 
+# a target under directories that do not exist yet: they are created, as the target itself is
+statement ok
+COPY (SELECT * FROM billing WHERE number = 'RE/2026/001') TO '{TEST_DIR}/deep/2026/12' (FORMAT xrechnung);
+
+query I
+SELECT parse_filename(file) FROM glob('{TEST_DIR}/deep/2026/12/*');
+----
+RE_2026_001.xml
+
+# ... but not when the data is wrong: nothing is created
+statement error
+COPY (SELECT * REPLACE ('Stk' AS currency) FROM billing WHERE number = 'RE/2026/001') TO '{TEST_DIR}/never/made' (FORMAT xrechnung);
+----
+currency
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/never*');
+----
+0
+
 # existing files: refused, and the directory stays as it was
 statement error
 COPY (SELECT * FROM billing) TO '{TEST_DIR}/out' (FORMAT xrechnung);

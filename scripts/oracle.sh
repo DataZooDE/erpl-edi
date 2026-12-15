@@ -5,6 +5,8 @@
 #      get GLN participant ids, as the German samples address them by email, which Peppol does not allow.
 #   2. KoSIT validator 1.6.3 checks the XRechnung files (configuration 2026-08-31) and the Peppol files (3.0.21),
 #      Mustang 2.27.0 the plain CII files. Every file must be accepted; the script fails and lists the others.
+#   3. The lxml oracle reads every business term of each sample and of the lossless file written from it; they must be
+#      equal but for what ADR 0005 names (scripts/golden_write.py).
 # Plain UBL has no official validator outside XRechnung and Peppol; it is checked against the XSD when written.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -32,7 +34,20 @@ CREATE TABLE peppol_samples AS SELECT * REPLACE (peppol_party(seller, '400000100
 COPY (SELECT *, target(filename) AS target FROM peppol_samples s WHERE writable(s, 'peppol', NULL)) TO '$RUN/peppol' (FORMAT peppol, file_column 'target', allow_lossy true);
 COPY (SELECT *, target(filename) AS target FROM samples s WHERE writable(s, 'ubl', NULL)) TO '$RUN/ubl' (FORMAT ubl, file_column 'target', allow_lossy true);
 COPY (SELECT *, target(filename) AS target FROM samples s WHERE writable(s, 'cii', NULL)) TO '$RUN/cii' (FORMAT cii, file_column 'target', allow_lossy true);
+-- lossless writes (no allow_lossy) for the term comparison of scripts/golden_write.py
+CREATE MACRO lossless(s, f, syn) AS len(list_filter(check_invoice(s, f, syntax := syn),
+    lambda p: p.severity = 'error' OR p.rule = 'write.not_carried')) = 0;
+COPY (SELECT *, target(filename) AS target FROM samples s WHERE lossless(s, 'ubl', NULL)) TO '$RUN/lossless/ubl' (FORMAT ubl, file_column 'target');
+COPY (SELECT *, target(filename) AS target FROM samples s WHERE lossless(s, 'cii', NULL)) TO '$RUN/lossless/cii' (FORMAT cii, file_column 'target');
+COPY (SELECT *, target(filename) AS target FROM samples s WHERE lossless(s, 'xrechnung', 'ubl')) TO '$RUN/lossless/xrechnung-ubl' (FORMAT xrechnung, file_column 'target');
+COPY (SELECT *, target(filename) AS target FROM samples s WHERE lossless(s, 'xrechnung', 'cii')) TO '$RUN/lossless/xrechnung-cii' (FORMAT xrechnung, syntax 'cii', file_column 'target');
+COPY (SELECT filename, 'ubl/' || target(filename) FROM samples s WHERE lossless(s, 'ubl', NULL)
+      UNION ALL SELECT filename, 'cii/' || target(filename) FROM samples s WHERE lossless(s, 'cii', NULL)
+      UNION ALL SELECT filename, 'xrechnung-ubl/' || target(filename) FROM samples s WHERE lossless(s, 'xrechnung', 'ubl')
+      UNION ALL SELECT filename, 'xrechnung-cii/' || target(filename) FROM samples s WHERE lossless(s, 'xrechnung', 'cii'))
+TO '$RUN/lossless/manifest.csv' (HEADER false);
 " >/dev/null
+sed -i "s|,\([a-z-]*/\)|,$RUN/lossless/\1|" "$RUN/lossless/manifest.csv"
 
 if [ -f examples/05_billing_to_xrechnung.sql ]; then
 	mkdir -p "$RUN/example"
@@ -74,4 +89,5 @@ if [ ${#cii[@]} -gt 0 ]; then
 	fi
 fi
 echo "ubl: $(ls "$RUN"/ubl/*.xml 2>/dev/null | wc -l) files written (XSD-checked by the writer)"
+uv run --quiet --script scripts/golden_write.py "$RUN/lossless/manifest.csv" || failed=1
 exit $failed
