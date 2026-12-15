@@ -1,0 +1,75 @@
+# name: test/sql/invoic02_delivery_note.test
+# description: The delivery note in INVOIC02. SAP's documented invoice inbound (SOURCE-4 in
+#   docs/dev/FIXTURE-SOURCES.md) reads E1EDP02 QUALF 016 as the delivery note number: it finds the goods receipt and,
+#   without a PO item, the item by EAN (E1EDP19 003) or vendor material (002). erpl_edi writes it per line from the
+#   line's despatch advice reference (EN 16931 line extension), else the invoice's (BT-16). Expected values come from
+#   lxml (codegen/golden_terms.py -> test/data/golden/en16931_terms.csv). No erpl_idoc.
+# group: [erpl_edi]
+
+require erpl_edi
+
+statement ok
+CREATE TABLE dar AS SELECT path, try_cast(idx AS INTEGER) AS idx, value
+FROM read_csv('test/data/golden/en16931_terms.csv', all_varchar := true, quote := '"', parallel := false)
+WHERE field IN ('despatch_advice_reference', 'lines[].despatch_advice_reference');
+
+statement ok
+SET VARIABLE files = (SELECT list(DISTINCT path ORDER BY path) FROM dar);
+
+statement ok
+CREATE TABLE inv AS FROM read_invoice(getvariable('files'));
+
+statement ok
+CREATE TABLE f AS FROM invoice_to_invoic02_fields('inv');
+
+query TTT
+SELECT kind, source, target FROM invoic02_default_mapping() WHERE kind = 'item_reference_qualifier' ORDER BY ALL;
+----
+item_reference_qualifier	despatch_advice_reference	016
+item_reference_qualifier	purchase_order_reference	001
+
+# the samples have despatch references: at least one line-level one that differs from its invoice's
+query I
+SELECT count(DISTINCT path) >= 10 AND count(*) FILTER (WHERE idx IS NOT NULL) >= 1 FROM dar;
+----
+true
+
+# every top-level line (sub-lines are not IDoc items): E1EDP02 016 with the line's reference, else the invoice's; nothing else
+statement ok
+CREATE TABLE expected AS
+SELECT i.filename, i.n, coalesce(lv.value, hv.value) AS belnr
+FROM (SELECT filename, idx, row_number() OVER (PARTITION BY filename ORDER BY idx) AS n
+      FROM (SELECT filename, unnest(lines) AS l, generate_subscripts(lines, 1) AS idx FROM inv)
+      WHERE l.parent_line_id IS NULL) i
+LEFT JOIN dar hv ON hv.path = i.filename AND hv.idx IS NULL
+LEFT JOIN dar lv ON lv.path = i.filename AND lv.idx = i.idx
+WHERE coalesce(lv.value, hv.value) IS NOT NULL;
+
+statement ok
+CREATE TABLE got AS
+SELECT filename, seg_index AS n, max(value) FILTER (WHERE field_name = 'BELNR') AS belnr
+FROM f WHERE segnam = 'E1EDP02' AND qualifier = '016'
+GROUP BY document_key, filename, seg_index;
+
+query I
+SELECT (SELECT count(*) FROM (FROM expected EXCEPT ALL FROM got)) + (SELECT count(*) FROM (FROM got EXCEPT ALL FROM expected));
+----
+0
+
+query I
+SELECT count(*) >= 10 FROM got;
+----
+true
+
+# the line-level reference wins over the invoice's
+query T
+SELECT belnr FROM got WHERE filename LIKE '%/ubl-21-extended-ctc-fr.xml' ORDER BY n;
+----
+BL-2026/05/12
+BL0982432
+
+# it is no longer listed as left out
+query I
+SELECT count(*) FROM invoice_to_invoic02_omitted('inv') WHERE kind = 'despatch_advice_reference';
+----
+0

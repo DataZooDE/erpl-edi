@@ -36,7 +36,7 @@ ORDER BY segnam, qualifier, field_name;
 | E1EDK04 | one per VAT breakdown row: rate, tax amount, tax code |
 | E1EDK18 | payment terms: up to two cash discounts (001, 002) and the net days (003), see [Payment terms](#payment-terms) |
 | E1EDP01 | one per line: position, quantity, unit, net amount, net price |
-| E1EDP02, E1EDP04, E1EDP19, E1EDP26 | per line: PO number and item (by the vendor's PO item rule), VAT rate, seller and buyer item ids with the name, the GTIN (003, scheme 0160 only), net amount |
+| E1EDP02, E1EDP04, E1EDP19, E1EDP26 | per line: PO number and item (by the vendor's PO item rule), the delivery note (QUALF 016: the line's despatch advice reference, else the invoice's), VAT rate, seller and buyer item ids with the name, the GTIN (003, scheme 0160 only), net amount |
 | E1EDS01 | totals: tax, net, gross |
 
 Dates show as `YYYY-MM-DD` here; they are written as `YYYYMMDD`. Amounts are written as they are, without
@@ -47,7 +47,7 @@ Not transferred, because SAP's documented invoice inbound does not read it or th
 | Content | What happens |
 |---|---|
 | allowances and charges on the whole invoice, another payee, prepaid, rounding or otherwise unexplained amounts due, negative amounts, values the reader warned about, payment terms that cannot be written, collection by the seller | a rejection until you accept it (["What INVOIC02 cannot carry"](#what-invoic02-cannot-carry)) |
-| bank accounts (IBAN), notes, attachments, delivery details, references other than the purchase order, preceding invoices, parties in other roles, the VAT total in a second currency, other item ids, sub-lines | left out without a rejection, and listed by `invoice_to_invoic02_omitted` ([what the IDoc leaves out](#what-the-idoc-leaves-out)) |
+| bank accounts (IBAN), notes, attachments, delivery details, references other than the purchase order and the delivery note, preceding invoices, parties in other roles, the VAT total in a second currency, other item ids, sub-lines | left out without a rejection, and listed by `invoice_to_invoic02_omitted` ([what the IDoc leaves out](#what-the-idoc-leaves-out)) |
 
 SAP pays to the bank account of its vendor master, never to the one on the invoice: a changed account on an invoice
 is a classic fraud pattern, so compare the listed accounts with the master before you pay.
@@ -154,6 +154,13 @@ order reference, else the `<PO>` part that `po_dot_item` takes from a `<PO>.<ite
 written only through a `po_number` row, so a supplier's own or foreign reference never arrives in SAP as a
 PO number. KoSIT 01.02a and 01.10a quote `Dummywert`; the row above makes it PO `4500000123`. 01.10a has no
 order line reference, so E1EDP02 carries the PO with an empty item (ZEILE): SAP has to find the item.
+
+The delivery note goes into a second E1EDP02 (QUALF 016, BELNR): the line's despatch advice reference, else the
+invoice's (BT-16). SAP's documented inbound uses it to find the goods receipt and, when the IDoc names no PO item,
+the item: by the EAN in E1EDP19 003 (a GTIN), else by the vendor's material number in 002 (the seller's item id).
+SAP requires the delivery note to exist only once for the vendor and each material, EAN or vendor material only
+once in it; otherwise the IDoc fails in SAP. SAP's domain text for 016 is "Number of Preceding Document"; its
+invoice documentation reads it as the delivery note.
 
 KoSIT 01.01a refers to order line `6171175.1` and has no PO number in its header. With `po_dot_item` it
 becomes PO `6171175` (kept by the `0000100001|*` row), item `1`. An order line reference that no rule turns into an item is a rejection:

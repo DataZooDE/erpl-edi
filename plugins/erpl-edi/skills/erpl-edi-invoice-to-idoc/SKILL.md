@@ -107,7 +107,7 @@ vendor|\*, \*|\*; target = your PO number, or `*` to keep the reference when the
 rules tried in order: `as_is` for 1-6 digits, `po_dot_item` for `<PO>.<item>`, `lookup` for `po_item`
 rows with source = the reference),
 `reference_qualifier` (E1EDK02), `date_qualifier` (E1EDK03, `issue_date`/`baseline_date`), `payment_term_qualifier` (E1EDK18,
-`discount_1`/`discount_2`/`net`), `item_reference_qualifier` (E1EDP02),
+`discount_1`/`discount_2`/`net`), `item_reference_qualifier` (E1EDP02: 001 PO, 016 delivery note),
 `item_id_qualifier` (E1EDP19, `seller_item_id`/`buyer_item_id`/`standard_item_id` for GTINs), `line_amount_qualifier` (E1EDP26),
 `summary_qualifier` (E1EDS01, `tax`/`tax_exclusive`/`tax_inclusive`), `tax_code` (MWSKZ, source
 `<category>/<rate>` such as `S/19`, `O/` without a rate; every 0% category needs a row, `''` leaves it to SAP), `not_carried` (content SAP's invoice inbound does not read:

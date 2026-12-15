@@ -93,7 +93,8 @@ None of these is confirmed on a live system yet.
 | date_qualifier | issue_date | 012 | E1EDK03-IDDAT | documented (012 = document date) |
 | date_qualifier | baseline_date | 024 | E1EDK03-IDDAT | documented (024 = baseline date for payment) |
 | payment_term_qualifier | discount_1, discount_2, net | 001, 002, 003 | E1EDK18-QUALF (TAGE, PRZNT) | documented (001/002 = days and percentage of cash discount 1/2, 003 = net days) |
-| item_reference_qualifier | purchase_order_reference | 001 | E1EDP02-QUALF (BELNR = PO, ZEILE = item) | documented (001; 016 = preceding document, not mapped) |
+| item_reference_qualifier | purchase_order_reference | 001 | E1EDP02-QUALF (BELNR = PO, ZEILE = item) | documented (001) |
+| item_reference_qualifier | despatch_advice_reference | 016 | E1EDP02-QUALF (BELNR = delivery note: the line's, else BT-16) | documented: SOURCE-4 reads 016 as the delivery note that finds the goods receipt (domain text "preceding document"); added 2026-12-15 |
 | item_id_qualifier | seller_item_id | 002 | E1EDP19-QUALF | documented (002 = vendor material number) |
 | item_id_qualifier | standard_item_id | 003 | E1EDP19-QUALF | documented (003 = EAN); written for GTINs (scheme 0160) only |
 | item_id_qualifier | buyer_item_id | 001 | E1EDP19-QUALF | domain only (001 = customer material number) |
@@ -122,7 +123,7 @@ amounts as their decimal text without trailing zeros, never rounded.
 | E1EDK18 ×≤3 | cash discounts 1 and 2 (001, 002), net days (003) | QUALF, TAGE, PRZNT |
 | E1EDK04 ×VAT rows | vat_breakdown | MWSKZ, MSATZ, MWSBT |
 | E1EDP01 ×lines | lines (top-level) | POSEX (line position 1..n), MENGE, MENEE, NETWR, VPREI, PEINH and PMENE (price base quantity and its unit) |
-| E1EDP02 | PO number (header order reference, else from `po_dot_item`) + PO item by the vendor's `po_item_rule` | QUALF, BELNR, ZEILE |
+| E1EDP02 | PO number (header order reference, else from `po_dot_item`) + PO item by the vendor's `po_item_rule`; a second one (016) with the delivery note | QUALF, BELNR, ZEILE |
 | E1EDP04 | line VAT rate | MWSKZ, MSATZ |
 | E1EDP19 | seller id (002, with the item name in KTEXT), buyer id (001), GTIN (003) | QUALF, IDTNR, KTEXT |
 | E1EDP26 | line net amount (003) | QUALF, BETRG |
