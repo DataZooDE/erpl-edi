@@ -253,11 +253,18 @@ TEST_CASE("complete: numbers and dates in the wrong form", "[complete]") {
 	CHECK(v.issue_date == "2024-02-29");
 
 	v = Plain();
+	v.issue_date = "2026-12-15 13:45:00";
+	d = Find(ds = CompleteInvoice(v, UBL), "write.value", "issue_date");
+	REQUIRE(d);
+	CHECK(d->message.find("::DATE") != std::string::npos);
+	CHECK(d->message.find("BT-2") != std::string::npos);
+
+	v = Plain();
 	v.lines[0].item.name = "Pumpe\x01";
 	ds = CompleteInvoice(v, UBL);
 	d = Find(ds, "write.value", "lines[1].item.name");
 	REQUIRE(d);
-	CHECK(d->message.find("control character") != std::string::npos);
+	CHECK(d->message.find("U+0001") != std::string::npos);
 }
 
 TEST_CASE("complete: missing and absent data", "[complete]") {
@@ -706,4 +713,143 @@ TEST_CASE("complete: Peppol rules from the pinned Peppol BIS 3.0.21 Schematron",
 	d = Find(ds, "write.missing", "attachments[1].content");
 	REQUIRE(d);
 	CHECK(d->severity == Severity::Warning);
+}
+
+// Found by the hands-on crew (2026-12-15): inputs check_invoice let through and the official validators reject.
+TEST_CASE("complete: VAT identifiers have a country prefix (BR-CO-09)", "[complete]") {
+	auto v = ForXRechnung();
+	v.seller.vat_id = "garbage";
+	CHECK(Find(CompleteInvoice(v, XR), "write.value", "seller.vat_id"));
+	v = ForXRechnung();
+	v.seller.vat_id = "de123456789"; // the Schematron compares the prefix as written
+	CHECK(Find(CompleteInvoice(v, XR), "write.value", "seller.vat_id"));
+	v = ForXRechnung();
+	v.buyer.vat_id = "EL123456789"; // Greece: EL, not GR
+	v.tax_representative.name = "Vertreter";
+	v.tax_representative.vat_id = "ATU12345678";
+	v.tax_representative.address.country = "AT";
+	auto ds = CompleteInvoice(v, XR);
+	INFO(Dump(ds));
+	CHECK(!Find(ds, "write.value", "buyer.vat_id"));
+	CHECK(!Find(ds, "write.value", "tax_representative.vat_id"));
+	v.tax_representative.vat_id = "123";
+	CHECK(Find(CompleteInvoice(v, XR), "write.value", "tax_representative.vat_id"));
+}
+
+TEST_CASE("complete: an item attribute has a name and a value (BR-54)", "[complete]") {
+	auto v = ForXRechnung();
+	v.lines[0].item.attributes.push_back({"Farbe", ""});
+	CHECK(Find(CompleteInvoice(v, XR), "write.missing", "lines[1].item.attributes[1].value"));
+	v = ForXRechnung();
+	v.lines[0].item.attributes.push_back({"", "rot"});
+	CHECK(Find(CompleteInvoice(v, XR), "write.missing", "lines[1].item.attributes[1].name"));
+	v = ForXRechnung();
+	v.lines[0].item.attributes.push_back({"Farbe", "rot"});
+	CHECK(Errors(CompleteInvoice(v, XR)) == 0);
+}
+
+TEST_CASE("complete: VAT rates of allowances and charges", "[complete]") {
+	// a document allowance in S without a rate would make a breakdown row without a rate and VAT 0
+	auto v = Plain();
+	v.allowances_charges[0].vat_rate.clear();
+	CHECK(Find(CompleteInvoice(v, UBL), "write.missing", "allowances_charges[1].vat_rate"));
+	// a line allowance: its category is the line's, from the code list
+	v = Plain();
+	v.lines[1].allowances_charges[0].vat_category = "XX";
+	CHECK(Find(CompleteInvoice(v, UBL), "write.code", "lines[2].allowances_charges[1].vat_category"));
+	v = Plain();
+	v.lines[1].allowances_charges[0].vat_category = "AE";
+	CHECK(Find(CompleteInvoice(v, UBL), "write.value", "lines[2].allowances_charges[1].vat_category"));
+	v = Plain();
+	v.lines[1].allowances_charges[0].vat_category = "S";
+	v.lines[1].allowances_charges[0].vat_rate = "7";
+	CHECK(Find(CompleteInvoice(v, UBL), "write.value", "lines[2].allowances_charges[1].vat_rate"));
+	v = Plain();
+	v.lines[1].allowances_charges[0].vat_category = "S";
+	v.lines[1].allowances_charges[0].vat_rate = "19.00";
+	CHECK(Errors(CompleteInvoice(v, UBL)) == 0);
+}
+
+TEST_CASE("complete: number noise, unreadable text and long numbers", "[complete]") {
+	auto v = Plain(); // a DOUBLE 0.1 + 0.2 as a price
+	v.lines[0].price.net = "0.30000000000000004";
+	auto ds = CompleteInvoice(v, UBL);
+	auto d = Find(ds, "write.value", "lines[1].price.net");
+	REQUIRE(d);
+	CHECK(d->message.find("DECIMAL") != std::string::npos);
+	CHECK(d->message.find("BT-146") != std::string::npos);
+	v = Plain();
+	v.lines[0].quantity = "2.9999999999999996";
+	CHECK(Find(CompleteInvoice(v, UBL), "write.value", "lines[1].quantity"));
+	v = Plain(); // six places are a real price
+	v.lines[0].price.net = "19.990000";
+	CHECK(Errors(CompleteInvoice(v, UBL)) == 0);
+	v = Plain(); // so are ten: KoSIT's 03.05a sample charges 0.0612323740 per unit
+	v.lines[0].price.net = "0.0612323740";
+	CHECK(!Find(CompleteInvoice(v, UBL), "write.value", "lines[1].price.net"));
+	v = Plain(); // a DECIMAL(38, 20) column: trailing zeros are not noise
+	v.lines[0].price.net = "19.99000000000000000000";
+	CHECK(!Find(CompleteInvoice(v, UBL), "write.value", "lines[1].price.net"));
+	v = Plain(); // 1.1 + 2.2
+	v.lines[0].quantity = "3.3000000000000003";
+	CHECK(Find(CompleteInvoice(v, UBL), "write.value", "lines[1].quantity"));
+
+	v = Plain(); // scientific notation is how a DOUBLE prints
+	v.lines[0].price.net = "1e-07";
+	d = Find(ds = CompleteInvoice(v, UBL), "write.value", "lines[1].price.net");
+	REQUIRE(d);
+	CHECK(d->message.find("DECIMAL") != std::string::npos);
+
+	v = Plain(); // the message names the business term, not the path again
+	v.lines[0].vat.rate = "0.19";
+	d = Find(ds = CompleteInvoice(v, UBL), "write.value", "lines[1].vat.rate");
+	REQUIRE(d);
+	CHECK(d->message.find("BT-152") != std::string::npos);
+	CHECK(d->message.find("lines[1]") == std::string::npos);
+
+	v = Plain(); // a million digits are refused before they are computed with
+	v.lines[0].quantity = std::string(1000000, '9');
+	d = Find(ds = CompleteInvoice(v, UBL), "write.value", "lines[1].quantity");
+	REQUIRE(d);
+
+	// XML 1.0 characters: U+FFFF, a lone surrogate, invalid UTF-8 are errors; other Unicode is fine
+	for (auto bad : {std::string("R\xEF\xBF\xBF"), std::string("R\xED\xA0\x80"), std::string("R\xFF"), std::string("R\xC3"),
+	                 std::string("R\xC0\xAF")}) {
+		v = Plain();
+		v.number = bad;
+		ds = CompleteInvoice(v, UBL);
+		INFO(Dump(ds));
+		CHECK(Find(ds, "write.value", "number"));
+	}
+	v = Plain();
+	v.number = "Müller-€-\xF0\x9F\x98\x80";
+	CHECK(!Find(CompleteInvoice(v, UBL), "write.value", "number"));
+}
+
+TEST_CASE("complete: a sub-line comes after its parent", "[complete]") {
+	auto v = Plain();
+	v.allowances_charges.clear();
+	v.lines[0].id = "1.1";
+	v.lines[0].parent_line_id = "1";
+	v.lines[1].id = "1";
+	CHECK(Find(CompleteInvoice(v, UBL), "write.value", "lines[1].parent_line_id"));
+}
+
+TEST_CASE("complete: XRechnung contact phone and email (BR-DE-27, BR-DE-28, warnings)", "[complete]") {
+	auto v = ForXRechnung();
+	v.seller.contact.phone = "abc";
+	v.seller.contact.email = "not-an-email";
+	auto ds = CompleteInvoice(v, XR);
+	auto p = Find(ds, "write.value", "seller.contact.phone");
+	auto e = Find(ds, "write.value", "seller.contact.email");
+	REQUIRE(p);
+	REQUIRE(e);
+	CHECK(p->severity == Severity::Warning);
+	CHECK(e->severity == Severity::Warning);
+	v = ForXRechnung(); // three digits anywhere; local@domain.tld
+	v.seller.contact.phone = "+49 (0) 30";
+	v.seller.contact.email = "a.b@x.example.org";
+	ds = CompleteInvoice(v, XR);
+	CHECK(!Find(ds, "write.value", "seller.contact.phone"));
+	CHECK(!Find(ds, "write.value", "seller.contact.email"));
 }

@@ -61,3 +61,40 @@ if [ "$out" = "$expected" ]; then
 else
 	echo "FAIL remote 404:"; echo "$out"; exit 1
 fi
+
+# W1 (crew F1): COPY to S3 refuses an existing object without OVERWRITE, as a local target does. moto's
+# S3 server speaks the real S3 protocol to httpfs; it needs network once for uvx.
+S3PORT=$((PORT + 1))
+if ! timeout 300 uvx --quiet --from 'moto[server]==5.1.*' moto_server --help >/dev/null 2>&1; then
+	if [ "${ERPL_EDI_REQUIRE_REMOTE:-0}" = 1 ]; then echo "FAIL remote write: moto_server not available"; exit 1; fi
+	echo "SKIP remote write: moto_server not available (no network?)"; exit 0
+fi
+uvx --quiet --from 'moto[server]==5.1.*' moto_server -H 127.0.0.1 -p "$S3PORT" >/dev/null 2>&1 &
+s3=$!
+trap 'kill $srv $s3 2>/dev/null || true' EXIT
+up=0
+for _ in $(seq 100); do curl -fs "http://127.0.0.1:$S3PORT/" >/dev/null && { up=1; break; }; sleep 0.1; done
+[ "$up" = 1 ] || { echo "FAIL remote write: moto_server on port $S3PORT did not start"; exit 1; }
+curl -fs -X PUT "http://127.0.0.1:$S3PORT/invoices" >/dev/null
+s3sql() {
+	"$DUCKDB" -unsigned -csv -noheader :memory: <<SQL 2>&1
+LOAD '$EXT'; LOAD json; INSTALL httpfs; LOAD httpfs;
+CREATE SECRET (TYPE s3, KEY_ID 'test', SECRET 'test', REGION 'us-east-1', ENDPOINT '127.0.0.1:$S3PORT',
+               URL_STYLE 'path', USE_SSL false);
+CREATE TABLE billing AS SELECT * EXCLUDE (filename, format, container, syntax, specification_id, status, error, warnings)
+FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
+$1
+SQL
+}
+out=$(s3sql "COPY billing TO 's3://invoices/out' (FORMAT xrechnung, allow_lossy true);
+SELECT count(*) FROM read_invoice('s3://invoices/out/*.xml');") || true
+[ "$(tail -1 <<<"$out")" = "1" ] || { echo "FAIL remote write, first COPY:"; echo "$out"; exit 1; }
+out=$(s3sql "COPY billing TO 's3://invoices/out' (FORMAT xrechnung, allow_lossy true);") || true
+case "$out" in
+*"exists; pass OVERWRITE"*) echo "ok   remote write refuses an existing object without OVERWRITE" ;;
+*) echo "FAIL remote write, second COPY must be refused:"; echo "$out"; exit 1 ;;
+esac
+out=$(s3sql "COPY billing TO 's3://invoices/out' (FORMAT xrechnung, allow_lossy true, OVERWRITE);
+SELECT count(*) FROM read_invoice('s3://invoices/out/*.xml');") || true
+[ "$(tail -1 <<<"$out")" = "1" ] || { echo "FAIL remote write with OVERWRITE:"; echo "$out"; exit 1; }
+echo "ok   remote write replaces with OVERWRITE"

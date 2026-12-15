@@ -113,9 +113,11 @@ Every entry point takes the same options: `syntax`, `allow_lossy` (default false
       bytes get a `_`. A name from `file_column` must already satisfy this policy, else `write.file`.
     - Two invoices with the same final name, also if only the case differs, are an error.
     - Existing files are an error unless `OVERWRITE` or `OVERWRITE_OR_IGNORE` (read from the statement as erpl_idoc
-      does; a prepared statement that hides them refuses existing files).
-    - **What is guaranteed:** every invoice is checked, written and validated into a staging directory next to the
-      target before the first file is published, so any problem with the data, a name or an existing file leaves the
+      does; a prepared statement that hides them refuses existing files). Remote targets are checked the same way,
+      one existence lookup per file (crew F1). Both options replace files of the same name only; as DuckDB's own
+      `OVERWRITE_OR_IGNORE`, they leave other files alone, and unlike Parquet's `OVERWRITE` nothing is deleted.
+    - **What is guaranteed:** every invoice is checked, written and validated into a staging directory (inside an existing
+      target, so a read-only parent does not matter; else next to it) before the first file is published, so any problem with the data, a name or an existing file leaves the
       target untouched. Publication renames file by file; if a rename fails or the process dies then, the files
       published so far stay, and the error says how many. Overwritten files cannot be restored. Remote targets
       (`s3://` and others without rename) are written only after all invoices passed, directly, with the same limit.

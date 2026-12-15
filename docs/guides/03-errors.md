@@ -167,7 +167,7 @@ first ten, each with invoice number, field (`location`), business term and remed
 |---|---|---|
 | `write.missing` | a field the format requires is empty (BT number and rule in the message) | fill it; the message says with what |
 | `write.total` | a given amount differs from the one computed from the lines | correct it, or leave it out and it is computed |
-| `write.value` | a value that cannot be right: a VAT rate of 0.19, a DOUBLE amount, a date that is not a date, a full card number, a GLN with a wrong check digit | the message gives the remedy (`write 19`, `round(x, 2)`, `YYYY-MM-DD`) |
+| `write.value` | a value that cannot be right: a VAT rate of 0.19, a DOUBLE amount or price, a date with a time of day, a VAT id without its country prefix, text that is not valid UTF-8, a sub-line before its parent, a full card number, a GLN with a wrong check digit | the message gives the remedy (`write 19`, `round(x, 2)`, `YYYY-MM-DD`) |
 | `write.code` | a code outside its list (unit, country, currency, scheme, payment means, …) | use the listed code; the message names the usual ones |
 | `write.not_carried` | the target format cannot hold a filled field, or the reader already lost it | write another format, leave the field out, or pass `allow_lossy` to make it a warning |
 | `write.schema` | the written XML failed its XSD | a defect of erpl_edi: please report it |

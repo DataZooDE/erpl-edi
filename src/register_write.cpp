@@ -19,6 +19,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
 #include <cstdio>
+#include <unordered_map>
 #include <algorithm>
 #include <filesystem>
 #include <mutex>
@@ -533,6 +534,29 @@ public:
 				continue;
 			}
 			problems_++;
+			// by rule and field, list positions removed: what a bulk job has to fix, with how many invoices it hits
+			string field;
+			for (size_t i = 0; i < d.location.size(); i++) {
+				if (d.location[i] == '[') {
+					field += "[]";
+					i = d.location.find(']', i);
+					if (i == string::npos) {
+						break;
+					}
+				} else {
+					field += d.location[i];
+				}
+			}
+			auto key = d.rule + " " + field;
+			auto g = groups_.find(key);
+			if (g == groups_.end()) {
+				order_.push_back(key);
+				g = groups_.emplace(key, Group {d.rule, field, d.message, 0, idx_t(-1)}).first;
+			}
+			if (g->second.last_row != row) {
+				g->second.invoices++;
+				g->second.last_row = row;
+			}
 			if (lines_.size() < 10) {
 				auto who = o.number.empty() ? "row " + std::to_string(row + 1) : "invoice '" + o.number + "'";
 				lines_.push_back(who + ", " + (d.location.empty() ? string("") : d.location + ": ") + d.message + " [" +
@@ -549,18 +573,45 @@ public:
 		                           (total_ == 1 ? " invoice" : " invoices") + " cannot be written as " + format + ":"
 		                     : caller + ": " + (failed_ == 1 ? string("an invoice") : string("invoices")) +
 		                           " cannot be written as " + format + ":";
-		for (auto &l : lines_) {
-			msg += "\n  " + ValidUtf8(l);
+		// several invoices: what to fix, by kind, with how many invoices each hits; then a few examples
+		const bool grouped = failed_ > 1;
+		if (grouped) {
+			vector<const Group *> sorted;
+			for (auto &k : order_) {
+				sorted.push_back(&groups_.at(k));
+			}
+			std::stable_sort(sorted.begin(), sorted.end(),
+			                 [](const Group *a, const Group *b) { return a->invoices > b->invoices; });
+			for (size_t i = 0; i < sorted.size() && i < 10; i++) {
+				auto &g = *sorted[i];
+				msg += "\n  " + std::to_string(g.invoices) + " × " + (g.field.empty() ? string("(invoice)") : g.field) +
+				       " [" + g.rule + "]: " + ValidUtf8(g.example.substr(0, 200));
+			}
+			if (sorted.size() > 10) {
+				msg += "\n  ... and " + std::to_string(sorted.size() - 10) + " more kinds of problem";
+			}
+			msg += "\nFor example:";
 		}
-		if (problems_ > lines_.size()) {
+		size_t shown = grouped ? std::min<size_t>(3, lines_.size()) : lines_.size();
+		for (size_t i = 0; i < shown; i++) {
+			msg += "\n  " + ValidUtf8(lines_[i]);
+		}
+		if (!grouped && problems_ > lines_.size()) {
 			msg += "\n  ... and " + std::to_string(problems_ - lines_.size()) + " more problems";
 		}
 		return msg + "\n" + tail;
 	}
 
 private:
+	struct Group {
+		string rule, field, example;
+		idx_t invoices;
+		idx_t last_row;
+	};
 	idx_t total_ = 0, failed_ = 0, problems_ = 0;
 	vector<string> lines_;
+	std::unordered_map<string, Group> groups_;
+	vector<string> order_;
 };
 
 string CheckQuery(const WriteRequest &r, const string &from) {
@@ -568,7 +619,10 @@ string CheckQuery(const WriteRequest &r, const string &from) {
 	if (r.format == WriteFormat::XRechnung && r.syntax == edi::WriteSyntax::Cii) {
 		args += ", syntax := 'cii'";
 	}
-	return "Every problem: SELECT number, unnest(check_invoice(b, " + args + ")) AS problem FROM " + from + " b;";
+	return "Every problem: SELECT number, unnest(check_invoice(b, " + args + ")) AS problem FROM " + from +
+	       " b;\nBy kind: SELECT p.rule, regexp_replace(p.location, '\\[\\d+\\]', '[]', 'g') AS field, count(DISTINCT number) "
+	       "AS invoices FROM " + from + " b, unnest(check_invoice(b, " + args + ")) AS u(p) WHERE p.severity = 'error' "
+	       "GROUP BY ALL ORDER BY invoices DESC;";
 }
 
 // ---- scalar functions -------------------------------------------------------------------------------------------------
@@ -859,16 +913,26 @@ unique_ptr<FunctionData> CopyBind(ClientContext &context, CopyFunctionBindInput 
 			                      "invoice [write.file]",
 			                      result->caller, result->target);
 		}
+		// 'out/2026.12' is a directory; 'out.json' is a file of another format, most likely a mistake
 		auto base = StringUtil::GetFileName(result->target);
-		if (base.find('.') != string::npos && base != "." && base != ".." &&
-		    (FileSystem::IsRemoteFile(result->target) || !fs.DirectoryExists(result->target))) {
-			throw BinderException("%s: '%s' is not a directory, and a file target must end in .xml [write.file]",
-			                      result->caller, result->target);
+		auto dot = base.find_last_of('.');
+		static const char *const FILE_EXTENSIONS[] = {"json", "jsonl", "ndjson", "csv", "tsv", "txt", "parquet", "pdf",
+		                                              "zip", "gz", "zst", "xlsx", "xls", "html", "edi", "idoc"};
+		if (dot != string::npos && dot > 0 && (FileSystem::IsRemoteFile(result->target) || !fs.DirectoryExists(result->target))) {
+			auto ext = StringUtil::Lower(base.substr(dot + 1));
+			for (auto e : FILE_EXTENSIONS) {
+				if (ext == e) {
+					throw BinderException("%s: '%s' is a .%s file; the target is a directory, or a file ending in .xml "
+					                      "for one invoice [write.file]",
+					                      result->caller, result->target, ext);
+				}
+			}
 		}
-		if (!file_column.empty() && result->single) {
-			throw BinderException("%s: file_column names files in a directory, not in '%s'", result->caller,
-			                      result->target);
-		}
+	}
+	if (!file_column.empty() && result->single) {
+		throw BinderException("%s: file_column names the files in a directory; '%s' is one file. Write into a directory, "
+		                      "or leave file_column out [write.file]",
+		                      result->caller, result->target);
 	}
 	auto statement = ReadStatementOptions(context, format);
 	result->existing = statement.existing;
@@ -884,7 +948,7 @@ struct Staged {
 struct CopyGlobalState : public GlobalFunctionData {
 	explicit CopyGlobalState(FileSystem &fs_p) : fs(fs_p) {
 	}
-	~CopyGlobalState() override {
+	~CopyGlobalState() override { // a sink that threw (disk full, interrupt) leaves no stage behind
 		Cleanup();
 	}
 	void Cleanup() {
@@ -954,11 +1018,16 @@ void FileProblem(Outcome &o, const string &message) {
 	o.write.xml.clear();
 }
 
-string StageDirFor(const CopyBindData &bind) {
+//! Where the files wait until every invoice is checked: inside an existing target directory (so a read-only parent
+//! does not matter and the rename stays on one file system), else next to the target, else (remote) in the temp dir.
+string StageDirFor(FileSystem &fs, const CopyBindData &bind) {
 	char suffix[17];
 	std::snprintf(suffix, sizeof(suffix), "%016llx", static_cast<unsigned long long>(RandomEngine().NextRandomInteger64()));
 	if (FileSystem::IsRemoteFile(bind.target)) {
 		return (std::filesystem::temp_directory_path() / (string(".erpl_edi_stage_") + suffix)).string();
+	}
+	if (fs.DirectoryExists(bind.target)) {
+		return fs.JoinPath(bind.target, string(".erpl_edi_stage_") + suffix);
 	}
 	return ParentDir(bind.target) + "/.erpl_edi_stage_" + suffix;
 }
@@ -991,8 +1060,9 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 		}
 		auto o = WriteRow(Value::STRUCT(std::move(fields)), bind.request);
 
-		std::lock_guard<std::mutex> guard(state.lock);
+		std::unique_lock<std::mutex> guard(state.lock);
 		auto row = state.rows++;
+		string stage_path; // written after the lock is released: the fsync of one file does not hold up the others
 		if (o.ok()) {
 			if (bind.single) {
 				if (row > 0) {
@@ -1026,30 +1096,33 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 					} else {
 						state.taken.emplace(key, o.number);
 						auto final_path = fs.JoinPath(bind.target, name);
-						if (bind.existing == Existing::Refuse && !FileSystem::IsRemoteFile(bind.target) &&
-						    fs.FileExists(final_path)) {
+						// remote targets too (one HEAD request per file): publishing would overwrite without a word
+						if (bind.existing == Existing::Refuse && fs.FileExists(final_path)) {
 							FileProblem(o, "'" + final_path + "' exists; pass OVERWRITE to replace files of the same name");
 						}
 					}
 				}
 				if (o.ok() && !state.report.Failed()) { // after the first problem nothing more is staged
 					if (state.stage_dir.empty()) {
-						auto dir = StageDirFor(bind);
+						auto dir = StageDirFor(fs, bind);
 						if (!FileSystem::IsRemoteFile(bind.target)) {
 							CreateDirectories(fs, ParentDir(bind.target)); // the stage sits next to the target
 						}
 						fs.CreateDirectory(dir);
 						state.stage_dir = dir;
 					}
-					auto path = fs.JoinPath(state.stage_dir, std::to_string(state.staged.size()) + ".xml");
-					WriteFile(fs, path, o.write.xml);
-					state.staged.push_back({name, path});
+					stage_path = fs.JoinPath(state.stage_dir, std::to_string(state.staged.size()) + ".xml");
+					state.staged.push_back({name, stage_path});
 				}
 			}
 		}
 		state.report.Add(o, row);
 		if (o.ok() && bind.single) {
 			state.single_xml = std::move(o.write.xml);
+		}
+		guard.unlock();
+		if (!stage_path.empty()) {
+			WriteFile(fs, stage_path, o.write.xml);
 		}
 	}
 }

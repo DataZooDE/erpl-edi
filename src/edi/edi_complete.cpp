@@ -10,6 +10,8 @@
 #include "edi_xsd.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <cctype>
 #include <functional>
 #include <map>
@@ -297,24 +299,146 @@ private:
 	std::vector<Diagnostic> &out_;
 };
 
+// ---- text -------------------------------------------------------------------------------------------------------------
+//! Why `s` cannot be XML 1.0 text, or "" if it can: invalid UTF-8 (overlong, truncated, surrogates, above U+10FFFF) or a
+//! code point outside the Char production (controls other than tab, line feed and carriage return; U+FFFE, U+FFFF).
+std::string NotXmlText(const std::string &s) {
+	size_t i = 0;
+	while (i < s.size()) {
+		auto c = static_cast<unsigned char>(s[i]);
+		uint32_t cp;
+		size_t n;
+		if (c < 0x80) {
+			cp = c, n = 1;
+		} else if (c >= 0xC2 && c <= 0xDF) {
+			cp = c & 0x1F, n = 2;
+		} else if (c >= 0xE0 && c <= 0xEF) {
+			cp = c & 0x0F, n = 3;
+		} else if (c >= 0xF0 && c <= 0xF4) {
+			cp = c & 0x07, n = 4;
+		} else {
+			return "is not valid UTF-8 (byte " + std::to_string(i + 1) + ")";
+		}
+		if (i + n > s.size()) {
+			return "is not valid UTF-8 (cut off at the end)";
+		}
+		for (size_t k = 1; k < n; k++) {
+			auto cc = static_cast<unsigned char>(s[i + k]);
+			if ((cc & 0xC0) != 0x80) {
+				return "is not valid UTF-8 (byte " + std::to_string(i + k + 1) + ")";
+			}
+			cp = (cp << 6) | (cc & 0x3F);
+		}
+		if ((n == 3 && cp < 0x800) || (n == 4 && (cp < 0x10000 || cp > 0x10FFFF))) {
+			return "is not valid UTF-8 (byte " + std::to_string(i + 1) + ")";
+		}
+		if (cp >= 0xD800 && cp <= 0xDFFF) {
+			return "contains a UTF-16 surrogate (byte " + std::to_string(i + 1) + "), which is not a character";
+		}
+		if ((cp < 0x20 && cp != '\t' && cp != '\n' && cp != '\r') || cp == 0xFFFE || cp == 0xFFFF) {
+			return "contains the character U+" + [&] {
+				char b[8];
+				std::snprintf(b, sizeof(b), "%04X", cp);
+				return std::string(b);
+			}() + ", which XML cannot hold";
+		}
+		i += n;
+	}
+	return "";
+}
+
 // ---- numbers and dates ----------------------------------------------------------------------------------------------
 enum class Num { Amount, Quantity, Rate, Price, Percent };
 
-//! Parses a number field into its canonical text. Amounts have at most two places (BR-DEC-*).
-bool Number(std::string &field, const std::string &at, const char *term, Num kind, Problems &pr, Decimal *out = nullptr) {
+//! The business term of a number or date field, for messages: "the net price (BT-146)".
+std::string TermOf(const std::string &at) {
+	auto ends = [&](const char *suffix) {
+		auto n = std::string(suffix).size();
+		return at.size() >= n && at.compare(at.size() - n, n, suffix) == 0;
+	};
+	static const std::pair<const char *, const char *> terms[] = {
+	    {"issue_date", "the issue date (BT-2)"},
+	    {"due_date", "the due date (BT-9)"},
+	    {"tax_point_date", "the tax point date (BT-7)"},
+	    {"delivery.date", "the delivery date (BT-72)"},
+	    {"period_start", "the start of the period (BT-73, BT-134)"},
+	    {"period_end", "the end of the period (BT-74, BT-135)"},
+	    {"price.base_quantity", "the price base quantity (BT-149)"},
+	    {"quantity", "the quantity (BT-129)"},
+	    {"price.net", "the net price (BT-146)"},
+	    {"price.gross", "the gross price (BT-148)"},
+	    {"price.discount", "the price discount (BT-147)"},
+	    {"vat.rate", "the VAT rate (BT-152)"},
+	    {"vat_rate", "the VAT rate (BT-96, BT-103)"},
+	    {".rate", "the VAT rate (BT-119)"},
+	    {"percent", "the percentage (BT-94, BT-101, BT-138, BT-143)"},
+	    {"base_amount", "the base amount (BT-93, BT-100, BT-137, BT-142)"},
+	    {"net_amount", "the line net amount (BT-131)"},
+	    {".taxable", "the taxable amount (BT-116)"},
+	    {".tax", "the VAT amount (BT-117)"},
+	    {"amount", "the amount"},
+	};
+	for (auto &t : terms) {
+		if (ends(t.first)) {
+			return t.second;
+		}
+	}
+	if (at.rfind("totals.", 0) == 0) {
+		return "the total " + at.substr(7);
+	}
+	return "the value";
+}
+
+//! Significant digits of a decimal text: 0.0612323740 has 8, 0.30000000000000004 has 17.
+size_t SignificantDigits(const std::string &s) {
+	std::string digits;
+	auto point = s.find('.');
+	for (char c : s) {
+		if (c >= '0' && c <= '9') {
+			digits += c;
+		}
+	}
+	auto first = digits.find_first_not_of('0');
+	if (first == std::string::npos) {
+		return 0;
+	}
+	auto last = point == std::string::npos ? digits.size() - 1 : digits.find_last_not_of('0');
+	return last - first + 1;
+}
+
+//! Parses a number field into its canonical text. Amounts have at most two places (BR-DEC-*). Other numbers may have
+//! more (a price per kWh in KoSIT's 03.05a has 0.0612323740), but 15 or more significant digits are the noise of a
+//! DOUBLE (0.1 + 0.2 = 0.30000000000000004), not a value anyone set.
+bool Number(std::string &field, const std::string &at, const std::string &term, Num kind, Problems &pr,
+            Decimal *out = nullptr) {
 	if (field.empty()) {
+		return false;
+	}
+	if (field.size() > 40) { // before parsing: arithmetic on a million digits would hang the check
+		pr.Add("write.value", at, term + ": " + std::to_string(field.size()) + " characters is not a number an invoice can hold");
 		return false;
 	}
 	Decimal d;
 	if (!Decimal::Parse(field, d)) {
-		pr.Add("write.value", at,
-		       std::string(term) + ": '" + field + "' is not a number; write it with a point and no thousands separator, e.g. 1234.56");
+		if (field.find_first_of("eE") != std::string::npos && field.find_first_of("0123456789") != std::string::npos) {
+			pr.Add("write.value", at,
+			       term + ": " + field + " is a DOUBLE in scientific notation; use a DECIMAL column: CAST(x AS DECIMAL(18, 6))");
+		} else {
+			pr.Add("write.value", at,
+			       term + ": '" + field + "' is not a number; write it with a point and no thousands separator, e.g. 1234.56");
+		}
 		return false;
 	}
 	if (kind == Num::Amount && d.Places() > 2) {
 		pr.Add("write.value", at,
-		       std::string(term) + ": " + field + " has " + std::to_string(d.Places()) +
+		       term + ": " + field + " has " + std::to_string(d.Places()) +
 		           " decimal places, an amount may have two (BR-DEC); round it with round(x, 2)");
+		return false;
+	}
+	if (kind != Num::Amount && d.Places() > 0 && SignificantDigits(field) >= 15) {
+		pr.Add("write.value", at,
+		       term + ": " + field + " has " + std::to_string(SignificantDigits(field)) +
+		           " significant digits, the noise of a DOUBLE column; use a DECIMAL column: round(x, 4)::DECIMAL(18, 4)");
 		return false;
 	}
 	field = d.ToString(kind == Num::Amount ? 2 : 0);
@@ -346,6 +470,11 @@ void DateField(std::string &field, const std::string &at, const char *term, Prob
 		static const int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
 		ok = y >= 1900 && y <= 2999 && m >= 1 && m <= 12 && day >= 1 &&
 		     day <= days[m - 1] + (m == 2 && LeapYear(y) ? 1 : 0);
+	}
+	if (!ok && field.size() > 10 && (field[10] == ' ' || field[10] == 'T')) { // a TIMESTAMP with a time of day
+		pr.Add("write.value", at, std::string(term) + ": '" + field + "' has a time of day; an invoice date is a day: cast the "
+		                          "column with ::DATE (for TIMESTAMPTZ first take it to your time zone with timezone('Europe/Berlin', x))");
+		return;
 	}
 	if (!ok) {
 		pr.Add("write.value", at, std::string(term) + ": '" + field + "' is not a date; write it as 2026-12-31 (a DATE column, or 'YYYY-MM-DD')");
@@ -391,13 +520,16 @@ std::string Hint(CodeList list, const std::string &value) {
 	}
 }
 
-void Code(const std::string &value, CodeList list, const std::string &at, const char *term, Problems &pr) {
+//! True when the value is empty or in the list; otherwise reports write.code with the remedy.
+bool Code(const std::string &value, CodeList list, const std::string &at, const char *term, Problems &pr) {
 	if (value.empty() || InCodeList(list, value)) {
-		return;
+		return true;
 	}
 	auto &info = Info(list);
 	pr.Add("write.code", at,
-	       std::string(term) + ": '" + value + "' is not a " + info.what + " (" + info.rule + ")" + Hint(list, value));
+	       std::string(term) + ": '" + value + "' is not " + (std::string(info.what).rfind("ISO", 0) == 0 ? "an " : "a ") +
+	           info.what + " (" + info.rule + ")" + Hint(list, value));
+	return false;
 }
 
 //! XRechnung's Skonto line (BR-DE-18): #SKONTO#TAGE=n#PROZENT=n.nn#[BASISBETRAG=-n.nn#]
@@ -452,6 +584,35 @@ bool Gln(const std::string &v) {
 		sum += (v[i] - '0') * (from_right % 2 == 0 ? 3 : 1);
 	}
 	return (10 - sum % 10) % 10 == v.back() - '0';
+}
+
+//! XR-EMAIL-REGEX of XRechnung: ^[^@\s]+@([^@.\s]+\.)+[^@.\s]+$ (after normalize-space).
+bool EmailLike(const std::string &raw) {
+	auto b = raw.find_first_not_of(" \t\r\n"), e = raw.find_last_not_of(" \t\r\n");
+	if (b == std::string::npos) {
+		return false;
+	}
+	std::string m = raw.substr(b, e - b + 1);
+	auto at = m.find('@');
+	if (at == 0 || at == std::string::npos || m.find('@', at + 1) != std::string::npos ||
+	    m.find_first_of(" \t\r\n") != std::string::npos) {
+		return false;
+	}
+	auto domain = m.substr(at + 1);
+	size_t start = 0, parts = 0;
+	while (true) {
+		auto dot = domain.find('.', start);
+		auto part = domain.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+		if (part.empty()) {
+			return false;
+		}
+		parts++;
+		if (dot == std::string::npos) {
+			break;
+		}
+		start = dot + 1;
+	}
+	return parts >= 2;
 }
 
 //! An absolute URL: a scheme (letter, then letters, digits, +, -, .), "://", and something after it.
@@ -648,11 +809,9 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			s.clear();
 			return;
 		}
-		for (unsigned char c : s) {
-			if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') {
-				pr.Add("write.value", at, "contains a control character (code " + std::to_string(c) + ") that XML cannot hold; remove it");
-				break;
-			}
+		auto why = NotXmlText(s);
+		if (!why.empty()) {
+			pr.Add("write.value", at, "the text " + why + "; remove it or fix the encoding at the source");
 		}
 	});
 	DropAbsentEntries(v);
@@ -665,20 +824,20 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		};
 		auto has = [&](const char *part) { return at.find(part) != std::string::npos; };
 		if (ends("_date") || ends(".date") || ends("period_start") || ends("period_end")) {
-			DateField(s, at, at.c_str(), pr);
+			DateField(s, at, TermOf(at).c_str(), pr);
 		} else if (ends("quantity") || ends("base_quantity")) {
-			Number(s, at, at.c_str(), Num::Quantity, pr);
+			Number(s, at, TermOf(at), Num::Quantity, pr);
 		} else if (ends(".rate") || ends("vat_rate")) {
 			Decimal d;
-			if (Number(s, at, at.c_str(), Num::Rate, pr, &d) && ZERO < d && d < Decimal(1)) {
-				pr.Add("write.value", at, at + ": " + s + " means " + s + " %; for 19 % write 19");
+			if (Number(s, at, TermOf(at), Num::Rate, pr, &d) && ZERO < d && d < Decimal(1)) {
+				pr.Add("write.value", at, TermOf(at) + ": " + s + " means " + s + " %; for 19 % write 19");
 			}
 		} else if (ends("percent")) {
-			Number(s, at, at.c_str(), Num::Percent, pr);
+			Number(s, at, TermOf(at), Num::Percent, pr);
 		} else if (has("price.net") || has("price.gross") || has("price.discount")) {
-			Number(s, at, at.c_str(), Num::Price, pr);
+			Number(s, at, TermOf(at), Num::Price, pr);
 		} else if (has("totals.") || ends("amount") || ends("base_amount") || ends(".taxable") || ends(".tax")) {
-			Number(s, at, at.c_str(), Num::Amount, pr);
+			Number(s, at, TermOf(at), Num::Amount, pr);
 		}
 	});
 	if (pr.HasErrors()) {
@@ -759,6 +918,10 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			}
 		}
 		Code(p.legal_id.scheme, CodeList::Icd, at + ".legal_id.scheme", "legal registration scheme (ISO 6523 ICD)", pr);
+		if (!p.vat_id.empty() && (p.vat_id.size() < 3 || !InCodeList(CodeList::VatPrefix, p.vat_id.substr(0, 2)))) {
+			pr.Add("write.value", at + ".vat_id", "a VAT identifier starts with its country code, in capitals: DE123456789, "
+			                                      "ATU12345678, EL for Greece (BT-31, BT-48, BT-63, BR-CO-09)");
+		}
 		Code(p.electronic_address.scheme, peppol ? CodeList::PeppolEas : CodeList::Eas, at + ".electronic_address.scheme",
 		     "electronic address scheme (EAS)", pr);
 		if (peppol) { // PEPPOL-COMMON-R040
@@ -822,6 +985,15 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		need(v.seller.contact.name, "seller.contact.name", "a contact at the seller: name (BT-41, BR-DE-5)");
 		need(v.seller.contact.phone, "seller.contact.phone", "a contact at the seller: phone (BT-42, BR-DE-6)");
 		need(v.seller.contact.email, "seller.contact.email", "a contact at the seller: email (BT-43, BR-DE-7)");
+		auto &ph = v.seller.contact.phone;
+		if (!ph.empty() && std::count_if(ph.begin(), ph.end(), [](char c) { return c >= '0' && c <= '9'; }) < 3) {
+			pr.Add("write.value", "seller.contact.phone", "a phone number has at least three digits (BT-42, BR-DE-27)",
+			       Severity::Warning);
+		}
+		if (!v.seller.contact.email.empty() && !EmailLike(v.seller.contact.email)) {
+			pr.Add("write.value", "seller.contact.email", "an email address looks like name@domain.example (BT-43, BR-DE-28)",
+			       Severity::Warning);
+		}
 		need(v.buyer.address.city, "buyer.address.city", "the buyer's city (BT-52, BR-DE-8)");
 		need(v.buyer.address.postcode, "buyer.address.postcode", "the buyer's post code (BT-53, BR-DE-9)");
 		auto &dp = v.delivery.party.address;
@@ -866,6 +1038,8 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			ids[l.id].push_back(i);
 		}
 	}
+	// the parent is the nearest preceding line with that id; -2 when the only ones come later (the writers and readers
+	// keep the line order, so a parent after its sub-line would be read as another tree)
 	auto parent_of = [&](size_t i) -> long {
 		auto it = ids.find(v.lines[i].parent_line_id);
 		if (it == ids.end()) {
@@ -877,12 +1051,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 				best = static_cast<long>(k);
 			}
 		}
-		for (auto k : it->second) {
-			if (best < 0 && k != i) {
-				best = static_cast<long>(k);
-			}
-		}
-		return best;
+		return best < 0 ? -2 : best;
 	};
 	std::vector<bool> sub_line(v.lines.size(), false);
 	for (size_t i = 0; i < v.lines.size(); i++) { // sub-lines: the parent exists, no cycle
@@ -893,6 +1062,12 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		std::set<size_t> seen {i};
 		for (size_t at = i; !v.lines[at].parent_line_id.empty();) {
 			auto parent = parent_of(at);
+			if (parent == -2) {
+				pr.Add("write.value", Idx("lines", at) + ".parent_line_id",
+				       "parent line '" + v.lines[at].parent_line_id + "' comes after this line; order the lines so that "
+				       "a parent comes before its sub-lines");
+				break;
+			}
 			if (parent < 0) {
 				pr.Add("write.value", Idx("lines", at) + ".parent_line_id",
 				       "parent line '" + v.lines[at].parent_line_id + "' does not exist");
@@ -965,6 +1140,17 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		if (!l.price.base_quantity.empty() && !(ZERO < Dec(l.price.base_quantity))) {
 			pr.Add("write.value", at + ".price.base_quantity", "the price base quantity must be above zero (PEPPOL-EN16931-R121)");
 		}
+		for (size_t k = 0; k < l.item.attributes.size(); k++) { // BR-54
+			auto &a = l.item.attributes[k];
+			auto where = Idx(at + ".item.attributes", k);
+			if (a.name.empty()) {
+				pr.Missing(where + ".name", "an item attribute needs its name (BT-160, BR-54); give it or leave the attribute out");
+			}
+			if (a.value.empty()) {
+				pr.Missing(where + ".value", "item attribute '" + a.name + "' needs its value (BT-161, BR-54); give it or leave "
+				                             "the attribute out");
+			}
+		}
 		// VAT of the line
 		if (l.vat.category.empty()) {
 			pr.Missing(at + ".vat.category", "a line needs its VAT category (BT-151, BR-CO-04): S standard rate, Z zero, E exempt, "
@@ -991,8 +1177,19 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		Decimal adjust;
 		for (size_t k = 0; k < l.allowances_charges.size(); k++) {
 			auto &a = l.allowances_charges[k];
-			AllowanceAmount(a, Idx(at + ".allowances_charges", k), pr, peppol || xr);
+			auto where = Idx(at + ".allowances_charges", k);
+			AllowanceAmount(a, where, pr, peppol || xr);
 			adjust = adjust + (a.is_charge ? Dec(a.amount) : -Dec(a.amount));
+			// a line allowance has no VAT of its own in EN 16931: one that is given must be the line's
+			if (Code(a.vat_category, CodeList::VatCategory, where + ".vat_category", "VAT category", pr) &&
+			    !a.vat_category.empty() && a.vat_category != l.vat.category) {
+				pr.Add("write.value", where + ".vat_category", "a line allowance or charge has the VAT category of its line (" +
+				                                               l.vat.category + "), not " + a.vat_category + "; leave it NULL");
+			}
+			if (!a.vat_rate.empty() && !l.vat.rate.empty() && Dec(a.vat_rate) != Dec(l.vat.rate)) {
+				pr.Add("write.value", where + ".vat_rate", "a line allowance or charge has the VAT rate of its line (" +
+				                                           l.vat.rate + "), not " + a.vat_rate + "; leave it NULL");
+			}
 		}
 		if (!l.quantity.empty() && !l.price.net.empty()) {
 			Decimal base = l.price.base_quantity.empty() ? Decimal(1) : Dec(l.price.base_quantity);
@@ -1028,6 +1225,9 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		}
 		if (a.vat_rate.empty() && Fixed0(a.vat_category) && a.vat_category != "O") {
 			a.vat_rate = "0";
+		} else if (a.vat_rate.empty() && !a.vat_category.empty() && a.vat_category != "O") {
+			pr.Missing(at + ".vat_rate", "a document allowance or charge in VAT category " + a.vat_category +
+			                                 " needs its VAT rate (BT-96, BT-103), e.g. 19");
 		}
 	}
 

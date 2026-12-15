@@ -48,7 +48,9 @@ FROM inv_lines GROUP BY number;
 Pitfalls to catch while building it:
 - **LEFT JOIN of lines:** use `list(...) FILTER (WHERE l.pos IS NOT NULL)`, or an invoice without lines gets one line
   of NULLs.
-- **Amounts:** use DECIMAL, not DOUBLE. A DOUBLE amount is rejected; cast with `round(x, 2)::DECIMAL(18,2)`.
+- **Numbers:** use DECIMAL, not DOUBLE. DOUBLE noise (0.30000000000000004, `1e-07`) is rejected: amounts may have two
+  places; prices, quantities and rates with 15 or more significant digits are taken for DOUBLE noise. Cast with `round(x, 2)::DECIMAL(18,2)`, prices with `::DECIMAL(18,4)`.
+- **Dates:** DATE columns; a TIMESTAMP with a time of day is rejected, cast with `::DATE`.
 - **Rates:** in percent: `19`, not `0.19`.
 - **Units:** UN/ECE codes. Pieces are `H87` or `C62`, hours `HUR`, a flat rate `LS`; German `Stk` is rejected.
 - **Countries:** ISO 3166 codes (`DE`, not `Deutschland`).
@@ -97,7 +99,7 @@ SELECT number, totals.tax, totals.payable FROM read_invoice('out/xrechnung/*.xml
 - **Formats:** `xrechnung` (UBL default; `syntax 'cii'`), `peppol`, `ubl`, `cii` (EN 16931; Factur-X EXTENDED is kept).
 - **Target:** a directory (created if missing; one file per invoice, named after the number with unsafe characters
   as `_`), or one `.xml` file for exactly one invoice.
-- **Options:** `file_column 'col'` names the files. `OVERWRITE` replaces existing files, which are refused otherwise.
+- **Options:** `file_column 'col'` names the files. `OVERWRITE` replaces existing files of the same name (local and `s3://`), which are refused otherwise; other files stay.
 - **All or nothing:** every invoice is checked and staged before any file appears. One bad invoice writes nothing.
 - **One document as text** (for an API): `to_xrechnung(b)`, `to_peppol(b)`, `to_ubl(b)`, `to_cii(b)`, with `syntax :=` and
   `allow_lossy :=`. A problem fails the query, so check first.

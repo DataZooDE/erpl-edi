@@ -62,6 +62,7 @@ process_tests:
 	scripts/test_hostile_ulimit.sh
 	scripts/test_remote.sh
 	scripts/test_telemetry_optout.sh
+	scripts/test_copy_permissions.sh
 	uv run --script scripts/test_interrupt.py
 
 .PHONY: fixtures fixtures_verify

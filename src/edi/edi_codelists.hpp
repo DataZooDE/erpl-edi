@@ -8,11 +8,11 @@ namespace edi {
 
 enum class CodeList { DocumentType, CreditNoteType, Currency, TaxPointCode, ReferenceScheme, NoteSubject, Icd, ItemClassification, Country,
                       PaymentMeans, VatCategory, AllowanceReason, ChargeReason, Vatex, Unit, Mime, Eas,
-                      PeppolEas };
+                      PeppolEas, VatPrefix };
 
 struct CodeListInfo {
 	const char *name;
-	const char *rule; // the BR-CL rule that checks it
+	const char *rule; // the BR-CL (or BR-CO-09) rule that checks it
 	const char *what; // e.g. "ISO 3166-1 alpha-2 country"
 	const char *const *codes; // sorted (byte order)
 	size_t count;

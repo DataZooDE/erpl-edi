@@ -32,12 +32,13 @@ LISTS = {
     "Mime": ("BR-CL-24", "MIME type of an attachment"),
     "Eas": ("BR-CL-25", "CEF EAS electronic address scheme"),
     "PeppolEas": ("PEPPOL-EN16931-CL008", "Peppol electronic address scheme"),
+    "VatPrefix": ("BR-CO-09", "VAT identifier country prefix (ISO 3166-1 alpha-2, EL for Greece)"),
 }
 
 
 def tests(xsl):
     out = {}
-    for m in re.finditer(r'<svrl:failed-assert[^>]*id="(BR-CL-\d+)"[^>]*>\s*<xsl:attribute name="test">(.*?)</xsl:attribute>', xsl, re.S):
+    for m in re.finditer(r'<svrl:failed-assert[^>]*id="(BR-CL-\d+|BR-CO-09)"[^>]*>\s*<xsl:attribute name="test">(.*?)</xsl:attribute>', xsl, re.S):
         out.setdefault(m.group(1), m.group(2).replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">"))
     return out
 

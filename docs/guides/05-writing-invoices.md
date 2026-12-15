@@ -45,8 +45,13 @@ GROUP BY ALL;
 
 - **Lines from a LEFT JOIN:** an invoice without lines would get one line of NULLs. Write
   `list({…}) FILTER (WHERE l.pos IS NOT NULL)`; `check_invoice` reports an empty `lines` as `write.missing`.
-- **Amounts:** use DECIMAL or integers. A DOUBLE such as `0.1 + 0.2` is rejected (`write.value`) with the remedy
-  `round(x, 2)`, because the file would otherwise carry 0.30000000000000004.
+- **Numbers:** use DECIMAL or integers. A DOUBLE such as `0.1 + 0.2` arrives as 0.30000000000000004 and is rejected
+  (`write.value`): an amount may have two decimal places, and a price, quantity or rate with 15 or more significant digits is taken
+  for DOUBLE noise. The message names the term
+  (`the net price (BT-146)`) and the remedy, `round(x, 2)` for amounts or a cast to `DECIMAL(18, 4)`. A DOUBLE that
+  prints in scientific notation (`1e-07`) gets the same remedy.
+- **Dates:** a DATE column. A TIMESTAMP at midnight is taken as its day; one with a time of day is an error that says
+  to cast with `::DATE`.
 - **A column that is not part of the invoice** (an ERP key, a file name) is an error at bind time that names it and
   offers `SELECT * EXCLUDE (…)`. A misspelt name gets the nearest field (`curency` → `currency`), and common words get
   their place (`zip` → `address.postcode`).
@@ -70,7 +75,7 @@ SELECT number, totals.line_net, totals.tax, totals.payable
 FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
 ```
 
-`check_invoice` returns one row per problem as a list of STRUCT(severity, rule, location, message), the same shape as
+`check_invoice` returns one row per problem as a list of STRUCT(kind, severity, rule, location, message), the same shape as
 the `warnings` of `read_invoice`. An empty list means the invoice can be written:
 
 ```sql
@@ -120,9 +125,14 @@ SELECT parse_filename(file) FROM glob('out/xrechnung/*');
   (`RE/2026/001` → `RE_2026_001.xml`). `file_column 'col'` takes the name from a column of the query instead; that name
   must already be safe. Two invoices with the same name, also if they differ only in case, are an error.
 - **Existing files** are an error unless the statement says `OVERWRITE` (or `OVERWRITE_OR_IGNORE`):
-  `(FORMAT xrechnung, OVERWRITE)`.
+  `(FORMAT xrechnung, OVERWRITE)`. Both replace the files of the same name and leave every other file in the
+  directory alone; unlike Parquet's `OVERWRITE`, nothing else is deleted. This holds for `s3://` targets too: each
+  file is looked up before anything is written.
 - **All or nothing for the data:** every invoice is checked, written and validated against the XSD into a staging
-  directory next to the target before the first file appears. One bad invoice among a thousand writes none.
+  directory (inside the target if it exists, else next to it; for remote targets in the temp directory) before the
+  first file appears. One bad invoice among a thousand writes none. When several invoices fail, the error lists the
+  kinds of problem first, each with the number of invoices it hits (`412 × lines[].unit [write.code]: …`), then a few
+  examples, and ends with a GROUP BY query that gives the full count per kind.
   Publication then renames file by file; if that fails part-way, the error says how many files were published.
 
 ```sql
