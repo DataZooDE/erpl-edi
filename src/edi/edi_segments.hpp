@@ -43,6 +43,7 @@ public:
 	std::string_view Qualifier() const { return Get(0, 0); }
 	uint64_t offset() const; // byte offset of the segment's tag in the file
 	size_t index() const { return index_; }
+	const EdiMessage &message() const { return *message_; }
 
 private:
 	const EdiMessage *message_;
@@ -114,6 +115,12 @@ bool LooksLikeX12(ByteView bytes);
 //! UNA or ISA, an unsupported character set. Message-level problems end up in EdiMessage::failed/error.
 std::vector<EdiInterchange> ParseEdifact(ByteView bytes, ParseContext &ctx);
 std::vector<EdiInterchange> ParseX12(ByteView bytes, ParseContext &ctx);
+
+//! validate_document's severity for an EDI rule: true for what a trading partner rejects (counts and control
+//! references that disagree, cut-off messages, unknown tags, segments out of order, a wrong CTT line count), false for
+//! what we read through (line breaks, a charset that does not match the bytes, no envelope): a warning there, whatever
+//! its severity on read. The one list of such rules; docs/guides/03-errors.md documents each.
+bool EdiValidationError(std::string_view rule);
 
 //! At most this many diagnostics in one list (an interchange's, a message's, a mapped invoice's): a hostile file must not
 //! make the diagnostics the problem (ADR 0006, decision 2). The last entry then says that more were dropped.

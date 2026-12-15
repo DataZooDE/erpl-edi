@@ -2,6 +2,7 @@
 // samples (the segment each value comes from is quoted); synthetic files are built so that the expected value is
 // known from how the input is constructed, never from parser output.
 #include "catch.hpp"
+#include "test_timing.hpp"
 #include "edi_core.hpp"
 #include "edi_segments.hpp"
 #include "edi_tokenise.hpp"
@@ -16,6 +17,8 @@
 using namespace edi;
 
 namespace {
+using edi_test::Budget;
+using edi_test::Seconds;
 
 std::string Slurp(const std::string &path) {
 	std::ifstream f(path, std::ios::binary);
@@ -55,9 +58,6 @@ Diagnostic MessageError(const std::string &bytes, size_t index = 0) {
 	return ics[0].messages[index].error;
 }
 
-double Seconds(std::chrono::steady_clock::time_point t0) {
-	return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-}
 
 std::string Pad(std::string s, size_t width) {
 	s.resize(width, ' ');
@@ -679,7 +679,7 @@ TEST_CASE("x12: 60 MB without a terminator is refused fast", "[x12][hostile]") {
 	auto d = MessageError(head + std::string(60u << 20, 'A'));
 	CHECK(d.kind == DiagKind::Limit);
 	CHECK(d.rule == "limit.edi_segment");
-	CHECK(Seconds(t0) < 2.0);
+	CHECK(Seconds(t0) < Budget(2.0));
 	// before any transaction set it is a file error
 	d = Refusal(Isa() + "GS*IN*S*R*20240131*1230*1*X*004010~REF*" + std::string(60u << 20, 'A'));
 	CHECK(d.rule == "limit.edi_segment");
@@ -696,7 +696,7 @@ TEST_CASE("x12: 60 MB of separators is refused fast", "[x12][hostile]") {
 		d = MessageError(head + std::string(60u << 20, sep) + "~");
 		CHECK(d.kind == DiagKind::Limit);
 		CHECK(d.rule == "limit.edi_segment");
-		CHECK(Seconds(t0) < 3.0);
+		CHECK(Seconds(t0) < Budget(3.0));
 	}
 }
 
@@ -745,7 +745,7 @@ TEST_CASE("x12: whitespace of 60 MB between segments is cheap", "[x12][hostile]"
 	auto t0 = std::chrono::steady_clock::now();
 	auto ics = Parse(File("ST*810*0001~BIG*1*2~" + std::string(60u << 20, ' ') + "SE*3*0001~"));
 	CHECK(ics[0].messages[0].SegmentCount() == 3);
-	CHECK(Seconds(t0) < 3.0);
+	CHECK(Seconds(t0) < Budget(3.0));
 }
 
 // ---- fuzz: only EdiError or a result, accessors stay inside the buffers -------------------------------------------
@@ -919,7 +919,7 @@ TEST_CASE("x12: a limit outside a transaction set stays a file error", "[x12][li
 TEST_CASE("x12: a 60 MB segment inside a set is skipped fast and not stored", "[x12][limits][hostile]") {
 	auto t0 = std::chrono::steady_clock::now();
 	auto ics = Parse(File(Set("0001") + Set("0002", "REF*" + std::string(60u << 20, 'A')) + Set("0003")));
-	CHECK(Seconds(t0) < 1.0);
+	CHECK(Seconds(t0) < Budget(1.0));
 	REQUIRE(ics[0].messages.size() == 3);
 	CHECK(ics[0].messages[1].error.rule == "limit.edi_segment");
 	CHECK(ics[0].messages[1].text.size() < 1000);

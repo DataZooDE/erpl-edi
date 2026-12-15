@@ -329,7 +329,8 @@ description and example.
   `xrechnung.xml` or `order-x.xml`, and otherwise for an XML attached as `Alternative` or `Data`. A PDF
   with more than one gives the warning `pdf.multiple_candidates`; `pdf_attachments` lists them all.
 - **EDI reads invoices only, and checks only the envelope.** INVOIC and 810 map into the model; other messages are
-  `unmapped` with their segments in `raw` and `edi_segments()`. `validate_document` checks counts, references and
+  rows of `read_document` (`unmapped`; `not_an_invoice` in `read_invoice`) with their segments in `raw` and
+  `edi_segments()`. `validate_document` checks counts, references and
   cut-off messages, not yet the segment order of each message. Writing EDI is planned.
 - **Encrypted PDFs are refused** (`pdf.encrypted`; an error row with `ignore_errors := true`).
 - **Formats without a mapping yet** (ZUGFeRD 1.0, Order-X) are detected and read into `raw`. The row

@@ -34,6 +34,11 @@ struct ParsedDocument {
 	//! are kept, the other messages are read. XML and PDF documents fail as a whole (EdiError) instead.
 	bool failed = false;
 	Diagnostic error;
+	//! EDI: the first `envelope_warnings` entries of `warnings` are the interchange's (UNZ/IEA counts, charset), copied
+	//! onto every message so that each row's status shows them. `first_of_interchange` marks the one message that
+	//! validate_document reports them for, once, as an envelope row.
+	size_t envelope_warnings = 0;
+	bool first_of_interchange = false;
 };
 
 //! Parse every business document in `bytes` (one for XML and PDF; one per message for EDIFACT and X12, across all

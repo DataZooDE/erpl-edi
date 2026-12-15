@@ -135,6 +135,17 @@ bool ImpliedDecimal(std::string_view text, int places, std::string &out) {
 
 namespace edi {
 
+bool EdiValidationError(std::string_view rule) {
+	static const char *const errors[] = {"edi.syntax.count", "edi.syntax.reference", "edi.syntax.truncated",
+	                                     "edi.syntax.tag",   "edi.syntax.structure", "edi.structure.line_count"};
+	for (auto *e : errors) {
+		if (rule == e) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void AddEdiDiagnostic(std::vector<Diagnostic> &list, Diagnostic d) {
 	if (list.size() + 1 < kMaxEdiDiagnostics) {
 		list.push_back(std::move(d));
@@ -150,15 +161,26 @@ void AddEdiDiagnostic(std::vector<Diagnostic> &list, Diagnostic d) {
 }
 
 EdiElements Elements(const EdiSegmentRef &segment) {
+	// one pass: the values are in (element, repetition, component) order and absent positions stay "". Counting per
+	// element and repetition instead was quadratic (99 elements × 999 repetitions took seconds).
+	const auto &m = segment.message();
+	const auto &s = m.segments[segment.index()];
 	EdiElements out(segment.ElementCount());
-	for (size_t e = 0; e < out.size(); e++) {
-		out[e].resize(std::max<size_t>(1, segment.RepetitionCount(e)));
-		for (size_t r = 0; r < out[e].size(); r++) {
-			auto n = std::max<size_t>(1, segment.ComponentCount(e, r));
-			for (size_t c = 0; c < n; c++) {
-				out[e][r].emplace_back(segment.Get(e, c, r));
-			}
+	for (auto &e : out) {
+		e.resize(1, std::vector<std::string>(1));
+	}
+	std::string_view text(m.text);
+	for (uint32_t i = 0; i < s.value_count; i++) {
+		const auto &v = m.values[s.first_value + i];
+		auto &element = out[v.element];
+		if (element.size() <= v.repetition) {
+			element.resize(static_cast<size_t>(v.repetition) + 1, std::vector<std::string>(1));
 		}
+		auto &repetition = element[v.repetition];
+		if (repetition.size() <= v.component) {
+			repetition.resize(static_cast<size_t>(v.component) + 1);
+		}
+		repetition[v.component] = std::string(text.substr(v.start, v.length));
 	}
 	return out;
 }

@@ -389,3 +389,13 @@ TEST_CASE("mapper warnings are capped", "[edi_map]") {
 	CHECK(r.warnings[0].size() == kMaxEdiDiagnostics);
 	CHECK(r.warnings[0].back().rule == "edi.diagnostics_capped");
 }
+
+TEST_CASE("X12 CTT01 is checked against the IT1 lines", "[edi_map]") {
+	auto ok = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*10", "TDS*1000", "CTT*1"}), true);
+	CHECK(Count(ok.warnings[0], "edi.structure.line_count") == 0);
+	auto bad = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*10", "TDS*1000", "CTT*999"}), true);
+	auto *w = Find(bad.warnings[0], "edi.structure.line_count", "999");
+	REQUIRE(w != nullptr);
+	CHECK(w->kind == DiagKind::EdiStructure);
+	CHECK(EdiValidationError(w->rule)); // an error row in validate_document
+}

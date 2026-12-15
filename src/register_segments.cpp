@@ -7,6 +7,7 @@
 #include "edi_files.hpp"
 
 #include "edi_segments.hpp"
+#include "edi_tokenise.hpp"
 
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -112,13 +113,12 @@ void ReadSegments(ClientContext &context, const SegmentsBindData &bind, const st
 		edi::ByteView view(bytes);
 		edi::ParseContext ctx(FileLimits(context, bind.maximum_object_size, bytes.size()));
 		ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
-		bool edifact = edi::LooksLikeEdifact(view);
-		if (!edifact && !edi::LooksLikeX12(view)) {
+		if (!edi::LooksLikeEdifact(view) && !edi::LooksLikeX12(view)) {
 			throw InvalidInputException("%s: %s: not an EDIFACT or X12 file (it does not start with UNA, UNB, UNH or "
 			                            "ISA) [edi.syntax.not_edi]; read_document reads XML and PDF",
 			                            CALLER, path);
 		}
-		auto interchanges = edifact ? edi::ParseEdifact(view, ctx) : edi::ParseX12(view, ctx);
+		auto interchanges = edi::ParseEdiInterchanges(view, ctx); // EDIFACT and X12 may share a file
 		int64_t document_index = 0;
 		for (auto &ic : interchanges) {
 			auto first = out.rows.size();

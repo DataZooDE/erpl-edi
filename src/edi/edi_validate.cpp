@@ -1,4 +1,5 @@
 #include "edi_validate.hpp"
+#include "edi_segments.hpp"
 
 #include "edi_document.hpp"
 #include "edi_xsd.hpp"
@@ -79,6 +80,15 @@ namespace {
 //! EDI (ADR 0006, decision 9): the envelope and message checks the tokeniser made. Counts and control references
 //! that disagree are errors (a partner rejects them); quirks we read through (line breaks, a charset that does not
 //! match the bytes, no envelope) are warnings. A message that could not be read is its error row.
+void AddEdiRow(const Diagnostic &w, DocumentValidation &v) {
+	if (w.kind != DiagKind::EdiSyntax && w.kind != DiagKind::EdiStructure) {
+		return;
+	}
+	auto r = FromDiagnostic(w);
+	r.severity = EdiValidationError(w.rule) ? "error" : "warning";
+	v.rows.push_back(std::move(r));
+}
+
 void ValidateEdi(const ParsedDocument &doc, DocumentValidation &v) {
 	auto &d = doc.detection;
 	std::string type = d.root;
@@ -89,21 +99,22 @@ void ValidateEdi(const ParsedDocument &doc, DocumentValidation &v) {
 	if (doc.failed) {
 		v.rows.push_back(FromDiagnostic(doc.error));
 	}
-	static const char *const ERRORS[] = {"edi.syntax.count", "edi.syntax.reference", "edi.syntax.truncated",
-	                                     "edi.syntax.tag", "edi.syntax.structure"};
-	for (auto &w : doc.warnings) {
-		if (w.kind != DiagKind::EdiSyntax && w.kind != DiagKind::EdiStructure) {
-			continue;
-		}
-		auto r = FromDiagnostic(w);
-		r.severity = "warning";
-		for (auto *e : ERRORS) {
-			if (w.rule == e) {
-				r.severity = "error";
-			}
-		}
-		v.rows.push_back(std::move(r));
+	for (size_t i = doc.envelope_warnings; i < doc.warnings.size(); i++) { // the envelope's are EnvelopeRows
+		AddEdiRow(doc.warnings[i], v);
 	}
+}
+
+//! The interchange's findings, once per interchange, as a row without a document (document_index NULL).
+bool EnvelopeRows(const ParsedDocument &doc, DocumentValidation &v) {
+	if (!doc.first_of_interchange || doc.envelope_warnings == 0) {
+		return false;
+	}
+	v.file_level = true;
+	v.schema = doc.detection.syntax;
+	for (size_t i = 0; i < doc.envelope_warnings; i++) {
+		AddEdiRow(doc.warnings[i], v);
+	}
+	return !v.rows.empty();
 }
 } // namespace
 
@@ -146,7 +157,20 @@ std::vector<DocumentValidation> ValidateDocuments(ByteView bytes, ParseContext &
 		DocumentValidation v;
 		v.document_index = i;
 		if (docs[i].detection.container == "edi") {
+			DocumentValidation envelope;
+			if (EnvelopeRows(docs[i], envelope)) {
+				out.push_back(std::move(envelope));
+			}
 			ValidateEdi(docs[i], v);
+			if (forced) { // an XSD says nothing about an EDI message: refuse rather than report a clean result
+				ValidationRow r;
+				r.kind = "scope";
+				r.severity = "error";
+				r.rule = "validate.schema";
+				r.message = "schema := '" + schema + "' does not apply to " + v.schema +
+				            "; EDI messages are checked by their syntax rules, leave schema := out";
+				v.rows.push_back(std::move(r));
+			}
 			out.push_back(std::move(v));
 			continue;
 		}

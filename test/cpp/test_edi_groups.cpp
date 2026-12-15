@@ -1,6 +1,9 @@
 // Segment group tree (ADR 0006, decision 7) on hand-built messages: the tree must not depend on a tokeniser.
 #include "catch.hpp"
 #include "edi_groups.hpp"
+#include "test_timing.hpp"
+
+#include <chrono>
 
 using namespace edi;
 
@@ -78,4 +81,37 @@ TEST_CASE("X12 810: TDS closes the IT1 loop, SAC after TDS is the summary's", "[
 	CHECK(lines[0]->Children("SAC").size() == 1);
 	CHECK(tree.Segments(m, "SAC").size() == 1);
 	CHECK(tree.Segments(m, "TDS").size() == 1);
+}
+
+TEST_CASE("Elements: nesting with gaps, and linear time on a maximal segment", "[edi_groups]") {
+	ParseContext ctx;
+	std::string seg = "FTX+AAI+3++a:b::d*e+5";
+	auto ics = ParseEdifact(ByteView(std::string("UNA:+.?*'UNB+UNOC:4+S+R+260110:0900+1'UNH+1+INVOIC:D:96A:UN'") + seg +
+	                                 "'UNT+3+1'UNZ+1+1'"),
+	                        ctx);
+	auto el = Elements(ics.at(0).messages.at(0).Seg(1));
+	REQUIRE(el.size() == 5);
+	CHECK(el[0] == EdiElements::value_type {{"AAI"}});
+	CHECK(el[2] == EdiElements::value_type {{""}});
+	CHECK(el[3] == EdiElements::value_type {{"a", "b", "", "d"}, {"e"}});
+	CHECK(el[4] == EdiElements::value_type {{"5"}});
+
+	// 99 elements of 999 repetitions each (the crew's 7.97 s case), within every limit
+	std::string big = "FTX";
+	for (int e = 0; e < 99; e++) {
+		big += "+";
+		for (int r = 0; r < 999; r++) {
+			big += r ? "*x" : "x";
+		}
+	}
+	ParseContext ctx2;
+	auto start = std::chrono::steady_clock::now();
+	auto ics2 = ParseEdifact(ByteView(std::string("UNA:+.?*'UNB+UNOC:4+S+R+260110:0900+1'UNH+1+INVOIC:D:96A:UN'") + big +
+	                                  "'UNT+3+1'UNZ+1+1'"),
+	                         ctx2);
+	auto el2 = Elements(ics2.at(0).messages.at(0).Seg(1));
+	auto took = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	CHECK(el2.size() == 99);
+	CHECK(el2[98].size() == 999);
+	CHECK(took < edi_test::Budget(1.0));
 }

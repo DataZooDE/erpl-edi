@@ -122,7 +122,7 @@ read_invoice: files is NULL; pass a path, a glob such as 'inbox/**' or a list of
 statement error
 SELECT * FROM read_document('test/data/edge/*.xml', format := 'xrechnungg');
 ----
-read_document: unknown format 'xrechnungg' (use one of: auto, zugferd, xrechnung, peppol, order-x, ksef, cii, ubl) [read.option]
+read_document: unknown format 'xrechnungg' (use one of: auto, zugferd, xrechnung, peppol, order-x, ksef, cii, ubl, edifact, x12) [read.option]
 
 statement error
 SELECT * FROM read_invoice('test/data/edge/*.xml', maximum_object_size := 0);

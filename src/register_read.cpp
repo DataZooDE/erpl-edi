@@ -36,7 +36,8 @@ namespace {
 enum class Col { Filename, DocumentIndex, Status, Format, Syntax, Container, Version, Profile, Class, SpecificationId,
 	             Document, Raw, Warnings, Error, InvoiceField };
 
-const char *const FORMATS[] = {"auto", "zugferd", "xrechnung", "peppol", "order-x", "ksef", "cii", "ubl", nullptr};
+const char *const FORMATS[] = {"auto", "zugferd", "xrechnung", "peppol", "order-x", "ksef",
+                               "cii",  "ubl",     "edifact",   "x12",    nullptr};
 
 constexpr idx_t DEFAULT_MAXIMUM_OBJECT_SIZE = 16 * 1024 * 1024;
 //! A chunk stops taking new files once its files read and its rows keep this many bytes (memory is bounded by
@@ -293,7 +294,18 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 		auto docs = edi::ParseDocuments(edi::ByteView(bytes), ctx, options);
 		int64_t index = 0;
 		vector<ReadRow> parsed;
+		// format := 'edifact' / 'x12' filters the messages of an EDI file (ADR 0006, decision 9); a file without one
+		// matching message fails like any other format mismatch. document_index stays the position in the file.
+		bool filter_messages = (bind.format == "edifact" || bind.format == "x12") && !docs.empty() &&
+		                       docs[0].detection.container == "edi" &&
+		                       std::any_of(docs.begin(), docs.end(), [&](const edi::ParsedDocument &d) {
+			                       return FormatMatches(bind.format, d.detection);
+		                       });
 		for (auto &doc : docs) {
+			if (filter_messages && !FormatMatches(bind.format, doc.detection)) {
+				index++;
+				continue;
+			}
 			if (!FormatMatches(bind.format, doc.detection)) {
 				edi::Diagnostic d;
 				d.kind = edi::DiagKind::Parse;

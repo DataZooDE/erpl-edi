@@ -33,12 +33,14 @@ FROM read_invoice('test/data/committed/staedi/invoic_d97b.edi');
 ----
 true	true	true	true
 
-# UNB+UNOA says A-level characters, the bytes are UTF-8 (Ü): read as UTF-8, and the reader says so
+# UNB+UNOA says A-level characters, the bytes are UTF-8 (Ü): read as UTF-8, and the reader says so, as information
+# (real files nearly always do this and nobody can act on it; validate_document lists it as a warning)
 query TT
-SELECT status, list_contains([w.rule FOR w IN warnings], 'edi.syntax.charset_mismatch')
+SELECT [w.severity FOR w IN warnings IF w.rule = 'edi.syntax.charset_mismatch'][1],
+       list_contains([w.rule FOR w IN warnings], 'edi.syntax.charset_mismatch')
 FROM read_invoice('test/data/committed/staedi/invoic_d97b.edi');
 ----
-warning	true
+info	true
 
 # staedi D93A with UNA:+,? ' (decimal comma). MOA+66:19,9 / MOA+124:124,38 / MOA+128:901,78 / TAX+7+VAT+++:::16+S
 query TTTTT
@@ -47,12 +49,13 @@ FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi');
 ----
 9908001	true	true	true	true
 
-# RFF+ON:O0010001 / DTM+4:19999715:102: an order date with month 97 has no column, but the reader says it is wrong
+# RFF+ON:O0010001 / DTM+4:19999715:102: an order date with month 97 has no column, but the reader says it is wrong.
+# Locations count segments from 0 like edi_segments().segment_index: UNH 0, BGM 1, DTM 2, RFF 3, DTM 4.
 query T
 SELECT [w.location FOR w IN warnings IF w.rule = 'map.value' AND w.message LIKE '%19999715%']
 FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi');
 ----
-[segment 5 DTM+4]
+[segment 4 DTM+4]
 
 # smooks D03B: IMD+F++::::Collectors edition of The Hobbit with Tolkien?'s ... (released apostrophe), MOA+66:49.15
 query TTT
@@ -144,3 +147,65 @@ statement error
 SELECT * FROM edi_segments('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
 ----
 edi.syntax.not_edi
+
+# --- Story 5: one inbox file, both syntaxes (crew E1a) --------------------------------------------------------------
+
+# edi_edge/mixed_syntax.edi: EDIFACT INVOIC MIX-1 (MOA+9:20, CUX+2:EUR:4) then X12 810 MIX-2 (TDS*1500, no CUR: USD)
+query ITTTT
+SELECT document_index, syntax, number, totals.payable, currency
+FROM read_invoice('test/data/edi_edge/mixed_syntax.edi') ORDER BY document_index;
+----
+0	edifact	MIX-1	20.00	EUR
+1	x12	MIX-2	15.00	USD
+
+query IIT
+SELECT document_index, segment_index, tag FROM edi_segments('test/data/edi_edge/mixed_syntax.edi')
+WHERE tag IN ('UNB', 'ISA', 'BGM', 'BIG') ORDER BY byte_offset;
+----
+NULL	0	UNB
+0	1	BGM
+NULL	0	ISA
+1	1	BIG
+
+# format := filters the messages of an EDI file; document_index stays the position in the file.
+# invoice810_po850_dual.edi: GS*IN with ST*810*000000001 and ST*810*000000002, then GS*PO with ST*850*000191240
+query IT
+SELECT document_index, number FROM read_invoice('test/data/edi_edge/mixed_syntax.edi', format := 'x12');
+----
+1	MIX-2
+
+query IT
+SELECT document_index, class FROM read_document('test/data/committed/staedi/invoice810_po850_dual.edi',
+                                               format := 'x12') ORDER BY document_index;
+----
+0	invoice
+1	invoice
+2	order
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/stupidedi/004010__IN810__pass__1.edi', format := 'edifact');
+----
+detect.format_mismatch
+
+# --- Story 6: an envelope error is one finding, not one per message -------------------------------------------------
+
+# edi_edge/unz_count.edi: two complete messages, UNZ+5+7: one error row without a document
+query ITT
+SELECT document_index, severity, rule FROM validate_document('test/data/edi_edge/unz_count.edi')
+WHERE kind = 'edi-syntax' ORDER BY document_index NULLS FIRST;
+----
+NULL	error	edi.syntax.count
+
+# both invoices still carry it on read, so their status shows it
+query IT
+SELECT document_index, status FROM read_invoice('test/data/edi_edge/unz_count.edi') ORDER BY document_index;
+----
+0	warning
+1	warning
+
+# an XSD says nothing about EDI: schema := is refused, not silently ignored
+query TT
+SELECT severity, rule FROM validate_document('test/data/edi_edge/mixed_syntax.edi', schema := 'cii-en16931')
+WHERE rule = 'validate.schema' LIMIT 1;
+----
+error	validate.schema

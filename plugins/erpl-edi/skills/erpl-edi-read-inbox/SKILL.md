@@ -93,14 +93,16 @@ The daily job: every file a row, nothing fails the job, then book `ok`, review `
 
 ```sql
 CREATE OR REPLACE TABLE inbox_run AS
-SELECT filename, status, format, number, issue_date, seller.name AS seller, totals.payable, warnings, error
+SELECT filename, document_index, status, format, number, issue_date, seller.name AS seller, totals.payable,
+       warnings, error
 FROM read_invoice('test/data/committed/kosit/**', ignore_errors := true, allow_empty := true);
 
 SELECT status, count(*) FROM inbox_run GROUP BY ALL ORDER BY ALL;
 ```
 
 `status = 'ok'` means read, not approved. Before booking, check per invoice (guide 01 §6 has the query):
-no `validate_document` finding with `severity = 'error'` (join on `filename`); lines, VAT and payable add
+no `validate_document` finding with `severity = 'error'` (join on `filename` and `document_index`, and hold every
+invoice of a file that has an error row with a NULL `document_index`: the file or an EDI envelope is broken); lines, VAT and payable add
 up (`payable = tax_inclusive - prepaid + rounding`); and no duplicate (same `coalesce(seller.vat_id,
 seller.name)`, `number`, `currency`: the same invoice often arrives as PDF and XML). A NULL check holds
 the invoice. Credit notes (`type_code` 381 and other credit codes) carry positive amounts: negate them
@@ -116,9 +118,11 @@ read_invoice(getvariable('new_files'), ignore_errors := true, allow_empty := tru
 ## EDIFACT and X12
 
 `read_invoice` gives one row per message, so an EDI file with three invoices gives three rows (`document_index` 0,
-1, 2). INVOIC and 810 map into the same columns as XML; other messages are `unmapped`. Stated totals are kept; when
-the lines disagree the row has `map.totals`. A message cut off before UNT/SE is an error row that keeps its
-`document_index`, and the file's other messages are still read.
+1, 2). A file may mix EDIFACT and X12; `format := 'x12'` keeps one syntax. INVOIC and 810 map into the same
+columns as XML; other messages are `not_an_invoice` in `read_invoice` (`unmapped` in `read_document`). Stated totals
+are kept and checked: a mismatch gives `map.totals`, a check that could not be made the info `map.totals_unchecked`.
+A message cut off before UNT/SE, or over a limit, is an error row that keeps its `document_index`, and the file's
+other messages are still read. An X12 810 without `CUR` is in USD (info `map.assumed`).
 
 ```sql
 SELECT document_index, number, totals.payable, status,

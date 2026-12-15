@@ -1,4 +1,5 @@
 #include "edi_document.hpp"
+#include "edi_tokenise.hpp"
 #include "edi_segments.hpp"
 
 #include "edi_map.hpp"
@@ -233,12 +234,14 @@ std::string EdiClass(const std::string &type) {
 //! One row per message, across all interchanges (ADR 0006, decisions 6 and 8). Interchange warnings (UNZ count,
 //! charset) go on every message of that interchange: each row is read on its own.
 std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const ParseOptions &options) {
-	bool x12 = !LooksLikeEdifact(bytes);
-	auto interchanges = x12 ? ParseX12(bytes, ctx) : ParseEdifact(bytes, ctx);
+	auto interchanges = ParseEdiInterchanges(bytes, ctx); // a file may hold EDIFACT and X12 interchanges
 	std::vector<ParsedDocument> docs;
 	for (auto &ic : interchanges) {
+		bool x12 = ic.syntax == EdiSyntax::X12;
 		for (auto &m : ic.messages) {
 			ParsedDocument doc;
+			doc.envelope_warnings = ic.warnings.size();
+			doc.first_of_interchange = &m == &ic.messages.front();
 			auto &d = doc.detection;
 			d.format = d.syntax = x12 ? "x12" : "edifact";
 			d.container = "edi";
@@ -280,6 +283,7 @@ std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const Par
 		Diagnostic e;
 		e.kind = DiagKind::EdiSyntax;
 		e.rule = "edi.syntax.no_message";
+		bool x12 = !interchanges.empty() && interchanges.front().syntax == EdiSyntax::X12;
 		e.message = std::string("the ") + (x12 ? "X12 interchange has no transaction set (ST..SE)"
 		                                       : "EDIFACT interchange has no message (UNH..UNT)");
 		throw EdiError(std::move(e));

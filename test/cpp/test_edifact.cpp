@@ -2,6 +2,7 @@
 // real files (each test quotes the segment it comes from) or follow from how a synthetic input is built;
 // they never come from the tokeniser's own output.
 #include "catch.hpp"
+#include "test_timing.hpp"
 #include "edi_core.hpp"
 #include "edi_segments.hpp"
 
@@ -16,6 +17,8 @@
 using namespace edi;
 
 namespace {
+using edi_test::Budget;
+using edi_test::Seconds;
 
 const char *const kD97B = "test/data/committed/staedi/invoic_d97b.edi";
 const char *const kD97BWrapped = "test/data/committed/staedi/wrapped_invoic_d97b.edi";
@@ -113,9 +116,6 @@ Diagnostic MessageError(const std::string &bytes, size_t failed_index = 0, Limit
 	return ics[0].messages[failed_index].error;
 }
 
-double Seconds(std::chrono::steady_clock::time_point t0) {
-	return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-}
 
 // A small valid interchange to build hostile and broken variants from.
 const std::string kUnb = "UNB+UNOA:3+SENDER+RECEIVER+060515:1434+1'";
@@ -726,7 +726,7 @@ TEST_CASE("60 MB of ':' in one element hits the component cap fast and without a
 	long before = PeakRssKb();
 	auto t0 = std::chrono::steady_clock::now();
 	auto d = MessageError(hostile);
-	CHECK(Seconds(t0) < 5.0);
+	CHECK(Seconds(t0) < Budget(5.0));
 	CHECK(d.kind == DiagKind::Limit);
 	CHECK(d.rule == "limit.edi_components");
 	CHECK(PeakRssKb() - before < 100 * 1024); // not gigabytes: well below the input size twice over
@@ -737,7 +737,7 @@ TEST_CASE("60 MB of '*' with a repetition separator hits the repetition cap", "[
 	long before = PeakRssKb();
 	auto t0 = std::chrono::steady_clock::now();
 	auto d = MessageError(hostile);
-	CHECK(Seconds(t0) < 5.0);
+	CHECK(Seconds(t0) < Budget(5.0));
 	CHECK(d.kind == DiagKind::Limit);
 	CHECK(d.rule == "limit.edi_repetitions");
 	CHECK(PeakRssKb() - before < 100 * 1024);
@@ -756,7 +756,7 @@ TEST_CASE("60 MB of '+' hits the element cap, 60 MB of data without a separator 
 	CHECK(tag.rule == "edi.syntax.tag");
 	// outside a message the same is still a file error
 	CHECK(Refusal(kUnb + "b@d" + std::string(60u << 20, 'A')).rule == "limit.edi_segment");
-	CHECK(Seconds(t0) < 10.0);
+	CHECK(Seconds(t0) < Budget(10.0));
 }
 
 TEST_CASE("the caps are exact: 99 elements, 99 components, 999 repetitions", "[edifact][hostile]") {
@@ -992,7 +992,7 @@ TEST_CASE("a 60 MB segment inside a message is skipped fast and not stored", "[e
 	auto t0 = std::chrono::steady_clock::now();
 	long before = PeakRssKb();
 	auto ics = Parse(raw);
-	CHECK(Seconds(t0) < 1.0);
+	CHECK(Seconds(t0) < Budget(1.0));
 	REQUIRE(ics[0].messages.size() == 3);
 	CHECK(ics[0].messages[1].error.rule == "limit.edi_segment");
 	CHECK(ics[0].messages[1].values.size() < 20);
@@ -1004,7 +1004,7 @@ TEST_CASE("a 60 MB segment inside a message is skipped fast and not stored", "[e
 TEST_CASE("an unterminated 60 MB segment in the last message fails it and ends the file", "[edifact][limits][hostile]") {
 	auto t0 = std::chrono::steady_clock::now();
 	auto ics = Parse(kUnb + Msg("1") + "UNH+2+INVOIC:D:96A:UN'FTX+" + std::string(60u << 20, 'A'));
-	CHECK(Seconds(t0) < 1.0);
+	CHECK(Seconds(t0) < Budget(1.0));
 	REQUIRE(ics[0].messages.size() == 2);
 	CHECK_FALSE(ics[0].messages[0].failed);
 	CHECK(ics[0].messages[1].error.rule == "limit.edi_segment");
