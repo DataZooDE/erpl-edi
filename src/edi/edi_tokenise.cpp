@@ -326,7 +326,8 @@ std::vector<EdiInterchange> ParseEdiInterchanges(ByteView bytes, ParseContext &c
 		} catch (EdiError &e) {
 			// A later part that cannot be read must not discard the interchanges before it (it used to be trailing
 			// junk with a warning). Not the first part, and not the file-wide limits: those stay file errors.
-			const bool file_wide = e.diag.rule.compare(0, 6, "limit.") == 0 && e.diag.rule.compare(0, 10, "limit.edi_") != 0;
+			const auto &rule = e.diag.rule;
+			const bool file_wide = rule == "limit.cancelled" || rule == "limit.input_bytes" || rule == "limit.nodes";
 			if (out.empty() || file_wide) {
 				throw;
 			}
