@@ -181,9 +181,28 @@ TEST_CASE("complete: given values that match are kept, wrong ones name the field
 	v = Plain(); // a line net amount may differ by 0.02 at most (rounding in the source system)
 	v.lines[0].net_amount = "59.99";
 	CHECK(!Find(CompleteInvoice(v, UBL), "write.total", "lines[1].net_amount"));
+	v = Plain(); // PEPPOL-EN16931-R120 is a Peppol rule: an error there, a warning elsewhere (gross price samples)
+	v.lines[0].net_amount = "60.00";
+	ds = CompleteInvoice(v, UBL);
+	d = Find(ds, "write.total", "lines[1].net_amount");
+	REQUIRE(d);
+	CHECK(d->severity == Severity::Warning);
 	v = Plain();
 	v.lines[0].net_amount = "60.00";
-	CHECK(Find(CompleteInvoice(v, UBL), "write.total", "lines[1].net_amount"));
+	ds = CompleteInvoice(v, ParseWriteRequest("peppol", "", false));
+	d = Find(ds, "write.total", "lines[1].net_amount");
+	REQUIRE(d);
+	CHECK(d->severity == Severity::Error);
+
+	v = Plain(); // base without percent: PEPPOL-EN16931-R041/R042, not EN 16931 (KoSIT accepts EN16931_Rabatte.cii.xml)
+	v.allowances_charges[0].base_amount = "100";
+	CHECK(!Find(CompleteInvoice(v, UBL), "write.missing", "allowances_charges[1].percent"));
+	v = Plain();
+	v.allowances_charges[0].base_amount = "100";
+	CHECK(Find(CompleteInvoice(v, ParseWriteRequest("peppol", "", false)), "write.missing", "allowances_charges[1].percent"));
+	v = ForXRechnung(); // XRechnung's Schematron has R041 as fatal too
+	v.allowances_charges[0].base_amount = "100";
+	CHECK(Find(CompleteInvoice(v, XR), "write.missing", "allowances_charges[1].percent"));
 
 	v = Plain(); // a VAT total may differ by less than one unit (BR-CO-17 allows it)
 	v.vat_breakdown.push_back({"S", "19", "", "47.52", "", ""});
@@ -266,8 +285,11 @@ TEST_CASE("complete: missing and absent data", "[complete]") {
 	CHECK(Find(CompleteInvoice(v, UBL), "write.missing", "lines[2].id"));
 
 	v = Plain();
-	v.due_date.clear(); // BR-CO-25: something due needs a due date or terms
-	CHECK(Find(CompleteInvoice(v, UBL), "write.missing", "due_date"));
+	v.due_date.clear(); // BR-CO-25: something due should have a due date or terms; the Schematron does not test it
+	ds = CompleteInvoice(v, UBL);
+	d = Find(ds, "write.missing", "due_date");
+	REQUIRE(d);
+	CHECK(d->severity == Severity::Warning);
 	v.payment.terms = "30 Tage netto";
 	v.due_date.clear();
 	CHECK(!Find(CompleteInvoice(v, UBL), "write.missing", "due_date"));
@@ -399,9 +421,56 @@ TEST_CASE("complete: sub-lines form a tree, totals count top-level lines", "[com
 	v.lines[1].id = "2";
 	v.lines[1].parent_line_id = "9";
 	CHECK(Find(CompleteInvoice(v, UBL), "write.value", "lines[2].parent_line_id"));
-	v.lines[1].parent_line_id.clear();
-	v.lines[1].id = "1";
-	CHECK(Find(CompleteInvoice(v, UBL), "write.value", "lines[2].id"));
+	v = Plain();
+	v.lines[0].id = "1";
+	v.lines[1].id = "1"; // ids need not be unique (BR-21 asks for one; the extension samples repeat them)
+	ds = CompleteInvoice(v, UBL);
+	INFO(Dump(ds));
+	CHECK(Errors(ds) == 0);
+
+	// a group sub-line has only its amount (XRechnung extension, 04.03a): no quantity, unit or price needed
+	v = Plain();
+	v.allowances_charges.clear();
+	v.lines[0].id = "1";
+	v.lines[1].id = "1.1";
+	v.lines[1].parent_line_id = "1";
+	v.lines[1].quantity.clear();
+	v.lines[1].unit.clear();
+	v.lines[1].price.net.clear();
+	v.lines[1].allowances_charges.clear();
+	v.lines[1].net_amount = "180.00";
+	ds = CompleteInvoice(v, UBL);
+	INFO(Dump(ds));
+	CHECK(Errors(ds) == 0);
+	v.lines[1].net_amount.clear();
+	CHECK(Find(CompleteInvoice(v, UBL), "write.missing", "lines[2].net_amount"));
+}
+
+TEST_CASE("complete: VAT category O with rate 0 from a reader means no rate", "[complete]") {
+	auto v = Plain(); // KoSIT 01.04a: the reader gives 0 where the document has no rate
+	v.allowances_charges.clear();
+	v.lines[0].vat = {"O", "0"};
+	v.lines[1].vat = {"O", ""};
+	v.vat_breakdown.push_back({"O", "0", "", "", "Nicht steuerbar", ""});
+	auto ds = CompleteInvoice(v, UBL);
+	INFO(Dump(ds));
+	CHECK(Errors(ds) == 0);
+	REQUIRE(v.vat_breakdown.size() == 1);
+	CHECK(v.vat_breakdown[0].rate == "0"); // the breakdown states 0 (BR-DE-14), the lines none (BR-O-05)
+	CHECK(v.lines[0].vat.rate.empty());
+	CHECK(v.vat_breakdown[0].taxable == "239.97");
+	v.lines[0].vat = {"O", "19"};
+	CHECK(Find(CompleteInvoice(v, UBL), "write.value", "lines[1].vat.rate"));
+}
+
+TEST_CASE("complete: XRechnung accepts its DiGA identifier schemes", "[complete]") {
+	auto v = ForXRechnung(); // KoSIT 04.05a: XR01 to XR03 next to the ICD list
+	v.seller.ids.push_back({"XR03", "987654321"});
+	v.lines[0].item.standard_id = {"XR01", "12345678"};
+	CHECK(Errors(CompleteInvoice(v, XR)) == 0);
+	v = ForXRechnung();
+	v.seller.ids.push_back({"XR03", "987654321"});
+	CHECK(Find(CompleteInvoice(v, UBL), "write.code", "seller.ids[1].scheme"));
 }
 
 TEST_CASE("complete: an unmasked card number is refused and not echoed", "[complete]") {
@@ -493,4 +562,144 @@ TEST_CASE("write: a complete invoice becomes schema-valid XML in every format", 
 	INFO(Dump(r.problems));
 	CHECK(r.ok());
 	CHECK(r.xml.find("<CreditNote") != std::string::npos);
+}
+
+TEST_CASE("complete: XRechnung Skonto terms and attachment URLs", "[complete]") {
+	// BR-DE-18, pattern from XRechnung-CII-validation.xsl (XR-SKONTO-REGEX)
+	auto v = ForXRechnung();
+	v.payment.terms = "Zahlbar in 30 Tagen\n#SKONTO#TAGE=14#PROZENT=2.00#";
+	auto ds = CompleteInvoice(v, XR);
+	INFO(Dump(ds));
+	CHECK(Errors(ds) == 0);
+	CHECK(v.payment.terms == "Zahlbar in 30 Tagen\n#SKONTO#TAGE=14#PROZENT=2.00#\n"); // the line break the rule needs
+	for (auto ok : {"#SKONTO#TAGE=7#PROZENT=3.00#BASISBETRAG=-12.50#", "  #SKONTO#TAGE=7#PROZENT=3.00#  "}) {
+		v = ForXRechnung();
+		v.payment.terms = ok;
+		INFO(ok);
+		CHECK(!Find(CompleteInvoice(v, XR), "write.value", "payment.terms"));
+	}
+	for (auto bad : {"#SKONTO#TAGE=14#PROZENT=2#", "#Skonto 2% 14 Tage", "#SKONTO#TAGE=14#PROZENT=2.00",
+	                 "#SKONTO#TAGE=14#PROZENT=2.00#BASISBETRAG=10#"}) {
+		v = ForXRechnung();
+		v.payment.terms = bad;
+		INFO(bad);
+		CHECK(Find(CompleteInvoice(v, XR), "write.value", "payment.terms"));
+	}
+	v = Plain(); // other formats leave the terms alone
+	v.payment.terms = "#SKONTO#TAGE=14#PROZENT=2.00#";
+	CompleteInvoice(v, UBL);
+	CHECK(v.payment.terms == "#SKONTO#TAGE=14#PROZENT=2.00#");
+
+	// BR-TMP-2
+	v = ForXRechnung();
+	v.attachments.push_back({"A1", "Leistungsnachweis", "", "", "www.example.com/a.pdf", ""});
+	CHECK(Find(CompleteInvoice(v, XR), "write.value", "attachments[1].uri"));
+	v = ForXRechnung();
+	v.attachments.push_back({"A1", "Leistungsnachweis", "", "", "https://www.example.com/a.pdf", ""});
+	CHECK(!Find(CompleteInvoice(v, XR), "write.value", "attachments[1].uri"));
+}
+
+TEST_CASE("complete: plain formats write EN 16931, not the CIUS of the row", "[complete]") {
+	auto v = ForXRechnung(); // a row read from an XRechnung file, written as plain UBL: no XRechnung rules were checked
+	v.specification_id = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0";
+	auto ds = CompleteInvoice(v, UBL);
+	CHECK(Errors(ds) == 0);
+	CHECK(v.specification_id == "urn:cen.eu:en16931:2017");
+	v = ForXRechnung(); // Factur-X EXTENDED stays EXTENDED in CII, which holds it
+	v.specification_id = "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended";
+	auto cii = ParseWriteRequest("cii", "", false);
+	ds = CompleteInvoice(v, cii);
+	CHECK(Errors(ds) == 0);
+	CHECK(UsesExtension(v, cii));
+	v = ForXRechnung(); // ... and is not carried by plain UBL
+	v.specification_id = "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended";
+	CHECK(Find(CompleteInvoice(v, UBL), "write.not_carried", "specification_id"));
+	// the XRechnung extension has no sub-lines in CII (BR-CO-10 sums every line item)
+	v = ForXRechnung();
+	v.specification_id = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0#conformant#"
+	                     "urn:xeinkauf.de:kosit:extension:xrechnung_3.0";
+	CHECK(!UsesExtension(v, ParseWriteRequest("xrechnung", "cii", false)));
+	CHECK(UsesExtension(v, XR));
+}
+
+TEST_CASE("complete: Peppol rules from the pinned Peppol BIS 3.0.21 Schematron", "[complete]") {
+	const auto PEPPOL = ParseWriteRequest("peppol", "", false);
+	auto peppol = [] {
+		auto v = ForXRechnung();
+		v.seller.electronic_address = {"0088", "4000001000005"}; // check digits by hand: sums 5 and 8
+		v.buyer.electronic_address = {"0088", "4000001000012"};
+		return v;
+	};
+	auto v = peppol();
+	auto ds = CompleteInvoice(v, PEPPOL);
+	INFO(Dump(ds));
+	CHECK(Errors(ds) == 0);
+	CHECK(v.business_process == "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0");
+
+	// PEPPOL-COMMON-R040: the GS1 check digit of scheme 0088
+	v = peppol();
+	v.buyer.electronic_address.id = "4000001000013";
+	CHECK(Find(CompleteInvoice(v, PEPPOL), "write.value", "buyer.electronic_address.id"));
+	v = peppol();
+	v.seller.ids.push_back({"0088", "4000001000006"});
+	CHECK(Find(CompleteInvoice(v, PEPPOL), "write.value", "seller.ids[1].id"));
+	v = peppol();
+	v.seller.ids.push_back({"0088", "4000001000006"}); // not a Peppol rule elsewhere
+	CHECK(!Find(CompleteInvoice(v, UBL), "write.value", "seller.ids[1].id"));
+
+	// PEPPOL-EN16931-R007: a process from another format is replaced, with a warning
+	v = peppol();
+	v.business_process = "S1";
+	ds = CompleteInvoice(v, PEPPOL);
+	auto d = Find(ds, "write.value", "business_process");
+	REQUIRE(d);
+	CHECK(d->severity == Severity::Warning);
+	CHECK(v.business_process == "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0");
+
+	// German seller and buyer: DE-R-015 (buyer reference), DE-R-002 (seller contact), DE-R-001 (payment means)
+	v = peppol();
+	v.buyer_reference.clear();
+	v.purchase_order_reference = "PO-1"; // enough for R003, not for DE-R-015
+	CHECK(Find(CompleteInvoice(v, PEPPOL), "write.missing", "buyer_reference"));
+	v = peppol();
+	v.seller.contact = {};
+	CHECK(Find(CompleteInvoice(v, PEPPOL), "write.missing", "seller.contact"));
+	v = peppol();
+	v.payment = {};
+	CHECK(Find(CompleteInvoice(v, PEPPOL), "write.missing", "payment.means_code"));
+	v = peppol(); // DE-R-018: the Skonto line as in XRechnung
+	v.payment.terms = "#SKONTO#TAGE=14#PROZENT=2#";
+	CHECK(Find(CompleteInvoice(v, PEPPOL), "write.value", "payment.terms"));
+	v.notes = {{"", "Erste"}, {"", "Zweite"}}; // R002 allows several notes between German parties
+	v.payment.terms.clear();
+	CHECK(!Find(CompleteInvoice(v, PEPPOL), "write.value", "notes"));
+
+	// a seller in Austria: none of the German rules, but R003 and R002
+	v = peppol();
+	v.seller.address.country = "AT";
+	v.seller.contact = {};
+	v.payment = {};
+	v.payment.terms = "#Skonto";
+	ds = CompleteInvoice(v, PEPPOL);
+	INFO(Dump(ds));
+	CHECK(Errors(ds) == 0);
+	v = peppol();
+	v.seller.address.country = "AT";
+	v.buyer_reference.clear();
+	CHECK(Find(CompleteInvoice(v, PEPPOL), "write.missing", "buyer_reference")); // R003
+	v.purchase_order_reference = "PO-1";
+	CHECK(!Find(CompleteInvoice(v, PEPPOL), "write.missing", "buyer_reference"));
+	v.notes = {{"", "Erste"}, {"", "Zweite"}};
+	CHECK(Find(CompleteInvoice(v, PEPPOL), "write.value", "notes"));
+
+	// PEPPOL-EN16931-R008: an attachment without content
+	v = peppol();
+	v.attachments.push_back({"A1", "Aufmass", "application/pdf", "aufmass.pdf", "", ""});
+	CHECK(Find(CompleteInvoice(v, PEPPOL), "write.missing", "attachments[1].content"));
+	v = peppol();
+	v.attachments.push_back({"A1", "Aufmass", "application/pdf", "aufmass.pdf", "", ""});
+	ds = CompleteInvoice(v, XR);
+	d = Find(ds, "write.missing", "attachments[1].content");
+	REQUIRE(d);
+	CHECK(d->severity == Severity::Warning);
 }

@@ -889,6 +889,7 @@ TEST_CASE("UBL writer: payment means, two accounts, a card, a direct debit", "[w
 		CHECK(o.V("cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cbc:Name") == "Second account");
 		CHECK(o.N("cac:PaymentMeans[2]/cac:PayeeFinancialAccount/cac:FinancialInstitutionBranch") == 0);
 		CHECK(o.N("cac:PaymentMeans[2]/cbc:PaymentID") == 0); // BT-83 once
+		CHECK(o.V("cac:PaymentMeans[2]/cbc:PaymentMeansCode/@name") == "<none>"); // BT-82 once (UBL-SR-46)
 		CHECK(o.N("cac:PaymentTerms") == 1);
 		CHECK(o.V("cac:PaymentTerms/cbc:Note") == "Net 30 days\n2% within 10 days");
 		CHECK(o.w.dropped.empty());
@@ -940,6 +941,30 @@ TEST_CASE("UBL writer: payment means, two accounts, a card, a direct debit", "[w
 			CHECK(o.V("cac:PayeeParty/cac:PartyIdentification/cbc:ID") == "DE98ZZZ09999999999");
 			CHECK(o.V("cac:PayeeParty/cac:PartyIdentification/cbc:ID/@schemeID") == "SEPA");
 			CHECK(o.N("cac:AccountingSupplierParty/cac:Party/cac:PartyIdentification") == 0);
+			// BT-59 is cac:PayeeParty/cac:PartyName/cbc:Name in the UBL binding (BR-17, UBL-SR-19 to 21)
+			CHECK(o.V("cac:PayeeParty/cac:PartyName/cbc:Name") == "Payee Bank");
+			CHECK(o.N("cac:PayeeParty/cac:PartyLegalEntity") == 0);
+			CHECK(InvoiceToJson(o.d.back) == InvoiceToJson(inv));
+		}
+		SECTION("with a payee legal id and a tax representative") {
+			inv.payee.name = "Payee Bank";
+			inv.payee.legal_id = {"0088", "4000001000005"};
+			inv.tax_representative.name = "Steuervertreter GmbH";
+			inv.tax_representative.vat_id = "DE111111111";
+			inv.tax_representative.address.lines = {"Hauptstr. 1"};
+			inv.tax_representative.address.city = "Berlin";
+			inv.tax_representative.address.postcode = "10115";
+			inv.tax_representative.address.country = "DE";
+			Out o(inv);
+			o.Valid();
+			CHECK(o.V("cac:PayeeParty/cac:PartyName/cbc:Name") == "Payee Bank");
+			CHECK(o.V("cac:PayeeParty/cac:PartyLegalEntity/cbc:CompanyID") == "4000001000005"); // BT-61
+			CHECK(o.N("cac:PayeeParty/cac:PartyLegalEntity/cbc:RegistrationName") == 0);
+			// BT-62 is cac:TaxRepresentativeParty/cac:PartyName/cbc:Name (BR-18)
+			CHECK(o.V("cac:TaxRepresentativeParty/cac:PartyName/cbc:Name") == "Steuervertreter GmbH");
+			CHECK(o.V("cac:TaxRepresentativeParty/cac:PartyTaxScheme/cbc:CompanyID") == "DE111111111");
+			CHECK(o.N("cac:TaxRepresentativeParty/cac:PartyLegalEntity") == 0);
+			CHECK(o.w.dropped.empty());
 			CHECK(InvoiceToJson(o.d.back) == InvoiceToJson(inv));
 		}
 	}

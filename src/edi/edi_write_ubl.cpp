@@ -287,10 +287,18 @@ private:
 	}
 
 	//! The content of a cac:Party (or cac:PayeeParty ...). `creditor`: BT-90, written as a party identification SEPA.
+	//! Seller and buyer have a legal name (RegistrationName) and a trading name (PartyName). The payee (BT-59) and the
+	//! tax representative (BT-62) have one name, which UBL puts in PartyName (BR-17, BR-18, UBL-SR-19 to 21).
 	void PartyBody(const Party &p, const std::string &path, const std::string &creditor) {
+		bool one_name = path == "payee" || path == "tax_representative";
 		Cbc("EndpointID", p.electronic_address.id, {{"schemeID", p.electronic_address.scheme}});
+		size_t written_ids = 0;
 		for (size_t i = 0; i < p.ids.size(); i++) {
 			if (p.ids[i].id.empty()) {
+				continue;
+			}
+			if (path == "buyer" && written_ids > 0 && p.ids[i].scheme != "SEPA") { // BT-46 is one id (UBL-SR-16)
+				Drop(path + ".ids[" + std::to_string(i + 1) + "]");
 				continue;
 			}
 			if (p.ids[i].scheme == "SEPA") { // the reader takes it for BT-90
@@ -300,15 +308,20 @@ private:
 			Open("PartyIdentification");
 			Cbc("ID", p.ids[i].id, {{"schemeID", p.ids[i].scheme}});
 			Close();
+			written_ids++;
 		}
 		if (!creditor.empty()) {
 			Open("PartyIdentification");
 			Cbc("ID", creditor, {{"schemeID", "SEPA"}});
 			Close();
 		}
-		if (!p.trading_name.empty()) {
+		const auto &party_name = one_name ? p.name : p.trading_name;
+		if (one_name && !p.trading_name.empty() && p.trading_name != p.name) {
+			Drop(path + ".trading_name");
+		}
+		if (!party_name.empty()) {
 			Open("PartyName");
-			Cbc("Name", p.trading_name);
+			Cbc("Name", party_name);
 			Close();
 		}
 		if (!AddressEmpty(p.address)) {
@@ -328,7 +341,16 @@ private:
 			Close();
 			Close();
 		}
-		if (AnyOf({&p.name, &p.legal_id.id, &p.legal_info})) {
+		if (one_name && !p.legal_info.empty()) {
+			Drop(path + ".legal_info");
+		}
+		if (path == "tax_representative" && !p.legal_id.id.empty()) {
+			Drop(path + ".legal_id");
+		} else if (one_name && !p.legal_id.id.empty()) {
+			Open("PartyLegalEntity");
+			Cbc("CompanyID", p.legal_id.id, {{"schemeID", p.legal_id.scheme}});
+			Close();
+		} else if (!one_name && AnyOf({&p.name, &p.legal_id.id, &p.legal_info})) {
 			Open("PartyLegalEntity");
 			Cbc("RegistrationName", p.name);
 			Cbc("CompanyID", p.legal_id.id, {{"schemeID", p.legal_id.scheme}});
@@ -488,7 +510,8 @@ private:
 		size_t n = accounts.empty() ? 1 : accounts.size();
 		for (size_t k = 0; k < n; k++) { // one cac:PaymentMeans holds one payee account
 			Open("PaymentMeans");
-			Cbc("PaymentMeansCode", p.means_code, {{"name", p.means_text}});
+			// BT-82 once per invoice (UBL-SR-46), on the first cac:PaymentMeans, where the reader takes it from
+			Cbc("PaymentMeansCode", p.means_code, {{"name", k == 0 ? p.means_text : std::string()}});
 			if (k == 0) {
 				if (due) {
 					Cbc("PaymentDueDate", inv_.due_date);
@@ -628,6 +651,10 @@ private:
 		x_.Open(std::string(sub ? "cac:Sub" : "cac:") + (credit_ ? "CreditNoteLine" : "InvoiceLine"));
 		Cbc("ID", l.id);
 		for (size_t n = 0; n < l.notes.size(); n++) {
+			if (n > 0) { // BT-127 is one note (UBL-SR-34)
+				Drop(path + ".notes[" + std::to_string(n + 1) + "]");
+				continue;
+			}
 			Cbc("Note", NoteText(l.notes[n], path + ".notes[" + std::to_string(n + 1) + "]", false));
 		}
 		Cbc(credit_ ? "CreditedQuantity" : "InvoicedQuantity", l.quantity, {{"unitCode", l.unit}});

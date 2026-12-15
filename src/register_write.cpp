@@ -111,15 +111,19 @@ string Hint(const string &name, const child_list_t<LogicalType> &known) {
 			return "; it is " + string(a[1]);
 		}
 	}
-	vector<string> names;
+	// the whole names, not DuckDB's prefix score: that offers 'tax_representative' for 'target'
+	auto lower = StringUtil::Lower(name);
+	idx_t limit = MaxValue<idx_t>(2, name.size() / 3), best_distance = limit + 1;
+	string best;
 	for (auto &k : known) {
-		names.push_back(N(k.first));
+		auto candidate = N(k.first);
+		auto d = StringUtil::LevenshteinDistance(StringUtil::Lower(candidate), lower);
+		if (d < best_distance) {
+			best_distance = d;
+			best = candidate;
+		}
 	}
-	auto best = StringUtil::TopNLevenshtein(names, StringUtil::Lower(name), 1, MaxValue<idx_t>(2, name.size() / 3));
-	if (!best.empty()) {
-		return "; did you mean '" + best[0] + "'?";
-	}
-	return "";
+	return best.empty() ? string() : "; did you mean '" + best + "'?";
 }
 
 bool IsNested(const LogicalType &t) {

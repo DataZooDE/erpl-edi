@@ -134,6 +134,12 @@ SELECT to_xrechnung({'number': 'R1', 'curency': 'EUR'});
 ----
 <REGEX>:[\s\S]*did you mean 'currency'\?[\s\S]*
 
+# no far-fetched suggestion: a name unlike every field gets none
+statement error
+SELECT to_xrechnung({'number': 'R1', 'target': 'x'});
+----
+<REGEX>:[\s\S]*'target' is not a field of the invoice model; if it is not meant[\s\S]*
+
 # a wrong shape says what to write
 statement error
 SELECT to_xrechnung({'number': 'R1', 'lines': [{'quantity': 1, 'price': 19.99}]});

@@ -499,7 +499,8 @@ private:
 		}
 	}
 
-	//! BT-7 and BT-8 are one value per invoice; CII repeats them in every VAT row (where the reader takes them from).
+	//! BT-7 and BT-8 are one value per invoice. BT-8 is repeated in every VAT row; BT-7 is written in the first only,
+	//! as CII-SR-461 allows one TaxPointDate (the reader takes the first).
 	void VatRows() {
 		auto tp_date = Date102(inv_.tax_point_date);
 		bool rows = !inv_.vat_breakdown.empty();
@@ -517,7 +518,7 @@ private:
 			Leaf("ram:BasisAmount", b.taxable);
 			Leaf("ram:CategoryCode", b.category);
 			Leaf("ram:ExemptionReasonCode", b.exemption_code);
-			if (!tp_date.empty()) {
+			if (!tp_date.empty() && &b == &inv_.vat_breakdown.front()) {
 				DateIn("ram:TaxPointDate", "udt:DateString", tp_date);
 			}
 			Leaf("ram:DueDateTypeCode", TaxPointCode2475(inv_.tax_point_code));
@@ -610,11 +611,19 @@ private:
 		}
 		PaymentTerms();
 		Totals();
+		// BG-3: the D16B schema of XRechnung and the EN 16931 binding allow one InvoiceReferencedDocument in the
+		// header, EXTENDED several
+		bool written_preceding = false;
 		for (size_t i = 0; i < inv_.preceding_invoices.size(); i++) {
 			auto &r = inv_.preceding_invoices[i];
 			if (r.number.empty() && r.issue_date.empty()) {
 				continue;
 			}
+			if (written_preceding && !ext_) {
+				Drop(Index("preceding_invoices", i));
+				continue;
+			}
+			written_preceding = true;
 			x_.Open("ram:InvoiceReferencedDocument");
 			Leaf("ram:IssuerAssignedID", r.number);
 			Date("ram:FormattedIssueDateTime", "qdt:DateTimeString", r.issue_date,

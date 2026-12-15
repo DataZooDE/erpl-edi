@@ -156,3 +156,13 @@ goldens:
 .PHONY: codelists
 codelists:
 	python3 codegen/codelists.py
+
+# The official validators, pinned by SHA-256 (KoSIT 1.6.3 with XRechnung 2026-08-31 and Peppol 3.0.21, Mustang 2.27.0).
+.PHONY: oracle_tools
+oracle_tools:
+	scripts/oracle_tools.sh
+
+# Every invoice erpl_edi writes from the committed samples and the examples must pass them (ADR 0005). Needs Java 17+.
+.PHONY: oracle
+oracle: oracle_tools
+	scripts/oracle.sh

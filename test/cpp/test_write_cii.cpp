@@ -1293,11 +1293,14 @@ TEST_CASE("write cii: tax point date and code go into every VAT row, as UNTDID 2
 		CHECK(w.dropped.empty());
 		auto d = Parse(w.xml);
 		INFO(code.first);
+		// one TaxPointDate per invoice (CII-SR-461), in the first row; the code in every row
+		CHECK(At(d, T + "[1]/ram:TaxPointDate/udt:DateString") == "20260315");
+		CHECK(At(d, T + "[1]/ram:TaxPointDate/udt:DateString/@format") == "102");
+		CHECK(At(d, T + "[2]/ram:TaxPointDate/udt:DateString") == ABSENT);
 		for (auto row : {"[1]", "[2]"}) {
-			CHECK(At(d, T + row + "/ram:TaxPointDate/udt:DateString") == "20260315");
-			CHECK(At(d, T + row + "/ram:TaxPointDate/udt:DateString/@format") == "102");
 			CHECK(At(d, T + row + "/ram:DueDateTypeCode") == code.second);
 		}
+		CHECK(ReadBack(w.xml).tax_point_date == "2026-03-15");
 		CHECK(Children(d, T + "[1]") ==
 		      "CalculatedAmount,TypeCode,BasisAmount,CategoryCode,TaxPointDate,DueDateTypeCode,RateApplicablePercent");
 		CHECK(Violations(w.xml) == "");
@@ -1321,7 +1324,8 @@ TEST_CASE("write cii: dates are format 102, a date that is not YYYY-MM-DD is rep
 	inv.preceding_invoices = {{"R-2025-9", "2025-12-24"}, {"R-2025-10", ""}};
 	inv.lines[0].period_start = "2026-01-05";
 	inv.lines[0].period_end = "2026-01-06";
-	auto w = WriteCii(inv, false);
+	// one InvoiceReferencedDocument in the header (D16B, which KoSIT validates XRechnung CII against); EXTENDED holds more
+	auto w = WriteCii(inv, true);
 	CHECK(w.dropped.empty());
 	auto d = Parse(w.xml);
 	CHECK(At(d, SET + "ram:SpecifiedTradePaymentTerms/ram:DueDateDateTime/udt:DateTimeString") == "20260228");
@@ -1337,6 +1341,10 @@ TEST_CASE("write cii: dates are format 102, a date that is not YYYY-MM-DD is rep
 	CHECK(At(d, LI1 + "ram:SpecifiedLineTradeSettlement/ram:BillingSpecifiedPeriod/ram:StartDateTime/udt:DateTimeString") ==
 	      "20260105");
 	CHECK(Violations(w.xml) == "");
+	auto w1 = WriteCii(inv, false);
+	CHECK(w1.dropped == std::vector<std::string> {"preceding_invoices[2]"});
+	CHECK(At(Parse(w1.xml), SET + "ram:InvoiceReferencedDocument[2]/ram:IssuerAssignedID") == ABSENT);
+	inv.preceding_invoices.pop_back();
 
 	// the reader keeps a date it cannot convert as text; a document cannot hold it as format 102
 	inv.due_date = "31.01.2026";
@@ -1584,7 +1592,8 @@ TEST_CASE("write cii: dropped lists exactly what did not come back (every field 
 	                                               "lines[2].purchase_order_reference",
 	                                               "lines[2].despatch_advice_reference",
 	                                               "lines[2].notes[2]",
-	                                               "lines[3]"};
+	                                               "lines[3]",
+	                                               "preceding_invoices[2]"}; // one InvoiceReferencedDocument (D16B)
 	for (bool nasty : {false, true}) {
 		auto inv = FullInvoice(nasty);
 		// the sentinel invoice is what the walk says: 3 lines, every list of two, nothing empty
