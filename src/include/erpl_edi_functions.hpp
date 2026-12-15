@@ -13,5 +13,6 @@ void RegisterReadFunctions(ExtensionLoader &loader);
 void RegisterScalarFunctions(ExtensionLoader &loader);
 void RegisterValidateFunctions(ExtensionLoader &loader);
 void RegisterIdocFunctions(ExtensionLoader &loader);
+void RegisterWriteFunctions(ExtensionLoader &loader);
 
 } // namespace duckdb

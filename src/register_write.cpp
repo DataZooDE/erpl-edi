@@ -1,0 +1,1140 @@
+// ADR 0005: writing XRechnung, Peppol, CII and UBL from SQL rows. The input is matched by name with the invoice
+// model (bind time: unknown names and wrong shapes), every scalar arrives as text (no float noise), and the core
+// (edi_complete, edi_write_*) computes, checks, writes and validates. This file turns rows into edi::Invoice, problems
+// into messages, and owns the files of COPY.
+#include "erpl_edi_functions.hpp"
+#include "edi_files.hpp"
+#include "edi_types.hpp"
+
+#include "edi_complete.hpp"
+
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/common/random_engine.hpp"
+#include "duckdb/function/copy_function.hpp"
+#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/statement/copy_statement.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <mutex>
+
+namespace duckdb {
+
+namespace {
+
+using edi::Diagnostic;
+using edi::Severity;
+using edi::WriteFormat;
+using edi::WriteRequest;
+
+//! A STRUCT child's name as text (an Identifier on DuckDB 2.0).
+string N(const Identifier &name) {
+	return name.GetIdentifierName();
+}
+
+const LogicalType &InvoiceType() {
+	static const LogicalType type = ParseEdiType(EdiInvoiceTypeSql());
+	return type;
+}
+
+// ---- input shape (bind time) ----------------------------------------------------------------------------------------
+
+//! Columns of read_invoice that are not invoice fields: a row of read_invoice can be written as it is.
+const char *const READER_COLUMNS[] = {"filename", "document_index", "status",  "format", "syntax", "container",
+                                      "version",  "profile",        "raw",     "warnings", "error", nullptr};
+
+bool IsReaderColumn(const string &name) {
+	for (auto c = READER_COLUMNS; *c; c++) {
+		if (StringUtil::CIEquals(name, *c)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Names people use for a model field, and where it is in the model.
+const char *const ALIASES[][2] = {
+    {"street", "address.lines (a list: ['Hauptstr. 1'])"},
+    {"street_name", "address.lines (a list: ['Hauptstr. 1'])"},
+    {"address_line", "address.lines (a list: ['Hauptstr. 1'])"},
+    {"strasse", "address.lines (a list: ['Hauptstr. 1'])"},
+    {"zip", "address.postcode"},
+    {"zip_code", "address.postcode"},
+    {"zipcode", "address.postcode"},
+    {"postal_code", "address.postcode"},
+    {"plz", "address.postcode"},
+    {"town", "address.city"},
+    {"ort", "address.city"},
+    {"country_code", "address.country"},
+    {"vat", "vat_id"},
+    {"vat_number", "vat_id"},
+    {"vat_no", "vat_id"},
+    {"ust_id", "vat_id"},
+    {"ustid", "vat_id"},
+    {"email", "contact.email (or electronic_address: {'scheme': 'EM', 'id': ...})"},
+    {"mail", "contact.email"},
+    {"phone", "contact.phone"},
+    {"telephone", "contact.phone"},
+    {"qty", "quantity"},
+    {"uom", "unit"},
+    {"unit_code", "unit"},
+    {"unit_of_measure", "unit"},
+    {"unit_price", "price.net (write price: {'net': ...})"},
+    {"net_price", "price.net (write price: {'net': ...})"},
+    {"tax_rate", "vat.rate (write vat: {'category': 'S', 'rate': 19})"},
+    {"vat_category", "vat.category (write vat: {'category': 'S', 'rate': 19})"},
+    {"invoice_number", "number"},
+    {"invoice_no", "number"},
+    {"invoice_id", "number"},
+    {"invoice_date", "issue_date"},
+    {"date", "issue_date"},
+    {"currency_code", "currency"},
+    {"items", "lines"},
+    {"positions", "lines"},
+    {"line_items", "lines"},
+    {"invoice_lines", "lines"},
+    {"total", "totals.payable (computed when NULL)"},
+    {"amount_due", "totals.payable (computed when NULL)"},
+    {"grand_total", "totals.payable (computed when NULL)"},
+    {"iban", "payment.accounts (write accounts: [{'iban': ...}])"},
+    {"leitweg_id", "buyer_reference"},
+    {"leitweg", "buyer_reference"},
+};
+
+string Hint(const string &name, const child_list_t<LogicalType> &known) {
+	for (auto &a : ALIASES) {
+		if (StringUtil::CIEquals(name, a[0])) {
+			return "; it is " + string(a[1]);
+		}
+	}
+	vector<string> names;
+	for (auto &k : known) {
+		names.push_back(N(k.first));
+	}
+	auto best = StringUtil::TopNLevenshtein(names, StringUtil::Lower(name), 1, MaxValue<idx_t>(2, name.size() / 3));
+	if (!best.empty()) {
+		return "; did you mean '" + best[0] + "'?";
+	}
+	return "";
+}
+
+bool IsNested(const LogicalType &t) {
+	auto id = t.id();
+	return id == LogicalTypeId::STRUCT || id == LogicalTypeId::LIST || id == LogicalTypeId::ARRAY ||
+	       id == LogicalTypeId::MAP || id == LogicalTypeId::UNION;
+}
+
+const LogicalType &ListChild(const LogicalType &t) {
+	return t.id() == LogicalTypeId::ARRAY ? ArrayType::GetChildType(t) : ListType::GetChildType(t);
+}
+
+//! Compares a given type with the model type at `path`, collecting every mismatch.
+void CheckShape(const LogicalType &given, const LogicalType &model, const string &path, vector<string> &errors,
+                const string &skip_column) {
+	if (given.id() == LogicalTypeId::SQLNULL) {
+		return;
+	}
+	const string at = path.empty() ? "the invoice" : path;
+	switch (model.id()) {
+	case LogicalTypeId::STRUCT: {
+		if (given.id() != LogicalTypeId::STRUCT) {
+			auto first = N(StructType::GetChildTypes(model)[0].first);
+			errors.push_back(at + " is a STRUCT, got " + given.ToString() + ": write {'" + first + "': ...}");
+			return;
+		}
+		auto &known = StructType::GetChildTypes(model);
+		for (auto &c : StructType::GetChildTypes(given)) {
+			if (path.empty() && (IsReaderColumn(N(c.first)) || StringUtil::CIEquals(N(c.first), skip_column))) {
+				continue;
+			}
+			const LogicalType *match = nullptr;
+			for (auto &k : known) {
+				if (StringUtil::CIEquals(N(k.first), N(c.first))) {
+					match = &k.second;
+					break;
+				}
+			}
+			auto child_path = path.empty() ? N(c.first) : path + "." + N(c.first);
+			if (!match) {
+				auto msg = "'" + child_path + "' is not a field of the invoice model" + Hint(N(c.first), known);
+				if (path.empty()) {
+					msg += "; if it is not meant for the invoice, leave it out: SELECT * EXCLUDE (" + N(c.first) + ") ...";
+				}
+				errors.push_back(msg + " (erpl_edi_model() lists every field)");
+				continue;
+			}
+			CheckShape(c.second, *match, child_path, errors, skip_column);
+		}
+		return;
+	}
+	case LogicalTypeId::LIST:
+		if (given.id() != LogicalTypeId::LIST && given.id() != LogicalTypeId::ARRAY) {
+			errors.push_back(at + " is a list, got " + given.ToString() + ": write [x], or list(x) over the rows");
+			return;
+		}
+		CheckShape(ListChild(given), ListType::GetChildType(model), path + "[]", errors, skip_column);
+		return;
+	default:
+		if (IsNested(given)) {
+			errors.push_back(at + " is a single value (" + model.ToString() + "), got " + given.ToString());
+		}
+		return;
+	}
+}
+
+void ThrowShape(const string &caller, const vector<string> &errors) {
+	if (errors.empty()) {
+		return;
+	}
+	string msg = caller + ": the input does not fit the invoice model:";
+	for (idx_t i = 0; i < errors.size() && i < 10; i++) {
+		msg += "\n  " + errors[i];
+	}
+	if (errors.size() > 10) {
+		msg += "\n  ... and " + std::to_string(errors.size() - 10) + " more";
+	}
+	throw BinderException(msg);
+}
+
+// ---- rows into invoices -----------------------------------------------------------------------------------------------
+
+//! A view of an input value, looked up by name case-insensitively. Absent = NULL or not given.
+class In {
+public:
+	In() = default;
+	explicit In(const Value *v) : v_(v && !v->IsNull() ? v : nullptr) {
+	}
+	In operator[](const char *name) const {
+		if (!v_ || v_->type().id() != LogicalTypeId::STRUCT) {
+			return In();
+		}
+		auto &types = StructType::GetChildTypes(v_->type());
+		auto &children = StructValue::GetChildren(*v_);
+		for (idx_t i = 0; i < types.size(); i++) {
+			if (StringUtil::CIEquals(N(types[i].first), name)) {
+				return In(&children[i]);
+			}
+		}
+		return In();
+	}
+	bool Present() const {
+		return v_ != nullptr;
+	}
+	//! The value as text: DECIMAL exactly, DOUBLE as its shortest text, DATE as YYYY-MM-DD, BLOB as its bytes.
+	string Str() const {
+		if (!v_ || IsNested(v_->type())) {
+			return string();
+		}
+		if (v_->type().id() == LogicalTypeId::BLOB) {
+			return StringValue::Get(*v_);
+		}
+		return v_->DefaultCastAs(LogicalType::VARCHAR).GetValue<string>();
+	}
+	vector<In> List() const {
+		vector<In> out;
+		if (!v_) {
+			return out;
+		}
+		auto id = v_->type().id();
+		auto &children = id == LogicalTypeId::LIST    ? ListValue::GetChildren(*v_)
+		                 : id == LogicalTypeId::ARRAY ? ArrayValue::GetChildren(*v_)
+		                                              : empty_;
+		for (auto &c : children) {
+			out.emplace_back(&c);
+		}
+		return out;
+	}
+	const Value *Raw() const {
+		return v_;
+	}
+
+private:
+	const Value *v_ = nullptr;
+	static const vector<Value> empty_;
+};
+const vector<Value> In::empty_;
+
+class Reader {
+public:
+	explicit Reader(std::vector<Diagnostic> &problems) : problems_(problems) {
+	}
+
+	bool Bool(const In &in, const string &at) {
+		if (!in.Present()) {
+			return false;
+		}
+		auto cast = in.Raw()->DefaultTryCastAs(LogicalType::BOOLEAN);
+		if (!cast) {
+			Diagnostic d;
+			d.kind = edi::DiagKind::Write;
+			d.rule = "write.value";
+			d.location = at;
+			d.message = at + ": '" + in.Str() + "' is not true or false";
+			problems_.push_back(std::move(d));
+			return false;
+		}
+		return cast->GetValue<bool>();
+	}
+
+	static edi::SchemeId Scheme(const In &in) {
+		return {in["scheme"].Str(), in["id"].Str()};
+	}
+
+	static std::vector<edi::Note> Notes(const In &in) {
+		std::vector<edi::Note> out;
+		for (auto &n : in.List()) {
+			out.push_back({n["subject_code"].Str(), n["text"].Str()});
+		}
+		return out;
+	}
+
+	static edi::Party Party(const In &in) {
+		edi::Party p;
+		p.name = in["name"].Str();
+		p.trading_name = in["trading_name"].Str();
+		for (auto &id : in["ids"].List()) {
+			p.ids.push_back(Scheme(id));
+		}
+		p.legal_id = Scheme(in["legal_id"]);
+		p.vat_id = in["vat_id"].Str();
+		p.tax_number = in["tax_number"].Str();
+		p.legal_info = in["legal_info"].Str();
+		p.electronic_address = Scheme(in["electronic_address"]);
+		auto a = in["address"];
+		for (auto &l : a["lines"].List()) {
+			p.address.lines.push_back(l.Str());
+		}
+		p.address.city = a["city"].Str();
+		p.address.postcode = a["postcode"].Str();
+		p.address.subdivision = a["subdivision"].Str();
+		p.address.country = a["country"].Str();
+		auto c = in["contact"];
+		p.contact = {c["name"].Str(), c["phone"].Str(), c["email"].Str()};
+		return p;
+	}
+
+	std::vector<edi::AllowanceCharge> Acs(const In &in, const string &at) {
+		std::vector<edi::AllowanceCharge> out;
+		auto list = in.List();
+		for (idx_t i = 0; i < list.size(); i++) {
+			auto &a = list[i];
+			edi::AllowanceCharge ac;
+			ac.is_charge = Bool(a["is_charge"], at + "[" + std::to_string(i + 1) + "].is_charge");
+			ac.amount = a["amount"].Str();
+			ac.base_amount = a["base_amount"].Str();
+			ac.percent = a["percent"].Str();
+			ac.reason = a["reason"].Str();
+			ac.reason_code = a["reason_code"].Str();
+			ac.vat_category = a["vat_category"].Str();
+			ac.vat_rate = a["vat_rate"].Str();
+			out.push_back(std::move(ac));
+		}
+		return out;
+	}
+
+	edi::Invoice Invoice(const In &v) {
+		edi::Invoice inv;
+		auto env = v["envelope"];
+		inv.envelope.sender = Scheme(env["sender"]);
+		inv.envelope.receiver = Scheme(env["receiver"]);
+		inv.envelope.control_reference = env["control_reference"].Str();
+		inv.envelope.prepared_at = env["prepared_at"].Str();
+		inv.envelope.test = Bool(env["test"], "envelope.test");
+		inv.type_code = v["type_code"].Str();
+		inv.number = v["number"].Str();
+		inv.issue_date = v["issue_date"].Str();
+		inv.due_date = v["due_date"].Str();
+		inv.currency = v["currency"].Str();
+		inv.tax_currency = v["tax_currency"].Str();
+		inv.buyer_reference = v["buyer_reference"].Str();
+		inv.specification_id = v["specification_id"].Str();
+		inv.business_process = v["business_process"].Str();
+		inv.tax_point_date = v["tax_point_date"].Str();
+		inv.tax_point_code = v["tax_point_code"].Str();
+		inv.period_start = v["period_start"].Str();
+		inv.period_end = v["period_end"].Str();
+		inv.purchase_order_reference = v["purchase_order_reference"].Str();
+		inv.sales_order_reference = v["sales_order_reference"].Str();
+		inv.contract_reference = v["contract_reference"].Str();
+		inv.project_reference = v["project_reference"].Str();
+		inv.tender_reference = v["tender_reference"].Str();
+		inv.despatch_advice_reference = v["despatch_advice_reference"].Str();
+		inv.receiving_advice_reference = v["receiving_advice_reference"].Str();
+		inv.buyer_accounting_reference = v["buyer_accounting_reference"].Str();
+		inv.invoiced_object = Scheme(v["invoiced_object"]);
+		for (auto &p : v["preceding_invoices"].List()) {
+			inv.preceding_invoices.push_back({p["number"].Str(), p["issue_date"].Str()});
+		}
+		inv.notes = Notes(v["notes"]);
+		inv.seller = Party(v["seller"]);
+		inv.buyer = Party(v["buyer"]);
+		inv.payee = Party(v["payee"]);
+		inv.tax_representative = Party(v["tax_representative"]);
+		for (auto &o : v["other_parties"].List()) {
+			inv.other_parties.push_back({o["role"].Str(), Party(o["party"])});
+		}
+		inv.delivery.party = Party(v["delivery"]["party"]);
+		inv.delivery.date = v["delivery"]["date"].Str();
+		auto pay = v["payment"];
+		inv.payment.means_code = pay["means_code"].Str();
+		inv.payment.means_text = pay["means_text"].Str();
+		inv.payment.reference = pay["reference"].Str();
+		for (auto &a : pay["accounts"].List()) {
+			inv.payment.accounts.push_back({a["iban"].Str(), a["account_number"].Str(), a["bic"].Str(), a["name"].Str()});
+		}
+		inv.payment.card_number = pay["card"]["masked_number"].Str();
+		inv.payment.card_holder = pay["card"]["holder"].Str();
+		inv.payment.mandate_reference = pay["mandate"]["reference"].Str();
+		inv.payment.creditor_id = pay["mandate"]["creditor_id"].Str();
+		inv.payment.debtor_account = pay["mandate"]["debtor_account"].Str();
+		inv.payment.terms = pay["terms"].Str();
+		inv.allowances_charges = Acs(v["allowances_charges"], "allowances_charges");
+		for (auto &b : v["vat_breakdown"].List()) {
+			inv.vat_breakdown.push_back({b["category"].Str(), b["rate"].Str(), b["taxable"].Str(), b["tax"].Str(),
+			                             b["exemption_reason"].Str(), b["exemption_code"].Str()});
+		}
+		auto t = v["totals"];
+		inv.totals = {t["line_net"].Str(),      t["allowances"].Str(),          t["charges"].Str(),
+		              t["tax_exclusive"].Str(), t["tax"].Str(),                 t["tax_in_tax_currency"].Str(),
+		              t["tax_inclusive"].Str(), t["prepaid"].Str(),             t["rounding"].Str(),
+		              t["payable"].Str()};
+		auto lines = v["lines"].List();
+		for (idx_t i = 0; i < lines.size(); i++) {
+			auto &l = lines[i];
+			edi::InvoiceLine line;
+			line.id = l["id"].Str();
+			line.parent_line_id = l["parent_line_id"].Str();
+			line.notes = Notes(l["notes"]);
+			line.quantity = l["quantity"].Str();
+			line.unit = l["unit"].Str();
+			line.net_amount = l["net_amount"].Str();
+			line.purchase_order_reference = l["purchase_order_reference"].Str();
+			line.purchase_order_line_reference = l["purchase_order_line_reference"].Str();
+			line.despatch_advice_reference = l["despatch_advice_reference"].Str();
+			line.buyer_accounting_reference = l["buyer_accounting_reference"].Str();
+			line.invoiced_object = Scheme(l["invoiced_object"]);
+			line.period_start = l["period_start"].Str();
+			line.period_end = l["period_end"].Str();
+			auto p = l["price"];
+			line.price = {p["net"].Str(), p["gross"].Str(), p["discount"].Str(), p["base_quantity"].Str(),
+			              p["base_unit"].Str()};
+			line.vat = {l["vat"]["category"].Str(), l["vat"]["rate"].Str()};
+			auto it = l["item"];
+			line.item.name = it["name"].Str();
+			line.item.description = it["description"].Str();
+			line.item.seller_item_id = it["seller_item_id"].Str();
+			line.item.buyer_item_id = it["buyer_item_id"].Str();
+			line.item.standard_id = Scheme(it["standard_id"]);
+			line.item.origin_country = it["origin_country"].Str();
+			for (auto &c : it["classifications"].List()) {
+				line.item.classifications.push_back({c["scheme"].Str(), c["version"].Str(), c["id"].Str()});
+			}
+			for (auto &a : it["attributes"].List()) {
+				line.item.attributes.push_back({a["name"].Str(), a["value"].Str()});
+			}
+			line.allowances_charges =
+			    Acs(l["allowances_charges"], "lines[" + std::to_string(i + 1) + "].allowances_charges");
+			inv.lines.push_back(std::move(line));
+		}
+		for (auto &a : v["attachments"].List()) {
+			inv.attachments.push_back({a["id"].Str(), a["description"].Str(), a["mime"].Str(), a["filename"].Str(),
+			                           a["uri"].Str(), a["content"].Str()});
+		}
+		return inv;
+	}
+
+	//! A row of read_invoice: not an invoice, or one the reader already lost something of (ADR 0005, decision 6).
+	void ReaderLosses(const In &row, const WriteRequest &request) {
+		auto status = row["status"].Str();
+		if (!status.empty() && status != "ok" && status != "warning") {
+			Add("write.value", "status", Severity::Error,
+			    "this row is not an invoice: read_invoice gave it status '" + status +
+			        "'; keep only invoices with WHERE status IN ('ok', 'warning')");
+		}
+		for (auto &w : row["warnings"].List()) {
+			auto rule = w["rule"].Str();
+			auto message = w["message"].Str();
+			bool lost = rule == "map.repeated" || rule == "map.other_tax" || rule == "map.base64" ||
+			            (rule == "map.value");
+			if (!lost) {
+				continue;
+			}
+			auto at = w["location"].Str();
+			Add("write.not_carried", at, request.allow_lossy ? Severity::Warning : Severity::Error,
+			    "the reader already lost part of " + (at.empty() ? string("this invoice") : at) + " (" + rule + ": " +
+			        message + ")" +
+			        (request.allow_lossy ? "; written without it (allow_lossy)"
+			                             : "; pass allow_lossy := true to write it anyway"));
+		}
+	}
+
+private:
+	void Add(const char *rule, const string &at, Severity severity, string message) {
+		Diagnostic d;
+		d.kind = edi::DiagKind::Write;
+		d.severity = severity;
+		d.rule = rule;
+		d.location = at;
+		d.message = std::move(message);
+		problems_.push_back(std::move(d));
+	}
+	std::vector<Diagnostic> &problems_;
+};
+
+struct Outcome {
+	string number; // as given, for messages
+	edi::WriteOutcome write;
+	bool ok() const {
+		return write.ok();
+	}
+};
+
+Outcome WriteRow(const Value &row, const WriteRequest &request) {
+	Outcome out;
+	In in(&row);
+	out.number = in["number"].Str();
+	std::vector<Diagnostic> before;
+	Reader reader(before);
+	reader.ReaderLosses(in, request);
+	auto invoice = reader.Invoice(in);
+	out.write = edi::WriteInvoice(std::move(invoice), request);
+	before.insert(before.end(), out.write.problems.begin(), out.write.problems.end());
+	out.write.problems = std::move(before);
+	if (!out.write.ok()) {
+		out.write.xml.clear();
+	}
+	return out;
+}
+
+// ---- reporting --------------------------------------------------------------------------------------------------------
+
+//! Up to ten problems of the failed invoices, the count, and where to see all of them.
+class Report {
+public:
+	void Add(const Outcome &o, idx_t row) {
+		total_++;
+		if (o.ok()) {
+			return;
+		}
+		failed_++;
+		for (auto &d : o.write.problems) {
+			if (d.severity != Severity::Error) {
+				continue;
+			}
+			problems_++;
+			if (lines_.size() < 10) {
+				auto who = o.number.empty() ? "row " + std::to_string(row + 1) : "invoice '" + o.number + "'";
+				lines_.push_back(who + ", " + (d.location.empty() ? string("") : d.location + ": ") + d.message + " [" +
+				                 d.rule + "]");
+			}
+		}
+	}
+	bool Failed() const {
+		return failed_ > 0;
+	}
+	string Message(const string &caller, const string &format, const string &tail) const {
+		string msg = caller + ": " + std::to_string(failed_) + " of " + std::to_string(total_) +
+		             (total_ == 1 ? " invoice" : " invoices") + " cannot be written as " + format + ":";
+		for (auto &l : lines_) {
+			msg += "\n  " + ValidUtf8(l);
+		}
+		if (problems_ > lines_.size()) {
+			msg += "\n  ... and " + std::to_string(problems_ - lines_.size()) + " more problems";
+		}
+		return msg + "\n" + tail;
+	}
+
+private:
+	idx_t total_ = 0, failed_ = 0, problems_ = 0;
+	vector<string> lines_;
+};
+
+string CheckQuery(const WriteRequest &r, const string &from) {
+	string args = "'" + string(edi::FormatName(r.format)) + "'";
+	if (r.format == WriteFormat::XRechnung && r.syntax == edi::WriteSyntax::Cii) {
+		args += ", syntax := 'cii'";
+	}
+	return "Every problem: SELECT number, unnest(check_invoice(b, " + args + ")) AS problem FROM " + from + " b;";
+}
+
+// ---- scalar functions -------------------------------------------------------------------------------------------------
+
+struct WriteFunctionData : public FunctionData {
+	WriteRequest request;
+	string caller;
+	unique_ptr<FunctionData> Copy() const override {
+		auto r = make_uniq<WriteFunctionData>();
+		r->request = request;
+		r->caller = caller;
+		return std::move(r);
+	}
+	bool Equals(const FunctionData &other) const override {
+		auto &o = other.Cast<WriteFunctionData>();
+		return caller == o.caller && request.format == o.request.format && request.syntax == o.request.syntax &&
+		       request.allow_lossy == o.request.allow_lossy;
+	}
+};
+
+string ConstantString(BindScalarFunctionInput &input, idx_t i, const string &caller, const char *name) {
+	auto &args = input.GetArguments();
+	if (i >= args.size()) {
+		return string();
+	}
+	if (!args[i]->IsFoldable()) {
+		throw BinderException("%s: %s must be a constant", caller, name);
+	}
+	auto v = input.GetConstant(i);
+	return v.IsNull() ? string() : StringUtil::Lower(v.ToString());
+}
+
+bool ConstantBool(BindScalarFunctionInput &input, idx_t i, const string &caller, const char *name) {
+	auto &args = input.GetArguments();
+	if (i >= args.size()) {
+		return false;
+	}
+	if (!args[i]->IsFoldable()) {
+		throw BinderException("%s: %s must be a constant", caller, name);
+	}
+	auto v = input.GetConstant(i);
+	return !v.IsNull() && v.GetValue<bool>();
+}
+
+WriteRequest ParseRequest(const string &caller, const string &format, const string &syntax, bool allow_lossy) {
+	try {
+		return edi::ParseWriteRequest(format, syntax, allow_lossy);
+	} catch (edi::EdiError &e) {
+		throw BinderException("%s: %s [%s]", caller, e.diag.message, e.diag.rule);
+	}
+}
+
+template <WriteFormat F>
+unique_ptr<FunctionData> ToBind(BindScalarFunctionInput &input) {
+	auto result = make_uniq<WriteFunctionData>();
+	auto format = string(edi::FormatName(F));
+	result->caller = "to_" + format;
+	result->request = ParseRequest(result->caller, format, ConstantString(input, 1, result->caller, "syntax"),
+	                               ConstantBool(input, 2, result->caller, "allow_lossy"));
+	vector<string> errors;
+	CheckShape(input.GetArguments()[0]->GetReturnType(), InvoiceType(), "", errors, "");
+	ThrowShape(result->caller, errors);
+	return std::move(result);
+}
+
+unique_ptr<FunctionData> CheckBind(BindScalarFunctionInput &input) {
+	auto result = make_uniq<WriteFunctionData>();
+	result->caller = "check_invoice";
+	auto &args = input.GetArguments();
+	if (args.size() < 2 || !args[1]->IsFoldable() || input.GetConstant(1).IsNull()) {
+		throw BinderException("check_invoice(invoice, format): format is one of 'xrechnung', 'peppol', 'ubl', 'cii'");
+	}
+	result->request = ParseRequest(result->caller, ConstantString(input, 1, result->caller, "format"),
+	                               ConstantString(input, 2, result->caller, "syntax"),
+	                               ConstantBool(input, 3, result->caller, "allow_lossy"));
+	vector<string> errors;
+	CheckShape(args[0]->GetReturnType(), InvoiceType(), "", errors, "");
+	ThrowShape(result->caller, errors);
+	return std::move(result);
+}
+
+void ToFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &func = state.expr.Cast<BoundFunctionExpression>();
+	auto &bind = func.BindInfo()->Cast<WriteFunctionData>();
+	auto count = args.size();
+	Report report;
+	vector<Value> out(count);
+	for (idx_t i = 0; i < count; i++) {
+		auto row = args.data[0].GetValue(i);
+		if (row.IsNull()) {
+			out[i] = Value(LogicalType::VARCHAR);
+			continue;
+		}
+		auto o = WriteRow(row, bind.request);
+		report.Add(o, i);
+		out[i] = o.ok() ? Value(o.write.xml) : Value(LogicalType::VARCHAR);
+	}
+	if (report.Failed()) {
+		throw InvalidInputException(
+		    report.Message(bind.caller, edi::FormatName(bind.request.format), CheckQuery(bind.request, "<your query>")));
+	}
+	for (idx_t i = 0; i < count; i++) {
+		result.SetValue(i, out[i]);
+	}
+	if (args.AllConstant()) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	}
+}
+
+void CheckFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &func = state.expr.Cast<BoundFunctionExpression>();
+	auto &bind = func.BindInfo()->Cast<WriteFunctionData>();
+	for (idx_t i = 0; i < args.size(); i++) {
+		auto row = args.data[0].GetValue(i);
+		vector<Value> problems;
+		if (row.IsNull()) {
+			Diagnostic d;
+			d.kind = edi::DiagKind::Write;
+			d.rule = "write.missing";
+			d.message = "the invoice is NULL";
+			problems.push_back(DiagnosticValue(d));
+		} else {
+			for (auto &d : WriteRow(row, bind.request).write.problems) {
+				problems.push_back(DiagnosticValue(d));
+			}
+		}
+		result.SetValue(i, Value::LIST(DiagnosticType(), std::move(problems)));
+	}
+	if (args.AllConstant()) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	}
+}
+
+// ---- COPY -------------------------------------------------------------------------------------------------------------
+
+enum class Existing { Refuse, Replace };
+
+struct StatementOptions {
+	bool read = false;
+	Existing existing = Existing::Refuse;
+};
+
+//! OVERWRITE and OVERWRITE_OR_IGNORE are consumed by DuckDB's binder; read them from the statement (as erpl_idoc does).
+StatementOptions ReadStatementOptions(ClientContext &context, const string &format) {
+	StatementOptions result;
+	try {
+		Parser parser(context);
+		parser.ParseQuery(context.GetCurrentQuery());
+		for (auto &stmt : parser.statements) {
+			if (stmt->type != StatementType::COPY_STATEMENT) {
+				continue;
+			}
+			auto &info = *stmt->Cast<CopyStatement>().info;
+			string f = info.format;
+			for (auto &opt : info.parsed_options) {
+				if (StringUtil::CIEquals(opt.first.GetIdentifierName(), "format") && opt.second) {
+					f = StringUtil::Replace(StringUtil::Replace(opt.second->ToString(), "'", ""), "\"", "");
+				}
+			}
+			if (info.is_from || !StringUtil::CIEquals(f, format)) {
+				continue;
+			}
+			result.read = true;
+			auto on = [](const vector<Value> &values) {
+				return values.empty() ||
+				       (!values[0].IsNull() && values[0].DefaultCastAs(LogicalType::BOOLEAN).GetValue<bool>());
+			};
+			for (auto &opt : info.options) {
+				auto key = StringUtil::Lower(opt.first.GetIdentifierName());
+				if ((key == "overwrite" || key == "overwrite_or_ignore") && on(opt.second)) {
+					result.existing = Existing::Replace;
+				}
+			}
+			for (auto &opt : info.parsed_options) {
+				auto key = StringUtil::Lower(opt.first.GetIdentifierName());
+				if (key != "overwrite" && key != "overwrite_or_ignore") {
+					continue;
+				}
+				bool flag = true;
+				if (opt.second) {
+					auto text = StringUtil::Lower(StringUtil::Replace(opt.second->ToString(), "'", ""));
+					StringUtil::Trim(text);
+					flag = !(text == "false" || text == "0" || text == "off" || text == "null");
+				}
+				if (flag) {
+					result.existing = Existing::Replace;
+				}
+			}
+			return result;
+		}
+	} catch (std::exception &) {
+	}
+	return result;
+}
+
+struct CopyBindData : public TableFunctionData {
+	WriteRequest request;
+	string caller;
+	string target;
+	bool single = false; // a .xml file for one invoice, else a directory
+	vector<string> names;
+	vector<LogicalType> types;
+	optional_idx file_col;
+	Existing existing = Existing::Refuse;
+	bool existing_known = false;
+};
+
+bool EndsWithXml(const string &path) {
+	return path.size() >= 4 && StringUtil::CIEquals(path.substr(path.size() - 4), ".xml");
+}
+
+string ParentDir(const string &path) {
+	auto pos = path.find_last_of("/\\");
+	if (pos == string::npos) {
+		return ".";
+	}
+	return pos == 0 ? path.substr(0, 1) : path.substr(0, pos);
+}
+
+template <WriteFormat F>
+unique_ptr<FunctionData> CopyBind(ClientContext &context, CopyFunctionBindInput &input, const vector<Identifier> &names,
+                                  const vector<LogicalType> &sql_types) {
+	auto result = make_uniq<CopyBindData>();
+	string format = edi::FormatName(F);
+	result->caller = "COPY (FORMAT " + format + ")";
+	string syntax, file_column;
+	bool allow_lossy = false;
+	for (auto &opt : input.info.options) {
+		auto key = StringUtil::Lower(opt.first.GetIdentifierName());
+		auto one = [&]() {
+			if (opt.second.size() != 1 || opt.second[0].IsNull()) {
+				throw BinderException("%s: option %s takes one value", result->caller, key);
+			}
+			return opt.second[0];
+		};
+		if (key == "syntax") {
+			syntax = StringUtil::Lower(one().ToString());
+		} else if (key == "allow_lossy") {
+			allow_lossy = opt.second.empty() || BooleanValue::Get(one().DefaultCastAs(LogicalType::BOOLEAN));
+		} else if (key == "file_column") {
+			file_column = one().ToString();
+		} else {
+			throw BinderException("%s: unknown option %s; the options are syntax, allow_lossy, file_column and OVERWRITE",
+			                      result->caller, key);
+		}
+	}
+	result->request = ParseRequest(result->caller, format, syntax, allow_lossy);
+	child_list_t<LogicalType> row;
+	for (idx_t i = 0; i < names.size(); i++) {
+		auto name = names[i].GetIdentifierName();
+		if (!file_column.empty() && StringUtil::CIEquals(name, file_column)) {
+			result->file_col = i;
+		}
+		result->names.push_back(name);
+		row.emplace_back(Identifier(name), sql_types[i]);
+	}
+	if (!file_column.empty() && !result->file_col.IsValid()) {
+		throw BinderException("%s: file_column '%s' is not a column of the query", result->caller, file_column);
+	}
+	result->types = sql_types;
+	vector<string> errors;
+	CheckShape(LogicalType::STRUCT(row), InvoiceType(), "", errors, file_column);
+	ThrowShape(result->caller, errors);
+
+	result->target = input.info.file_path;
+	auto &fs = FileSystem::GetFileSystem(context);
+	result->single = EndsWithXml(result->target);
+	if (!result->single) {
+		if (!FileSystem::IsRemoteFile(result->target) && fs.FileExists(result->target)) {
+			throw BinderException("%s: '%s' is a file; the target is a directory, or a file ending in .xml for one "
+			                      "invoice [write.file]",
+			                      result->caller, result->target);
+		}
+		auto base = StringUtil::GetFileName(result->target);
+		if (base.find('.') != string::npos && base != "." && base != ".." &&
+		    (FileSystem::IsRemoteFile(result->target) || !fs.DirectoryExists(result->target))) {
+			throw BinderException("%s: '%s' is not a directory, and a file target must end in .xml [write.file]",
+			                      result->caller, result->target);
+		}
+		if (!file_column.empty() && result->single) {
+			throw BinderException("%s: file_column names files in a directory, not in '%s'", result->caller,
+			                      result->target);
+		}
+	}
+	auto statement = ReadStatementOptions(context, format);
+	result->existing = statement.existing;
+	result->existing_known = statement.read;
+	return std::move(result);
+}
+
+struct Staged {
+	string name;  // final file name
+	string path;  // staged file
+};
+
+struct CopyGlobalState : public GlobalFunctionData {
+	explicit CopyGlobalState(FileSystem &fs_p) : fs(fs_p) {
+	}
+	~CopyGlobalState() override {
+		Cleanup();
+	}
+	void Cleanup() {
+		if (stage_dir.empty()) {
+			return;
+		}
+		try {
+			fs.RemoveDirectory(stage_dir);
+		} catch (...) {
+		}
+		stage_dir.clear();
+	}
+
+	std::mutex lock;
+	FileSystem &fs;
+	string given_path; // what DuckDB writes to: the target, or its tmp_ file when the target exists
+	string stage_dir;
+	idx_t rows = 0;
+	Report report;
+	vector<Staged> staged;
+	string single_xml;
+	std::unordered_map<string, string> taken; // lower-case name -> invoice number
+};
+
+struct CopyLocalState : public LocalFunctionData {};
+
+unique_ptr<GlobalFunctionData> CopyInitGlobal(ClientContext &context, FunctionData &, const string &file_path) {
+	auto state = make_uniq<CopyGlobalState>(FileSystem::GetFileSystem(context));
+	state->given_path = file_path;
+	return std::move(state);
+}
+
+unique_ptr<LocalFunctionData> CopyInitLocal(ExecutionContext &, FunctionData &) {
+	return make_uniq<CopyLocalState>();
+}
+
+//! Letters, digits, '.', '-', '_'; everything else '_'. Windows device names, trailing dots and long names get a '_'.
+string SafeName(const string &number) {
+	string s;
+	for (unsigned char c : number) {
+		s += (std::isalnum(c) || c == '.' || c == '-' || c == '_') ? static_cast<char>(c) : '_';
+	}
+	if (s.size() > 196) {
+		s = s.substr(0, 196) + "_";
+	}
+	if (!s.empty() && s.back() == '.') {
+		s += '_';
+	}
+	auto stem = StringUtil::Upper(s.substr(0, s.find('.')));
+	static const char *const DEVICES[] = {"CON",  "PRN",  "AUX",  "NUL",  "COM1", "COM2", "COM3", "COM4",
+	                                      "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3",
+	                                      "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", nullptr};
+	for (auto d = DEVICES; *d; d++) {
+		if (stem == *d) {
+			s = "_" + s;
+		}
+	}
+	return s;
+}
+
+void FileProblem(Outcome &o, const string &message) {
+	Diagnostic d;
+	d.kind = edi::DiagKind::Write;
+	d.rule = "write.file";
+	d.message = message;
+	o.write.problems.push_back(std::move(d));
+	o.write.xml.clear();
+}
+
+string StageDirFor(const CopyBindData &bind) {
+	auto suffix = StringUtil::Format("%016llx", (unsigned long long)RandomEngine().NextRandomInteger64());
+	if (FileSystem::IsRemoteFile(bind.target)) {
+		return (std::filesystem::temp_directory_path() / (".erpl_edi_stage_" + suffix)).string();
+	}
+	return ParentDir(bind.target) + "/.erpl_edi_stage_" + suffix;
+}
+
+void WriteFile(FileSystem &fs, const string &path, const string &content) {
+	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	handle->Write(QueryContext(), (void *)content.data(), content.size(), 0);
+	handle->Sync();
+	handle->Close();
+}
+
+void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunctionData &gstate, LocalFunctionData &,
+              DataChunk &input) {
+	auto &bind = bind_data.Cast<CopyBindData>();
+	auto &state = gstate.Cast<CopyGlobalState>();
+	auto &fs = state.fs;
+	for (idx_t r = 0; r < input.size(); r++) {
+		if (context.client.IsInterrupted()) {
+			throw InterruptException();
+		}
+		child_list_t<Value> fields;
+		string file_name;
+		for (idx_t c = 0; c < input.ColumnCount(); c++) {
+			auto v = input.data[c].GetValue(r);
+			if (bind.file_col.IsValid() && c == bind.file_col.GetIndex()) {
+				file_name = v.IsNull() ? string() : v.ToString();
+				continue;
+			}
+			fields.emplace_back(Identifier(bind.names[c]), std::move(v));
+		}
+		auto o = WriteRow(Value::STRUCT(std::move(fields)), bind.request);
+
+		std::lock_guard<std::mutex> guard(state.lock);
+		auto row = state.rows++;
+		if (o.ok()) {
+			if (bind.single) {
+				if (row > 0) {
+					FileProblem(o, "'" + bind.target + "' takes one invoice, the query gives more; write into a directory");
+				} else if (bind.existing == Existing::Refuse && fs.FileExists(bind.target)) {
+					FileProblem(o, "'" + bind.target + "' exists; pass OVERWRITE to replace it");
+				}
+			} else {
+				string name;
+				if (bind.file_col.IsValid()) {
+					name = file_name;
+					if (!EndsWithXml(name)) {
+						name += ".xml";
+					}
+					if (file_name.empty() || SafeName(name) != name) {
+						FileProblem(o, "file_column gives '" + file_name +
+						                   "', a file name may hold letters, digits, '.', '-' and '_' only (at most 200 "
+						                   "bytes, no device name like CON, no trailing '.')");
+						name.clear();
+					}
+				} else {
+					name = SafeName(o.number) + ".xml";
+				}
+				if (!name.empty()) {
+					auto key = StringUtil::Lower(name);
+					auto taken = state.taken.find(key);
+					if (taken != state.taken.end()) {
+						FileProblem(o, "the file name '" + name + "' is already used by invoice '" + taken->second +
+						                   "' (names are compared without case); give each invoice its own name with "
+						                   "file_column");
+					} else {
+						state.taken.emplace(key, o.number);
+						auto final_path = fs.JoinPath(bind.target, name);
+						if (bind.existing == Existing::Refuse && !FileSystem::IsRemoteFile(bind.target) &&
+						    fs.FileExists(final_path)) {
+							FileProblem(o, "'" + final_path + "' exists; pass OVERWRITE to replace files of the same name");
+						}
+					}
+				}
+				if (o.ok() && !state.report.Failed()) { // after the first problem nothing more is staged
+					if (state.stage_dir.empty()) {
+						auto dir = StageDirFor(bind);
+						fs.CreateDirectory(dir);
+						state.stage_dir = dir;
+					}
+					auto path = fs.JoinPath(state.stage_dir, std::to_string(state.staged.size()) + ".xml");
+					WriteFile(fs, path, o.write.xml);
+					state.staged.push_back({name, path});
+				}
+			}
+			if (o.ok() && bind.single) {
+				state.single_xml = std::move(o.write.xml);
+			}
+		}
+		state.report.Add(o, row);
+	}
+}
+
+void CopyCombine(ExecutionContext &, FunctionData &, GlobalFunctionData &, LocalFunctionData &) {
+}
+
+void CopyFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate) {
+	auto &bind = bind_data.Cast<CopyBindData>();
+	auto &state = gstate.Cast<CopyGlobalState>();
+	auto &fs = state.fs;
+	std::lock_guard<std::mutex> guard(state.lock);
+	if (state.report.Failed()) {
+		state.Cleanup();
+		auto msg = state.report.Message(bind.caller, edi::FormatName(bind.request.format),
+		                                "Nothing was written. " + CheckQuery(bind.request, "(<your query>)"));
+		if (!bind.existing_known) {
+			msg += "\n(The statement's options could not be read, so existing files are refused; run the COPY as plain SQL "
+			       "to use OVERWRITE.)";
+		}
+		throw InvalidInputException(msg);
+	}
+	if (bind.single) {
+		if (state.rows == 0) {
+			// Zero rows write nothing. DuckDB moves its tmp_ file onto an existing target afterwards: let it move the
+			// target onto itself.
+			if (state.given_path != bind.target && fs.FileExists(bind.target)) {
+				fs.MoveFile(bind.target, state.given_path);
+			}
+			return;
+		}
+		if (fs.FileExists(state.given_path)) {
+			fs.RemoveFile(state.given_path);
+		}
+		WriteFile(fs, state.given_path, state.single_xml);
+		return;
+	}
+	if (state.staged.empty()) {
+		return;
+	}
+	const bool remote = FileSystem::IsRemoteFile(bind.target);
+	if (!remote && !fs.DirectoryExists(bind.target)) {
+		fs.CreateDirectory(bind.target);
+	}
+	idx_t published = 0;
+	try {
+		for (auto &s : state.staged) {
+			auto final_path = fs.JoinPath(bind.target, s.name);
+			if (remote) {
+				auto handle = fs.OpenFile(s.path, FileFlags::FILE_FLAGS_READ);
+				string content(handle->GetFileSize(), '\0');
+				handle->Read(QueryContext(), (void *)content.data(), content.size(), 0);
+				WriteFile(fs, final_path, content);
+			} else {
+				if (fs.FileExists(final_path)) {
+					fs.RemoveFile(final_path);
+				}
+				fs.MoveFile(s.path, final_path);
+			}
+			published++;
+		}
+	} catch (std::exception &e) {
+		state.Cleanup();
+		throw IOException("%s: publishing stopped after %llu of %llu files in '%s' [write.file]: %s", bind.caller,
+		                  (unsigned long long)published, (unsigned long long)state.staged.size(), bind.target,
+		                  e.what());
+	}
+	state.Cleanup();
+}
+
+void CopyOptions(ClientContext &, CopyOptionsInput &input) {
+	input.options[Identifier("syntax")] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+	input.options[Identifier("allow_lossy")] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+	input.options[Identifier("file_column")] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+}
+
+template <WriteFormat F>
+void RegisterFormat(ExtensionLoader &loader) {
+	string format = edi::FormatName(F);
+	CopyFunction copy{Identifier(format)};
+	copy.copy_options = CopyOptions;
+	copy.copy_to_bind = CopyBind<F>;
+	copy.copy_to_initialize_global = CopyInitGlobal;
+	copy.copy_to_initialize_local = CopyInitLocal;
+	copy.copy_to_sink = CopySink;
+	copy.copy_to_combine = CopyCombine;
+	copy.copy_to_finalize = CopyFinalize;
+	copy.extension = "xml";
+	loader.RegisterFunction(copy);
+
+	ScalarFunction to(Identifier("to_" + format),
+	                  {FunctionParameter(Identifier("invoice"), LogicalType::ANY),
+	                   FunctionParameter(Identifier("syntax"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR)),
+	                   FunctionParameter(Identifier("allow_lossy"), LogicalType::BOOLEAN, Value::BOOLEAN(false))},
+	                  LogicalType::VARCHAR, ToFunction, ToBind<F>);
+	to.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	to.SetStability(FunctionStability::CONSISTENT);
+	loader.RegisterFunction(to);
+}
+
+} // namespace
+
+void RegisterWriteFunctions(ExtensionLoader &loader) {
+	RegisterFormat<WriteFormat::XRechnung>(loader);
+	RegisterFormat<WriteFormat::Peppol>(loader);
+	RegisterFormat<WriteFormat::Ubl>(loader);
+	RegisterFormat<WriteFormat::Cii>(loader);
+
+	ScalarFunction check(Identifier("check_invoice"),
+	                     {FunctionParameter(Identifier("invoice"), LogicalType::ANY),
+	                      FunctionParameter(Identifier("format"), LogicalType::VARCHAR),
+	                      FunctionParameter(Identifier("syntax"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR)),
+	                      FunctionParameter(Identifier("allow_lossy"), LogicalType::BOOLEAN, Value::BOOLEAN(false))},
+	                     LogicalType::LIST(DiagnosticType()), CheckFunction, CheckBind);
+	check.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	loader.RegisterFunction(check);
+}
+
+} // namespace duckdb

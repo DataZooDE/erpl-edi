@@ -262,4 +262,25 @@ string ValidUtf8(string s) {
 	return s;
 }
 
+LogicalType DiagnosticType() {
+	child_list_t<LogicalType> w;
+	w.emplace_back("kind", LogicalType::VARCHAR);
+	w.emplace_back("severity", LogicalType::VARCHAR);
+	w.emplace_back("rule", LogicalType::VARCHAR);
+	w.emplace_back("location", LogicalType::VARCHAR);
+	w.emplace_back("message", LogicalType::VARCHAR);
+	return LogicalType::STRUCT(std::move(w));
+}
+
+Value DiagnosticValue(const edi::Diagnostic &d) {
+	auto str = [](const string &s) { return s.empty() ? Value(LogicalType::VARCHAR) : Value(ValidUtf8(s)); };
+	child_list_t<Value> s;
+	s.emplace_back("kind", Value(edi::ToString(d.kind)));
+	s.emplace_back("severity", Value(edi::ToString(d.severity)));
+	s.emplace_back("rule", str(d.rule));
+	s.emplace_back("location", str(d.location));
+	s.emplace_back("message", str(d.message));
+	return Value::STRUCT(std::move(s));
+}
+
 } // namespace duckdb
