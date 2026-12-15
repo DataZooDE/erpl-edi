@@ -16,6 +16,7 @@ TEST_CASE("code lists: published codes are in, common mistakes are not", "[codel
 	} cases[] = {
 	    {CodeList::Country, "DE", "Deutschland"}, {CodeList::Country, "GR", "de"},
 	    {CodeList::Currency, "EUR", "€"},           {CodeList::Currency, "CHF", "eur"},
+	    {CodeList::PeppolEas, "0088", "EM"},       {CodeList::Eas, "EM", "em"},
 	    {CodeList::Unit, "H87", "Stk"},             {CodeList::Unit, "C62", "pcs"},
 	    {CodeList::Unit, "HUR", "h"},               {CodeList::Unit, "XPP", "PCE"},
 	    {CodeList::VatCategory, "AE", "V"},         {CodeList::VatCategory, "S", "19"},

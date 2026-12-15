@@ -7,7 +7,8 @@
 namespace edi {
 
 enum class CodeList { DocumentType, CreditNoteType, Currency, TaxPointCode, ReferenceScheme, NoteSubject, Icd, ItemClassification, Country,
-                      PaymentMeans, VatCategory, AllowanceReason, ChargeReason, Vatex, Unit, Mime, Eas };
+                      PaymentMeans, VatCategory, AllowanceReason, ChargeReason, Vatex, Unit, Mime, Eas,
+                      PeppolEas };
 
 struct CodeListInfo {
 	const char *name;

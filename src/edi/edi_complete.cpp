@@ -380,6 +380,9 @@ std::string Hint(CodeList list, const std::string &value) {
 		return "; S standard rate, Z zero rate, E exempt, AE reverse charge, K intra-community, G export, O outside the scope";
 	case CodeList::PaymentMeans:
 		return "; 58 SEPA credit transfer, 59 SEPA direct debit, 30 credit transfer, 48 card, 10 cash";
+	case CodeList::PeppolEas:
+		return "; Peppol has no scheme for an email address: use the Peppol participant id, e.g. 0088 for a GLN, "
+		       "9930 for a German VAT number, 0204 for a Leitweg-ID";
 	case CodeList::Eas:
 		return value.find('@') != std::string::npos ? "; for an email address the scheme is EM" : "; e.g. EM for an email address, 9930 for a German VAT number, 0204 for a Leitweg-ID";
 	default:
@@ -647,7 +650,8 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			}
 		}
 		Code(p.legal_id.scheme, CodeList::Icd, at + ".legal_id.scheme", "legal registration scheme (ISO 6523 ICD)", pr);
-		Code(p.electronic_address.scheme, CodeList::Eas, at + ".electronic_address.scheme", "electronic address scheme (EAS)", pr);
+		Code(p.electronic_address.scheme, peppol ? CodeList::PeppolEas : CodeList::Eas, at + ".electronic_address.scheme",
+		     "electronic address scheme (EAS)", pr);
 		if (!p.electronic_address.id.empty() && p.electronic_address.scheme.empty()) {
 			pr.Missing(at + ".electronic_address.scheme", "an electronic address needs its scheme (BR-62, BR-63); for an "
 			                                              "email address it is EM");
@@ -708,7 +712,8 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		auto ea = [&](const Party &p, const char *at, const char *what) {
 			if (!p.empty() && p.electronic_address.id.empty()) {
 				pr.Missing(std::string(at) + ".electronic_address",
-				           std::string(what) + "; an email address works: {'scheme': 'EM', 'id': 'invoices@example.com'}");
+				           std::string(what) + (peppol ? "; the Peppol participant id, e.g. {'scheme': '0088', 'id': '<GLN>'}"
+				                                       : "; an email address works: {'scheme': 'EM', 'id': 'invoices@example.com'}"));
 			}
 		};
 		ea(v.seller, "seller", "the seller needs an electronic address (BT-34, PEPPOL-EN16931-R020)");

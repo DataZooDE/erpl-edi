@@ -4,6 +4,8 @@
 #include "edi_complete.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <fstream>
 
 using namespace edi;
 
@@ -310,6 +312,19 @@ TEST_CASE("complete: XRechnung requirements name field, BT and rule", "[complete
 	CHECK(Find(CompleteInvoice(v, XR), "write.code", "type_code"));
 }
 
+TEST_CASE("complete: Peppol electronic addresses come from Peppol's own list", "[complete]") {
+	auto v = ForXRechnung(); // EM is a CEF EAS code, but not one of PEPPOL-EN16931-CL008
+	auto ds = CompleteInvoice(v, ParseWriteRequest("peppol", "", false));
+	auto *d = Find(ds, "write.code", "seller.electronic_address.scheme");
+	REQUIRE(d);
+	CHECK(d->message.find("0088") != std::string::npos);
+	v = Plain();
+	ds = CompleteInvoice(v, ParseWriteRequest("peppol", "", false));
+	d = Find(ds, "write.missing", "buyer.electronic_address");
+	REQUIRE(d);
+	CHECK(d->message.find("'EM'") == std::string::npos);
+}
+
 TEST_CASE("complete: VAT categories", "[complete]") {
 	auto v = Plain();
 	v.allowances_charges.clear();
@@ -448,4 +463,34 @@ TEST_CASE("complete: format and syntax arguments", "[complete]") {
 	CHECK(usage("zugferd", "").find("xrechnung, peppol, ubl and cii") != std::string::npos);
 	CHECK(usage("peppol", "cii").find("write.usage") == 0);
 	CHECK(usage("xrechnung", "json").find("ubl or cii") != std::string::npos);
+}
+
+TEST_CASE("write: a complete invoice becomes schema-valid XML in every format", "[complete][write]") {
+	struct Case {
+		const char *format, *syntax;
+	} cases[] = {{"xrechnung", "ubl"}, {"xrechnung", "cii"}, {"peppol", ""}, {"ubl", ""}, {"cii", ""}};
+	for (auto &c : cases) {
+		INFO(c.format << " " << c.syntax);
+		auto v = ForXRechnung();
+		if (std::string(c.format) == "peppol") { // Peppol has no email scheme: GLNs (0088)
+			v.seller.electronic_address = {"0088", "4000001000005"};
+			v.buyer.electronic_address = {"0088", "4000001000012"};
+		}
+		auto r = WriteInvoice(v, ParseWriteRequest(c.format, c.syntax, false));
+		INFO(Dump(r.problems));
+		CHECK(r.ok());
+		CHECK(r.xml.find("<?xml") == 0);
+		// optional: EDI_WRITE_OUT=dir writes the files, for the official validators (make oracle)
+		if (auto *dir = std::getenv("EDI_WRITE_OUT")) {
+			std::ofstream(std::string(dir) + "/complete-" + c.format + (*c.syntax ? std::string("-") + c.syntax : "") +
+			              ".xml", std::ios::binary)
+			    << r.xml;
+		}
+	}
+	auto credit = ForXRechnung();
+	credit.type_code = "381";
+	auto r = WriteInvoice(credit, XR);
+	INFO(Dump(r.problems));
+	CHECK(r.ok());
+	CHECK(r.xml.find("<CreditNote") != std::string::npos);
 }
