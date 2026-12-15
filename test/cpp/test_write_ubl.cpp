@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <map>
 #include <set>
@@ -541,6 +542,51 @@ struct Exception {
 };
 const std::vector<Exception> EXCEPTIONS = {};
 
+//! A schema violation that comes from the source and not from the writer: file name part, text of the violation, why.
+struct XsdException {
+	const char *file;
+	const char *what;
+	const char *reason;
+};
+const std::vector<XsdException> XSD_EXCEPTIONS = {
+    {"factur-x-minimum.xml", "cac:InvoiceLine is required", "the MINIMUM profile has no lines; UBL needs one (nothing is invented)"},
+    {"factur-x-basicwl.xml", "cac:InvoiceLine is required", "the BASIC WL profile has no lines; UBL needs one (nothing is invented)"},
+};
+
+//! The lines parent first, sub-lines depth first (the order the UBL reader gives); false when nothing moved.
+bool DfsOrder(Invoice &inv) {
+	auto &ls = inv.lines;
+	std::vector<size_t> order;
+	std::vector<bool> done(ls.size(), false);
+	std::function<void(size_t)> add = [&](size_t i) {
+		done[i] = true;
+		order.push_back(i);
+		for (size_t j = i + 1; j < ls.size(); j++) {
+			if (!done[j] && !ls[j].parent_line_id.empty() && ls[j].parent_line_id == ls[i].id) {
+				add(j);
+			}
+		}
+	};
+	for (size_t i = 0; i < ls.size(); i++) {
+		if (ls[i].parent_line_id.empty()) {
+			add(i);
+		}
+	}
+	for (size_t i = 0; i < ls.size(); i++) { // orphans stay where they are, as top-level lines
+		if (!done[i]) {
+			add(i);
+		}
+	}
+	bool moved = false;
+	std::vector<InvoiceLine> r;
+	for (size_t k = 0; k < order.size(); k++) {
+		moved = moved || order[k] != k;
+		r.push_back(ls[order[k]]);
+	}
+	ls = r;
+	return moved;
+}
+
 std::vector<std::string> SampleFiles() {
 	std::vector<std::string> out;
 	for (const char *dir : {"test/data/committed", "test/data/external/peppol-billing", "test/data/external/corpus-zf2"}) {
@@ -560,7 +606,7 @@ std::vector<std::string> SampleFiles() {
 } // namespace
 
 TEST_CASE("UBL writer: every sample reads back as written, without a schema violation", "[write][ubl]") {
-	size_t files = 0, skipped = 0, runs = 0, with_dropped = 0, exceptions_used = 0;
+	size_t files = 0, skipped = 0, runs = 0, with_dropped = 0, exceptions_used = 0, reordered = 0;
 	std::set<std::string> dropped_seen;
 	auto samples = SampleFiles();
 	REQUIRE(!samples.empty());
@@ -607,10 +653,16 @@ TEST_CASE("UBL writer: every sample reads back as written, without a schema viol
 			}
 			std::string all;
 			for (auto &v : d.violations) {
-				all += v + "\n";
+				bool expected = false;
+				for (auto &x : XSD_EXCEPTIONS) {
+					expected = expected || (v.find(x.what) != std::string::npos && path.find(x.file) != std::string::npos);
+				}
+				if (!expected) {
+					all += v + "\n";
+				}
 			}
 			INFO(all);
-			CHECK(d.violations.empty());
+			CHECK(all.empty());
 
 			std::vector<std::string> clear = w.dropped;
 			for (auto &x : EXCEPTIONS) {
@@ -626,9 +678,32 @@ TEST_CASE("UBL writer: every sample reads back as written, without a schema viol
 				}
 			}
 			auto a = inv, b = d.back;
-			ClearPaths(a, clear);
-			ClearPaths(b, clear);
+			ClearPaths(a, w.dropped); // what the writer reports is gone from the source; the read-back has no such element
+			std::vector<std::string> normalised;
+			for (size_t i = 0; i < clear.size() - w.dropped.size(); i++) {
+				normalised.push_back(clear[w.dropped.size() + i]);
+			}
+			ClearPaths(a, normalised);
+			ClearPaths(b, normalised);
+			if (mode && DfsOrder(a)) {
+				reordered++; // a flat CII line list becomes a tree in UBL: the read-back has the lines parent first
+			}
 			auto ja = InvoiceToJson(a), jb = InvoiceToJson(b);
+			std::string diff;
+			if (ja != jb) {
+				auto la = Leaves(a), lb = Leaves(b);
+				for (auto &kv : la) {
+					if (!lb.count(kv.first) || lb[kv.first] != kv.second) {
+						diff += "  - " + kv.first + " = " + kv.second + (lb.count(kv.first) ? "  now: " + lb[kv.first] : "") + "\n";
+					}
+				}
+				for (auto &kv : lb) {
+					if (!la.count(kv.first)) {
+						diff += "  + " + kv.first + " = " + kv.second + "\n";
+					}
+				}
+			}
+			INFO("differences:\n" << diff);
 			CHECK(ja == jb);
 		}
 	}
@@ -638,7 +713,8 @@ TEST_CASE("UBL writer: every sample reads back as written, without a schema viol
 	}
 	WARN("UBL round trip: " << files << " invoice files (" << skipped << " other files skipped), " << runs << " writes, "
 	                         << with_dropped << " with dropped values (top-level fields:" << seen << "), "
-	                         << EXCEPTIONS.size() << " listed exceptions (" << exceptions_used << " applied)");
+	                         << EXCEPTIONS.size() << " listed exceptions (" << exceptions_used << " applied), " << reordered
+	                         << " with sub-lines put in tree order (a CII line list is flat, a UBL one nested)");
 	CHECK(files >= 100);
 }
 
@@ -871,6 +947,31 @@ TEST_CASE("UBL writer: payment means, two accounts, a card, a direct debit", "[w
 		Out o(Base());
 		CHECK(o.N("cac:PaymentMeans") == 0);
 		CHECK(o.N("cac:PaymentTerms") == 0);
+	}
+}
+
+TEST_CASE("UBL writer: what lives in cac:PaymentMeans is reported when there is no payment means code", "[write][ubl]") {
+	auto inv = Base();
+	inv.payment.reference = "RF18";
+	inv.payment.accounts.push_back({"DE89370400440532013000", "", "", ""});
+	inv.payment.terms = "Net 30"; // PaymentTerms need no code
+	Out o(inv);
+	o.Valid();
+	CHECK(o.N("cac:PaymentMeans") == 0);
+	CHECK(o.V("cac:PaymentTerms/cbc:Note") == "Net 30");
+	CHECK(o.Has("payment.reference"));
+	CHECK(o.Has("payment.accounts[1]"));
+	CHECK(o.w.dropped.size() == 2);
+	SECTION("a price without a discount cannot hold its gross, a sales order needs the order id") {
+		auto inv2 = Base();
+		inv2.lines[0].price.gross = "12.00";
+		inv2.sales_order_reference = "SO-1";
+		Out o2(inv2);
+		o2.Valid();
+		CHECK(o2.N("cac:InvoiceLine/cac:Price/cac:AllowanceCharge") == 0);
+		CHECK(o2.Has("lines[1].price.gross"));
+		CHECK(o2.Has("sales_order_reference"));
+		CHECK(o2.N("cac:OrderReference") == 0);
 	}
 }
 
