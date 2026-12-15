@@ -115,6 +115,12 @@ bool LooksLikeX12(ByteView bytes);
 std::vector<EdiInterchange> ParseEdifact(ByteView bytes, ParseContext &ctx);
 std::vector<EdiInterchange> ParseX12(ByteView bytes, ParseContext &ctx);
 
+//! At most this many diagnostics in one list (an interchange's, a message's, a mapped invoice's): a hostile file must not
+//! make the diagnostics the problem (ADR 0006, decision 2). The last entry then says that more were dropped.
+constexpr size_t kMaxEdiDiagnostics = 100;
+//! Appends `d` unless the list is full; the entry that fills it is replaced by an info `edi.diagnostics_capped`.
+void AddEdiDiagnostic(std::vector<Diagnostic> &list, Diagnostic d);
+
 //! A segment's values as element → repetition → component, empty positions kept as "" (edi_segments().elements).
 using EdiElements = std::vector<std::vector<std::vector<std::string>>>;
 EdiElements Elements(const EdiSegmentRef &segment);

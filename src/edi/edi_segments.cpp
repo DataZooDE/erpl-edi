@@ -135,6 +135,20 @@ bool ImpliedDecimal(std::string_view text, int places, std::string &out) {
 
 namespace edi {
 
+void AddEdiDiagnostic(std::vector<Diagnostic> &list, Diagnostic d) {
+	if (list.size() + 1 < kMaxEdiDiagnostics) {
+		list.push_back(std::move(d));
+	} else if (list.size() + 1 == kMaxEdiDiagnostics) {
+		Diagnostic capped;
+		capped.kind = d.kind;
+		capped.severity = Severity::Info;
+		capped.rule = "edi.diagnostics_capped";
+		capped.message = "more than " + std::to_string(kMaxEdiDiagnostics - 1) +
+		                 " findings; the rest are not listed (edi_segments() shows every segment)";
+		list.push_back(std::move(capped));
+	}
+}
+
 EdiElements Elements(const EdiSegmentRef &segment) {
 	EdiElements out(segment.ElementCount());
 	for (size_t e = 0; e < out.size(); e++) {
