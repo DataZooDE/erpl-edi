@@ -24,17 +24,25 @@ query TTT
 SELECT kind, source, target FROM invoic02_default_mapping() WHERE kind = 'not_carried' ORDER BY source;
 ----
 not_carried	allowance_charge	reject
+not_carried	cash_discount	reject
+not_carried	due_date	reject
 not_carried	negative_amount	reject
 not_carried	payable	reject
 not_carried	payee	reject
+not_carried	payment_terms	reject
 not_carried	prepaid	reject
 not_carried	reader_warning	reject
 not_carried	rounding	reject
+not_carried	seller_collects	reject
 
 # a customer that has mapped every partner, unit, document type and PO reference, so that only the content
 # INVOIC02 cannot carry is left to reject
 statement ok
 CREATE TABLE open_map AS FROM invoic02_default_mapping() WHERE kind NOT IN ('unit', 'po_item_rule');
+
+# payment terms and collection by the seller have their own test (invoic02_terms.test)
+statement ok
+UPDATE open_map SET target = 'accept' WHERE kind = 'not_carried' AND source IN ('payment_terms', 'cash_discount', 'due_date', 'seller_collects');
 
 statement ok
 INSERT INTO open_map VALUES
@@ -112,19 +120,21 @@ EN16931_AbweichenderZahlungsempf.cii.xml
 ubl-tc434-creditnote1.xml
 
 # a mapping without these rows does not let the content through: the shipped reject applies
-query T
+query T rowsort
 SELECT DISTINCT rejection FROM invoice_to_invoic02_fields('(FROM inv WHERE filename LIKE ''%01.21a%'')',
     mapping := '(FROM open_map WHERE kind <> ''not_carried'')') WHERE rejection IS NOT NULL;
 ----
+cash discount in the payment terms '10 Tage 3% Skonto, 30 Tage netto': not in the form #SKONTO#TAGE=..#PROZENT=..# that can be written; mapping (FROM open_map WHERE kind <> 'not_carried') has not_carried 'cash_discount' = 'reject'
 document-level allowances 0 and charges 25: not taken over by SAP's INVOIC02 invoice inbound; mapping (FROM open_map WHERE kind <> 'not_carried') has not_carried 'allowance_charge' = 'reject'
 
 # a typo is not an acceptance
 statement ok
 UPDATE accept_map SET target = 'ignore' WHERE kind = 'not_carried';
 
-query T
+query T rowsort
 SELECT DISTINCT rejection FROM invoice_to_invoic02_fields('(FROM inv WHERE filename LIKE ''%01.17a%'')', mapping := 'accept_map') WHERE rejection IS NOT NULL;
 ----
+payment terms 'Zahlbar sofort ohne Abzug.' without a due date: SAP would take the vendor's terms; mapping accept_map has not_carried 'payment_terms' = 'ignore' (use reject or accept)
 rounding amount 0.01 (payable 336.91, gross 336.9): not taken over by SAP's INVOIC02 invoice inbound; mapping accept_map has not_carried 'rounding' = 'ignore' (use reject or accept)
 
 # --- an invoice without items, and lines that do not add up: always rejected -------------------------------

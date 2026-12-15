@@ -32,22 +32,56 @@ ORDER BY segnam, qualifier, field_name;
 | E1EDK01 | currency, document type (BSART), number |
 | E1EDKA1 | seller and buyer: partner role, vendor / company-code partner number (mapped), name, street, city, postcode, country |
 | E1EDK02 | invoice number and date; the purchase order reference |
-| E1EDK03 | issue date |
+| E1EDK03 | issue date (012); the baseline date for payment (024) when the terms can be written |
 | E1EDK04 | one per VAT breakdown row: rate, tax amount, tax code |
+| E1EDK18 | payment terms: up to two cash discounts (001, 002) and the net days (003), see [Payment terms](#payment-terms) |
 | E1EDP01 | one per line: position, quantity, unit, net amount, net price |
-| E1EDP02, E1EDP04, E1EDP19, E1EDP26 | per line: PO number and item (by the vendor's PO item rule), VAT rate, seller and buyer item ids with the name, net amount |
+| E1EDP02, E1EDP04, E1EDP19, E1EDP26 | per line: PO number and item (by the vendor's PO item rule), VAT rate, seller and buyer item ids with the name, the GTIN (003, scheme 0160 only), net amount |
 | E1EDS01 | totals: tax, net, gross |
 
 Dates show as `YYYY-MM-DD` here; they are written as `YYYYMMDD`. Amounts are written as they are, without
 rounding. A value too long for its field is never cut: the invoice is rejected (step 3).
 
-Not transferred, because SAP's documented invoice inbound does not read it or this mapping does not write it yet:
+Not transferred, because SAP's documented invoice inbound does not read it or this mapping does not write it:
 
 | Content | What happens |
 |---|---|
-| allowances and charges on the whole invoice, another payee, prepaid, rounding or otherwise unexplained amounts due, negative amounts, values the reader warned about | a rejection until you accept it (["What INVOIC02 cannot carry"](#what-invoic02-cannot-carry)) |
-| payment terms and due date, bank accounts (IBAN), GTINs, notes, attachments, delivery details and delivery note numbers, references other than the purchase order, preceding invoices, parties in other roles, the VAT total in a second currency | left out without a rejection: take them from `read_invoice` if your process needs them |
-| sub-lines | left out; their amounts are part of the top-level lines |
+| allowances and charges on the whole invoice, another payee, prepaid, rounding or otherwise unexplained amounts due, negative amounts, values the reader warned about, payment terms that cannot be written, collection by the seller | a rejection until you accept it (["What INVOIC02 cannot carry"](#what-invoic02-cannot-carry)) |
+| bank accounts (IBAN), notes, attachments, delivery details, references other than the purchase order, preceding invoices, parties in other roles, the VAT total in a second currency, other item ids, sub-lines | left out without a rejection, and listed by `invoice_to_invoic02_omitted` ([what the IDoc leaves out](#what-the-idoc-leaves-out)) |
+
+SAP pays to the bank account of its vendor master, never to the one on the invoice: a changed account on an invoice
+is a classic fraud pattern, so compare the listed accounts with the master before you pay.
+
+### Payment terms
+
+SAP counts the payment terms from the baseline date. The IDoc carries the issue date as baseline date (E1EDK03 024)
+and the days up to the due date (BT-9) as net days (E1EDK18 003). Cash discounts are written only from the
+structured form of XRechnung (one `#SKONTO#TAGE=7#PROZENT=2.00#` per line; `PROZENT=0.00` gives the net days when
+the invoice has no due date), up to two, in order of their days. KoSIT 01.10a: 2 % in 7 days, 1 % in 14, net 30.
+
+```sql
+SELECT segnam, qualifier, field_name, value FROM invoice_to_invoic02_fields(
+    '(FROM read_invoice(''test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml''))')
+WHERE segnam = 'E1EDK18' OR qualifier = '024' ORDER BY ALL;
+```
+
+Without values in E1EDK18, SAP takes the vendor's terms. So terms that cannot be written are rejections
+(`not_carried`): terms only as text and no due date (`payment_terms`), a discount only in text, with a basis amount
+of its own, a third one or one that ends after the due date (`cash_discount`), and a due date on or before the issue
+date (`due_date`: SAP may read 0 days as no terms). If you always pay by the vendor's terms in SAP, say so once:
+
+```sql
+CREATE TABLE vendor_terms (kind VARCHAR, source VARCHAR, target VARCHAR);
+INSERT INTO vendor_terms VALUES
+  ('date_qualifier', 'baseline_date', ''), ('payment_term_qualifier', 'discount_1', ''),
+  ('payment_term_qualifier', 'discount_2', ''), ('payment_term_qualifier', 'net', ''),
+  ('not_carried', 'payment_terms', 'accept'), ('not_carried', 'cash_discount', 'accept'),
+  ('not_carried', 'due_date', 'accept');
+```
+
+A direct debit or card payment (payment means 48, 49, 54, 55, 59) is a rejection too (`seller_collects`): the
+seller collects the amount, and SAP would pay it a second time. Credit notes (CRME) are not rejected for their
+payment terms or means.
 
 ## 2. The mapping table
 
@@ -105,7 +139,9 @@ INSERT INTO my_map (kind, source, target, note) VALUES
   ('tax_code', 'K/0', 'VE', 'intra-community supply'),
   -- the samples name another payee and one has charges on the whole invoice: see "What INVOIC02 cannot carry"
   ('not_carried', 'allowance_charge', 'accept', 'the clerk books the charges'),
-  ('not_carried', 'payee', 'accept', 'the clerk sets the payee');
+  ('not_carried', 'payee', 'accept', 'the clerk sets the payee'),
+  -- 01.02a gives its terms only as text: we pay by the vendor's terms in SAP (see Payment terms)
+  ('not_carried', 'payment_terms', 'accept', 'vendor terms');
 
 SELECT number, segnam, qualifier, field_name, value FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
 WHERE field_name IN ('PARTN', 'MENEE', 'BELNR', 'ZEILE') AND segnam <> 'E1EDK01'
@@ -152,6 +188,10 @@ accept it with a `not_carried` row:
 | `payable` | an amount due that gross, prepaid and rounding do not explain (third-party payments) | pay the gross amount |
 | `reader_warning` | `read_invoice` warned: a value it could not take over or had to round, a damaged PDF, a doubtful encoding | post without that value, or with a doubtful one |
 | `negative_amount` | a negative gross or line amount | undocumented; a credit belongs in a credit memo (381) |
+| `payment_terms` | payment terms as text, without a due date | pay by the vendor's terms |
+| `cash_discount` | a cash discount that cannot be written (see [Payment terms](#payment-terms)) | pay without the discount |
+| `due_date` | a due date on or before the issue date | possibly pay by the vendor's terms; `accept` writes 0 days |
+| `seller_collects` | direct debit or card payment | pay what the seller collects itself |
 
 ```sql
 SELECT DISTINCT number, rejection FROM invoice_to_invoic02_fields('inv')
@@ -164,6 +204,18 @@ WHERE rejection LIKE '%not_carried%' ORDER BY ALL;
   total, or without a number, issue date, document type, currency, seller, buyer, net or gross total or amount due.
 
 A price per several units is written: KoSIT 03.05a's 386.52 per 366 days becomes VPREI `386.52`, PEINH `366`.
+
+### What the IDoc leaves out
+
+`invoice_to_invoic02_omitted` lists, per invoice and line, what the invoice says and the IDoc does not: the
+content of the second table above, and every `not_carried` kind you accept. Give it to whoever handles that
+content, or keep it with the posting:
+
+```sql
+SELECT number, line, kind, content
+FROM invoice_to_invoic02_omitted('(FROM read_invoice(''test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml''))')
+ORDER BY ALL;
+```
 
 ## 3. Only what may be booked
 
@@ -248,4 +300,5 @@ fixed values of their domain (see the `note` column and
 - which partner role identifies the vendor (RS or LF) and that SAP finds the company code from RE's PARTN;
 - that SAP's ISO unit codes are the targets of your `unit` rows (T006/T006I);
 - the tax code: empty by default, so SAP must derive it from the rate, or map `tax_code` rows;
+- that SAP takes the baseline date and E1EDK18 days as sent, and what it does with 0 net days;
 - the partner profile (WE20) and port (WE21) for the sender in `control`.

@@ -27,14 +27,16 @@ INSERT INTO my_map (kind, source, target, note) VALUES
 
 -- the PDF has allowances and charges on the whole invoice and names another payee. SAP's INVOIC02 inbound reads
 -- neither, so they are rejections, never silently lost
-SELECT CASE WHEN list_sort(list(DISTINCT source)) = ['allowance_charge', 'payee'] AND bool_and(code = 'invoice.not_carried')
+-- KoSIT's invoice says 'Zahlbar sofort ohne Abzug.' without a due date: SAP would take the vendor's terms
+SELECT CASE WHEN list_sort(list(DISTINCT source)) = ['allowance_charge', 'payee', 'payment_terms'] AND bool_and(code = 'invoice.not_carried')
             THEN 'PASS content INVOIC02 cannot carry is a rejection' ELSE error('FAIL not_carried') END
 FROM invoice_to_invoic02_fields('inv', mapping := 'my_map') WHERE rejection IS NOT NULL;
 
 -- accept it only when somebody handles it outside the IDoc; here: the clerk
 INSERT INTO my_map (kind, source, target, note) VALUES
   ('not_carried', 'allowance_charge', 'accept', 'the clerk books the charges'),
-  ('not_carried', 'payee', 'accept', 'the clerk sets the payee');
+  ('not_carried', 'payee', 'accept', 'the clerk sets the payee'),
+  ('not_carried', 'payment_terms', 'accept', 'we pay by the vendor''s terms in SAP');
 
 CREATE TABLE f AS SELECT * FROM invoice_to_invoic02_fields('inv', mapping := 'my_map');
 
@@ -85,3 +87,13 @@ SELECT CASE WHEN list_sort(list(rejection)) = ['the invoice has no amount due (B
             THEN 'PASS an incomplete invoice is a rejection that says what is missing' ELSE error('FAIL incomplete') END
 FROM invoice_to_invoic02_fields('test/data/xsd_mutants/cii_missing_settlement.xml', mapping := 'my_map')
 WHERE code = 'invoice.incomplete';
+
+-- the PDF is due 30 days after its issue date: baseline date 2026-01-31 (E1EDK03 024) and 30 net days (E1EDK18 003)
+SELECT CASE WHEN list_sort(list(field_name || '=' || value)) = ['DATUM=2026-01-31', 'IDDAT=024', 'QUALF=003', 'TAGE=30']
+            THEN 'PASS due date as baseline date and net days' ELSE error('FAIL terms: ' || list(field_name || '=' || value)::VARCHAR) END
+FROM f WHERE filename LIKE '%.pdf' AND (segnam = 'E1EDK18' OR qualifier = '024');
+
+-- what the IDocs do not carry is listed, never lost: the clerk's payee, KoSIT's text terms, the PDF's bank account
+SELECT CASE WHEN list_contains(list(kind), 'payee') AND list_contains(list(kind), 'payment_terms') AND list_contains(list(kind), 'bank_account')
+            THEN 'PASS the omitted content is listed' ELSE error('FAIL omitted: ' || list(DISTINCT kind)::VARCHAR) END
+FROM invoice_to_invoic02_omitted('inv', mapping := 'my_map');

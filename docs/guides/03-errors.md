@@ -153,6 +153,10 @@ give one row per problem with a stable `code`. For a mapping gap, `kind` and `so
 | `invoice.not_an_invoice` | another document, or a PDF without an e-invoice | nothing, or file it elsewhere |
 | `encode.value` | a value does not fit its SAP field (too long); it is never cut | shorten it at the source, or book it by hand |
 
+Content that the IDoc leaves out without a rejection (bank accounts, notes, accepted `not_carried` kinds) is no
+problem row: `invoice_to_invoic02_omitted` lists it. Internally those rows carry the code `invoice.omitted`, which
+`invoice_to_invoic02_fields` and `_rejections` never return.
+
 ## `internal`
 
 An error with the rule `internal` or `xml.internal` (or one that ends with a link to the issue tracker) is a bug in

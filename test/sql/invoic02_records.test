@@ -36,7 +36,7 @@ CREATE TABLE inv AS SELECT * FROM read_invoice(list_append(getvariable('files'),
 
 # the customer's mapping of invoic02_fields.test: vendors, company code, XPP, and KoSIT's <PO>.<item> lines
 statement ok
-CREATE TABLE test_map AS FROM invoic02_default_mapping() WHERE NOT (kind = 'not_carried' AND source IN ('allowance_charge', 'payee'));
+CREATE TABLE test_map AS FROM invoic02_default_mapping() WHERE NOT (kind = 'not_carried' AND source IN ('allowance_charge', 'payee', 'payment_terms'));
 
 statement ok
 INSERT INTO test_map VALUES
@@ -52,7 +52,8 @@ INSERT INTO test_map VALUES
   ('po_item_rule', '0000100001', 'as_is,po_dot_item', 'this vendor writes <PO>.<item>'),
   ('po_number', '0000100042|*', '*', 'akretion quotes our PO numbers'),
   ('po_number', '0000100001|*', '*', 'the KoSIT 01.01a seller quotes our PO numbers'),
-  ('po_number', '0000100002|Dummywert', '4500000123', 'the KoSIT 01.02a/01.10a seller quotes its customer''s reference');
+  ('po_number', '0000100002|Dummywert', '4500000123', 'the KoSIT 01.02a/01.10a seller quotes its customer''s reference'),
+  ('not_carried', 'payment_terms', 'accept', 'terms in text only: we pay by the vendor''s terms in SAP');
 
 # all four encode, KoSIT 01.01a's '6171175.1' included (PO 6171175, item 1)
 query I

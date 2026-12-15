@@ -1,0 +1,184 @@
+# name: test/sql/invoic02_terms.test
+# description: Payment terms in INVOIC02, and what an IDoc leaves out. SAP's documented invoice inbound (SOURCE-4 in
+#   docs/dev/FIXTURE-SOURCES.md) reads the baseline date (E1EDK03 024) and cash discounts and net days (E1EDK18 001,
+#   002, 003). Without values in E1EDK18 it takes the vendor's terms, so terms that cannot be written are a rejection.
+#   Expected values come from lxml (codegen/golden_payment.py -> test/data/golden/invoic02_payment.csv). No erpl_idoc.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+CREATE TABLE golden AS SELECT * REPLACE (strptime(issue_date, '%Y%m%d')::DATE AS issue_date), try_strptime(due_dates, '%Y%m%d')::DATE AS due
+FROM read_csv('test/data/golden/invoic02_payment.csv', all_varchar := true, quote := '"', parallel := false,
+              nullstr := '\N');
+
+statement ok
+SET VARIABLE files = (SELECT list(path ORDER BY path) FROM golden);
+
+statement ok
+CREATE TABLE inv AS FROM read_invoice(getvariable('files'));
+
+statement ok
+CREATE TABLE f AS FROM invoice_to_invoic02_fields('inv');
+
+query TTT
+SELECT kind, source, target FROM invoic02_default_mapping()
+WHERE kind IN ('date_qualifier', 'payment_term_qualifier') OR source IN ('payment_terms', 'cash_discount', 'due_date', 'seller_collects') ORDER BY ALL;
+----
+date_qualifier	baseline_date	024
+date_qualifier	issue_date	012
+not_carried	cash_discount	reject
+not_carried	due_date	reject
+not_carried	payment_terms	reject
+not_carried	seller_collects	reject
+payment_term_qualifier	discount_1	001
+payment_term_qualifier	discount_2	002
+payment_term_qualifier	net	003
+
+# --- every sample with a due date: baseline = issue date, net days = due date - issue date -------------------
+query I
+SELECT count(*) > 50 FROM golden WHERE due IS NOT NULL;
+----
+true
+
+query TTTT
+WITH w AS (SELECT filename, max(value) FILTER (segnam = 'E1EDK03' AND qualifier = '024' AND field_name = 'DATUM') AS baseline,
+                  max(value) FILTER (segnam = 'E1EDK18' AND qualifier = '003' AND field_name = 'TAGE') AS days
+           FROM f GROUP BY filename)
+SELECT path, due, baseline, days FROM golden JOIN w ON filename = path
+WHERE due IS NOT NULL AND ((baseline::DATE + days::INTEGER) IS DISTINCT FROM greatest(due, issue_date)
+                           AND (baseline::DATE + days::INTEGER) IS DISTINCT FROM due);
+----
+
+# --- the structured form of XRechnung (BR-DE-18): KoSIT 01.10a, 2 % in 7 days, 1 % in 14, 30 net, no due date ---
+query TTTTT
+SELECT parse_filename(filename), segnam, qualifier, field_name, value FROM f
+WHERE filename LIKE '%01.10a%ubl%' AND (segnam = 'E1EDK18' OR qualifier = '024') ORDER BY ALL;
+----
+01.10a-INVOICE_ubl.xml	E1EDK03	024	DATUM	2016-06-27
+01.10a-INVOICE_ubl.xml	E1EDK03	024	IDDAT	024
+01.10a-INVOICE_ubl.xml	E1EDK18	001	PRZNT	2
+01.10a-INVOICE_ubl.xml	E1EDK18	001	QUALF	001
+01.10a-INVOICE_ubl.xml	E1EDK18	001	TAGE	7
+01.10a-INVOICE_ubl.xml	E1EDK18	002	PRZNT	1
+01.10a-INVOICE_ubl.xml	E1EDK18	002	QUALF	002
+01.10a-INVOICE_ubl.xml	E1EDK18	002	TAGE	14
+01.10a-INVOICE_ubl.xml	E1EDK18	003	QUALF	003
+01.10a-INVOICE_ubl.xml	E1EDK18	003	TAGE	30
+
+query I
+SELECT count(*) FROM f WHERE filename LIKE '%01.10a%' AND source IN ('payment_terms', 'cash_discount', 'due_date', 'seller_collects');
+----
+0
+
+# --- what cannot be written is a rejection: the oracle names the same invoices -------------------------------
+query TT
+WITH o AS (
+  SELECT path, 'payment_terms' AS what FROM golden WHERE due IS NULL AND due_dates = '' AND terms <> '' AND terms NOT LIKE '#SKONTO#%'
+                                                     AND type_code <> '381'
+  UNION SELECT path, 'cash_discount' FROM golden WHERE (terms LIKE '%\%%' ESCAPE '\' OR terms ILIKE '%skonto%') AND terms NOT LIKE '#SKONTO#%'
+                                                     AND type_code <> '381'
+  UNION SELECT path, 'due_date' FROM golden WHERE due <= issue_date AND type_code <> '381'
+  UNION SELECT path, 'seller_collects' FROM golden WHERE regexp_matches(means, '(^|\|)(48|49|54|55|59)(\||$)') AND type_code <> '381'),
+a AS (SELECT DISTINCT filename, source FROM f
+      WHERE code = 'invoice.not_carried' AND source IN ('payment_terms', 'cash_discount', 'due_date', 'seller_collects')
+        AND filename NOT LIKE '%akretion%')
+(FROM (FROM o WHERE path NOT LIKE '%akretion%') EXCEPT FROM a) UNION ALL (FROM a EXCEPT FROM o);
+----
+
+query TT
+SELECT source, rejection FROM f WHERE code = 'invoice.not_carried' AND source IN ('payment_terms', 'cash_discount', 'due_date', 'seller_collects')
+  AND (filename LIKE '%/EN16931_Einfach.ubl.xml' OR filename LIKE '%/01.14a%ubl%' OR filename LIKE '%/EN16931_SEPA_Prenotification.ubl.xml') ORDER BY ALL;
+----
+cash_discount	cash discount in the payment terms 'Zahlbar innerhalb 30 Tagen netto bis 04.04.2018, 3% Skonto innerhalb 10 Tagen bis 15.03.2018': not in the form #SKONTO#TAGE=..#PROZENT=..# that can be written; mapping invoic02_default_mapping() has not_carried 'cash_discount' = 'reject'
+due_date	due date 2018-04-13 is not after the issue date 2018-04-13: SAP may read 0 net days as no terms and take the vendor's; mapping invoic02_default_mapping() has not_carried 'due_date' = 'reject'
+payment_terms	payment terms 'Der Betrag in Höhe von EUR 529,87 wird am 20.03.2018 von Ihrem Konto per SEPA-Lastschrift eingezogen.' without a due date: SAP would take the vendor's terms; mapping invoic02_default_mapping() has not_carried 'payment_terms' = 'reject'
+payment_terms	payment terms 'Zahlbar innerhalb 30 Tagen netto bis 04.04.2018, 3% Skonto innerhalb 10 Tagen bis 15.03.2018' without a due date: SAP would take the vendor's terms; mapping invoic02_default_mapping() has not_carried 'payment_terms' = 'reject'
+seller_collects	the seller collects the amount (payment means 59): SAP would pay it again; mapping invoic02_default_mapping() has not_carried 'seller_collects' = 'reject'
+
+# --- structured terms that SAP's two discounts cannot hold, or that contradict the due date --------------------
+statement ok
+CREATE TABLE t AS
+SELECT i.* REPLACE (x.n AS number, x.due AS due_date, struct_update(i.payment, terms := x.terms) AS payment)
+FROM (FROM inv WHERE filename LIKE '%01.10a%ubl%') i, (VALUES
+  ('three', NULL::DATE, '#SKONTO#TAGE=5#PROZENT=3.00#' || chr(10) || '#SKONTO#TAGE=7#PROZENT=2.00#' || chr(10) || '#SKONTO#TAGE=14#PROZENT=1.00#' || chr(10) || '#SKONTO#TAGE=30#PROZENT=0.00#'),
+  ('basis', DATE '2016-07-27', '#SKONTO#TAGE=7#PROZENT=2.00#BASISBETRAG=100.00#'),
+  ('late', DATE '2016-07-01', '#SKONTO#TAGE=7#PROZENT=2.00#'),
+  ('no_net', NULL, '#SKONTO#TAGE=7#PROZENT=2.00#'),
+  ('default_interest', DATE '2016-07-27', '#SKONTO#TAGE=7#PROZENT=2.25#' || chr(10) || '#VERZUG#TAGE=30#PROZENT=9.00#'),
+  ('due_wins', DATE '2016-07-17', '#SKONTO#TAGE=30#PROZENT=0.00#'),
+  ('unsorted', DATE '2016-07-27', '#SKONTO#TAGE=14#PROZENT=1.00#' || chr(10) || '#SKONTO#TAGE=7#PROZENT=2.00#')) x(n, due, terms);
+
+query TTT
+SELECT number, string_agg(DISTINCT source, ', ') FILTER (code = 'invoice.not_carried'),
+       string_agg(qualifier || ' ' || field_name || ' ' || value, ', ' ORDER BY qualifier, field_name) FILTER (segnam = 'E1EDK18' AND field_name <> 'QUALF')
+FROM invoice_to_invoic02_fields('t') GROUP BY number ORDER BY number;
+----
+basis	cash_discount	003 TAGE 30
+default_interest	NULL	001 PRZNT 2.25, 001 TAGE 7, 003 TAGE 30
+due_wins	NULL	003 TAGE 20
+late	cash_discount	003 TAGE 4
+no_net	payment_terms	NULL
+three	cash_discount	001 PRZNT 3, 001 TAGE 5, 002 PRZNT 2, 002 TAGE 7, 003 TAGE 30
+unsorted	NULL	001 PRZNT 2, 001 TAGE 7, 002 PRZNT 1, 002 TAGE 14, 003 TAGE 30
+
+# --- a customer who always pays by the vendor's terms in SAP -------------------------------------------------
+statement ok
+CREATE TABLE vendor_terms AS SELECT * FROM (VALUES
+  ('date_qualifier', 'baseline_date', ''), ('payment_term_qualifier', 'discount_1', ''), ('payment_term_qualifier', 'discount_2', ''),
+  ('payment_term_qualifier', 'net', ''), ('not_carried', 'payment_terms', 'accept'), ('not_carried', 'cash_discount', 'accept'),
+  ('not_carried', 'due_date', 'accept')) m(kind, source, target);
+
+query II
+SELECT count(*) FILTER (segnam = 'E1EDK18' OR qualifier = '024'), count(*) FILTER (source IN ('payment_terms', 'cash_discount', 'due_date'))
+FROM invoice_to_invoic02_fields('inv', mapping := 'vendor_terms');
+----
+0	0
+
+# two terms cannot share a qualifier
+statement error
+FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''payment_term_qualifier'' AS kind, ''discount_1'' AS source, ''003'' AS target)');
+----
+payment_term_qualifier maps 2 sources to '003'
+
+# --- a credit note carries no demand for payment: its texts are no rejection ----------------------------------
+query I
+SELECT count(*) FROM f JOIN inv USING (filename) WHERE type_code = '381' AND source IN ('payment_terms', 'cash_discount', 'due_date', 'seller_collects');
+----
+0
+
+# --- invoice_to_invoic02_omitted: what is not in the IDoc, accepted or not worth a rejection --------------------
+# EN16931_Einfach.ubl.xml (read by hand): two notes, the delivery date and the text terms; its GTINs go into E1EDP19 003
+query ITT
+SELECT line, kind, replace(replace(content, chr(9), ''), chr(10), '|') FROM invoice_to_invoic02_omitted('inv', mapping := 'vendor_terms')
+WHERE filename LIKE '%/EN16931_Einfach.ubl.xml' ORDER BY ALL;
+----
+NULL	cash_discount	cash discount in the payment terms 'Zahlbar innerhalb 30 Tagen netto bis 04.04.2018, 3% Skonto innerhalb 10 Tagen bis 15.03.2018'
+NULL	delivery	2018-03-05
+NULL	note	#REG# Lieferant GmbH|Lieferantenstraße 20|80333 München|Deutschland|Geschäftsführer: Hans Muster|Handelsregisternummer: H A 123
+NULL	note	Rechnung gemäß Bestellung vom 01.03.2018.
+NULL	payment_terms	payment terms 'Zahlbar innerhalb 30 Tagen netto bis 04.04.2018, 3% Skonto innerhalb 10 Tagen bis 15.03.2018' without a due date
+
+query TT
+SELECT seg_index, value FROM invoice_to_invoic02_fields('inv') WHERE filename LIKE '%/EN16931_Einfach.ubl.xml' AND segnam = 'E1EDP19' AND qualifier = '003'
+  AND field_name = 'IDTNR' ORDER BY ALL;
+----
+1	4012345001235
+2	4000050986428
+
+# every bank account of the oracle's sample 01.10a is listed: SAP pays to the vendor master's account
+query T
+SELECT content FROM invoice_to_invoic02_omitted('inv') WHERE filename LIKE '%/01.10a-INVOICE_ubl.xml' AND kind = 'bank_account' ORDER BY ALL;
+----
+DE16000000002345678901
+DE79000000001234567890
+
+# what is rejected is not listed as omitted as well; an invoice with a due date lists its text terms
+query II
+SELECT count(*) FILTER (EXISTS (SELECT 1 FROM f WHERE f.filename = o.filename AND f.source = o.kind AND f.code = 'invoice.not_carried')),
+       count(*) FILTER (kind = 'payment_terms' AND filename LIKE '%/03.01a-INVOICE_ubl.xml' AND content = 'Dieses Guthaben werden wir auf Ihr Konto erstatten.')
+FROM invoice_to_invoic02_omitted('inv') o;
+----
+0	1
