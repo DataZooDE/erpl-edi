@@ -114,7 +114,7 @@ error row (`limit.cancelled` is the core's internal name for it).
 |---|---|---|
 | `map.missing` | the invoice has no number, issue date, currency or amount due (the core fields needed to book it); the `location` names the column | ask the sender; the row is `warning`, not `ok` |
 | `map.value` | a value does not fit its column (not a number, too many digits, an impossible date or a year outside 1900-2999, a CII date in another format than `102`); the column is NULL. One warning per value, `location` is the column. Also: more decimal places than the column has, rounded (trailing zeros such as `10.000000` are exact and give no warning) | the `location` names the column and the message the text found; fix the source, or read it from `raw` |
-| `map.repeated` | a value EN 16931 allows once (payment means code, payment reference, card, mandate, creditor identifier, tender, object of the invoice or a line …) occurs again with a different value; the first is kept, `location` is the XPath (in EDI the segment, `segment 7 NAD+SU`; also a second party of one role) | check the others in `raw`; the sender's file breaks the standard |
+| `map.repeated` | a value EN 16931 allows once (payment means code, payment reference, card, mandate, creditor identifier, tender, object of the invoice or a line …) occurs again with a different value; the first is kept, `location` is the XPath (in EDI the segment, `segment 7 NAD+SU`; also a second party of one role. As info: an EDI summary `ALC` that repeats a header `ALC` and is counted once) | check the others in `raw`; the sender's file breaks the standard |
 | `map.due_date` | the payment terms name several dates (cash discount, instalments), and the first is in `due_date`; or the only dated term also grants a cash discount | read `payment.terms` before you schedule the payment |
 | `map.card_number` | the card number is not masked (more than ten plain digits, or characters that are not ASCII); `payment.card.masked_number` keeps the last four digits (`raw` still has the source text) | tell the sender: an invoice must not contain it |
 | `map.other_tax` | a tax that is not VAT, e.g. an excise duty. It is not in `vat_breakdown` or the VAT fields, because it must not look like VAT | read it from `raw`; check the totals by hand |
@@ -149,7 +149,7 @@ Warnings (`kind` `edi-syntax`; the message is read):
 | `edi.syntax.tag` | a segment tag outside a message is not 1-3 letters or digits | as above |
 | `map.not_carried` | a segment or qualifier the invoice model has no column for, once per tag and qualifier with a count | read it from `edi_segments()` or `raw` |
 | `map.totals` | the stated totals do not add up (lines vs line total, line total ± allowances, charges, tax vs total with tax, minus prepaid vs amount due); the stated values are kept | check the invoice before you pay it |
-| `map.totals_unchecked` | info: a totals check could not be made (a line or document allowance without an amount) | check the totals by hand |
+| `map.totals_unchecked` | info: a totals check could not be made (a line or document allowance without an amount, a stated total or tax amount that is not a number) | check the totals by hand |
 | `map.assumed` | info: X12 810 without `CUR`; the amounts are taken as USD | nothing, unless the partner bills in another currency |
 
 An interchange's own findings (UNZ/IEA counts, charset) are on every message's row when reading, and one row with a

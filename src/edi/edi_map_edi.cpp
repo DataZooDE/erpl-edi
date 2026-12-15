@@ -324,6 +324,16 @@ void ReadAllowance(const EdiGroup &alc, EdiCtx &ctx, AllowanceCharge &a) {
 	}
 }
 
+//! Two PRI bases are the same when their quantities are equal as numbers (no quantity means 1) and their units agree
+//! where both are given.
+bool SameBasis(const std::string &q1, const std::string &u1, const std::string &q2, const std::string &u2) {
+	Decimal a, b;
+	if (!Decimal::Parse(q1.empty() ? std::string("1") : q1, a) || !Decimal::Parse(q2.empty() ? std::string("1") : q2, b)) {
+		return q1 == q2 && (u1.empty() || u2.empty() || u1 == u2);
+	}
+	return a == b && (u1.empty() || u2.empty() || u1 == u2);
+}
+
 void ReadLine(const EdiGroup &lin, EdiCtx &ctx, InvoiceLine &l) {
 	auto s = ctx.Use(lin.trigger());
 	l.id = std::string(s.Get(0));
@@ -388,15 +398,19 @@ void ReadLine(const EdiGroup &lin, EdiCtx &ctx, InvoiceLine &l) {
 	if (aab != nullptr) { // EN 16931 has one base quantity for both prices: a gross price on another basis is not mixed in
 		auto ps = ctx.Use(aab->trigger());
 		auto base = ctx.Number(aab->trigger(), ps.Get(0, 4));
-		if (net == nullptr || base == net_base) {
+		auto unit = std::string(ps.Get(0, 5));
+		if (net == nullptr || SameBasis(base, unit, net_base, net_unit)) {
 			l.price.gross = ctx.Number(aab->trigger(), ps.Get(0, 1));
 			if (net == nullptr) {
 				l.price.base_quantity = base;
 				l.price.base_unit = std::string(ps.Get(0, 5));
 			}
 		} else {
-			ctx.Warn(aab->trigger(), "PRI+AAB is per " + (base.empty() ? std::string("1") : base) +
-			                             ", the net price per " + (net_base.empty() ? std::string("1") : net_base) +
+			auto per = [](const std::string &q, const std::string &u) {
+				return (q.empty() ? std::string("1") : q) + (u.empty() ? std::string() : " " + u);
+			};
+			ctx.Warn(aab->trigger(), "PRI+AAB is per " + per(base, unit) + ", the net price per " +
+			                             per(net_base, net_unit) +
 			                             "; EN 16931 has one base quantity, so the gross price is left empty");
 		}
 	}
@@ -429,6 +443,20 @@ bool ParseAmount(const std::string &text, Decimal &d) {
 	return !text.empty() && Decimal::Parse(text, d);
 }
 
+//! A stated amount: absent, a number, or text that is not a number. The last is never read as 0: the relationships it
+//! takes part in are not checked, with map.totals_unchecked naming it.
+struct Stated {
+	bool present = false, ok = false;
+	Decimal value;
+	std::string text;
+	explicit Stated(const std::string &t) : present(!t.empty()), text(t) {
+		ok = present && Decimal::Parse(t, value);
+	}
+	bool Invalid() const {
+		return present && !ok;
+	}
+};
+
 //! What CheckTotals compares, beyond the invoice's own columns: the tax when no total states it (the sum of the VAT
 //! breakdown rows, or of X12 TXI*VA), and taxes other than VAT that the totals include (X12 TXI*ST).
 struct TaxForCheck {
@@ -440,14 +468,21 @@ struct TaxForCheck {
 //! The VAT the totals include: the stated total tax, else the sum of the breakdown rows (each must have an amount).
 TaxForCheck StatedOrSummedTax(const Invoice &v) {
 	TaxForCheck t;
-	if (ParseAmount(v.totals.tax, t.vat)) {
+	Stated stated(v.totals.tax);
+	if (stated.ok) {
+		t.vat = stated.value;
+		return t;
+	}
+	if (stated.Invalid()) {
+		t.known = false;
+		t.why_unknown = "the total tax '" + stated.text + "' is not an amount, so the total with tax is not checked";
 		return t;
 	}
 	for (auto &b : v.vat_breakdown) {
 		Decimal d;
 		if (!ParseAmount(b.tax, d)) {
 			t.known = false;
-			t.why_unknown = "a VAT breakdown row has no tax amount, so the totals with tax are not checked";
+			t.why_unknown = "a VAT breakdown row has no tax amount, so the total with tax is not checked";
 			return t;
 		}
 		t.vat = t.vat + d;
@@ -466,8 +501,13 @@ void CheckTotals(const Invoice &v, EdiCtx &ctx, size_t at, const TaxForCheck &ta
 	auto unchecked = [&](const std::string &why) {
 		ctx.Warn(at, why, "map.totals_unchecked", Severity::Info);
 	};
+	auto not_amount = [](const Stated &s, const std::string &what, const std::string &skipped) {
+		return "the " + what + " '" + s.text + "' is not an amount, so " + skipped + " not checked";
+	};
+	const Stated line_net(v.totals.line_net), inclusive_s(v.totals.tax_inclusive), allowances_s(v.totals.allowances),
+	    charges_s(v.totals.charges), prepaid(v.totals.prepaid), rounding(v.totals.rounding), payable(v.totals.payable);
 	// (1)
-	Decimal sum, line_net;
+	Decimal sum;
 	bool have_sum = !v.lines.empty();
 	for (auto &l : v.lines) {
 		Decimal d;
@@ -478,24 +518,29 @@ void CheckTotals(const Invoice &v, EdiCtx &ctx, size_t at, const TaxForCheck &ta
 		}
 		sum = sum + d;
 	}
-	bool have_line_net = ParseAmount(v.totals.line_net, line_net);
-	if (have_sum && have_line_net && sum != line_net) {
+	if (line_net.Invalid()) {
+		unchecked(not_amount(line_net, "line total", "it is"));
+	} else if (have_sum && line_net.ok && sum != line_net.value) {
 		mismatch("the lines add up to " + sum.ToString(2) + ", the invoice states a line total of " +
-		         line_net.ToString(2));
+		         line_net.value.ToString(2));
 	}
 	// (2); without a stated total with tax, the computed one stands in for (3)
-	Decimal inclusive;
-	bool stated_inclusive = ParseAmount(v.totals.tax_inclusive, inclusive);
-	bool have_inclusive = stated_inclusive;
-	if (have_sum || have_line_net) {
-		Decimal base = have_line_net ? line_net : sum, allowances, charges;
-		bool stated_allowances = ParseAmount(v.totals.allowances, allowances);
-		bool stated_charges = ParseAmount(v.totals.charges, charges);
+	Decimal inclusive = inclusive_s.value;
+	bool have_inclusive = inclusive_s.ok;
+	if (inclusive_s.Invalid()) {
+		unchecked(not_amount(inclusive_s, "total with tax", "it and the amount due are"));
+	} else if (have_sum || line_net.ok) {
+		Decimal base = line_net.ok ? line_net.value : sum, allowances = allowances_s.value, charges = charges_s.value;
 		bool known = tax.known;
 		std::string why = tax.why_unknown;
+		if (allowances_s.Invalid() || charges_s.Invalid()) {
+			auto &bad = allowances_s.Invalid() ? allowances_s : charges_s;
+			known = false;
+			why = not_amount(bad, allowances_s.Invalid() ? "allowance total" : "charge total", "the total with tax is");
+		}
 		for (auto &a : v.allowances_charges) {
 			Decimal d;
-			if (a.is_charge ? stated_charges : stated_allowances) {
+			if (!known || (a.is_charge ? charges_s.present : allowances_s.present)) {
 				continue;
 			}
 			if (!ParseAmount(a.amount, d)) {
@@ -508,10 +553,10 @@ void CheckTotals(const Invoice &v, EdiCtx &ctx, size_t at, const TaxForCheck &ta
 		}
 		Decimal expected = base - allowances + charges + tax.vat + tax.other;
 		if (!known) {
-			if (stated_inclusive || !v.totals.payable.empty()) {
+			if (inclusive_s.ok || payable.present) {
 				unchecked(why);
 			}
-		} else if (!stated_inclusive) {
+		} else if (!inclusive_s.ok) {
 			inclusive = expected;
 			have_inclusive = true;
 		} else if (inclusive != expected) {
@@ -520,16 +565,21 @@ void CheckTotals(const Invoice &v, EdiCtx &ctx, size_t at, const TaxForCheck &ta
 		}
 	}
 	// (3)
-	Decimal payable, prepaid, rounding;
-	if (have_inclusive && ParseAmount(v.totals.payable, payable)) {
-		ParseAmount(v.totals.prepaid, prepaid);
-		ParseAmount(v.totals.rounding, rounding);
-		Decimal expected = inclusive - prepaid + rounding;
-		if (payable != expected) {
-			mismatch(std::string(stated_inclusive ? "the total with tax " : "the lines with allowances, charges and tax, ") +
-			         inclusive.ToString(2) + ", less prepaid and plus rounding give " + expected.ToString(2) +
-			         " to pay, the invoice states " + payable.ToString(2));
+	if (!have_inclusive || !payable.present) {
+		return;
+	}
+	for (auto *s : {&payable, &prepaid, &rounding}) {
+		if (s->Invalid()) {
+			unchecked(not_amount(*s, s == &payable ? "amount due" : s == &prepaid ? "prepaid amount" : "rounding amount",
+			                     "the amount due is"));
+			return;
 		}
+	}
+	Decimal expected = inclusive - prepaid.value + rounding.value;
+	if (payable.value != expected) {
+		mismatch(std::string(inclusive_s.ok ? "the total with tax " : "the lines with allowances, charges and tax, ") +
+		         inclusive.ToString(2) + ", less prepaid and plus rounding give " + expected.ToString(2) +
+		         " to pay, the invoice states " + payable.value.ToString(2));
 	}
 }
 
@@ -731,9 +781,13 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 			bool repeats = std::any_of(v.allowances_charges.begin(), v.allowances_charges.begin() + header_alcs,
 			                           [&](const AllowanceCharge &h) {
 				                           return h.is_charge == ac.is_charge && h.reason_code == ac.reason_code &&
-				                                  !h.reason_code.empty() && h.amount == ac.amount;
+				                                  h.amount == ac.amount;
 			                           });
-			if (!repeats) {
+			if (repeats) {
+				ctx.Warn(a->trigger(),
+				         "ALC after UNS repeats a header ALC (same kind, reason and amount): counted once",
+				         "map.repeated", Severity::Info);
+			} else {
 				v.allowances_charges.push_back(std::move(ac));
 			}
 		}
@@ -830,22 +884,25 @@ AllowanceCharge ReadSac(size_t i, EdiCtx &ctx) {
 }
 
 //! TXI amounts: VAT into `vat` (one breakdown row each), any other tax into `other` with map.other_tax. A missing or
-//! unreadable amount makes the sum unknown (`complete` false): no tax total and no totals check, never a tax of 0.
+//! unreadable amount is never a tax of 0: an unknown VAT leaves the tax total empty, and either one leaves the totals
+//! with tax unchecked.
 struct X12Taxes {
 	Decimal vat, other;
-	bool any_vat = false, complete = true;
+	bool any_vat = false, vat_complete = true, other_complete = true;
 	void Read(size_t i, EdiCtx &ctx, std::vector<VatBreakdown> *rows, std::string *line_rate) {
 		auto s = ctx.Use(i);
 		auto amount = ctx.Number(i, s.Get(1));
+		const bool is_vat = s.Get(0) == "VA";
 		Decimal d;
 		bool known = ParseAmount(amount, d);
 		if (!known) {
-			complete = false;
-			if (!amount.empty()) {
-				ctx.Warn(i, "TXI02 '" + amount + "' is not an amount; the tax total is left empty");
-			}
+			(is_vat ? vat_complete : other_complete) = false;
+			ctx.Warn(i, amount.empty() ? std::string("TXI02 is empty; ") + (is_vat ? "the tax total is left empty"
+			                                                                       : "the totals are not checked")
+			                           : "TXI02 '" + amount + "' is not an amount; " +
+			                                 (is_vat ? "the tax total is left empty" : "the totals are not checked"));
 		}
-		if (s.Get(0) == "VA") {
+		if (is_vat) {
 			any_vat = true;
 			vat = known ? vat + d : vat;
 			if (rows != nullptr) {
@@ -866,8 +923,8 @@ struct X12Taxes {
 		TaxForCheck t;
 		t.vat = vat;
 		t.other = other;
-		t.known = complete;
-		if (!complete) {
+		t.known = vat_complete && other_complete;
+		if (!t.known) {
 			t.why_unknown = "a TXI has no readable amount, so the total with tax is not checked";
 		}
 		return t;
@@ -1069,7 +1126,7 @@ Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector
 		taxes.Read(i, ctx, &v.vat_breakdown, nullptr);
 	}
 	auto &used = taxes.any_vat || !tree.Segments(m, "TXI").empty() ? taxes : line_taxes; // summary wins over lines
-	if (used.any_vat && used.complete) {
+	if (used.any_vat && used.vat_complete) {
 		v.totals.tax = used.vat.ToString();
 	}
 	CheckTotals(v, ctx, summary_at, used.ForCheck());

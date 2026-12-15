@@ -5,6 +5,7 @@
 #include "edi_map.hpp"
 #include "edi_document.hpp"
 #include "edi_validate.hpp"
+#include "edi_structure.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -535,4 +536,83 @@ TEST_CASE("follow-up F13: an interchange without messages still reports its enve
 		}
 	}
 	CHECK(envelope);
+}
+
+// ---- second follow-up crew 2026-12-15 (N1-N6) ---------------------------------------------------------------------
+
+TEST_CASE("N1: a summary ALC without a reason that repeats a header ALC is counted once", "[edi_map]") {
+	auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "ALC+C", "MOA+8:10", "LIN+1", "QTY+47:1", "MOA+203:100",
+	                         "UNS+S", "MOA+79:100", "MOA+9:110", "ALC+C", "MOA+8:10"}),
+	                 false);
+	CHECK(r.invoices[0].allowances_charges.size() == 1);
+	CHECK(Count(r.warnings[0], "map.totals") == 0);
+	auto *w = Find(r.warnings[0], "map.repeated", "ALC");
+	REQUIRE(w != nullptr);
+	CHECK(w->severity == Severity::Info);
+}
+
+TEST_CASE("N2: a stated amount that is not a number is never read as 0", "[edi_map]") {
+	SECTION("total tax") {
+		auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "LIN+1", "QTY+47:1", "MOA+203:100", "UNS+S",
+		                         "MOA+124:bogus", "MOA+77:119"}),
+		                 false);
+		CHECK(Count(r.warnings[0], "map.totals") == 0);
+		CHECK(Find(r.warnings[0], "map.totals_unchecked", "bogus") != nullptr);
+	}
+	SECTION("prepaid; the other relationships are still checked") {
+		auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "LIN+1", "QTY+47:1", "MOA+203:100", "UNS+S",
+		                         "MOA+79:50", "MOA+77:119", "MOA+113:bogus", "MOA+9:99"}),
+		                 false);
+		CHECK(Find(r.warnings[0], "map.totals_unchecked", "bogus") != nullptr);
+		CHECK(Find(r.warnings[0], "map.totals", "50.00") != nullptr); // (1) still runs: the lines are 100
+		CHECK(Find(r.warnings[0], "map.totals", "99.00") == nullptr); // (3) is not compared
+	}
+}
+
+TEST_CASE("N3: tokeniser noise never crowds out the CTT finding", "[edi_map]") {
+	std::string noise;
+	for (int i = 0; i < 120; i++) { // segments with invalid tags in the envelope: edi.syntax.tag each, past the cap
+		noise += "ZZ" + std::to_string(100 + i) + "*X~";
+	}
+	auto file = X12({"BIG*20260110*INV1", "IT1*1*1*EA*10", "TDS*1000", "CTT*2"});
+	file.insert(file.find("ST*810"), noise);
+	ParseContext ctx;
+	auto v = ValidateDocuments(ByteView(file), ctx);
+	bool error_row = false;
+	for (auto &d : v) {
+		for (auto &row : d.rows) {
+			error_row |= row.rule == "edi.structure.line_count" && row.severity == "error";
+		}
+	}
+	CHECK(error_row);
+}
+
+TEST_CASE("N4: PRI bases are compared as numbers and with their units", "[edi_map]") {
+	SECTION("no base and 1 are the same base") {
+		auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "LIN+1", "QTY+47:1", "MOA+203:10", "PRI+AAA:10",
+		                         "PRI+AAB:12:::1:EA", "UNS+S", "MOA+9:10"}),
+		                 false);
+		CHECK(r.invoices[0].lines[0].price.gross == "12");
+		CHECK(Find(r.warnings[0], "map.value", "PRI+AAB") == nullptr);
+	}
+	SECTION("another unit is another base") {
+		auto r = MapText(Invoic({"BGM+380+1+9", "CUX+2:EUR:4", "LIN+1", "QTY+47:1", "MOA+203:10", "PRI+AAA:10:::1:KGM",
+		                         "PRI+AAB:12000:::1:TNE", "UNS+S", "MOA+9:10"}),
+		                 false);
+		CHECK(r.invoices[0].lines[0].price.gross.empty());
+		CHECK(Find(r.warnings[0], "map.value", "TNE") != nullptr);
+	}
+}
+
+TEST_CASE("N5: an unreadable other tax leaves a known VAT total alone", "[edi_map]") {
+	auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*100", "TDS*11900", "TXI*VA*19*19", "TXI*ST*bogus"}), true);
+	CHECK(r.invoices[0].totals.tax == "19");
+	CHECK(Count(r.warnings[0], "map.totals") == 0);
+	CHECK(Find(r.warnings[0], "map.totals_unchecked", "TXI") != nullptr);
+}
+
+TEST_CASE("N6: an empty TXI02 says why the tax total is empty", "[edi_map]") {
+	auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*100", "TDS*11900", "TXI*VA**19"}), true);
+	CHECK(r.invoices[0].totals.tax.empty());
+	CHECK(Find(r.warnings[0], "map.value", "TXI02") != nullptr);
 }

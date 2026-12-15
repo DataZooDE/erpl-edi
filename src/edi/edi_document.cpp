@@ -1,5 +1,6 @@
 #include "edi_document.hpp"
 #include "edi_groups.hpp"
+#include "edi_structure.hpp"
 #include "edi_tokenise.hpp"
 #include "edi_segments.hpp"
 
@@ -261,8 +262,10 @@ std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const Par
 				doc.orphan_envelope_warnings = std::move(orphans);
 				orphans.clear();
 			}
-			if (!m.failed) {
-				CheckEdiStructure(m, doc.warnings);
+			if (!m.failed) { // its own capped list, like the mapper's: envelope noise must not crowd out a structure error
+				std::vector<Diagnostic> structure;
+				CheckEdiStructure(m, structure);
+				doc.warnings.insert(doc.warnings.end(), structure.begin(), structure.end());
 			}
 			if (m.failed) {
 				doc.failed = true;

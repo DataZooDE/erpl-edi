@@ -63,7 +63,7 @@ directory, and `NAD+SU` the supplier. So D93A and D20B files map the same way. T
 | `currency` | `CUX` | `CUR02`; without `CUR`, `USD` with the info `map.assumed` |
 | party ids | `NAD` C082 with agency `9` → GLN (`0088`), `16` → D-U-N-S (`0060`) | `N103` `UL` → GLN, `1`/`9` → D-U-N-S |
 | `purchase_order_reference` | `RFF+ON` or `RFF+CO`, also on lines | `BIG04`, `REF*PO` |
-| lines | `LIN`, `IMD`, `QTY+47`, `PRI+AAA` (net) or else `PRI+INV`, with the base quantity of the same `PRI` (a `PRI+AAB` gross price on another base is left out with `map.value`); `MOA+203`, else `MOA+66` | `IT1`, `PID`, `SAC` (`A`, `C`; `N` is information only), `TXI`; the line amount is quantity × price (per `IT105`: each, or `HP`/`TP`, which also set the base quantity 100/1000) ± the line's `SAC`, to the cent |
+| lines | `LIN`, `IMD`, `QTY+47`, `PRI+AAA` (net) or else `PRI+INV`, with the base quantity of the same `PRI` (a `PRI+AAB` gross price on another base quantity or unit is left out with `map.value`; no quantity means 1); `MOA+203`, else `MOA+66` | `IT1`, `PID`, `SAC` (`A`, `C`; `N` is information only), `TXI`; the line amount is quantity × price (per `IT105`: each, or `HP`/`TP`, which also set the base quantity 100/1000) ± the line's `SAC`, to the cent |
 | `totals.line_net` | `MOA+79`, else `MOA+66` | — |
 | `totals.payable` | `MOA+9`; without it and without prepaid or rounding, the total with tax (`MOA+77`, `128`, `39`, `86`) | `TDS01`, two implied decimals (`28566` → 285.66) |
 | `totals.tax`, `vat_breakdown` | `MOA+124`; `TAX` with its `MOA+124` after `UNS` | the sum of `TXI*VA`, one row each; other taxes (`TXI*ST`, …) give `map.other_tax` and count only in the totals check |
@@ -83,8 +83,10 @@ value keeps the first and gives `map.repeated`. Warning locations read `segment 
 - **Stated totals are kept and checked.** Each relationship is checked on its own: the lines against the line total,
   the line total − allowances + charges + tax against the total with tax (the tax is the stated total, else the sum
   of the VAT breakdown; it is used for the check, not filled in), and that − prepaid + rounding against the amount
-  due. A mismatch keeps the stated values and gives `map.totals` with both sides. When a check cannot be made
-  (a line without an amount), the info `map.totals_unchecked` says why.
+  due. Each of the three is checked on its own. A mismatch keeps the stated values and gives `map.totals` with both
+  sides. When a check cannot be made (a line without an amount, a stated total that is not a number, which is never
+  read as 0), the info `map.totals_unchecked` says why. A summary `ALC` that repeats a header `ALC` (same kind,
+  reason and amount) is counted once, with the info `map.repeated`.
 - **Impossible dates.** `DTM+4:19999715:102` (month 97) gives `map.value`, even for a date the model has no column
   for, because nobody would look for it in `raw`.
 
@@ -166,3 +168,8 @@ in an element, 999 repetitions, or a segment over 1 MiB (`limit.edi_elements`, `
 `limit.edi_repetitions`, `limit.edi_segment`), with the same rule names in both syntaxes. Inside a message they fail
 that message only (an error row that keeps its `document_index`); the other messages are read. In the envelope, or
 for the file-wide limits in [03 Errors and warnings](03-errors.md#limits-error-rows), they are file errors.
+
+In a file with several interchanges, a later one that cannot be read leaves the ones before it as they are, with a
+warning on the last of them. Known limit: an X12 `ISA` whose separators cannot be told apart, after an EDIFACT
+interchange and followed by more than 1 MiB, is read as part of the EDIFACT segment before it and fails the file
+with `limit.edi_segment`.
