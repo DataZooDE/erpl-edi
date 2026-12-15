@@ -5,6 +5,7 @@
 
 #include "edi_core.hpp"
 #include "edi_model.hpp"
+#include "edi_segments.hpp"
 #include "edi_xml.hpp"
 
 #include <vector>
@@ -89,5 +90,10 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 //! UBL 2.1 Invoice or CreditNote (XRechnung UBL, Peppol BIS Billing 3) -> Invoice.
 //! A CreditNote's lines are cac:CreditNoteLine with cbc:CreditedQuantity.
 Invoice MapUblInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings, const ParseContext *cancel = nullptr);
+
+//! EDIFACT INVOIC (any directory D93A..D20B, EANCOM) and X12 810 (ADR 0006, decision 8). Values by segment group and
+//! qualifier; segments present and not read are reported once per tag and qualifier (map.not_carried).
+Invoice MapEdifactInvoic(const EdiInterchange &interchange, const EdiMessage &message, std::vector<Diagnostic> &warnings);
+Invoice MapX12Invoice(const EdiInterchange &interchange, const EdiMessage &message, std::vector<Diagnostic> &warnings);
 
 } // namespace edi

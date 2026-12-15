@@ -1,0 +1,174 @@
+// EDIFACT INVOIC and X12 810 -> invoice model (ADR 0006, decision 8). Every expected value is read by hand from the
+// committed file; the segment it comes from is quoted next to it.
+#include "catch.hpp"
+#include "edi_groups.hpp"
+#include "edi_map.hpp"
+
+#include <algorithm>
+#include <fstream>
+#include <sstream>
+
+using namespace edi;
+
+namespace {
+
+std::string Slurp(const std::string &path) {
+	std::ifstream f(path, std::ios::binary);
+	REQUIRE(f.good());
+	std::stringstream ss;
+	ss << f.rdbuf();
+	return ss.str();
+}
+
+struct Mapped {
+	std::vector<Invoice> invoices;
+	std::vector<std::vector<Diagnostic>> warnings;
+};
+
+Mapped MapFile(const std::string &path, bool x12) {
+	auto bytes = Slurp("test/data/committed/" + path);
+	ParseContext ctx;
+	auto interchanges = x12 ? ParseX12(ByteView(bytes), ctx) : ParseEdifact(ByteView(bytes), ctx);
+	Mapped out;
+	for (auto &ic : interchanges) {
+		for (auto &m : ic.messages) {
+			REQUIRE_FALSE(m.failed);
+			out.warnings.emplace_back();
+			out.invoices.push_back(x12 ? MapX12Invoice(ic, m, out.warnings.back())
+			                           : MapEdifactInvoic(ic, m, out.warnings.back()));
+		}
+	}
+	return out;
+}
+
+const Diagnostic *Find(const std::vector<Diagnostic> &ws, const std::string &rule, const std::string &in_message = "") {
+	for (auto &w : ws) {
+		if (w.rule == rule && w.message.find(in_message) != std::string::npos) {
+			return &w;
+		}
+	}
+	return nullptr;
+}
+
+} // namespace
+
+TEST_CASE("INVOIC D97B: the AP clerk's invoice, values by qualifier", "[edi_map]") {
+	auto r = MapFile("staedi/invoic_d97b.edi", false);
+	REQUIRE(r.invoices.size() == 1);
+	auto &v = r.invoices[0];
+	CHECK(v.type_code == "380");            // BGM+380+342459+9
+	CHECK(v.number == "342459");
+	CHECK(v.issue_date == "2006-05-15");    // DTM+3:20060515:102 (no DTM+137)
+	CHECK(v.purchase_order_reference == "521052"); // RFF+ON:521052
+	CHECK(v.currency == "USD");             // CUX+1:USD
+	CHECK(v.buyer.name == "CUMMINS MID-RANGE ENGINE PLANT");
+	REQUIRE(v.buyer.ids.size() == 1);       // NAD+BY+792820524::16  (16 = D-U-N-S)
+	CHECK(v.buyer.ids[0].scheme == "0060");
+	CHECK(v.buyer.ids[0].id == "792820524");
+	CHECK(v.seller.name == "BÜTTNER WIDGET COMPANY");
+	REQUIRE(v.lines.size() == 2);
+	CHECK(v.lines[0].id == "1");
+	CHECK(v.lines[0].item.buyer_item_id == "157870"); // LIN+1++157870:IN
+	CHECK(v.lines[0].item.name == "WIDGET");          // IMD+F++:::WIDGET
+	CHECK(v.lines[0].quantity == "1020");             // QTY+47:1020:EA
+	CHECK(v.lines[0].unit == "EA");
+	CHECK(v.lines[0].net_amount == "1202.58");        // MOA+203:1202.58
+	CHECK(v.lines[0].price.net == "1.179");           // PRI+INV:1.179
+	CHECK(v.lines[1].net_amount == "410");            // MOA+203:410
+	REQUIRE(v.allowances_charges.size() == 1);        // UNS+S ... ALC+C+ABG / MOA+8:525
+	CHECK(v.allowances_charges[0].is_charge);
+	CHECK(v.allowances_charges[0].amount == "525");
+	CHECK(v.totals.payable == "2137.58");             // MOA+39:2137.58 = 1202.58 + 410 + 525
+	CHECK(Find(r.warnings[0], "map.totals") == nullptr);
+	CHECK(Find(r.warnings[0], "map.not_carried", "ALI") != nullptr); // ALI+US: country of origin, not in EN 16931 lines
+}
+
+TEST_CASE("INVOIC D93A: decimal comma, VAT in the summary, an impossible order date", "[edi_map]") {
+	auto r = MapFile("staedi/invoic_d93a_una.edi", false); // UNA:+,? '
+	REQUIRE(r.invoices.size() == 1);
+	auto &v = r.invoices[0];
+	CHECK(v.number == "9908001");
+	CHECK(v.issue_date == "1999-08-02");             // DTM+3:19990802:102
+	CHECK(v.seller.name == "Fahrradhandel Pedal");   // NAD+SE++Fahrradhandel Pedal++Wagingerstr. 5+München++81549
+	CHECK(v.seller.address.lines == std::vector<std::string> {"Wagingerstr. 5"});
+	CHECK(v.seller.address.city == "München");
+	CHECK(v.seller.address.postcode == "81549");
+	CHECK(v.buyer.name == "Huber GmbH");
+	REQUIRE(v.lines.size() == 3);
+	CHECK(v.lines[0].item.seller_item_id == "4711.001"); // LIN+1++4711.001 (no type: the seller's number)
+	CHECK(v.lines[1].net_amount == "19.9");              // MOA+66:19,9
+	CHECK(v.lines[1].price.net == "19.9");               // PRI+AAA:19,9
+	CHECK(v.lines[2].quantity == "3");
+	CHECK(v.totals.line_net == "777.4");                 // MOA+79:777,4 = 750 + 19,9 + 7,5
+	CHECK(v.totals.tax == "124.38");                     // MOA+124:124,38
+	CHECK(v.totals.tax_inclusive == "901.78");           // MOA+128:901,78
+	CHECK(v.totals.payable == "901.78");
+	REQUIRE(v.vat_breakdown.size() == 1);                // TAX+7+VAT+++:::16+S
+	CHECK(v.vat_breakdown[0].rate == "16");
+	CHECK(v.vat_breakdown[0].category == "S");
+	CHECK(Find(r.warnings[0], "map.totals") == nullptr);
+	auto *date = Find(r.warnings[0], "map.value", "19999715"); // RFF+ON:O0010001 / DTM+4:19999715:102 (month 97)
+	REQUIRE(date != nullptr);
+	CHECK(date->location.find("DTM+4") != std::string::npos);
+	CHECK(Find(r.warnings[0], "map.not_carried", "DTM+4") == nullptr); // reported once, as the bad date
+}
+
+TEST_CASE("INVOIC D03B (smooks): released apostrophe, GLN, VAT ids under the party", "[edi_map]") {
+	auto r = MapFile("smooks/invoic.txt", false);
+	REQUIRE(r.invoices.size() >= 1);
+	auto &v = r.invoices[0];
+	CHECK(v.number == "539602");          // BGM+380+539602
+	CHECK(v.issue_date == "1999-04-20");  // DTM+137:19990420:102
+	REQUIRE(v.buyer.ids.size() == 1);     // NAD+BY+5708601000836::9 (9 = GS1)
+	CHECK(v.buyer.ids[0].scheme == "0088");
+	CHECK(v.buyer.ids[0].id == "5708601000836");
+	CHECK(v.seller.name == "IBM UK");     // NAD+SU++IBM UK
+	CHECK(v.seller.vat_id == "UK19430839"); // RFF+VA:UK19430839 under NAD+SU
+	CHECK(v.buyer.vat_id == "UK37499919");
+	CHECK(v.delivery.party.name == "MyCompany"); // NAD+DP+++MyCompany+MyStreet+MyTown++1234+UK
+	CHECK(v.delivery.party.address.country == "UK");
+	REQUIRE(v.lines.size() >= 1);
+	CHECK(v.lines[0].item.name == "Collectors edition of The Hobbit with Tolkien's original colours on sleeve");
+	CHECK(v.lines[0].net_amount == "49.15");     // MOA+66:49.15:GBP
+	CHECK(v.lines[0].price.net == "9.83");       // PRI+AAA:9.83:CT::1:PCE
+	CHECK(v.lines[0].price.base_quantity == "1");
+	REQUIRE(v.lines[0].allowances_charges.size() == 1); // ALC+C / MOA+23:13.6:GBP
+	CHECK(v.lines[0].allowances_charges[0].amount == "13.6");
+}
+
+TEST_CASE("X12 810 (stupidedi IN810): line amounts from quantity and price, TDS with two implied places",
+          "[edi_map]") {
+	auto r = MapFile("stupidedi/004010__IN810__pass__1.edi", true);
+	REQUIRE(r.invoices.size() == 1);
+	auto &v = r.invoices[0];
+	CHECK(v.number == "00237058");                   // BIG|20211118|00237058|20211102|0691-0014403
+	CHECK(v.issue_date == "2021-11-18");
+	CHECK(v.purchase_order_reference == "0691-0014403");
+	CHECK(v.delivery.party.name == "Store Shipping Address"); // N1|ST|Store Shipping Address|ZZ|1091581
+	CHECK(v.delivery.party.address.city == "SAVANNAH");       // N4|SAVANNAH|GA|314014245
+	REQUIRE(v.lines.size() == 2);
+	CHECK(v.lines[0].quantity == "4");                         // IT1||4||70||||EN|9781501331978
+	CHECK(v.lines[0].price.net == "70");
+	CHECK(v.lines[0].net_amount == "280.00");
+	CHECK(v.lines[0].item.standard_id.id == "9781501331978");
+	CHECK(v.lines[0].item.name == "Retail Buying From Basics to Fashion"); // PID|F||||...
+	CHECK(v.lines[1].net_amount == "5.66");
+	CHECK(v.totals.payable == "285.66");                       // TDS|28566
+	CHECK(Find(r.warnings[0], "map.totals") == nullptr);
+}
+
+TEST_CASE("X12 810 (staedi simple810): the second invoice's lines disagree with its total", "[edi_map]") {
+	auto r = MapFile("staedi/simple810.edi", true);
+	REQUIRE(r.invoices.size() == 2);
+	CHECK(r.invoices[0].seller.name == "FOODSELLER"); // N1*RE*FOODSELLER (remit-to, no N1*SE)
+	CHECK(r.invoices[0].buyer.name == "BUYSNACKS");   // N1*BT*BUYSNACKS
+	CHECK(r.invoices[0].lines.size() == 7);
+	CHECK(r.invoices[0].totals.payable == "2554.38");   // TDS*255438 = 207 × 12.34
+	CHECK(Find(r.warnings[0], "map.totals") == nullptr);
+	CHECK(r.invoices[1].lines.size() == 2);
+	CHECK(r.invoices[1].totals.payable == "2554.38");   // kept as stated
+	auto *w = Find(r.warnings[1], "map.totals");        // 50 × 12.34 + 100 × 12.34 = 1851.00
+	REQUIRE(w != nullptr);
+	CHECK(w->message.find("1851.00") != std::string::npos);
+	CHECK(w->message.find("2554.38") != std::string::npos);
+}
