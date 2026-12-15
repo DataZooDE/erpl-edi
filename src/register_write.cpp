@@ -638,7 +638,12 @@ unique_ptr<FunctionData> CheckBind(BindScalarFunctionInput &input) {
 	auto result = make_uniq<WriteFunctionData>();
 	result->caller = "check_invoice";
 	auto &args = input.GetArguments();
-	if (args.size() < 2 || !args[1]->IsFoldable() || input.GetConstant(1).IsNull()) {
+	if (args.size() >= 2 && !args[1]->IsFoldable()) {
+		throw BinderException("check_invoice(invoice, format): format must be a constant such as 'xrechnung', not a "
+		                      "column or expression; for several formats, run one check per format and combine them with "
+		                      "UNION ALL");
+	}
+	if (args.size() < 2 || input.GetConstant(1).IsNull()) {
 		throw BinderException("check_invoice(invoice, format): format is one of 'xrechnung', 'peppol', 'ubl', 'cii'");
 	}
 	result->request = ParseRequest(result->caller, ConstantString(input, 1, result->caller, "format"),

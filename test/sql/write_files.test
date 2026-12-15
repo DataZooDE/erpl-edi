@@ -191,3 +191,9 @@ query I
 SELECT to_xrechnung(NULL) IS NULL;
 ----
 true
+
+# the format of check_invoice is a constant; a column gets a remedy, not the list of formats
+statement error
+SELECT check_invoice(b, f) FROM billing b, (VALUES ('ubl')) v(f);
+----
+<REGEX>:[\s\S]*format must be a constant[\s\S]*UNION ALL[\s\S]*
