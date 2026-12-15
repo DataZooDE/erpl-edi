@@ -117,8 +117,11 @@ std::vector<std::string> Split(const std::string &s, char sep) {
 }
 
 //! The node at a path below the root, e.g. "rsm:ExchangedDocument/ram:ID"; "" is the root.
-const XmlNode *Node(const XmlDocument &doc, const std::string &path) {
+const XmlNode *Node(const XmlDocument &doc, std::string path) {
 	const XmlNode *cur = &doc.root;
+	while (!path.empty() && path.back() == '/') {
+		path.pop_back();
+	}
 	if (path.empty()) {
 		return cur;
 	}
@@ -559,9 +562,30 @@ Invoice FullInvoice(bool nasty) {
 	return inv;
 }
 
-std::string Prunable(Invoice inv, const std::vector<std::string> &dropped) {
+//! Strips leading and trailing white space of every text (the CII reader trims all element text).
+struct Trim {
+	void S(const std::string &, std::string &s) {
+		auto b = s.find_first_not_of(" \t\r\n");
+		auto e = s.find_last_not_of(" \t\r\n");
+		s = b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
+	}
+	void B(const std::string &, bool &) {
+	}
+	template <class T>
+	void Begin(const std::string &, std::vector<T> &) {
+	}
+	template <class T>
+	void End(const std::string &, std::vector<T> &) {
+	}
+};
+
+std::string Prunable(Invoice inv, const std::vector<std::string> &dropped, bool trim = false) {
 	Prune p {dropped};
 	WalkInvoice(inv, p);
+	if (trim) {
+		Trim t;
+		WalkInvoice(inv, t);
+	}
 	return InvoiceToJson(inv);
 }
 
@@ -580,7 +604,10 @@ struct Exception {
 	const char *path;
 	const char *reason;
 };
-const std::vector<Exception> EXCEPTIONS = {};
+const std::vector<Exception> EXCEPTIONS = {
+    {"", "<trim>",
+     "the CII reader trims the white space around every text; UBL notes, names and descriptions keep it (about 6 files)"},
+};
 
 bool MapAny(const XmlDocument &doc, Invoice &inv) {
 	std::vector<Diagnostic> w;
@@ -666,17 +693,27 @@ TEST_CASE("write cii: every sample file survives read -> write -> read", "[write
 			}
 			std::vector<std::string> dropped = w.dropped;
 			for (auto &d : dropped) {
-				drop_kinds.insert(d.substr(0, d.find_first_of(".[")));
+				std::string kind; // the path with the list indices taken out: "lines[].price.discount"
+				for (size_t i = 0; i < d.size(); i++) {
+					if (d[i] == '[') {
+						kind += "[]";
+						i = d.find(']', i);
+					} else {
+						kind += d[i];
+					}
+				}
+				drop_kinds.insert(kind);
 			}
 			with_drops += dropped.empty() ? 0 : 1;
-			bool check_xsd = true;
+			bool check_xsd = true, trim = false;
 			for (auto &ex : EXCEPTIONS) {
 				if (file.find(ex.file) == std::string::npos) {
 					continue;
 				}
-				exceptions_used++;
 				if (std::string(ex.path) == "xsd") {
 					check_xsd = false;
+				} else if (std::string(ex.path) == "<trim>") {
+					trim = true;
 				} else {
 					dropped.push_back(ex.path);
 					std::vector<std::string> one {ex.path};
@@ -685,6 +722,10 @@ TEST_CASE("write cii: every sample file survives read -> write -> read", "[write
 				}
 			}
 			auto want = Prunable(inv, dropped), got = InvoiceToJson(back);
+			if (want != got && trim && Prunable(inv, dropped, true) == got) {
+				exceptions_used++; // only white space at the edges of a text
+				want = got;
+			}
 			if (want != got) {
 				failures.push_back(label + ": the invoice read back differs; dropped: [" + Join(w.dropped) + "]\n  " +
 				                   FirstDiff(want, got));
@@ -700,8 +741,8 @@ TEST_CASE("write cii: every sample file survives read -> write -> read", "[write
 	WARN("write cii round trip: " << files.size() << " xml files, " << invoices << " invoices, " << skipped
 	                              << " skipped (not an invoice), " << runs << " writes, " << with_drops
 	                              << " with a non-empty dropped list (" << Join({drop_kinds.begin(), drop_kinds.end()})
-	                              << "), " << EXCEPTIONS.size() << " listed exceptions, " << exceptions_used
-	                              << " applied");
+	                              << "), " << EXCEPTIONS.size() << " listed exception kinds, needed by " << exceptions_used
+	                              << " of the writes");
 	for (auto &f : failures) {
 		UNSCOPED_INFO(f);
 	}
@@ -765,7 +806,7 @@ TEST_CASE("write cii: header, context and a plain invoice", "[write][cii]") {
 	inv.buyer_reference = "04011000-12345-34";
 	auto w = WriteCii(inv, false);
 	CHECK(w.dropped.empty());
-	CHECK(w.xml.compare(0, 38, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n") == 0);
+	CHECK(w.xml.rfind("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n", 0) == 0);
 	auto d = Parse(w.xml);
 	CHECK(d.root.name == "CrossIndustryInvoice");
 	CHECK(d.root.ns == ns::CII_RSM);
