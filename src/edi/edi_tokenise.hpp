@@ -82,7 +82,14 @@ bool IsAlnumByte(uint8_t c);
 //! UNA followed by six service characters: component, element, release and terminator are four different printable
 //! non-alphanumeric ASCII characters (a line break is allowed as terminator). `s` points at the six characters.
 bool IsUnaServiceString(const uint8_t *s);
-//! An ISA at `pos`: "ISA", a separator byte, and 16 of that byte within the first 1024 bytes.
+//! Where the 16th element separator of an ISA is looked for.
+constexpr size_t kIsaScanWindow = 1024;
+enum class IsaCheck { NotIsa, Incomplete, BadSeparators, Ok };
+//! The one check of an ISA, shared by the X12 reader and the mixed-file probe: "ISA", a separator byte, 16 of that byte
+//! within kIsaScanWindow, ISA16 and the terminator after it, and the three separators different punctuation bytes
+//! (the terminator may be a line break). `isa16` (optional) receives the offset of the 16th element separator.
+IsaCheck CheckIsaAt(ByteView in, size_t pos, size_t *isa16 = nullptr);
+//! CheckIsaAt == Ok: an interchange the X12 reader will accept.
 bool LooksLikeIsaAt(ByteView in, size_t pos);
 //! A UNA (valid service string) or UNB + separator at `pos` (no blanks skipped).
 bool StartsEdifactInterchangeAt(ByteView in, size_t pos);

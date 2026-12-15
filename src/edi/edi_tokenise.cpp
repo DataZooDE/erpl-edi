@@ -249,19 +249,46 @@ bool IsUnaServiceString(const uint8_t *s) {
 	return true;
 }
 
+namespace {
+bool IsIsaSeparator(uint8_t c) {
+	return c > 0x20 && c < 0x7F && !IsAlnum(c);
+}
+bool IsLineByte(uint8_t c) {
+	return c == '\r' || c == '\n';
+}
+} // namespace
+
+IsaCheck CheckIsaAt(ByteView in, size_t pos, size_t *isa16) {
+	if (pos >= in.size || in.size - pos < 4 || std::memcmp(in.data + pos, "ISA", 3) != 0 ||
+	    !IsIsaSeparator(in.data[pos + 3])) {
+		return IsaCheck::NotIsa;
+	}
+	const uint8_t element = in.data[pos + 3];
+	const size_t window_end = std::min(in.size, pos + kIsaScanWindow);
+	size_t seen = 0, at = pos + 3;
+	for (size_t i = pos + 3; i < window_end && seen < 16; i++) {
+		if (in.data[i] == element) {
+			seen++;
+			at = i;
+		}
+	}
+	if (seen < 16 || at + 2 >= in.size) {
+		return IsaCheck::Incomplete;
+	}
+	const uint8_t component = in.data[at + 1], terminator = in.data[at + 2];
+	const bool newline = IsLineByte(terminator);
+	if (!IsIsaSeparator(component) || component == element || (!newline && !IsIsaSeparator(terminator)) ||
+	    terminator == element || terminator == component) {
+		return IsaCheck::BadSeparators;
+	}
+	if (isa16) {
+		*isa16 = at;
+	}
+	return IsaCheck::Ok;
+}
+
 bool LooksLikeIsaAt(ByteView in, size_t pos) {
-	if (pos >= in.size || in.size - pos < 4 || std::memcmp(in.data + pos, "ISA", 3) != 0) {
-		return false;
-	}
-	const uint8_t sep = in.data[pos + 3];
-	if (!(sep > ' ' && sep < 0x7F && !IsAlnum(sep))) {
-		return false;
-	}
-	size_t seen = 0;
-	for (size_t i = pos + 3; i < in.size && i < pos + 1024 && seen < 16; i++) {
-		seen += in.data[i] == sep;
-	}
-	return seen >= 16;
+	return CheckIsaAt(in, pos) == IsaCheck::Ok;
 }
 
 bool StartsEdifactInterchangeAt(ByteView in, size_t pos) {
@@ -293,7 +320,23 @@ std::vector<EdiInterchange> ParseEdiInterchanges(ByteView bytes, ParseContext &c
 		size_t end = bytes.size;
 		bool x12 = from + 4 <= bytes.size && std::memcmp(bytes.data + from, "ISA", 3) == 0 && bytes.data[from + 3] > ' ' &&
 		           bytes.data[from + 3] < 0x7F && !tok::IsAlnumByte(bytes.data[from + 3]);
-		auto part = x12 ? ParseX12At(bytes, ctx, pos, true, end) : ParseEdifactAt(bytes, ctx, pos, true, end);
+		std::vector<EdiInterchange> part;
+		try {
+			part = x12 ? ParseX12At(bytes, ctx, pos, true, end) : ParseEdifactAt(bytes, ctx, pos, true, end);
+		} catch (EdiError &e) {
+			// A later part that cannot be read must not discard the interchanges before it (it used to be trailing
+			// junk with a warning). Not the first part, and not the file-wide limits: those stay file errors.
+			const bool file_wide = e.diag.rule.compare(0, 6, "limit.") == 0 && e.diag.rule.compare(0, 10, "limit.edi_") != 0;
+			if (out.empty() || file_wide) {
+				throw;
+			}
+			Diagnostic d = e.diag;
+			d.severity = Severity::Warning;
+			d.kind = DiagKind::EdiSyntax;
+			d.location = "byte " + std::to_string(from);
+			AddEdiDiagnostic(out.back().warnings, std::move(d));
+			break;
+		}
 		for (auto &ic : part) {
 			out.push_back(std::move(ic));
 		}
