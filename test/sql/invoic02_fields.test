@@ -37,6 +37,7 @@ document_type	381	CRME
 item_id_qualifier	buyer_item_id	001
 item_id_qualifier	seller_item_id	002
 item_id_qualifier	standard_item_id	003
+item_reference_qualifier	despatch_advice_reference	016
 item_reference_qualifier	purchase_order_reference	001
 line_amount_qualifier	net_amount	003
 not_carried	allowance_charge	reject
@@ -161,7 +162,8 @@ SELECT count(DISTINCT filename), count(rejection) FROM f;
 3	0
 
 # segments per invoice: header, two partners, references, date, one E1EDK04 per VAT row, one
-# E1EDP01 per line with its children, three totals
+# E1EDP01 per line with its children (the PDF's lines: PO and delivery note DESPADV002, its printed BON DE LIVRAISON),
+# three totals
 query TTI
 SELECT replace(filename, 'test/data/committed/', ''), segnam, count(DISTINCT (qualifier, seg_index))
 FROM f GROUP BY ALL ORDER BY ALL;
@@ -173,7 +175,7 @@ akretion/pdf/invoice_EN16931.pdf	E1EDK04	4
 akretion/pdf/invoice_EN16931.pdf	E1EDK18	1
 akretion/pdf/invoice_EN16931.pdf	E1EDKA1	2
 akretion/pdf/invoice_EN16931.pdf	E1EDP01	3
-akretion/pdf/invoice_EN16931.pdf	E1EDP02	3
+akretion/pdf/invoice_EN16931.pdf	E1EDP02	6
 akretion/pdf/invoice_EN16931.pdf	E1EDP04	3
 akretion/pdf/invoice_EN16931.pdf	E1EDP19	6
 akretion/pdf/invoice_EN16931.pdf	E1EDP26	3
@@ -215,6 +217,7 @@ E1EDK18	QUALF	003
 E1EDKA1	PARVW	RE
 E1EDKA1	PARVW	RS
 E1EDP02	QUALF	001
+E1EDP02	QUALF	016
 E1EDP19	QUALF	001
 E1EDP19	QUALF	002
 E1EDP19	QUALF	003

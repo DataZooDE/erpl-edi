@@ -304,6 +304,7 @@ SELECT * FROM (VALUES
   ('payment_term_qualifier', 'discount_2', '002', 'E1EDK18-QUALF. Documented: LIV inbound, 002 = days and percentage of cash discount 2'),
   ('payment_term_qualifier', 'net', '003', 'E1EDK18-QUALF. Documented: LIV inbound, 003 = net days; without values in E1EDK18 SAP takes the vendor''s terms'),
   ('item_reference_qualifier', 'purchase_order_reference', '001', 'E1EDP02-QUALF. Documented: LIV inbound, 001 = purchase order number and item'),
+  ('item_reference_qualifier', 'despatch_advice_reference', '016', 'E1EDP02-QUALF. Documented: LIV inbound, 016 = delivery note number: finds the goods receipt and, without a PO item, the item by EAN or vendor material'),
   ('item_id_qualifier', 'seller_item_id', '002', 'E1EDP19-QUALF. Documented: LIV inbound, 002 = vendor material number'),
   ('item_id_qualifier', 'standard_item_id', '003', 'E1EDP19-QUALF. Documented: LIV inbound, 003 = EAN, used to find the item of a delivery note; written for GTINs (scheme 0160) only'),
   ('item_id_qualifier', 'buyer_item_id', '001', 'E1EDP19-QUALF. Domain fixed value only (EDI_QUALFI 001 = customer material number)'),
@@ -541,7 +542,7 @@ om AS (SELECT document_key, NULL::BIGINT AS line, k AS kind, content FROM nc WHE
          {'k': 'tax_representative', 'v': tax_representative.name},
          {'k': 'buyer_reference', 'v': buyer_reference}, {'k': 'sales_order_reference', 'v': sales_order_reference},
          {'k': 'contract_reference', 'v': contract_reference}, {'k': 'project_reference', 'v': project_reference},
-         {'k': 'tender_reference', 'v': tender_reference}, {'k': 'despatch_advice_reference', 'v': despatch_advice_reference},
+         {'k': 'tender_reference', 'v': tender_reference},
          {'k': 'receiving_advice_reference', 'v': receiving_advice_reference},
          {'k': 'buyer_accounting_reference', 'v': buyer_accounting_reference}, {'k': 'invoiced_object', 'v': invoiced_object.id}]) AS t(x)
        WHERE x.v IS NOT NULL
@@ -565,7 +566,7 @@ om AS (SELECT document_key, NULL::BIGINT AS line, k AS kind, content FROM nc WHE
        SELECT document_key, n, x.k, x.v
        FROM oml, UNNEST([
          {'k': 'standard_item_id', 'v': CASE WHEN l.item.standard_id.scheme IS DISTINCT FROM '0160'
-                                             THEN coalesce(l.item.standard_id.scheme || ':', '') || l.item.standard_id.id END}, {'k': 'despatch_advice_reference', 'v': l.despatch_advice_reference},
+                                             THEN coalesce(l.item.standard_id.scheme || ':', '') || l.item.standard_id.id END},
          {'k': 'buyer_accounting_reference', 'v': l.buyer_accounting_reference}, {'k': 'invoiced_object', 'v': l.invoiced_object.id},
          {'k': 'period', 'v': nullif(concat_ws(' to ', l.period_start::VARCHAR, l.period_end::VARCHAR), '')}]) AS t(x)
        WHERE x.v IS NOT NULL),
@@ -574,7 +575,7 @@ vats AS (SELECT document_key, __mp, __mname, unnest(vat_breakdown) AS v, generat
 -- the PO number as the sender quotes it: the order the line names itself (a collective invoice), else the
 -- header's order reference (BT-13), else the <PO> part of a
 -- <PO>.<item> line reference when the vendor's rules include po_dot_item. It reaches BELNR only through po_number.
-lns0 AS (SELECT document_key, __mp, __mname, __vendor, purchase_order_reference, __rules, __rule_text, l,
+lns0 AS (SELECT document_key, __mp, __mname, __vendor, purchase_order_reference, despatch_advice_reference, __rules, __rule_text, l,
                 row_number() OVER (PARTITION BY document_key ORDER BY idx) AS n,
                 __erpl_edi_po_item(__mp, __rules, l.purchase_order_line_reference) AS po_item,
                 CASE WHEN list_contains(__rules, 'po_dot_item')
@@ -584,7 +585,7 @@ lns0 AS (SELECT document_key, __mp, __mname, __vendor, purchase_order_reference,
                 coalesce(l.purchase_order_reference, purchase_order_reference) AS named_po,
                 named_po IS NOT NULL AND line_po IS NOT NULL AND line_po <> named_po
                   AND __erpl_edi_po_number(__mp, __vendor, line_po) IS DISTINCT FROM __erpl_edi_po_number(__mp, __vendor, named_po) AS po_conflict
-         FROM (SELECT document_key, __mp, __mname, __vendor, purchase_order_reference, __rules, __rule_text, unnest(lines) AS l,
+         FROM (SELECT document_key, __mp, __mname, __vendor, purchase_order_reference, despatch_advice_reference, __rules, __rule_text, unnest(lines) AS l,
                       generate_subscripts(lines, 1) AS idx FROM ok)
          WHERE l.parent_line_id IS NULL),
 lns AS (SELECT *, __erpl_edi_po_number(__mp, __vendor, quoted_po) AS po_number,
@@ -672,6 +673,12 @@ seg AS (
                         'invoice.po_conflict', NULL, NULL)
                ELSE __erpl_edi_fld('ZEILE', po_item) END]
   FROM lns WHERE quoted_po IS NOT NULL OR l.purchase_order_line_reference IS NOT NULL
+  UNION ALL
+  -- the delivery note: the line's despatch advice reference, else the invoice's (BT-16)
+  SELECT document_key, 'E1EDP02', __erpl_edi_lookup(__mp, 'item_reference_qualifier', 'despatch_advice_reference'), true, n, n,
+         [__erpl_edi_mfld('QUALF', __mp, 'item_reference_qualifier', 'despatch_advice_reference', __mname),
+          __erpl_edi_fld('BELNR', coalesce(l.despatch_advice_reference, despatch_advice_reference))]
+  FROM lns WHERE coalesce(l.despatch_advice_reference, despatch_advice_reference) IS NOT NULL
   UNION ALL
   SELECT document_key, 'E1EDP04', '', false, n, n,
          [__erpl_edi_tax_fld(__mp, l.vat, __mname),

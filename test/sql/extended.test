@@ -63,7 +63,7 @@ CREATE TABLE my_map AS SELECT * FROM (VALUES ('vendor', '*', '0000100001', ''), 
 
 query IT
 SELECT seg_index, "value" FROM invoice_to_invoic02_fields('collective', mapping := 'my_map')
-WHERE segnam = 'E1EDP02' AND field_name = 'BELNR' ORDER BY seg_index;
+WHERE segnam = 'E1EDP02' AND qualifier = '001' AND field_name = 'BELNR' ORDER BY seg_index;
 ----
 1	4500000001
 2	4500000001
@@ -75,7 +75,7 @@ WHERE segnam = 'E1EDP02' AND field_name = 'BELNR' ORDER BY seg_index;
 
 query IT
 SELECT seg_index, "value" FROM invoice_to_invoic02_fields('(SELECT * REPLACE (''Abholung 1'' AS purchase_order_reference) FROM collective)', mapping := 'my_map')
-WHERE segnam = 'E1EDP02' AND field_name = 'BELNR' AND seg_index IN (2, 3) ORDER BY seg_index;
+WHERE segnam = 'E1EDP02' AND qualifier = '001' AND field_name = 'BELNR' AND seg_index IN (2, 3) ORDER BY seg_index;
 ----
 2	4500000001
 3	4500000002
