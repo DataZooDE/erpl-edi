@@ -1056,3 +1056,36 @@ TEST_CASE("dates of UNB are checked against the calendar", "[edifact]") {
 	CHECK(date("060431") == "");
 	CHECK(date("061301") == "");
 }
+
+// ---- review round 2: the resync boundary is capped, an oversized UNH is one failed message ---------------------------
+
+TEST_CASE("a UNH after a failed message is capped like any other segment", "[edifact][limits][hostile]") {
+	long before = PeakRssKb();
+	std::string raw = kUnb + "UNH+1+INVOIC:D:96A:UN'b@d'UNH+2+" + std::string(5u << 20, 'A') + "'BGM+1'UNT+3+2'" + Msg("3") +
+	                  "UNZ+3+1'";
+	auto ics = Parse(raw);
+	REQUIRE(ics.size() == 1);
+	REQUIRE(ics[0].messages.size() == 3);
+	CHECK(ics[0].messages[0].error.rule == "edi.syntax.tag");
+	REQUIRE(ics[0].messages[1].failed);
+	CHECK(ics[0].messages[1].error.kind == DiagKind::Limit);
+	CHECK(ics[0].messages[1].error.rule == "limit.edi_segment");
+	CHECK(ics[0].messages[1].text.size() < 1000);
+	CHECK(ics[0].messages[1].values.size() < 20);
+	CHECK_FALSE(ics[0].messages[2].failed);
+	CHECK(ics[0].messages[2].reference == "3");
+	CHECK(PeakRssKb() - before < 100 * 1024);
+}
+
+TEST_CASE("an oversized UNH after a closed message fails that message only", "[edifact][limits]") {
+	std::string raw = kUnb + Msg("1") + "UNH+2+" + std::string((1u << 20) + 10, 'A') + "'BGM+1'UNT+3+2'" + Msg("3") + "UNZ+3+1'";
+	auto ics = Parse(raw);
+	REQUIRE(ics.size() == 1);
+	REQUIRE(ics[0].messages.size() == 3);
+	CHECK_FALSE(ics[0].messages[0].failed);
+	REQUIRE(ics[0].messages[1].failed);
+	CHECK(ics[0].messages[1].error.kind == DiagKind::Limit);
+	CHECK(ics[0].messages[1].error.rule == "limit.edi_segment");
+	CHECK_FALSE(ics[0].messages[2].failed);
+	CHECK(ics[0].messages[2].reference == "3");
+}

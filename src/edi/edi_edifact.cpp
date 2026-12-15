@@ -521,6 +521,7 @@ private:
 			return;
 		}
 		skipping_ = false;
+		scan_.SetCapped(true); // the resync boundary is stored, so it is capped like every other segment
 		if (tag.text == "UNB") {
 			OnUnb(tag);
 		} else if (tag.text == "UNH") {

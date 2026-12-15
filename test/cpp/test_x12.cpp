@@ -1037,3 +1037,87 @@ TEST_CASE("mixed: an EDIFACT message cut off by an ISA fails, the X12 interchang
 	CHECK(ics[1].syntax == EdiSyntax::X12);
 	CHECK_FALSE(ics[1].messages[0].failed);
 }
+
+// ---- review round 2: the resync boundary is capped, an oversized ST is one failed set, mixed-file tails ---------------
+
+namespace {
+std::string Sets3(const std::string &middle) {
+	return Isa() + "GS*IN*S*R*20240131*1230*1*X*004010~" + Set("0001") + middle + Set("0003") + "GE*3*1~IEA*1*000000001~";
+}
+} // namespace
+
+TEST_CASE("x12: an ST after a failed set is capped like any other segment", "[x12][limits][hostile]") {
+	std::string bad = "ST*810*0002~REF" + Repeat("*A", 1000) + "~";
+	std::string big = "ST*810*0003*" + std::string(2u << 20, 'A') + "~BIG*1~SE*3*0003~";
+	auto ics = Parse(Isa() + "GS*IN*S*R*20240131*1230*1*X*004010~" + Set("0001") + bad + big + Set("0004") +
+	                 "GE*4*1~IEA*1*000000001~");
+	REQUIRE(ics.size() == 1);
+	REQUIRE(ics[0].messages.size() == 4);
+	CHECK_FALSE(ics[0].messages[0].failed);
+	CHECK(ics[0].messages[1].error.rule == "limit.edi_elements");
+	REQUIRE(ics[0].messages[2].failed);
+	CHECK(ics[0].messages[2].error.kind == DiagKind::Limit);
+	CHECK(ics[0].messages[2].error.rule == "limit.edi_segment");
+	CHECK(ics[0].messages[2].text.size() < 1000);
+	CHECK_FALSE(ics[0].messages[3].failed);
+	CHECK(ics[0].messages[3].reference == "0004");
+}
+
+TEST_CASE("x12: an oversized ST after a closed set fails that set only", "[x12][limits]") {
+	auto ics = Parse(Sets3("ST*810*0002*" + std::string((1u << 20) + 10, 'A') + "~BIG*1~SE*3*0002~"));
+	REQUIRE(ics.size() == 1);
+	REQUIRE(ics[0].messages.size() == 3);
+	CHECK_FALSE(ics[0].messages[0].failed);
+	REQUIRE(ics[0].messages[1].failed);
+	CHECK(ics[0].messages[1].error.kind == DiagKind::Limit);
+	CHECK(ics[0].messages[1].error.rule == "limit.edi_segment");
+	CHECK(ics[0].messages[1].text.size() < 1000);
+	CHECK_FALSE(ics[0].messages[2].failed);
+	CHECK(ics[0].messages[2].reference == "0003");
+	CHECK(ics[0].warnings.empty()); // GE and IEA are read and the counts agree
+}
+
+TEST_CASE("mixed: a broken ISA after an EDIFACT interchange keeps the interchange and warns", "[x12][mixed]") {
+	// ISA16 is a letter: no separators can be told from this ISA (the strict check of the X12 reader)
+	std::string broken = Isa("~", 'U', "00401", 'A') + "GS*IN*S*R*20240131*1230*1*X*004010~" + Ok("0001") + "GE*1*1~IEA*1*000000001~";
+	auto ics = ParseMixed(kEdifactFile + "\n" + broken);
+	REQUIRE(ics.size() == 1);
+	CHECK(ics[0].syntax == EdiSyntax::Edifact);
+	REQUIRE(ics[0].messages.size() == 1);
+	CHECK_FALSE(ics[0].messages[0].failed);
+	CHECK_FALSE(ics[0].warnings.empty());
+}
+
+TEST_CASE("mixed: a broken UNB after an X12 interchange keeps the interchange and warns", "[x12][mixed]") {
+	std::string broken = "UNB+UNOX:3+S+R+060515:1434+1'UNH+1+INVOIC:D:96A:UN'BGM+1'UNT+3+1'UNZ+1+1'";
+	std::string bytes = File(Ok("0001")) + "\n" + broken;
+	auto ics = ParseMixed(bytes);
+	REQUIRE(ics.size() == 1);
+	CHECK(ics[0].syntax == EdiSyntax::X12);
+	REQUIRE(ics[0].messages.size() == 1);
+	CHECK_FALSE(ics[0].messages[0].failed);
+	REQUIRE_FALSE(ics[0].warnings.empty());
+	auto &w = ics[0].warnings.back();
+	CHECK(w.rule == "edi.syntax.charset");
+	CHECK(w.severity == Severity::Warning);
+	CHECK(w.kind == DiagKind::EdiSyntax);
+	CHECK(w.location.find("byte " + std::to_string(bytes.find("UNB"))) != std::string::npos);
+	// a first part that is broken stays a file error
+	CHECK_THROWS_AS(ParseMixed(broken), EdiError);
+}
+
+TEST_CASE("mixed: the node budget in a later part stays a file error", "[x12][mixed][limits]") {
+	std::string x12 = File(Ok("0001"));
+	Limits limits;
+	for (uint64_t n = 1; n < 2000; n++) {
+		limits.max_nodes = n;
+		try {
+			Parse(x12, limits);
+		} catch (EdiError &) {
+			continue;
+		}
+		break; // the smallest budget the X12 interchange fits in
+	}
+	ParseContext ctx(limits);
+	CHECK_THROWS_AS(ParseEdiInterchanges(ByteView(x12 + "\n" + kEdifactFile), ctx), EdiError);
+}

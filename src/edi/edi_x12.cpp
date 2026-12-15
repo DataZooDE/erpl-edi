@@ -20,7 +20,6 @@ constexpr size_t kMaxComponents = 99;
 constexpr size_t kMaxRepetitions = 999;
 constexpr size_t kMaxSegmentBytes = 1u << 20;
 constexpr size_t kCancelEveryBytes = 64u << 10;
-constexpr size_t kIsaScanWindow = 1024; // where the 16th element separator of an ISA is looked for
 constexpr size_t kNone = static_cast<size_t>(-1);
 
 // Rule ids (decision 9).
@@ -122,6 +121,8 @@ private:
 	void SkipBlanks();
 	size_t FindSegmentEnd(size_t from, bool capped) const;
 	bool OnMessageLimit(const Diagnostic &d, std::string_view tag);
+	bool OnOversizedSegment(size_t from, const Diagnostic &d);
+	bool IsStoredWhileSkipping(size_t from) const;
 	size_t FindTagEnd(size_t from, size_t end) const;
 	void Account(size_t bytes);
 	bool AppendSegment(EdiMessage &target, const EdiSeparators &sep, size_t from, size_t tag_end, size_t end);
@@ -179,25 +180,19 @@ private:
 //! there is one path, not two: element separator = byte 3, ISA16 = the byte after the 16th element separator, the
 //! segment terminator = the byte after ISA16 (ADR decision 5). A CR or LF there makes the newline the terminator.
 void X12Reader::ReadIsa() {
-	const unsigned char element = in_.data[start_ + 3];
-	const size_t window_end = std::min(in_.size, start_ + kIsaScanWindow);
-	size_t seen = 0, at = start_ + 3;
-	for (size_t i = start_ + 3; i < window_end && seen < 16; i++) {
-		if (in_.data[i] == element) {
-			seen++;
-			at = i;
-		}
-	}
-	if (seen < 16 || at + 2 >= in_.size) {
-		FileError(RULE_SEPARATOR, "the ISA segment is incomplete: it needs 16 elements, ISA16 and a segment terminator");
-	}
-	const unsigned char component = in_.data[at + 1], terminator = in_.data[at + 2];
-	newline_terminated_ = IsLineBreak(terminator);
-	if (!IsSeparatorByte(component) || component == element || (!newline_terminated_ && !IsSeparatorByte(terminator)) ||
-	    terminator == element || terminator == component) {
+	size_t at = 0;
+	switch (tok::CheckIsaAt(in_, start_, &at)) {
+	case tok::IsaCheck::Ok:
+		break;
+	case tok::IsaCheck::BadSeparators:
 		FileError(RULE_SEPARATOR, "the ISA names separators that cannot be told apart (the element separator, ISA16 and "
 		                          "the segment terminator must be three different punctuation bytes)");
+	default:
+		FileError(RULE_SEPARATOR, "the ISA segment is incomplete: it needs 16 elements, ISA16 and a segment terminator");
 	}
+	const unsigned char element = in_.data[start_ + 3];
+	const unsigned char component = in_.data[at + 1], terminator = in_.data[at + 2];
+	newline_terminated_ = IsLineBreak(terminator);
 	ic_.syntax = EdiSyntax::X12;
 	ic_.separators.element = static_cast<char>(element);
 	ic_.separators.component = static_cast<char>(component);
@@ -347,15 +342,37 @@ void X12Reader::ReadSegments() {
 			return;
 		}
 		const size_t from = pos_;
-		size_t end;
+		size_t end = kNone;
+		bool oversized = false;
+		Diagnostic over;
 		try {
-			// While a failed message is skipped nothing is stored, so the segment size cap does not apply
+			// While a failed message is skipped nothing is stored, so the segment size cap does not apply to what is
+			// skipped; it does to a boundary segment that is stored (checked below)
 			end = FindSegmentEnd(from, !skipping_);
 		} catch (EdiError &e) {
-			if (!OnMessageLimit(e.diag, "")) {
+			if (!tok::IsMessageLimit(e.diag.rule)) {
 				throw;
 			}
+			over = e.diag;
+			oversized = true;
+		}
+		if (!oversized && skipping_ && end != kNone && end - from > kMaxSegmentBytes && IsStoredWhileSkipping(from)) {
+			over = SyntaxDiag(Severity::Error, "limit.edi_segment", "ST",
+			                  "a segment is longer than " + std::to_string(kMaxSegmentBytes) + " bytes");
+			over.kind = DiagKind::Limit;
+			oversized = true;
+		}
+		if (oversized) {
 			end = FindSegmentEnd(from, false); // resynchronise: past the oversized segment, one memchr
+			if (!OnOversizedSegment(from, over)) {
+				throw EdiError(over);
+			}
+			if (end == kNone) {
+				return;
+			}
+			Account(end - from + 1);
+			pos_ = end + 1; // the oversized segment itself is never stored
+			continue;
 		}
 		if (end == kNone) {
 			return; // an unterminated tail is not trusted
@@ -377,6 +394,36 @@ void X12Reader::ReadSegments() {
 			pos_ = from; // that ISA belongs to the next interchange
 		}
 	}
+}
+
+//! The segments Dispatch stores even while a failed set is skipped: they start or end structure.
+bool X12Reader::IsStoredWhileSkipping(size_t from) const {
+	const size_t tag_end = FindTagEnd(from, std::min(in_.size, from + 4));
+	const std::string_view tag(chars() + from, tag_end - from);
+	return tag == "ST" || tag == "GS" || tag == "GE" || tag == "IEA";
+}
+
+//! A segment longer than the cap: an ST becomes one failed transaction set of its own (the set before it is closed, the
+//! sets after it are read); anything else is a limit of the open set, or a file error outside one. False: file error.
+bool X12Reader::OnOversizedSegment(size_t from, const Diagnostic &d) {
+	const size_t tag_end = FindTagEnd(from, std::min(in_.size, from + 4));
+	const std::string_view tag(chars() + from, tag_end - from);
+	if (tag != "ST") {
+		return OnMessageLimit(d, tag);
+	}
+	CloseMessage(true);
+	ic_.messages.emplace_back();
+	open_ = ic_.messages.size() - 1;
+	message_breaks_warned_ = false;
+	auto &m = Open();
+	m.offset = from;
+	m.version = group_.version;
+	m.association = group_.association;
+	group_.sets++;
+	Diagnostic error = d;
+	error.location = "ST";
+	FailMessage(std::move(error)); // skipping_: the rest of the set is skipped up to the next ST
+	return true;
 }
 
 //! ADR 0006 decision 6: a limit hit inside ST..SE fails that transaction set; the rest of it is skipped up to the next
