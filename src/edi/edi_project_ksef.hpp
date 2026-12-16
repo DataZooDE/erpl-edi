@@ -136,6 +136,9 @@ struct KsefProjection {
 //! Every amount a KOR carries with its sign negated (the reader's 381 rule, decision 3); edi_map_ksef.cpp.
 void NegateKsefAmounts(Invoice &inv);
 
+//! The FA(3) bucket of a line (decision 4), or a negative number when its VAT has none.
+int KsefLineBucket(const Invoice &inv, const InvoiceLine &line);
+
 KsefProjection ProjectKsef(const Invoice &completed, const KsefOptions &options, bool allow_lossy,
                            std::vector<Diagnostic> &problems);
 

@@ -614,4 +614,20 @@ WriteOutcome WriteKsefInvoice(Invoice inv, const WriteRequest &request, const Ks
 	return r;
 }
 
+// test scaffolding: the table comes with the feature commit
+const std::vector<KsefPathRule> &KsefPathRules() {
+	static const std::vector<KsefPathRule> none;
+	return none;
+}
+const KsefPathRule *KsefRuleFor(const std::string &) {
+	static const KsefPathRule none {"", KsefPathClass::Written, false, KsefCompare::Exact};
+	return &none;
+}
+const KsefPathRule *KsefDropRuleFor(const std::string &) {
+	return nullptr;
+}
+const char *ToString(KsefPathClass) {
+	return "";
+}
+
 } // namespace edi

@@ -319,3 +319,19 @@ WHERE p.severity = 'error' ORDER BY 2;
 ----
 write.value	buyer.vat_id
 write.value	issue_date
+
+# F2: drop names only what FA(3) may leave out. payment.terms is always written (TerminOpis or a note): a binder error.
+statement error
+SELECT to_ksef(b, drop := ['payment.terms']) FROM billing_pl b;
+----
+<REGEX>:.*drop 'payment\.terms' is not a path FA\(3\) leaves out.*
+
+# a correction's preceding invoice is written (DaneFaKorygowanej): naming it in drop is write.usage, not a silent no-op
+query TT
+SELECT p.rule, p.location FROM (SELECT *, '381' AS type_code, [{'number': 'FV/2026/09/017', 'issue_date': DATE '2026-09-15'}] AS preceding_invoices,
+                                       {'correction': {'reason': 'Zwrot towaru'}} AS ksef
+                                FROM billing_pl WHERE number = 'FV/2026/12/001') b,
+     unnest(check_invoice(b, 'ksef', drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address', 'preceding_invoices'])) u(p)
+WHERE p.severity = 'error' ORDER BY 2;
+----
+write.usage	preceding_invoices[1]

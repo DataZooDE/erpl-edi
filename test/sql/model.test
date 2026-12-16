@@ -89,3 +89,29 @@ query III
 SELECT number, loaded_at, count(*) OVER () FROM ingested;
 ----
 123456XX	NULL	1
+
+# ADR 0009 decision 1 (crew F11): one table says what KSeF FA(3) does with every field, and which drop entry leaves a
+# field out. Every field has a class; a group has none.
+query II
+SELECT count(*) FILTER (ksef IS NULL AND type NOT LIKE 'STRUCT%'), count(*) FILTER (ksef IS NOT NULL AND type LIKE 'STRUCT%') FROM m;
+----
+0	0
+
+query TTT
+SELECT path, ksef, ksef_drop FROM m
+WHERE path IN ('number', 'totals.payable', 'envelope.sender.id', 'buyer_reference', 'payee.address.city', 'payment.terms',
+               'preceding_invoices[].number', 'other_parties[].role', 'lines[].item.classifications[].id',
+               'lines[].allowances_charges[].vat_rate', 'ksef.vat_pln[].tax')
+ORDER BY path;
+----
+buyer_reference	not_carried	buyer_reference
+envelope.sender.id	routing	NULL
+ksef.vat_pln[].tax	conditional	NULL
+lines[].allowances_charges[].vat_rate	conditional	lines[].allowances_charges
+lines[].item.classifications[].id	conditional	lines[].item.classifications
+number	written	NULL
+other_parties[].role	conditional	other_parties
+payee.address.city	not_carried	payee
+payment.terms	written	NULL
+preceding_invoices[].number	conditional	preceding_invoices
+totals.payable	derived	NULL

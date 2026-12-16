@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 using namespace edi;
@@ -822,4 +823,89 @@ TEST_CASE("KSeF write: free-form payment terms are a marked note and read back a
 	// a note holds 256 characters
 	v.payment.terms = std::string(300, 'x');
 	CHECK(Find(Kept(v, Ksef(), Options()).problems, "write.value", "payment.terms"));
+}
+
+// ---- crew F2, F9, F11: one classification of every model path ------------------------------------------------------
+
+// F11: one table classifies every model path (test/sql/model.test checks it against erpl_edi_model()); the drop
+// list, the sweep and the read-back come from it.
+TEST_CASE("KSeF paths: one rule per pattern; drop names only paths FA(3) may leave out", "[ksef][write][paths]") {
+	std::set<std::string> seen;
+	for (auto &r : KsefPathRules()) {
+		INFO(r.pattern);
+		CHECK(seen.insert(r.pattern).second);
+		CHECK((r.cls == KsefPathClass::NotCarried || r.cls == KsefPathClass::Conditional || !r.droppable));
+	}
+	CHECK(KsefRuleFor("lines[].item.name")->cls == KsefPathClass::Written);
+	CHECK(KsefRuleFor("totals.payable")->cls == KsefPathClass::Derived);
+	CHECK(KsefRuleFor("envelope.sender.id")->cls == KsefPathClass::Routing);
+	CHECK(KsefRuleFor("payee.address.city")->cls == KsefPathClass::NotCarried);
+	CHECK(KsefRuleFor("no_such_field") == nullptr);
+	// carried paths are no drop entries: they are written (payment.terms as TerminOpis or a note)
+	for (auto *p : {"payment.terms", "tax_representative", "lines[].ksef.exchange_rate", "ksef.advance.invoices", "number"}) {
+		INFO(p);
+		CHECK_FALSE(KsefDroppable(p));
+	}
+	// conditional ones stay drop entries where FA(3) may leave them out
+	for (auto *p : {"preceding_invoices", "ksef.correction", "other_parties", "payee", "lines[].item.classifications",
+	                "ksef.exchange_rate", "buyer_reference"}) {
+		INFO(p);
+		CHECK(KsefDroppable(p));
+	}
+}
+
+// F2: a drop entry naming a path the projection writes is write.usage, not a silent no-op.
+TEST_CASE("KSeF write: drop on a path that is written is write.usage", "[ksef][write][paths]") {
+	auto kor = Correction("381", {Line("1", "Zasłony, zwrot", "1", "90.00", "S", "23")});
+	auto opt = Options();
+	opt.drop = {"preceding_invoices", "ksef.correction"};
+	auto o = Kept(kor, Ksef(), opt);
+	CHECK_FALSE(o.ok());
+	auto *d = Find(o.problems, "write.usage", "preceding_invoices[1]");
+	REQUIRE(d != nullptr);
+	CHECK(d->message.find("written to FA(3)") != std::string::npos);
+	CHECK(Find(o.problems, "write.usage", "ksef.correction"));
+	// a third party FA(3) writes (Podmiot3, Rola 5 issuer) is not left out by drop
+	auto v = Billing();
+	OtherParty issuer;
+	issuer.role = "II";
+	issuer.party = Pl("Biuro Rachunkowe Sp. z o.o.", "5260250274", "ul. Długa 1", "00-001", "Warszawa");
+	v.other_parties.push_back(issuer);
+	opt.drop = {"other_parties"};
+	auto p = Kept(v, Ksef(), opt);
+	CHECK_FALSE(p.ok());
+	CHECK(Find(p.problems, "write.usage", "other_parties[1]"));
+	// where FA(3) has no place, drop still leaves it out: preceding invoices of a plain VAT invoice
+	auto plain = Billing();
+	plain.preceding_invoices.push_back({"FV/2026/09/017", "2026-09-15", ""});
+	opt.drop = {"preceding_invoices"};
+	auto ok = Kept(plain, Ksef(), opt);
+	INFO(Errors(ok));
+	REQUIRE(ok.ok());
+	CHECK(Find(ok.problems, "write.dropped", "preceding_invoices[1]"));
+	CHECK_FALSE(Has(ok.payload, "FV/2026/09/017"));
+}
+
+// F9: the read-back compares the paths it skipped before: accounts (NrRB), each line's bucket (category, supply,
+// oss), classifications.
+TEST_CASE("KSeF write: the read-back compares accounts, line buckets and classifications", "[ksef][write][paths]") {
+	auto inv = Billing();
+	inv.lines[0].item.classifications.push_back({"PKWiU", "", "13.92.15.0"});
+	auto problems = CompleteInvoice(inv, Ksef());
+	std::vector<Diagnostic> w;
+	auto projection = ProjectKsef(inv, Options(), false, w);
+	auto xml = SerialiseKsef(projection);
+	CHECK(KsefReadBackCheck(inv, projection, xml).empty());
+	auto tampered = [&](const std::string &from, const std::string &to) {
+		auto x = xml;
+		auto at = x.find(from);
+		REQUIRE(at != std::string::npos);
+		x.replace(at, from.size(), to);
+		return KsefReadBackCheck(inv, projection, x);
+	};
+	CHECK(Find(tampered("<NrRB>PL61109010140000071219812874</NrRB>", "<NrRB>PL61109010140000071219812875</NrRB>"),
+	           "write.internal", "payment.accounts[1].iban"));
+	CHECK(Find(tampered("<P_12>23</P_12>", "<P_12>8</P_12>"), "write.internal", "lines[1].vat.category"));
+	CHECK(Find(tampered("<PKWiU>13.92.15.0</PKWiU>", "<PKWiU>13.92.16.0</PKWiU>"), "write.internal",
+	           "lines[1].item.classifications"));
 }

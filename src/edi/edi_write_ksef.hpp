@@ -28,7 +28,33 @@ struct KsefOptions {
 	std::string system_info;
 };
 
-//! The paths `drop` may name: the model paths FA(3) does not carry (decision 1), as written in a drop list.
+//! Decision 1's one table (crew F11): what FA(3) does with each model path. A rule covers its pattern and everything
+//! below it ("payee" covers "payee.address.city"); the longest rule covering a path classifies it.
+enum class KsefPathClass {
+	Written,     // carried whenever filled
+	Conditional, // carried in some cases (a KOR's preceding invoices, a party in a role FA(3) has, …)
+	Derived,     // computed from other paths (vat_breakdown, totals): the buckets and P_15
+	Routing,     // e-invoicing network metadata: an Info note only
+	NotCarried,  // FA(3) has no place for it
+};
+//! How the read-back compares it: one by one, by a comparison of its own (buckets, NrRB, a line's bucket,
+//! classifications), or not (it reads back in another form: addresses, means of payment).
+enum class KsefCompare { Exact, Own, Excused };
+struct KsefPathRule {
+	const char *pattern; // model path, "[]" for a list ("lines[].item.name")
+	KsefPathClass cls;
+	bool droppable; // a drop entry; Written, Derived and Routing never are
+	KsefCompare compare;
+};
+const std::vector<KsefPathRule> &KsefPathRules();
+//! The rule classifying a path pattern (KsefPattern of a path), or nullptr for a path the table does not know.
+const KsefPathRule *KsefRuleFor(const std::string &pattern);
+//! The drop entry that leaves the path pattern out: the longest droppable rule covering it, or nullptr.
+const KsefPathRule *KsefDropRuleFor(const std::string &pattern);
+//! "written", "conditional", "derived", "routing", "not_carried".
+const char *ToString(KsefPathClass c);
+
+//! The paths `drop` may name: the droppable rules' patterns, as written in a drop list.
 const std::vector<std::string> &KsefDroppablePaths();
 //! Whether `path` may be dropped (one of KsefDroppablePaths()).
 bool KsefDroppable(const std::string &path);
