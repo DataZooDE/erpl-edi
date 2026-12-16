@@ -172,6 +172,7 @@ DeliverySchedule MapX12Schedule830(const EdiInterchange &ic, const EdiMessage &m
 				Receipt r;
 				r.quantity = qty;
 				r.unit = item.unit;
+				r.unit_source = unit_source;
 				r.date = date;
 				for (auto t : shp->Segments(m, "REF")) {
 					r.reference = std::string(ctx.Use(t).Get(1));

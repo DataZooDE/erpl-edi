@@ -132,11 +132,14 @@ TEST_CASE("Class list: every class has a reader or is parked (ADR 0008, Scope)",
 		for (auto syntax : {"ubl", "cii", "edifact", "x12"}) {
 			any_mapper |= FindMapper(c.name, syntax) != nullptr;
 		}
-		if (c.parked) {
+		if (std::string(c.name) == "invoice") { // mapped through ParsedDocument::invoice, no table entry
 			CHECK_FALSE(any_mapper);
 			continue;
 		}
-		CHECK(any_mapper);
+		if (!any_mapper) { // parked as a whole: no descriptor table either
+			CHECK(c.fields == nullptr);
+			continue;
+		}
 		// every message type and root of a class with a reader is mapped, or parked by name (a parked type wins over
 		// the mapper of its syntax: X12 862 is parked although 830 is mapped)
 		auto covered = [&](const char *type, const char *syntax) {
@@ -155,7 +158,9 @@ TEST_CASE("Class list: every class has a reader or is parked (ADR 0008, Scope)",
 	}
 	// the parked messages of the ADR's Scope
 	REQUIRE(FindClass("receiving_advice") != nullptr);
-	CHECK(FindClass("receiving_advice")->parked);
+	for (auto syntax : {"ubl", "cii", "edifact", "x12"}) {
+		CHECK(FindMapper("receiving_advice", syntax) == nullptr);
+	}
 	CHECK(Contains(FindClass("receiving_advice")->ubl_roots, "ReceiptAdvice"));
 	CHECK(Contains(FindClass("delivery_schedule")->parked_types, "DELFOR"));
 	CHECK(Contains(FindClass("delivery_schedule")->parked_types, "DELJIT"));

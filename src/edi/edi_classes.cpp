@@ -7,21 +7,21 @@
 namespace edi {
 
 const std::vector<ClassInfo> &Classes() {
-	// name, noun, article, UBL roots, EDIFACT types, X12 types, parked, parked types, descriptors
+	// name, noun, article, UBL roots, EDIFACT types, X12 types, parked types, descriptors
 	static const std::vector<ClassInfo> CLASSES = {
-	    {"invoice", "invoice", "an", {"Invoice", "CreditNote"}, {"INVOIC"}, {"810"}, false, {}, nullptr},
-	    {"order", "order", "an", {"Order"}, {"ORDERS"}, {"850"}, false, {}, &OrderFields},
+	    {"invoice", "invoice", "an", {"Invoice", "CreditNote"}, {"INVOIC"}, {"810"}, {}, nullptr},
+	    {"order", "order", "an", {"Order"}, {"ORDERS"}, {"850"}, {}, &OrderFields},
 	    // EDIFACT ORDRSP: the only permissive sample is an energy-market message (ADR 0008, Scope)
-	    {"order_response", "order response", "an", {"OrderResponse"}, {"ORDRSP"}, {"855"}, false, {"ORDRSP"},
+	    {"order_response", "order response", "an", {"OrderResponse"}, {"ORDRSP"}, {"855"}, {"ORDRSP"},
 	     &OrderResponseFields},
 	    // ORDCHG and X12 860 are parked like 861/862 (ADR 0008, Out of scope)
-	    {"order_change", "order change", "an", {"OrderChange"}, {"ORDCHG"}, {"860"}, false, {"ORDCHG", "860"},
+	    {"order_change", "order change", "an", {"OrderChange"}, {"ORDCHG"}, {"860"}, {"ORDCHG", "860"},
 	     &OrderChangeFields},
-	    {"despatch_advice", "despatch advice", "a", {"DespatchAdvice"}, {"DESADV"}, {"856"}, false, {},
+	    {"despatch_advice", "despatch advice", "a", {"DespatchAdvice"}, {"DESADV"}, {"856"}, {},
 	     &DespatchAdviceFields},
-	    // RECADV and UBL ReceiptAdvice: one sample only; read_receiving_advice is not registered
-	    {"receiving_advice", "receiving advice", "a", {"ReceiptAdvice"}, {"RECADV"}, {"861"}, true, {}, nullptr},
-	    {"delivery_schedule", "delivery schedule", "a", {}, {"DELFOR", "DELJIT"}, {"830", "862"}, false,
+	    // RECADV and UBL ReceiptAdvice: one sample only, so no reader and no mapper: map.not_yet with the raw tree
+	    {"receiving_advice", "receiving advice", "a", {"ReceiptAdvice"}, {"RECADV"}, {"861"}, {}, nullptr},
+	    {"delivery_schedule", "delivery schedule", "a", {}, {"DELFOR", "DELJIT"}, {"830", "862"},
 	     {"DELFOR", "DELJIT", "862"}, &DeliveryScheduleFields},
 	};
 	return CLASSES;
@@ -73,11 +73,7 @@ std::string UblClass(const std::string &root) {
 
 const std::vector<ClassMapper> &ClassMappers() {
 	static const std::vector<ClassMapper> MAPPERS = {
-	    // the invoice: mapped through ParsedDocument::invoice (edi_map.hpp) until E2 writing lands
-	    {"invoice", "cii", nullptr, nullptr},
-	    {"invoice", "ubl", nullptr, nullptr},
-	    {"invoice", "edifact", nullptr, nullptr},
-	    {"invoice", "x12", nullptr, nullptr},
+	    // no invoice rows: the invoice is mapped through ParsedDocument::invoice (edi_map.hpp) until E2 writing lands
 	    {"despatch_advice", "ubl",
 	     [](const XmlDocument &doc, std::vector<Diagnostic> &w) { return ClassModel(MapUblDespatchAdvice(doc, w)); },
 	     nullptr},

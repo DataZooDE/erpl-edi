@@ -14,12 +14,12 @@ LogicalType InvoiceType() {
 	return type;
 }
 
-Value InvoiceValue(const edi::ParsedDocument &doc, const LogicalType &type, std::vector<edi::Diagnostic> &warnings,
-                   ClientContext *context) {
+Value InvoiceValue(const ClassSpec &, const edi::ParsedDocument &doc, const LogicalType &type,
+                   std::vector<edi::Diagnostic> &warnings, ClientContext *context) {
 	return InvoiceToValue(*doc.invoice, type, warnings, context); // with its core fields (map.missing)
 }
 
-void InvoiceMinimum(const edi::ParsedDocument &, std::vector<edi::Diagnostic> &) {
+void InvoiceMinimum(const ClassSpec &, const edi::ParsedDocument &, std::vector<edi::Diagnostic> &) {
 	// checked in InvoiceToValue (MissingCoreFields), on the converted values
 }
 
@@ -35,10 +35,9 @@ LogicalType DespatchAdviceType() {
 }
 
 //! The class columns of any descriptor class, walked from its table.
-Value ModelValue(const edi::ParsedDocument &doc, const LogicalType &type, std::vector<edi::Diagnostic> &warnings,
-                 ClientContext *context) {
-	auto info = edi::FindClass(doc.detection.document_class);
-	return FieldsToValue(info->fields(), edi::ModelObject(*doc.model), type, warnings, context);
+Value ModelValue(const ClassSpec &spec, const edi::ParsedDocument &doc, const LogicalType &type,
+                 std::vector<edi::Diagnostic> &warnings, ClientContext *context) {
+	return FieldsToValue(spec.info->fields(), edi::ModelObject(*doc.model), type, warnings, context);
 }
 
 void MissingField(std::vector<edi::Diagnostic> &warnings, const char *path, const string &what) {
@@ -57,7 +56,7 @@ void MissingField(std::vector<edi::Diagnostic> &warnings, const char *path, cons
 }
 
 //! number and one line (ADR 0008, Surface).
-void DespatchMinimum(const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings) {
+void DespatchMinimum(const ClassSpec &, const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings) {
 	auto &d = std::get<edi::DespatchAdvice>(*doc.model);
 	if (d.number.empty()) {
 		MissingField(warnings, "number", "the despatch advice has no number");
@@ -95,9 +94,9 @@ LogicalType DeliveryScheduleType() {
 }
 
 //! number, issue date and one line, for an order and an order change (ADR 0008, Surface).
-void OrderMinimum(const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings) {
+void OrderMinimum(const ClassSpec &spec, const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings) {
 	auto &o = std::get<edi::Order>(*doc.model);
-	auto the = string("the ") + edi::FindClass(doc.detection.document_class)->noun;
+	auto the = string("the ") + spec.info->noun;
 	if (o.number.empty()) {
 		MissingField(warnings, "number", the + " has no number");
 	}
@@ -114,7 +113,7 @@ idx_t OrderRowBytes(const edi::ParsedDocument &doc) {
 }
 
 //! order reference and response code (ADR 0008, Surface).
-void OrderResponseMinimum(const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings) {
+void OrderResponseMinimum(const ClassSpec &, const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings) {
 	auto &r = std::get<edi::OrderResponse>(*doc.model);
 	if (r.order_reference.empty()) {
 		MissingField(warnings, "order_reference", "the order response names no order");
@@ -129,7 +128,7 @@ idx_t OrderResponseRowBytes(const edi::ParsedDocument &doc) {
 }
 
 //! number and one item (ADR 0008, Surface).
-void DeliveryScheduleMinimum(const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings) {
+void DeliveryScheduleMinimum(const ClassSpec &, const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings) {
 	auto &d = std::get<edi::DeliverySchedule>(*doc.model);
 	if (d.number.empty()) {
 		MissingField(warnings, "number", "the delivery schedule has no number");
@@ -153,7 +152,7 @@ idx_t DeliveryScheduleRowBytes(const edi::ParsedDocument &doc) {
 const vector<ClassSpec> &ClassSpecs() {
 	static const vector<ClassSpec> SPECS = {
 	    {edi::FindClass("invoice"), "read_invoice", "not_an_invoice", "read.not_an_invoice", InvoiceType, InvoiceValue,
-	     InvoiceMinimum, InvoiceRowBytes, false,
+	     InvoiceMinimum, InvoiceRowBytes,
 	     "Read e-invoices into the canonical EN 16931 invoice model: one row per document with status (ok, "
 	     "warning, unmapped, not_an_invoice, unrecognised, error) and typed columns (number, issue_date, seller, "
 	     "buyer, totals, lines, ...) of the edi_invoice type, from ZUGFeRD/Factur-X PDFs and XML, XRechnung CII "
@@ -162,7 +161,7 @@ const vector<ClassSpec> &ClassSpecs() {
 	     "SELECT filename, status, number, seller.name, totals.payable FROM read_invoice('inbox/**', "
 	     "ignore_errors := true)"},
 	    {edi::FindClass("despatch_advice"), "read_despatch_advice", "not_a_despatch_advice", "read.not_a_despatch_advice",
-	     DespatchAdviceType, ModelValue, DespatchMinimum, DespatchRowBytes, false,
+	     DespatchAdviceType, ModelValue, DespatchMinimum, DespatchRowBytes,
 	     "Read despatch advices (ASN, advance ship notice: EDIFACT DESADV, X12 856, Peppol BIS / UBL DespatchAdvice) "
 	     "into the despatch advice model (preview: fields may still be renamed): one row per document with status "
 	     "(ok, warning, unmapped, not_a_despatch_advice, unrecognised, error) and typed columns (number, supplier, "
@@ -171,7 +170,7 @@ const vector<ClassSpec> &ClassSpecs() {
 	     "SELECT number, l.package_id, l.ssccs, l.quantity FROM read_despatch_advice('asn/**', ignore_errors := true), "
 	     "unnest(lines) AS u(l)"},
 	    {edi::FindClass("order"), "read_order", "not_an_order", "read.not_an_order", OrderSqlType, ModelValue, OrderMinimum,
-	     OrderRowBytes, false,
+	     OrderRowBytes,
 	     "Read purchase orders (EDIFACT ORDERS, X12 850, Peppol BIS / UBL Order) into the order model (preview: "
 	     "fields may still be renamed): one row per document with status (ok, warning, unmapped, not_an_order, "
 	     "unrecognised, error) and typed columns (number, issue_date, buyer, seller, delivery_party, totals, lines "
@@ -180,7 +179,7 @@ const vector<ClassSpec> &ClassSpecs() {
 	     "SELECT number, buyer.name, l.item.standard_id.id, l.quantity, l.unit FROM read_order('orders/**', "
 	     "ignore_errors := true), unnest(lines) AS u(l)"},
 	    {edi::FindClass("order_change"), "read_order_change", "not_an_order_change", "read.not_an_order_change",
-	     OrderChangeType, ModelValue, OrderMinimum, OrderRowBytes, false,
+	     OrderChangeType, ModelValue, OrderMinimum, OrderRowBytes,
 	     "Read order changes (Peppol BIS / UBL OrderChange; EDIFACT ORDCHG and X12 860 are not mapped yet) into the "
 	     "order model plus the change fields (preview: fields may still be renamed): one row per document with "
 	     "status (ok, warning, unmapped, not_an_order_change, unrecognised, error), sequence_number, "
@@ -189,7 +188,7 @@ const vector<ClassSpec> &ClassSpecs() {
 	     "SELECT order_reference, sequence_number, l.id, l.line_status, l.quantity FROM "
 	     "read_order_change('orders/**', ignore_errors := true), unnest(lines) AS u(l)"},
 	    {edi::FindClass("order_response"), "read_order_response", "not_an_order_response", "read.not_an_order_response",
-	     OrderResponseType, ModelValue, OrderResponseMinimum, OrderResponseRowBytes, false,
+	     OrderResponseType, ModelValue, OrderResponseMinimum, OrderResponseRowBytes,
 	     "Read order responses (order confirmations, purchase order acknowledgements: X12 855, Peppol BIS / UBL "
 	     "OrderResponse; EDIFACT ORDRSP is not mapped yet) into the order response model (preview: fields may still "
 	     "be renamed): one row per document with status (ok, warning, unmapped, not_an_order_response, "
@@ -200,7 +199,7 @@ const vector<ClassSpec> &ClassSpecs() {
 	     "ignore_errors := true), unnest(lines) AS u(l) WHERE l.line_status IS DISTINCT FROM 'accepted'"},
 	    {edi::FindClass("delivery_schedule"), "read_delivery_schedule", "not_a_delivery_schedule",
 	     "read.not_a_delivery_schedule", DeliveryScheduleType, ModelValue, DeliveryScheduleMinimum,
-	     DeliveryScheduleRowBytes, false,
+	     DeliveryScheduleRowBytes,
 	     "Read delivery schedules (forecast, planning schedule, release: X12 830; X12 862, EDIFACT DELFOR and DELJIT "
 	     "are not mapped yet) into the delivery schedule model (preview: fields may still be renamed): one row per "
 	     "document with status (ok, warning, unmapped, not_a_delivery_schedule, unrecognised, error), horizon, "

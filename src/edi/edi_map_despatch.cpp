@@ -284,7 +284,7 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 		auto hl = ctx.Use(g.trigger());
 		level[i] = std::string(hl.Get(2));
 		package_id[i] = std::string(hl.Get(0));
-		if (node.parent != kNone) {
+		if (node.parent != kPointerRoot) {
 			order_ref[i] = order_ref[node.parent];
 			pack_above[i] = IsPack(level[node.parent]) ? node.parent : pack_above[node.parent];
 		}

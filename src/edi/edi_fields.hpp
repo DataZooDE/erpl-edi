@@ -6,7 +6,9 @@
 // (FieldRows) and, in the DuckDB layer, the Value of a row. The invoice keeps its hand-written code.
 
 #include <functional>
+#include <stdexcept>
 #include <string>
+#include <typeinfo>
 #include <vector>
 
 namespace edi {
@@ -46,6 +48,8 @@ struct Field {
 
 struct FieldTable {
 	std::vector<Field> fields;
+	//! The C++ struct the table describes: a child table of another struct is refused when a table is built.
+	const std::type_info *type = nullptr;
 };
 
 //! "STRUCT(name TYPE, ...)" in the grammar of the DuckDB layer's type parser (edi_types.cpp).
@@ -66,6 +70,9 @@ std::vector<FieldRow> FieldRows(const FieldTable &table);
 template <class S>
 class FieldsOf {
 public:
+	FieldsOf() {
+		table_.type = &typeid(S);
+	}
 	FieldsOf &Str(const char *name, std::string S::*m, const char *description, const char *cardinality = "") {
 		return Scalar(name, FieldType::Text, "VARCHAR", m, description, cardinality);
 	}
@@ -98,6 +105,7 @@ public:
 	template <class C>
 	FieldsOf &Obj(const char *name, C S::*m, const FieldTable &child, const char *description,
 	              const char *cardinality = "") {
+		Check<C>(name, child);
 		Field f = Make(name, FieldType::Struct, "", description, cardinality);
 		f.child = [m](const void *p) -> const void * { return &(static_cast<const S *>(p)->*m); };
 		f.table = &child;
@@ -107,6 +115,7 @@ public:
 	template <class C>
 	FieldsOf &List(const char *name, std::vector<C> S::*m, const FieldTable &child, const char *description,
 	               const char *cardinality = "") {
+		Check<C>(name, child);
 		Field f = Make(name, FieldType::StructList, "", description, cardinality);
 		f.size = [m](const void *p) { return (static_cast<const S *>(p)->*m).size(); };
 		f.at = [m](const void *p, size_t i) -> const void * { return &(static_cast<const S *>(p)->*m)[i]; };
@@ -117,6 +126,7 @@ public:
 	//! The fields of a base struct B of S (the shared Header), in its order.
 	template <class B>
 	FieldsOf &Base(const FieldTable &base) {
+		Check<B>("the base", base);
 		for (auto f : base.fields) {
 			auto up = [](const void *p) -> const void * { return static_cast<const B *>(static_cast<const S *>(p)); };
 			if (f.text) {
@@ -146,6 +156,12 @@ public:
 	}
 
 private:
+	template <class C>
+	static void Check(const char *name, const FieldTable &child) {
+		if (child.type == nullptr || *child.type != typeid(C)) {
+			throw std::logic_error(std::string("field table: ") + name + " is described by a table of another struct");
+		}
+	}
 	static Field Make(const char *name, FieldType type, const char *sql, const char *description,
 	                  const char *cardinality) {
 		Field f;

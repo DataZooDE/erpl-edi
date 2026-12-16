@@ -17,13 +17,13 @@ struct ClassSpec {
 	LogicalType (*type)();      // the class struct, parsed once
 	//! The row's class columns; conversion problems are map.value warnings. With a context, a large document polls
 	//! for cancellation.
-	Value (*to_value)(const edi::ParsedDocument &doc, const LogicalType &type, std::vector<edi::Diagnostic> &warnings,
-	                  ClientContext *context);
-	//! status 'ok' needs a minimum per class; otherwise map.missing (ADR 0008, Surface).
-	void (*check_minimum)(const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings);
+	Value (*to_value)(const ClassSpec &spec, const edi::ParsedDocument &doc, const LogicalType &type,
+	                  std::vector<edi::Diagnostic> &warnings, ClientContext *context);
+	//! status 'ok' needs a minimum per class; otherwise map.missing (ADR 0008, Surface). to_value and check_minimum get
+	//! their spec: the row has taken the document's detection by then.
+	void (*check_minimum)(const ClassSpec &spec, const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings);
 	//! What a row keeps until its chunk is emitted (the chunk byte budget).
 	idx_t (*row_bytes)(const edi::ParsedDocument &doc);
-	bool include_raw_default;
 	const char *description; // duckdb_functions()
 	const char *example;
 };

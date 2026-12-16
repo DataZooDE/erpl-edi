@@ -365,6 +365,7 @@ const FieldTable &ReceiptFields() {
 	static const FieldTable t = FieldsOf<Receipt>()
 	                                .Dec("quantity", &Receipt::quantity, "DECIMAL(19,6)", "Quantity received")
 	                                .Str("unit", &Receipt::unit, "Unit of quantity")
+	                                .Str("unit_source", &Receipt::unit_source, "The unit as written in the file")
 	                                .Date("date", &Receipt::date, "Date of the receipt")
 	                                .Str("reference", &Receipt::reference, "Reference of the receipt, e.g. a shipment id")
 	                                .Build();

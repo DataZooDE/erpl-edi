@@ -126,8 +126,9 @@ descriptor table.
 
 1. **One class registry behind every reader.**
    - The core class list `src/edi/edi_classes.{hpp,cpp}` holds `{name, noun, article, ubl_root, edifact_types,
-     x12_types, parked}` (F17). `EdiClass()` and the UBL table in `edi_detect.cpp` read from it. A test checks that
-     every class in the list has a reader or is marked parked.
+     x12_types, parked_types, fields}` (F17). `EdiClass()` and the UBL table in `edi_detect.cpp` read from it. A
+     test checks that every class in the list has a mapper or is parked as a whole (no mapper, no descriptor table:
+     receiving advice); the invoice is mapped through `ParsedDocument::invoice` and has no mapper row (crew F15).
    - The DuckDB side `src/edi_classes_sql.{hpp,cpp}` holds one `ClassSpec` per reader:
 
    ```cpp
@@ -137,12 +138,15 @@ descriptor table.
      const char *not_status;       // "not_a_despatch_advice"
      const char *not_rule;         // "read.not_a_despatch_advice"
      LogicalType (*type)();        // parsed once
-     Value (*to_value)(const ParsedDocument &, const LogicalType &, std::vector<Diagnostic> &);
-     void (*check_minimum)(const ParsedDocument &, std::vector<Diagnostic> &);
+     Value (*to_value)(const ClassSpec &, const ParsedDocument &, const LogicalType &, std::vector<Diagnostic> &);
+     void (*check_minimum)(const ClassSpec &, const ParsedDocument &, std::vector<Diagnostic> &);
      idx_t (*row_bytes)(const ParsedDocument &); // the chunk byte budget, as for invoices
-     bool include_raw_default;
    };
    ```
+
+   As built (crew F15): `to_value` and `check_minimum` take their spec, so they never look the class up again (the
+   row moves the document's detection), and a class reader has no
+   raw column by default (`include_raw_default` was false for every spec and is gone).
 
    In `register_read.cpp`:
    - `ReadBindData::invoice` becomes `const ClassSpec *cls`, and `Col::InvoiceField` becomes `Col::ClassField`.
@@ -427,7 +431,7 @@ struct DespatchAdvice : Header {
 struct ScheduleLine { std::string source /*fst|sdq*/, period_total, commitment, commitment_code, quantity, unit,
                       unit_source, quantity_basis, date_kind, period_type, period_code;
                       Period period; Location location; };
-struct Receipt { std::string quantity, unit, date, reference; };
+struct Receipt { std::string quantity, unit, unit_source, date, reference; };
 struct ScheduleItem { std::string id; Item item; std::string unit, order_reference;
                       Party ship_to, ship_from; std::string cumulative_quantity, cumulative_since;
                       std::vector<Receipt> last_receipts; std::vector<ScheduleLine> schedule; };

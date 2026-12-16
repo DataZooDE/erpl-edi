@@ -1,8 +1,8 @@
 #pragma once
 
-// Helpers shared by the EDIFACT and X12 mappers (ADR 0008, decision 11): the message context with its warnings, the
-// date, party and envelope readers, and the closed unit maps. They moved out of edi_map_edi.cpp unchanged, so that the
-// order and despatch mappers and the invoice mapper read the same way.
+// Helpers shared by every class mapper (ADR 0008, decision 11): the EDI message context with its warnings, the date,
+// time, party, item, note and envelope readers, the role picker (RoleParties), the specification id, the closed unit
+// maps, and the UBL helpers (namespace ubl). The invoice, order, despatch and schedule mappers read the same way.
 
 #include "edi_groups.hpp"
 #include "edi_map.hpp"

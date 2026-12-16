@@ -300,11 +300,11 @@ Order MapX12Order850(const EdiInterchange &ic, const EdiMessage &m, std::vector<
 			Take(o.totals.payable, ctx.Number(i, s.Get(1)), ctx, i, "the transaction total");
 		}
 	}
+	std::unordered_set<std::string> warned; // one map.value per unknown unit and message
 	for (auto *po1 : tree.Children("PO1")) {
 		auto at = po1->trigger();
 		auto s = ctx.Use(at);
 		OrderLine l;
-		std::unordered_set<std::string> warned;
 		l.id = std::string(s.Get(0));
 		l.quantity = ctx.Number(at, s.Get(1));
 		X12MappedUnit(ctx, at, std::string(s.Get(2)), l.unit, l.unit_source, warned);
@@ -405,11 +405,11 @@ OrderResponse MapX12OrderResponse855(const EdiInterchange &ic, const EdiMessage 
 	std::string unused_contract, unused_terms;
 	RoleParties parties;
 	ReadX12OrderHeader(tree, ctx, o, unused_contract, unused_terms, nullptr, &o.promised_delivery, parties);
+	std::unordered_set<std::string> warned; // one map.value per unknown unit and message
 	for (auto *po1 : tree.Children("PO1")) {
 		auto at = po1->trigger();
 		auto s = ctx.Use(at);
 		ResponseLine l;
-		std::unordered_set<std::string> warned;
 		std::string po_unit, po_unit_source;
 		l.id = std::string(s.Get(0));
 		l.order_line_id = l.id;
@@ -700,6 +700,10 @@ private:
 		l.id = Cbc(li, "ID");
 		l.status_code = Cbc(li, "LineStatusCode");
 		l.line_status = LineStatusWord(l.status_code);
+		if (!l.status_code.empty() && l.line_status.empty()) {
+			Warn("/cac:OrderLine/cac:LineItem/cbc:LineStatusCode",
+			     "LineStatusCode '" + l.status_code + "' of line " + l.id + " is not 1 to 5 or 7: line_status is empty");
+		}
 		for (auto *n : ol->children_named(ns::UBL_CBC, "Note")) {
 			l.notes.push_back({std::string(), Txt(n)});
 		}

@@ -23,9 +23,8 @@ struct ClassInfo {
 	const char *noun;    // "despatch advice"
 	const char *article; // "a"
 	std::vector<const char *> ubl_roots, edifact_types, x12_types;
-	//! The whole class waits for real files (receiving advice): no reader, map.not_yet with the raw tree.
-	bool parked = false;
-	//! Message types of a class with a reader that wait for real files (EDIFACT ORDRSP, DELFOR, ...): map.not_yet.
+	//! Message types of a class with a reader that wait for real files (EDIFACT ORDRSP, DELFOR, ...): map.not_yet. A
+	//! class that waits as a whole (receiving advice) has no mapper and no reader.
 	std::vector<const char *> parked_types;
 	//! The descriptor table of the class (decision 3); nullptr for the invoice, which keeps its hand-written code.
 	const FieldTable &(*fields)() = nullptr;
@@ -41,8 +40,8 @@ std::string EdiClass(const std::string &type);
 //! The class of a UBL root element (local name): "invoice" for Invoice and CreditNote; "" for none.
 std::string UblClass(const std::string &root);
 
-//! One mapper per (class, syntax). The invoice's entries have no functions: it is mapped through
-//! ParsedDocument::invoice (edi_map.hpp). A pair without an entry keeps map.not_yet.
+//! One mapper per (class, syntax). The invoice has no entry: it is mapped through ParsedDocument::invoice
+//! (edi_map.hpp). A pair without an entry keeps map.not_yet.
 struct ClassMapper {
 	const char *cls;
 	const char *syntax; // "ubl", "cii", "edifact", "x12"

@@ -128,7 +128,7 @@ struct ScheduleLine {
 };
 
 struct Receipt {
-	std::string quantity, unit, date, reference;
+	std::string quantity, unit, unit_source, date, reference;
 };
 
 struct ScheduleItem {

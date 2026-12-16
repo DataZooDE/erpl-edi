@@ -108,7 +108,7 @@ unique_ptr<FunctionData> ReadBind(ClientContext &context, TableFunctionBindInput
 	// The raw column exists only with include_raw (never a silently NULL column): read_document has it by
 	// default, a class reader (wide rows, typically SELECT *) as its spec says, false for all of them. It is built
 	// only when the query selects it.
-	bind->include_raw = cls ? cls->include_raw_default : true;
+	bind->include_raw = !cls; // a class reader has no raw column by default
 	bool allow_empty = false;
 	for (auto &kv : input.named_parameters) {
 		auto key = StringUtil::Lower(kv.first.GetIdentifierName());
@@ -353,7 +353,7 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 			ReadRow row;
 			row.filename = path;
 			row.document_index = index++;
-			row.detection = doc.detection; // a copy: the spec's to_value reads the document's class from doc
+			row.detection = std::move(doc.detection);
 			row.document_json = std::move(doc.document_json);
 			row.raw_json = std::move(doc.raw_json);
 			row.warnings = std::move(doc.warnings);
@@ -363,8 +363,8 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 			bool own_class = spec && row.detection.document_class == spec->info->name;
 			if (bind.cls) {
 				if (own_class && mapped) {
-					row.value = spec->to_value(doc, bind.class_type, row.warnings, &context);
-					spec->check_minimum(doc, row.warnings);
+					row.value = spec->to_value(*spec, doc, bind.class_type, row.warnings, &context);
+					spec->check_minimum(*spec, doc, row.warnings);
 				} else {
 					row.value = Value(bind.class_type);
 					if (!own_class) {
@@ -379,8 +379,8 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 					}
 				}
 			} else if (global.need_value_checks && spec && mapped) {
-				spec->to_value(doc, spec->type(), row.warnings, &context); // the warnings, not the value
-				spec->check_minimum(doc, row.warnings);
+				spec->to_value(*spec, doc, spec->type(), row.warnings, &context); // the warnings, not the value
+				spec->check_minimum(*spec, doc, row.warnings);
 			}
 			row.status = Status(bind, row, mapped);
 			// What the row keeps until the chunk is emitted: the JSON texts and, roughly, the class Value.
