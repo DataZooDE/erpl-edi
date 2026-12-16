@@ -8,6 +8,7 @@
 #include "edi_map.hpp"
 #include "edi_model.hpp"
 #include "edi_segments.hpp"
+#include "edi_xml.hpp"
 
 #include <initializer_list>
 #include <map>
@@ -150,6 +151,27 @@ void ReadEdifactItem(const EdiGroup &lin, EdiCtx &ctx, Item &item);
 //! (scheme 0160). ON (customer order number) goes to `customer_order`, LT (lot) to `lot`, when those are given.
 void ReadX12ItemPairs(const EdiSegmentRef &s, size_t first, Item &item, std::string *customer_order = nullptr,
                       std::string *lot = nullptr);
+
+//! A unit from an X12 element into `unit` (UN/ECE Rec 20 through the closed map) and `source` (as written). A code
+//! outside the map is kept as written, with one map.value per code in `warned` (decision 5).
+void X12MappedUnit(EdiCtx &ctx, size_t at, const std::string &code, std::string &unit, std::string &source,
+                   std::vector<std::string> &warned);
+
+//! UBL helpers shared by the class mappers: text of cbc/cac children, parties, addresses and items.
+namespace ubl {
+std::string Trim(const std::string &s);
+std::string Txt(const XmlNode *n);
+std::string Cbc(const XmlNode *p, const char *local);
+const XmlNode *Cac(const XmlNode *p, const char *local);
+std::vector<const XmlNode *> CacAll(const XmlNode *p, const char *local);
+std::string Attr(const XmlNode *n, const char *name);
+Address AddressOf(const XmlNode *postal_address);
+//! A cac:Party (name, ids, endpoint, legal entity, tax scheme, address, contact).
+Party PartyOf(const XmlNode *party);
+//! A cac:Item: name, description, seller, buyer and standard ids.
+Item ItemOf(const XmlNode *item);
+Address AddressOfLocation(const XmlNode *location);
+} // namespace ubl
 
 //! UN/ECE Rec 20 <-> X12 355, both ways (closed map); "" where there is no entry.
 std::string X12UnitFor(const std::string &rec20);

@@ -265,4 +265,92 @@ const EdiGroupSpec &X12ShipNoticeGroups() {
 	return spec;
 }
 
+// ORDERS: the header groups (RFF, NAD, CUX, TOD, ALC), LIN with its PRI, RFF, MOA groups, and UNS with the summary MOAs.
+const EdiGroupSpec &OrdersGroups() {
+	static const EdiGroupSpec spec = [] {
+		EdiGroupSpec rff {"RFF", "RFF", {"DTM"}, {}};
+		EdiGroupSpec nad {"NAD", "NAD", {"LOC", "FII"},
+		                  {{"RFF", "RFF", {"DTM"}, {}}, {"DOC", "DOC", {"DTM"}, {}}, {"CTA", "CTA", {"COM"}, {}}}};
+		EdiGroupSpec moa {"MOA", "MOA", {"CUX", "DTM", "RFF"}, {}};
+		EdiGroupSpec alc {"ALC", "ALC", {"ALI", "DTM", "FTX"},
+		                  {{"QTY", "QTY", {"RNG"}, {}}, {"PCD", "PCD", {"RNG"}, {}}, {"MOA", "MOA", {"RNG", "CUX", "DTM"}, {}},
+		                   {"RTE", "RTE", {"RNG"}, {}}, {"TAX", "TAX", {"MOA"}, {}}}};
+		EdiGroupSpec lin {"LIN", "LIN",
+		                  {"PIA", "IMD", "MEA", "QTY", "PCD", "ALI", "DTM", "GIN", "GIR", "QVR", "DOC", "FTX", "DGS"},
+		                  {moa,
+		                   {"PAT", "PAT", {"DTM", "PCD", "MOA"}, {}},
+		                   {"PRI", "PRI", {"CUX", "APR", "RNG", "DTM"}, {}},
+		                   rff,
+		                   {"PAC", "PAC", {"MEA", "QTY", "DTM", "PCI"}, {}},
+		                   {"LOC", "LOC", {"QTY", "DTM"}, {}},
+		                   {"TAX", "TAX", {"MOA", "LOC"}, {}},
+		                   nad,
+		                   alc,
+		                   {"TDT", "TDT", {"LOC"}, {}},
+		                   {"TOD", "TOD", {"LOC"}, {}}}};
+		EdiGroupSpec uns {"UNS", "UNS", {"CNT"}, {moa}};
+		EdiGroupSpec root {"ORDERS", "",
+		                   {"BGM", "DTM", "PAI", "ALI", "IMD", "FTX", "CNT"},
+		                   {rff,
+		                    nad,
+		                    {"CUX", "CUX", {"DTM"}, {}},
+		                    {"PAT", "PAT", {"DTM", "PCD", "MOA"}, {}},
+		                    {"TOD", "TOD", {"LOC"}, {}},
+		                    {"TDT", "TDT", {"LOC"}, {}},
+		                    alc,
+		                    lin,
+		                    uns}};
+		return root;
+	}();
+	return spec;
+}
+
+// X12 850: BEG and the header segments at the root, N1 loops, then the PO1 loop with its PID, SCH, PO4 and N1 children.
+const EdiGroupSpec &X12PurchaseOrderGroups() {
+	static const EdiGroupSpec spec = [] {
+		EdiGroupSpec n1 {"N1", "N1", {"N2", "N3", "N4", "REF", "PER", "FOB", "DMG"}, {}};
+		EdiGroupSpec po1 {"PO1", "PO1",
+		                  {"LIN", "CTP", "PO3", "PO4", "PID", "MEA", "PWK", "PKG", "SCH", "DTM", "REF", "TD1", "TD5", "IT8",
+		                   "TAX", "TXI", "SLN", "SAC", "TC2", "NTE"},
+		                  {n1}};
+		EdiGroupSpec root {"850", "",
+		                   {"BEG", "CUR", "REF", "PER", "TAX", "FOB", "CTP", "PAM", "CSH", "SAC", "ITD", "DIS", "INC", "DTM",
+		                    "LDT", "SI", "PID", "MEA", "PWK", "PKG", "TD1", "TD5", "TD3", "TD4", "TC2", "AMT", "CTT", "NTE"},
+		                   {n1, po1}};
+		return root;
+	}();
+	return spec;
+}
+
+// X12 855: BAK at the root, the PO1 loop with its ACK segments (every ACK is a member, in order), N1 loops.
+const EdiGroupSpec &X12OrderAckGroups() {
+	static const EdiGroupSpec spec = [] {
+		EdiGroupSpec n1 {"N1", "N1", {"N2", "N3", "N4", "REF", "PER", "FOB", "DMG"}, {}};
+		EdiGroupSpec po1 {"PO1", "PO1",
+		                  {"LIN", "CTP", "PO3", "PO4", "PID", "MEA", "PWK", "PKG", "SCH", "DTM", "REF", "TD1", "TD5", "ACK",
+		                   "IT8", "TAX", "TXI", "SAC", "TC2", "NTE"},
+		                  {n1}};
+		EdiGroupSpec root {"855", "",
+		                   {"BAK", "CUR", "REF", "PER", "TAX", "FOB", "CTP", "PAM", "CSH", "SAC", "ITD", "DIS", "INC", "DTM",
+		                    "LDT", "SI", "PID", "MEA", "PWK", "PKG", "TD1", "TD5", "TD3", "TD4", "TC2", "AMT", "CTT", "NTE"},
+		                   {n1, po1}};
+		return root;
+	}();
+	return spec;
+}
+
+// X12 830: BFR and the header N1 loops at the root, then one LIN loop per item with its N1, FST (with SDQ) and SHP
+// children. UIT, PID, PO4, ATH and SDP belong to the LIN. CTT closes the last loop because the root lists it.
+const EdiGroupSpec &X12ScheduleGroups() {
+	static const EdiGroupSpec spec = [] {
+		EdiGroupSpec n1 {"N1", "N1", {"N2", "N3", "N4", "REF", "PER", "FOB", "DMG"}, {}};
+		EdiGroupSpec lin {"LIN", "LIN",
+		                  {"UIT", "PID", "PO4", "ATH", "SDP", "TD5", "REF", "PRS", "PER", "MEA", "CUR", "QTY", "DTM", "LDT"},
+		                  {n1, {"FST", "FST", {"SDQ", "DTM", "JIT", "QTY"}, {}}, {"SHP", "SHP", {"REF", "DTM"}, {}}}};
+		EdiGroupSpec root {"830", "", {"BFR", "DTM", "REF", "NTE", "PER", "CTT"}, {n1, lin}};
+		return root;
+	}();
+	return spec;
+}
+
 } // namespace edi

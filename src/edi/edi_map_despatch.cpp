@@ -251,26 +251,6 @@ bool IsPack(std::string_view level) {
 	return level == "T" || level == "P";
 }
 
-//! SN103 etc. into unit and unit_source: Rec 20 through the closed map; a code outside it is kept as written, with one
-//! map.value per code and message.
-void X12Unit(EdiCtx &ctx, size_t at, const std::string &code, std::string &unit, std::string &source,
-             std::vector<std::string> &warned) {
-	source = code;
-	if (code.empty()) {
-		unit.clear();
-		return;
-	}
-	unit = Rec20ForX12Unit(code);
-	if (unit.empty()) {
-		unit = code;
-		if (std::find(warned.begin(), warned.end(), code) == warned.end()) {
-			warned.push_back(code);
-			ctx.Warn(at, "X12 unit '" + code + "' is not in the closed UN/ECE Rec 20 map: it is kept as written, and "
-			             "unit_source says so");
-		}
-	}
-}
-
 } // namespace
 
 DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std::vector<Diagnostic> &warnings) {
@@ -498,7 +478,7 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 			auto s = ctx.Use(t);
 			qty_at = t;
 			l.quantity = ctx.Number(t, s.Get(1));
-			X12Unit(ctx, t, std::string(s.Get(2)), l.unit, l.unit_source, warned_units);
+			X12MappedUnit(ctx, t, std::string(s.Get(2)), l.unit, l.unit_source, warned_units);
 			l.ordered_quantity = ctx.Number(t, s.Get(4));
 			if (l.id.empty()) {
 				l.id = std::string(s.Get(0));
@@ -810,28 +790,7 @@ DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, s
 
 namespace {
 
-std::string Trim(const std::string &s) {
-	return TrimBlanks(s);
-}
-std::string Txt(const XmlNode *n) {
-	return n ? Trim(n->text) : std::string();
-}
-std::string Cbc(const XmlNode *p, const char *local) {
-	return p ? Txt(p->child(ns::UBL_CBC, local)) : std::string();
-}
-const XmlNode *Cac(const XmlNode *p, const char *local) {
-	return p ? p->child(ns::UBL_CAC, local) : nullptr;
-}
-std::vector<const XmlNode *> CacAll(const XmlNode *p, const char *local) {
-	return p ? p->children_named(ns::UBL_CAC, local) : std::vector<const XmlNode *>();
-}
-std::string Attr(const XmlNode *n, const char *name) {
-	if (n == nullptr) {
-		return std::string();
-	}
-	auto *a = n->attr(name);
-	return a ? Trim(*a) : std::string();
-}
+using namespace ubl;
 
 class UblDespatch {
 public:
@@ -921,54 +880,6 @@ private:
 		w.location = "/DespatchAdvice" + where;
 		w.message = text;
 		AddEdiDiagnostic(warnings_, std::move(w));
-	}
-
-	static Address AddressOf(const XmlNode *a) {
-		Address out;
-		for (auto *n : {"StreetName", "AdditionalStreetName"}) {
-			auto v = Cbc(a, n);
-			if (!v.empty()) {
-				out.lines.push_back(v);
-			}
-		}
-		for (auto *l : CacAll(a, "AddressLine")) {
-			auto v = Cbc(l, "Line");
-			if (!v.empty()) {
-				out.lines.push_back(v);
-			}
-		}
-		out.city = Cbc(a, "CityName");
-		out.postcode = Cbc(a, "PostalZone");
-		out.subdivision = Cbc(a, "CountrySubentity");
-		out.country = Cbc(Cac(a, "Country"), "IdentificationCode");
-		return out;
-	}
-
-	static Party PartyOf(const XmlNode *p) {
-		Party out;
-		if (p == nullptr) {
-			return out;
-		}
-		out.name = Cbc(Cac(p, "PartyName"), "Name");
-		for (auto *pi : CacAll(p, "PartyIdentification")) {
-			auto *id = pi->child(ns::UBL_CBC, "ID");
-			if (!Txt(id).empty()) {
-				out.ids.push_back({Attr(id, "schemeID"), Txt(id)});
-			}
-		}
-		auto *ep = p->child(ns::UBL_CBC, "EndpointID");
-		out.electronic_address = {Attr(ep, "schemeID"), Txt(ep)};
-		auto *le = Cac(p, "PartyLegalEntity");
-		if (out.name.empty()) {
-			out.name = Cbc(le, "RegistrationName");
-		}
-		auto *cid = le ? le->child(ns::UBL_CBC, "CompanyID") : nullptr;
-		out.legal_id = {Attr(cid, "schemeID"), Txt(cid)};
-		out.vat_id = Cbc(Cac(p, "PartyTaxScheme"), "CompanyID");
-		out.address = AddressOf(Cac(p, "PostalAddress"));
-		auto *c = Cac(p, "Contact");
-		out.contact = {Cbc(c, "Name"), Cbc(c, "Telephone"), Cbc(c, "ElectronicMail")};
-		return out;
 	}
 
 	//! A THU, once per distinct ID (decision 9); a THU without an ID is THU<n> in document order. Nested packages are

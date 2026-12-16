@@ -1,6 +1,8 @@
 // Helpers shared by the EDIFACT and X12 mappers (ADR 0008, decision 11). See edi_map_common.hpp.
 #include "edi_map_common.hpp"
 
+#include <algorithm>
+
 namespace edi {
 
 bool X12Qualified(std::string_view tag) {
@@ -210,6 +212,117 @@ std::string X12Time(std::string_view v) {
 	return std::string(v);
 }
 
+void X12MappedUnit(EdiCtx &ctx, size_t at, const std::string &code, std::string &unit, std::string &source,
+                   std::vector<std::string> &warned) {
+	source = code;
+	if (code.empty()) {
+		unit.clear();
+		return;
+	}
+	unit = Rec20ForX12Unit(code);
+	if (unit.empty()) {
+		unit = code;
+		if (std::find(warned.begin(), warned.end(), code) == warned.end()) {
+			warned.push_back(code);
+			ctx.Warn(at, "X12 unit '" + code + "' is not in the closed UN/ECE Rec 20 map: it is kept as written, and "
+			             "unit_source says so");
+		}
+	}
+}
+
+namespace ubl {
+std::string Trim(const std::string &s) {
+	size_t b = 0, e = s.size();
+	auto ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+	while (b < e && ws(s[b])) {
+		b++;
+	}
+	while (e > b && ws(s[e - 1])) {
+		e--;
+	}
+	return s.substr(b, e - b);
+}
+std::string Txt(const XmlNode *n) {
+	return n ? Trim(n->text) : std::string();
+}
+std::string Cbc(const XmlNode *p, const char *local) {
+	return p ? Txt(p->child(ns::UBL_CBC, local)) : std::string();
+}
+const XmlNode *Cac(const XmlNode *p, const char *local) {
+	return p ? p->child(ns::UBL_CAC, local) : nullptr;
+}
+std::vector<const XmlNode *> CacAll(const XmlNode *p, const char *local) {
+	return p ? p->children_named(ns::UBL_CAC, local) : std::vector<const XmlNode *>();
+}
+std::string Attr(const XmlNode *n, const char *name) {
+	if (n == nullptr) {
+		return std::string();
+	}
+	auto *a = n->attr(name);
+	return a ? Trim(*a) : std::string();
+}
+Address AddressOf(const XmlNode *a) {
+	Address out;
+	for (auto *n : {"StreetName", "AdditionalStreetName"}) {
+		auto v = Cbc(a, n);
+		if (!v.empty()) {
+			out.lines.push_back(v);
+		}
+	}
+	for (auto *l : CacAll(a, "AddressLine")) {
+		auto v = Cbc(l, "Line");
+		if (!v.empty()) {
+			out.lines.push_back(v);
+		}
+	}
+	out.city = Cbc(a, "CityName");
+	out.postcode = Cbc(a, "PostalZone");
+	out.subdivision = Cbc(a, "CountrySubentity");
+	out.country = Cbc(Cac(a, "Country"), "IdentificationCode");
+	return out;
+}
+Address AddressOfLocation(const XmlNode *location) {
+	return AddressOf(Cac(location, "Address"));
+}
+Party PartyOf(const XmlNode *p) {
+	Party out;
+	if (p == nullptr) {
+		return out;
+	}
+	out.name = Cbc(Cac(p, "PartyName"), "Name");
+	for (auto *pi : CacAll(p, "PartyIdentification")) {
+		auto *id = pi->child(ns::UBL_CBC, "ID");
+		if (!Txt(id).empty()) {
+			out.ids.push_back({Attr(id, "schemeID"), Txt(id)});
+		}
+	}
+	auto *ep = p->child(ns::UBL_CBC, "EndpointID");
+	out.electronic_address = {Attr(ep, "schemeID"), Txt(ep)};
+	auto *le = Cac(p, "PartyLegalEntity");
+	if (out.name.empty()) {
+		out.name = Cbc(le, "RegistrationName");
+	}
+	auto *cid = le ? le->child(ns::UBL_CBC, "CompanyID") : nullptr;
+	out.legal_id = {Attr(cid, "schemeID"), Txt(cid)};
+	out.vat_id = Cbc(Cac(p, "PartyTaxScheme"), "CompanyID");
+	out.address = AddressOf(Cac(p, "PostalAddress"));
+	auto *c = Cac(p, "Contact");
+	out.contact = {Cbc(c, "Name"), Cbc(c, "Telephone"), Cbc(c, "ElectronicMail")};
+	return out;
+}
+Item ItemOf(const XmlNode *item) {
+	Item out;
+	out.name = Cbc(item, "Name");
+	out.description = Cbc(item, "Description");
+	out.seller_item_id = Cbc(Cac(item, "SellersItemIdentification"), "ID");
+	out.buyer_item_id = Cbc(Cac(item, "BuyersItemIdentification"), "ID");
+	auto *std_id = Cac(item, "StandardItemIdentification");
+	auto *sid = std_id ? std_id->child(ns::UBL_CBC, "ID") : nullptr;
+	out.standard_id = {Attr(sid, "schemeID"), Txt(sid)};
+	return out;
+}
+} // namespace ubl
+
 void ReadEdifactItem(const EdiGroup &lin, EdiCtx &ctx, Item &item) {
 	auto s = ctx.Use(lin.trigger());
 	std::string number(s.Get(2, 0)), type(s.Get(2, 1));
@@ -258,6 +371,8 @@ void ReadX12ItemPairs(const EdiSegmentRef &s, size_t first, Item &item, std::str
 			continue;
 		}
 		if (q == "VP" || q == "VN" || q == "SK") {
+			item.seller_item_id = id;
+		} else if (q == "MG" && item.seller_item_id.empty()) { // the manufacturer's part number, when no better one
 			item.seller_item_id = id;
 		} else if (q == "BP" || q == "IN") {
 			item.buyer_item_id = id;

@@ -81,5 +81,10 @@ const EdiGroupSpec &X12InvoiceGroups();
 //! BuildGroups leaves every CPS and every HL as a sibling; BuildPointerTree links them by id.
 const EdiGroupSpec &DesadvGroups();
 const EdiGroupSpec &X12ShipNoticeGroups();
+//! ADR 0008: EDIFACT ORDERS, X12 850, 855 (PO1 loop with its ACK segments) and 830 (LIN loop with FST, SDQ, SHP).
+const EdiGroupSpec &OrdersGroups();
+const EdiGroupSpec &X12PurchaseOrderGroups();
+const EdiGroupSpec &X12OrderAckGroups();
+const EdiGroupSpec &X12ScheduleGroups();
 
 } // namespace edi

@@ -144,7 +144,7 @@ TEST_CASE("ORDERS staedi C1441747: buyer, seller, line and quantity", "[order][e
 	CHECK(l.quantity == "288");
 	CHECK(l.unit.empty()); // QTY+21:288 has no unit
 	CHECK(l.unit_source.empty());
-	CHECK(l.price.net == "12.80");
+	CHECK(l.price.net == "12.8"); // EdiNumber writes the canonical decimal: 12.80 becomes 12.8
 }
 
 // ---- X12 850 --------------------------------------------------------------------------------------------------------
