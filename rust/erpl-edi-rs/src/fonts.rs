@@ -144,9 +144,101 @@ pub fn precheck(sources: &[(String, String)]) -> Result<Need, Failure> {
     Ok(need)
 }
 
-/// The first character of an own template's source that no bundled font covers, with its 1-based line. Typst drops
-/// such text silently when the template's font family is not bundled, so it is refused up front.
+/// Typst comments (`// …` and nested `/* … */`) are not displayed, so a character in them needs no font. Everything
+/// else is kept: strings, raw text, markup, escapes. Where the lexing is ambiguous it keeps text (a false refusal is
+/// recoverable, a silently dropped character is not): `//` right after `:` is a URL, `"` always opens a string.
+/// Comment characters become spaces; newlines are kept, so line numbers stay right.
+fn without_comments(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let blank = |ch: char| if ch == '\n' { '\n' } else { ' ' };
+    let mut i = 0;
+    while i < c.len() {
+        let next = c.get(i + 1).copied();
+        match c[i] {
+            '\\' => {
+                out.push(c[i]);
+                if let Some(n) = next {
+                    out.push(n);
+                }
+                i += 2;
+            }
+            '"' => {
+                // A string literal up to the closing unescaped quote.
+                out.push('"');
+                i += 1;
+                while i < c.len() {
+                    out.push(c[i]);
+                    if c[i] == '\\' {
+                        if let Some(&n) = c.get(i + 1) {
+                            out.push(n);
+                        }
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    if c[i - 1] == '"' {
+                        break;
+                    }
+                }
+            }
+            '`' => {
+                // Raw text: up to the same run of backticks.
+                let start = i;
+                while i < c.len() && c[i] == '`' {
+                    i += 1;
+                }
+                let run = i - start;
+                out.extend(&c[start..i]);
+                while i < c.len() {
+                    if c[i] == '`' && c[i..].iter().take_while(|&&x| x == '`').count() >= run {
+                        out.extend(&c[i..i + run]);
+                        i += run;
+                        break;
+                    }
+                    out.push(c[i]);
+                    i += 1;
+                }
+            }
+            '/' if next == Some('/') && (i == 0 || c[i - 1] != ':') => {
+                while i < c.len() && c[i] != '\n' {
+                    out.push(' ');
+                    i += 1;
+                }
+            }
+            '/' if next == Some('*') => {
+                let mut depth = 0usize;
+                while i < c.len() {
+                    if c[i] == '/' && c.get(i + 1) == Some(&'*') {
+                        depth += 1;
+                        out.push_str("  ");
+                        i += 2;
+                    } else if c[i] == '*' && c.get(i + 1) == Some(&'/') {
+                        depth -= 1;
+                        out.push_str("  ");
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        out.push(blank(c[i]));
+                        i += 1;
+                    }
+                }
+            }
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The first character of an own template's source outside comments that no bundled font covers, with its 1-based
+/// line. Typst drops such text silently when the template's font family is not bundled, so it is refused up front.
 pub fn first_uncovered(s: &str) -> Option<(char, usize)> {
+    let s = without_comments(s);
     for (i, line) in s.lines().enumerate() {
         if let Err(c) = scan(line) {
             return Some((c, i + 1));
@@ -157,7 +249,7 @@ pub fn first_uncovered(s: &str) -> Option<(char, usize)> {
 
 /// Whether a template source uses characters only the CJK font has (own templates: send that font to the helper).
 pub fn needs_cjk(s: &str) -> bool {
-    s.chars().any(|c| !c.is_ascii() && !ignorable(c) && !covered(base(), c) && covered(cjk(), c))
+    without_comments(s).chars().any(|c| !c.is_ascii() && !ignorable(c) && !covered(base(), c) && covered(cjk(), c))
 }
 
 #[cfg(test)]
@@ -220,5 +312,35 @@ mod tests {
             walk(&v.json, &mut all);
             assert_eq!(precheck(&all).unwrap(), Need { cjk: false });
         }
+    }
+
+    #[test]
+    fn template_comments_are_not_checked_but_strings_and_markup_are() {
+        // Comments: line, block, nested block, after code; not displayed, so not checked.
+        for src in [
+            "// שלום\nHello",
+            "Hello /* שלום */ world",
+            "/* outer /* שלום */ still comment שלום */ ok",
+            "#let x = 1 // שלום\n#x",
+            "/* multi\nline שלום\n*/\nok",
+        ] {
+            assert_eq!(first_uncovered(src), None, "{src:?}");
+        }
+        // Displayed text is still checked, with the right line.
+        for (src, line) in [
+            ("// comment\nשלום", 2),
+            ("#\"// not a comment שלום\"", 1),
+            ("#let s = \"a\\\" // still string שלום\"\n#s", 1),
+            ("see https://example.com/שלום", 1),
+            ("`raw // שלום`", 1),
+            ("/* closed */ שלום", 1),
+            ("/* a */\n/* b */\nx שלום", 3),
+            ("\\// escaped slash then שלום", 1),
+        ] {
+            assert_eq!(first_uncovered(src), Some(('ש', line)), "{src:?}");
+        }
+        // CJK only in a comment does not pull in the CJK font.
+        assert!(!needs_cjk("// 株式会社\nok"));
+        assert!(needs_cjk("// x\n株式会社"));
     }
 }

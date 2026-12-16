@@ -104,6 +104,8 @@ fn template_size_and_glyph_backstop() {
     let e = own("= Title\nשלום", &dir).unwrap_err();
     assert_eq!((e.rule.as_str(), e.location.as_str()), ("write.value", "template"), "{e:?}");
     assert!(e.message.contains("U+05E9") && e.message.contains("line 2"), "{}", e.message);
+    // Hebrew only in Typst comments is not displayed, so the template renders.
+    own("// שלום\n/* עברית /* nested */ */\n#set text(font: \"Noto Sans\")\nHello // ok", &dir).unwrap_or_else(|e| panic!("{e:?}"));
     // A character built at run time is invisible to that check: krilla's PDF/A refusal is the backstop.
     let e = own("#set text(font: \"Noto Sans\")\n#str.from-unicode(0x05D0)", &dir).unwrap_err();
     assert_eq!((e.rule.as_str(), e.location.as_str()), ("write.value", "template"), "{e:?}");
