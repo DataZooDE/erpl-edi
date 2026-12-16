@@ -1,0 +1,14 @@
+[package]
+name = "erpl-edi-render-helper"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Guarded renderer for own Typst templates (ADR 0007 decision 5). Reads one framed request on stdin, writes the page PDF to stdout."
+
+[[bin]]
+name = "erpl-edi-render-helper"
+path = "src/main.rs"
+
+[dependencies]
+erpl-edi-render = { path = "../erpl-edi-render" }
+rayon.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "erpl-edi-render"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Typst world and render step shared by erpl-edi-rs (in-process) and erpl-edi-render-helper (guarded process)."
+
+[dependencies]
+typst.workspace = true
+typst-pdf.workspace = true
+typst-layout.workspace = true
