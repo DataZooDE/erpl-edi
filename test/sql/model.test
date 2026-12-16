@@ -115,3 +115,9 @@ payee.address.city	not_carried	payee
 payment.terms	written	NULL
 preceding_invoices[].number	conditional	preceding_invoices
 totals.payable	derived	NULL
+
+# the KSeF columns describe the invoice only: an order's lines[].quantity is no KSeF field (ADR 0008 classes)
+query I
+SELECT count(*) FROM erpl_edi_model() WHERE "class" <> 'invoice' AND (ksef IS NOT NULL OR ksef_drop IS NOT NULL);
+----
+0
