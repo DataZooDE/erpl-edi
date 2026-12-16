@@ -570,6 +570,7 @@ version = "0.1.0"
 dependencies = [
  "data-url",
  "erpl-edi-render",
+ "icu_segmenter",
  "image",
  "libc",
  "lopdf",

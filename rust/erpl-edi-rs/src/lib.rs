@@ -138,6 +138,7 @@ pub fn render_pdf(xml: &[u8], invoice_json: &[u8], options_json: &[u8], template
     let date = view.issue_date.ok_or_else(|| {
         Failure::value("issue_date", "the invoice has no valid issue date (YYYY-MM-DD); the PDF is dated with it")
     })?;
+    bounds::check_words(&view.sources)?;
     let mut need = fonts::precheck(&view.sources)?;
     let template_src = if template.is_empty() {
         None

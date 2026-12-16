@@ -120,3 +120,13 @@
 - F12: neg() negates the decimal string (10.00 -> -10.00, -10.00 -> 10.00, zero unchanged), before formatting.
 - Cross-checks: cargo clippy for x86_64-pc-windows-msvc and aarch64-apple-darwin (no helper, fake cc) clean.
 - Header contract unchanged. Gate: 83 tests (40 unit, 43 integration incl. oracles).
+
+2026-12-16 (follow-up crew: N1, N2, N3, N5, N8, N9, N10)
+- N1: the word cap moved from every invoice string to the page text (view.sources, after view::build); the memory
+  caps (64 KB field, 2 MB text, 20 000 entries) stay on the input. A word = a run without a UAX #14 line-break
+  opportunity, found with icu_segmenter 2.4 new_lstm (the segmenter typst-layout uses; already in the tree):
+  CJK/kana/Hangul break per character, NBSP/NNBSP/FIGURE SPACE/WORD JOINER do not break. Run (not reasoned): at the
+  previous commit both a 40k-char note of "x " and one of "x<NBSP>" RENDERED (OK, 162 KB / 141 KB PDF) - the crew's
+  "NBSP reaches write.internal" did not reproduce; "X" x 40000 (no separator at all) was the write.internal case.
+  Now: "x " x 20000 renders; "x" + NBSP/NNBSP/FIGURE SPACE/WJ x 10000 -> write.limit notes[1].text; 1200 CJK chars
+  in a note and a 1200-char attachment uri render.

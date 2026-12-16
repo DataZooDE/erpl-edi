@@ -600,7 +600,7 @@ fn oversized_invoices_are_limits_naming_the_field_or_list() {
     inv["notes"][0]["text"] = json!("X".repeat(40_000));
     let e = limit(&inv, "unbreakable word");
     assert_eq!(e.location, "notes[1].text", "{e:?}");
-    assert!(e.message.contains("without a space"), "{}", e.message);
+    assert!(e.message.contains("line break"), "{}", e.message);
     // 64 KB in words of 1000 characters renders.
     let mut inv = base.clone();
     inv["notes"][0]["text"] = json!(format!("{} ", "Y".repeat(999)).repeat(65));
@@ -610,4 +610,33 @@ fn oversized_invoices_are_limits_naming_the_field_or_list() {
     let mut inv = base.clone();
     inv["attachments"][0]["content"] = json!("x".repeat(3 * 1024 * 1024));
     render(&xml, &inv, "{}");
+}
+
+/// N1: the word cap applies to text on the page, and a word is a run without a line-break opportunity (UAX #14, as
+/// Typst breaks): CJK breaks between characters; NBSP, NNBSP, FIGURE SPACE and WORD JOINER do not break.
+#[test]
+fn word_cap_follows_line_breaks_on_the_page() {
+    let xml = xml_for("en16931");
+    let base = json("full.json");
+    // 1200 CJK characters without a space: Typst breaks between them.
+    let mut inv = base.clone();
+    inv["notes"][0]["text"] = json!("株式会社".repeat(300));
+    render(&xml, &inv, "{}");
+    // A 1200-character attachment URI is not on the page.
+    let mut inv = base.clone();
+    inv["attachments"][0]["uri"] = json!(format!("https://example.com/{}", "a".repeat(1200)));
+    render(&xml, &inv, "{}");
+    // 40 000 characters of "x " (a plain space between): breaks everywhere, renders.
+    let mut inv = base.clone();
+    inv["notes"][0]["text"] = json!("x ".repeat(20_000));
+    render(&xml, &inv, "{}");
+    // Joined by no-break characters instead: one word of 20 000 characters (NNBSP is 3 bytes: 40 KB) -> write.limit
+    // naming the note.
+    for (name, sep) in [("NBSP", '\u{00A0}'), ("NNBSP", '\u{202F}'), ("FIGURE SPACE", '\u{2007}'), ("WORD JOINER", '\u{2060}')] {
+        let mut inv = base.clone();
+        inv["notes"][0]["text"] = json!(format!("x{sep}").repeat(10_000));
+        let e = render_err(&xml, &inv, "{}");
+        assert_eq!((e.status, e.rule.as_str(), e.location.as_str()), (1, "write.limit", "notes[1].text"), "{name}: {e:?}");
+        assert!(e.message.contains("line break"), "{name}: {}", e.message);
+    }
 }
