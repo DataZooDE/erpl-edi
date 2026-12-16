@@ -89,7 +89,14 @@ pub fn render_pdf(xml: &[u8], invoice_json: &[u8], options_json: &[u8], template
         return Err(Failure::usage("logo_type (png, jpeg or svg) is required when a logo is given"));
     }
     if !template.is_empty() && opts.helper_dir.as_deref().unwrap_or("").is_empty() {
-        return Err(Failure::usage("helper_dir is required with an own template"));
+        // The C++ side always passes one (erpl_edi_helper_dir or the per-user cache directory).
+        return Err(Failure::template(format!(
+            "no helper directory: own templates run in a helper program written to a private directory; {}",
+            helper::SET_HELPER_DIR
+        )));
+    }
+    if let Some(d) = opts.helper_dir.as_deref().filter(|d| !template.is_empty() && !Path::new(d).is_absolute()) {
+        return Err(Failure::usage(format!("helper_dir {d} is not an absolute path; {}", helper::SET_HELPER_DIR)));
     }
 
     let mut inv: Value =

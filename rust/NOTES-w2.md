@@ -95,3 +95,28 @@
   (1000 characters) makes it write.limit naming the field.
 - Hostile tests: 200 000 notes -> write.limit "notes"; 50 MB description -> "lines[1].item.description" (64 KB);
   20 001 allowances -> "allowances_charges"; 40 x 60 KB notes -> the note where 2 MB is crossed; each < 5 s.
+- F2 (helper.rs): helper_dir always comes from the C++ side; empty -> write.template "no helper directory",
+  relative -> write.usage. Unix: lstat the directory; refused (write.template, naming the directory, the reason and
+  "SET erpl_edi_helper_dir = '<a directory only you can write>'") when it is a symlink, not a directory, not owned
+  by the euid, or group/other-writable; created 0700 if missing (parents created, not checked). Windows: refused
+  if a symlink/junction (reparse point). The helper is opened (O_NOFOLLOW, O_CLOEXEC), hashed from that fd, and on
+  Linux executed as /proc/self/fd/N (the kernel opens it before close-on-exec drops N; falls back to the path
+  without /proc); macOS/Windows exec the path in the private directory. Verified (path, dev, ino, size, mtime,
+  ctime) cached per process: the 27 MB hash runs once; an in-place rewrite with the old size and mtime is caught
+  by the ctime (tested). Stale erpl-edi-render-<other sha> files are deleted when a new helper is written.
+  Tests: 0777 and 0770 dir, symlinked dir, "/" (owned by root), a regular file, a 0700 dir, a fresh nested dir.
+  The real noexec tmpfs test now mounts with mode=0700 (tmpfs defaults to 1777, which is now refused).
+- F9: pre_exec marks every fd >= 3 close-on-exec (close_range(CLOSE_RANGE_CLOEXEC), else fcntl loop up to the soft
+  NOFILE limit, at most 2^20); marking instead of closing keeps std's exec-error pipe (closing it would turn a
+  failed exec into a silent success). Before: the helper saw a host fd without FD_CLOEXEC (test: /proc/<pid>/fd of
+  the running helper was 0 1 2 12, now 0 1 2). Counting semaphore (Mutex + Condvar) of 4 helpers per process; the
+  15 s wall clock starts when a slot is taken. 16 parallel renders: all OK, peak 4. The hostile battery (17 in
+  parallel) now takes ~15 s instead of ~11 s; its per-call bound is 45 s (queueing).
+- F15: the helper is reaped with wait4; SIGKILL counts as the CPU limit only with >= 9 s CPU (90 % of 10 s),
+  otherwise "killed (memory or wall-clock limit, or by the system)" (unit test). The template glyph pre-check skips
+  // and nested /* */ comments (strings, raw, escapes, markup still checked; a URL's :// is not a comment).
+- F7: package::guideline checks BT-24 against the profile (en16931 exact, extended exact, xrechnung = the KoSIT
+  CIUS id, optionally followed by the extension id); before the render (write.internal) and in package::check.
+- F12: neg() negates the decimal string (10.00 -> -10.00, -10.00 -> 10.00, zero unchanged), before formatting.
+- Cross-checks: cargo clippy for x86_64-pc-windows-msvc and aarch64-apple-darwin (no helper, fake cc) clean.
+- Header contract unchanged. Gate: 83 tests (40 unit, 43 integration incl. oracles).

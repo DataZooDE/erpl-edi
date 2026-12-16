@@ -269,8 +269,14 @@ fn options_accent_footer_and_usage_errors() {
     assert!(e.message.contains("logo_type"));
     let e = call(b"", inv.to_string().as_bytes(), "{}", b"", b"").unwrap_err();
     assert_eq!(e.status, 2);
+    // An own template without a helper directory (the C++ side always passes one): write.template.
     let e = call(&xml, inv.to_string().as_bytes(), "{}", b"#[x]", b"").unwrap_err();
-    assert!(e.message.contains("helper_dir"), "{e:?}");
+    assert_eq!((e.status, e.rule.as_str(), e.location.as_str()), (1, "write.template", "template"), "{e:?}");
+    assert!(e.message.contains("no helper directory") && e.message.contains("SET erpl_edi_helper_dir"), "{e:?}");
+    // A relative helper_dir: write.usage naming the setting.
+    let e = call(&xml, inv.to_string().as_bytes(), r#"{"helper_dir":"rel/dir"}"#, b"#[x]", b"").unwrap_err();
+    assert_eq!((e.status, e.rule.as_str()), (2, "write.usage"), "{e:?}");
+    assert!(e.message.contains("absolute") && e.message.contains("SET erpl_edi_helper_dir"), "{e:?}");
 }
 
 #[test]
