@@ -45,7 +45,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &inv, const WriteRequest &reques
 bool UsesExtension(const Invoice &inv, const WriteRequest &request);
 
 struct WriteOutcome {
-	std::string xml;                       // empty when an error stopped it
+	std::string payload;                   // the document's bytes; empty when an error stopped it
 	std::vector<Diagnostic> problems;      // errors and warnings, in the order found
 	Invoice invoice;                       // the completed invoice the XML was written from (when ok)
 	std::vector<std::string> dropped;      // model paths the XML could not hold (only under allow_lossy, when ok)

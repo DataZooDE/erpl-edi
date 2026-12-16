@@ -508,13 +508,13 @@ private:
 struct Outcome {
 	string number; // as given, for messages
 	edi::WriteOutcome write;
-	string pdf; // zugferd: the PDF around write.xml
+	string pdf; // zugferd: the PDF around write.payload
 	bool ok() const {
 		return write.ok();
 	}
 	//! What goes into the file: the PDF for zugferd, else the XML.
 	const string &Content() const {
-		return pdf.empty() ? write.xml : pdf;
+		return pdf.empty() ? write.payload : pdf;
 	}
 };
 
@@ -537,7 +537,7 @@ Outcome WriteRow(const Value &row, const WriteRequest &request, const PdfOptions
 		out.pdf.clear();
 	}
 	if (!out.write.ok()) {
-		out.write.xml.clear();
+		out.write.payload.clear();
 	}
 	return out;
 }
@@ -900,7 +900,7 @@ void ToFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		}
 		auto o = WriteRow(row, bind.request);
 		report.Add(o, i);
-		out[i] = o.ok() ? Value(o.write.xml) : Value(LogicalType::VARCHAR);
+		out[i] = o.ok() ? Value(o.write.payload) : Value(LogicalType::VARCHAR);
 	}
 	if (report.Failed()) {
 		throw InvalidInputException(
@@ -1238,7 +1238,7 @@ void FileProblem(Outcome &o, const string &message) {
 	d.rule = "write.file";
 	d.message = message;
 	o.write.problems.push_back(std::move(d));
-	o.write.xml.clear();
+	o.write.payload.clear();
 }
 
 //! Where the files wait until every invoice is checked: inside an existing target directory (so a read-only parent

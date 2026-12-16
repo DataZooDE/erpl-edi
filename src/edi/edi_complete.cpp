@@ -1614,7 +1614,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 }
 
 bool WriteOutcome::ok() const {
-	return !xml.empty() && std::none_of(problems.begin(), problems.end(), [](const Diagnostic &d) { return d.severity == Severity::Error; });
+	return !payload.empty() && std::none_of(problems.begin(), problems.end(), [](const Diagnostic &d) { return d.severity == Severity::Error; });
 }
 
 WriteOutcome WriteInvoice(Invoice inv, const WriteRequest &request) {
@@ -1637,7 +1637,7 @@ WriteOutcome WriteInvoice(Invoice inv, const WriteRequest &request) {
 		return r;
 	}
 	ParseContext ctx;
-	auto doc = ParseXml(ByteView(reinterpret_cast<const uint8_t *>(written.xml.data()), written.xml.size()), ctx);
+	auto doc = ParseXml(ByteView(reinterpret_cast<const uint8_t *>(written.payload.data()), written.payload.size()), ctx);
 	auto detection = DetectXml(doc);
 	auto schema_id = SchemaFor(detection, doc);
 	if (auto *schema = xsd::FindSchema(schema_id)) {
@@ -1649,7 +1649,7 @@ WriteOutcome WriteInvoice(Invoice inv, const WriteRequest &request) {
 		pr.Add("write.schema", "", "no schema to check the written document against (" + schema_id + ")");
 	}
 	if (!pr.HasErrors()) {
-		r.xml = std::move(written.xml);
+		r.payload = std::move(written.payload);
 		r.dropped = std::move(written.dropped);
 		r.invoice = std::move(inv);
 	}
