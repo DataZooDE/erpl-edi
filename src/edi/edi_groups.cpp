@@ -2,6 +2,7 @@
 #include "edi_groups.hpp"
 
 #include <algorithm>
+#include <unordered_map>
 
 namespace edi {
 
@@ -81,9 +82,75 @@ EdiGroup BuildGroups(const EdiMessage &message, const EdiGroupSpec &root, std::v
 	return tree;
 }
 
-PointerTree BuildPointerTree(const std::vector<const EdiGroup *> &, const std::function<std::string(const EdiGroup &)> &,
-                             const std::function<std::string(const EdiGroup &)> &, const PointerLimits &) {
-	return PointerTree();
+PointerTree BuildPointerTree(const std::vector<const EdiGroup *> &groups,
+                             const std::function<std::string(const EdiGroup &)> &id_of,
+                             const std::function<std::string(const EdiGroup &)> &parent_of, const PointerLimits &limits) {
+	PointerTree tree;
+	size_t count = groups.size();
+	if (count > limits.max_nodes) {
+		count = static_cast<size_t>(limits.max_nodes);
+		tree.truncated = true;
+	}
+	tree.nodes.resize(count);
+	std::vector<std::string> ids(count);
+	// the first node of every id: a duplicate does not take the id over, and a parent found here but not yet seen is
+	// a later one
+	std::unordered_map<std::string, size_t> first;
+	first.reserve(count);
+	for (size_t i = 0; i < count; i++) {
+		ids[i] = id_of(*groups[i]);
+		if (!ids[i].empty()) {
+			first.emplace(ids[i], i);
+		}
+	}
+	auto refuse = [&](size_t i, const std::string &why) {
+		Diagnostic d;
+		d.kind = DiagKind::EdiStructure;
+		d.severity = Severity::Warning;
+		d.rule = limits.rule;
+		d.location = "segment " + std::to_string(groups[i]->trigger());
+		d.message = why + "; the node hangs from the root";
+		AddEdiDiagnostic(tree.diagnostics, std::move(d));
+	};
+	for (size_t i = 0; i < count; i++) {
+		auto &node = tree.nodes[i];
+		node.group = groups[i];
+		auto parent_id = parent_of(*groups[i]);
+		size_t parent = kPointerRoot;
+		if (!ids[i].empty() && first[ids[i]] != i) {
+			refuse(i, "the id '" + ids[i] + "' was used before");
+		} else if (!parent_id.empty()) {
+			auto found = first.find(parent_id);
+			if (found == first.end()) {
+				refuse(i, "its parent '" + parent_id + "' does not exist");
+			} else if (found->second == i) {
+				refuse(i, "it is its own parent '" + parent_id + "' (a cycle)");
+			} else if (found->second > i) {
+				refuse(i, "its parent '" + parent_id + "' comes later");
+			} else if (tree.nodes[found->second].depth >= limits.max_depth) {
+				refuse(i, "it would be deeper than " + std::to_string(limits.max_depth) + " levels");
+			} else {
+				parent = found->second;
+			}
+		}
+		node.parent = parent;
+		if (parent == kPointerRoot) {
+			node.depth = 1;
+			tree.roots.push_back(i);
+		} else {
+			node.depth = tree.nodes[parent].depth + 1;
+			tree.nodes[parent].children.push_back(i);
+		}
+	}
+	if (tree.truncated) {
+		Diagnostic d;
+		d.kind = DiagKind::Limit;
+		d.severity = Severity::Error;
+		d.rule = "limit.nodes";
+		d.message = "more than " + std::to_string(limits.max_nodes) + " nodes in the tree; the rest are not read";
+		AddEdiDiagnostic(tree.diagnostics, std::move(d));
+	}
+	return tree;
 }
 
 // ---- tables -------------------------------------------------------------------------------------------------------
