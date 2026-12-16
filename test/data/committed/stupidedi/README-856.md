@@ -8,3 +8,9 @@ BSD-3-Clause (`LICENSE`), https://github.com/kputnam/stupidedi at commit 6ba837e
 - `002001__SH856__fail__1_packs_without_sn1.edi`: **hand-edited synthetic**, derived from the first file for ERPL
   (ADR 0008, E2): the two `SN1` segments under packs HL 6 and HL 7 are removed and the first `SE` count is 45, so
   the item's 176 cannot be split over the packs.
+
+## 830, 850 and 855 files (ADR 0008, E2)
+
+Unchanged from the same commit: `004010__PS830__pass__1.edi` (`spec/fixtures/004010/PS830/pass/1.edi`),
+`004010__PR855__pass__1.edi` (`PR855/pass/1.edi`), `004010__X358__*.edi` (the four `X358 SC855 ...` pass files) and
+`004010__X357__basic-po.edi` (`X357 SC850 .../pass/basic-po.edi`).

@@ -4310,6 +4310,55 @@ url = "https://raw.githubusercontent.com/indice-co/EDI.Net/4c3bd14fd385a1ad8e8f6
 sha256 = "57c80833d26032d0284b26030706c084ed90c142a1f995926cbd64f6ebcc1f00"
 bytes = 2255
 
+[[file]]
+source = "stupidedi"
+path = "004010__PS830__pass__1.edi"
+url = "https://raw.githubusercontent.com/kputnam/stupidedi/6ba837e6afabcb560885c14fc8307529985e337f/spec/fixtures/004010/PS830/pass/1.edi"
+sha256 = "20eb9196e19ba58f3feee2ea66e768c6e21cc78b94cbf49ad5888e1a1c23d88b"
+bytes = 974
+
+[[file]]
+source = "stupidedi"
+path = "004010__PR855__pass__1.edi"
+url = "https://raw.githubusercontent.com/kputnam/stupidedi/6ba837e6afabcb560885c14fc8307529985e337f/spec/fixtures/004010/PR855/pass/1.edi"
+sha256 = "03e43a8b898eb8ef319aa3b83520971c7d10a5eb82590f1cd8fa8de6267d6270"
+bytes = 380
+
+[[file]]
+source = "stupidedi"
+path = "004010__X358__po-ack-minor-changes.edi"
+url = "https://raw.githubusercontent.com/kputnam/stupidedi/6ba837e6afabcb560885c14fc8307529985e337f/spec/fixtures/004010/X358%20SC855%20Aerospace%20Industry%20Purchase%20Order%20Acknowledgment/pass/po-ack-minor-changes.edi"
+sha256 = "61f3f71943b869ac46fb50bf67bc1326788208832469a2c3effc600f14889b8f"
+bytes = 504
+
+[[file]]
+source = "stupidedi"
+path = "004010__X358__po-ack-ship-details.edi"
+url = "https://raw.githubusercontent.com/kputnam/stupidedi/6ba837e6afabcb560885c14fc8307529985e337f/spec/fixtures/004010/X358%20SC855%20Aerospace%20Industry%20Purchase%20Order%20Acknowledgment/pass/po-ack-ship-details.edi"
+sha256 = "6b4b59ec0b1299abb8b3ad0165adef3b0f05fed0c4de2f27e24426dbb97731a8"
+bytes = 598
+
+[[file]]
+source = "stupidedi"
+path = "004010__X358__basic-po-ack-rejected.edi"
+url = "https://raw.githubusercontent.com/kputnam/stupidedi/6ba837e6afabcb560885c14fc8307529985e337f/spec/fixtures/004010/X358%20SC855%20Aerospace%20Industry%20Purchase%20Order%20Acknowledgment/pass/basic-po-ack-rejected.edi"
+sha256 = "4d8ae32b0234095bebc7c5ef254b036f2ad3373fbe6f2512e18be0803f746b57"
+bytes = 309
+
+[[file]]
+source = "stupidedi"
+path = "004010__X358__basic-po-ack-accepted.edi"
+url = "https://raw.githubusercontent.com/kputnam/stupidedi/6ba837e6afabcb560885c14fc8307529985e337f/spec/fixtures/004010/X358%20SC855%20Aerospace%20Industry%20Purchase%20Order%20Acknowledgment/pass/basic-po-ack-accepted.edi"
+sha256 = "a7cd0d120ded5372c5472f80df0d40e95c9d93683fe4cce4817dde241325c20d"
+bytes = 309
+
+[[file]]
+source = "stupidedi"
+path = "004010__X357__basic-po.edi"
+url = "https://raw.githubusercontent.com/kputnam/stupidedi/6ba837e6afabcb560885c14fc8307529985e337f/spec/fixtures/004010/X357%20SC850%20Aerospace%20Industry%20Purchase%20Order/pass/basic-po.edi"
+sha256 = "7169a2b6035aac1520a9b41b546cce05e058dc8e6293bb8ac88cc41134fe33fb"
+bytes = 417
+
 # ADR 0008 (E2) fixtures. apiome: a synthetic DESADV D.01B sample from the project's UI examples.
 # Hand-edited derivatives (desadv_pallet_carton.edi, 856_pallet_only_sscc.x12, ...packs_without_sn1.edi) are not
 # upstream files: they are not listed here, see the README.md next to them.
@@ -4374,3 +4423,24 @@ path = "856_clean.edi"
 url = "https://raw.githubusercontent.com/lailarallc/edi-preflight/8f2dabccda29451d2ee566e685e344120f16dbc7/samples/walmart/856_clean.edi"
 sha256 = "47ee8b791f0f335943c6abe80b4402a48ec067c0e9ab58b44f9ca0ddfa718adb"
 bytes = 1043
+
+# pyedi830: a VICS 830 forecast (a real-looking excerpt: its SE and CTT counts do not match); hand-edited copies are not listed.
+[source.pyedi830]
+repo = "dev0088/pyedi830"
+commit = "b9fa5fde2c17f6cb0b1a2402f3f7ff8219814b78"
+licence = "MIT"
+mode = "commit"
+
+[[file]]
+source = "pyedi830"
+path = "LICENSE"
+url = "https://raw.githubusercontent.com/dev0088/pyedi830/b9fa5fde2c17f6cb0b1a2402f3f7ff8219814b78/LICENSE"
+sha256 = "19261c25ec16e7e22678ee4e31c568f7463114156a20c9da9e39b313b801db21"
+bytes = 1066
+
+[[file]]
+source = "pyedi830"
+path = "test_edi_830_forecast.edi"
+url = "https://raw.githubusercontent.com/dev0088/pyedi830/b9fa5fde2c17f6cb0b1a2402f3f7ff8219814b78/test/test_edi_830_forecast.edi"
+sha256 = "33a227fb1be210b868d5f8ae05b0e505f1444de43140f0f4b1276cf29dc9aee7"
+bytes = 1102
