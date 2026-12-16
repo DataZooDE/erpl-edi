@@ -8,6 +8,11 @@ BSD-3-Clause (`LICENSE`), https://github.com/kputnam/stupidedi at commit 6ba837e
 - `002001__SH856__fail__1_packs_without_sn1.edi`: **hand-edited synthetic**, derived from the first file for ERPL
   (ADR 0008, E2): the two `SN1` segments under packs HL 6 and HL 7 are removed and the first `SE` count is 45, so
   the item's 176 cannot be split over the packs.
+- `002001__SH856__fail__1_item_pack_mismatch.edi`: **hand-edited synthetic** from the first file: the `SN1` of packs
+  HL 6 and HL 7 say 30 and 30 (were 76 and 100), so they disagree with the item's `SN1**176*PC`. Counts unchanged.
+- `002001__SH856__fail__1_item_without_sn1.edi`: **hand-edited synthetic** from the first file: the item HL 5 has no
+  `SN1` (was `SN1**176*PC`) and pack HL 7 has no `SN1` (was `SN1**100*PC`); only pack HL 6 keeps `SN1**76*PC`. The
+  first `SE` count is 45.
 
 ## 830, 850 and 855 files (ADR 0008, E2)
 

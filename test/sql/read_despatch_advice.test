@@ -87,6 +87,29 @@ ORDER BY ALL;
 2	1	2	inner
 3	1	2	inner
 
+# --- ADR decision 8: the item SN1 against its packs' SN1 (hand-edited from stupidedi 002001) -------------------------
+# HL*5*4*I SN1**176*PC above packs HL 6 and HL 7 with SN1**30*PC each: 176 is not 60. The item's quantity is kept once,
+# the split is unknown, and map.totals names both numbers
+query TTTTT
+SELECT l.quantity, l.unit, l.package_id, array_to_string(l.package_ids, ','),
+       (SELECT count(*) FROM unnest(warnings) AS t(w) WHERE w.rule = 'map.totals' AND w.message LIKE '%176%' AND w.message LIKE '%60%')
+FROM (SELECT warnings, unnest(lines) AS l
+      FROM read_despatch_advice('test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi')
+      WHERE number = '35100')
+WHERE l.item.buyer_item_id = '6500012G00';
+----
+176.000000	H87	NULL	6,7	1
+
+# the item without SN1, pack HL 6 SN1**76*PC, pack HL 7 without SN1: the pack sum 76, the split unknown
+query TTT
+SELECT l.quantity, l.package_id, array_to_string(l.package_ids, ',')
+FROM (SELECT unnest(lines) AS l
+      FROM read_despatch_advice('test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi')
+      WHERE number = '35100')
+WHERE l.item.buyer_item_id = '6500012G00';
+----
+76.000000	NULL	6,7
+
 # --- Story 8: the wrong class --------------------------------------------------------------------------------------
 query TTTT
 SELECT status, number, [w.rule FOR w IN warnings], [w.message FOR w IN warnings IF w.rule = 'read.not_a_despatch_advice'][1]

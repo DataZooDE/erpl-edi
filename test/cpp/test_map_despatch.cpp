@@ -379,6 +379,67 @@ TEST_CASE("856 item above packs without their SN1 (hand-edited): the quantity is
 	CheckPackageTree(d);
 }
 
+TEST_CASE("856 item SN1 disagrees with its packs' SN1 (hand-edited): the item quantity once, map.totals names both",
+          "[despatch][x12]") {
+	// HL*5*4*I with SN1**176*PC above HL*6*5*P SN1**30*PC and HL*7*5*P SN1**30*PC: 176 is not 30 + 30
+	auto r = MapFile("stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi", true);
+	REQUIRE(r.advices.size() == 2);
+	auto &d = r.advices[0];
+	auto &w = r.warnings[0];
+	REQUIRE(d.lines.size() == 5);
+	auto &l = d.lines[1];
+	CHECK(l.item.buyer_item_id == "6500012G00");
+	CHECK(l.quantity == "176");
+	CHECK(l.unit == "H87");
+	CHECK(l.package_id.empty());
+	CHECK(l.package_ids == Strs {"6", "7"});
+	CHECK(Sum(d, "6500012G00") == 176); // kept once, never 60 and never 236
+	auto *totals = Find(w, "map.totals");
+	REQUIRE(totals != nullptr);
+	CHECK(totals->message.find("176") != std::string::npos);
+	CHECK(totals->message.find("60") != std::string::npos);
+	CHECK(Find(w, "map.value", "176") != nullptr); // the unknown split, as for packs without SN1
+	CHECK(Find(w, "map.not_carried", "SN1") == nullptr); // the pack SN1s were read
+	CheckPackageTree(d);
+}
+
+TEST_CASE("856 item without SN1 above packs (hand-edited): the pack SN1s give the quantity, the message says so",
+          "[despatch][x12]") {
+	// HL*5*4*I without SN1; HL*6*5*P SN1**76*PC; HL*7*5*P without SN1: the split is unknown, the packs say 76
+	auto r = MapFile("stupidedi/002001__SH856__fail__1_item_without_sn1.edi", true);
+	REQUIRE(r.advices.size() == 2);
+	auto &d = r.advices[0];
+	auto &w = r.warnings[0];
+	REQUIRE(d.lines.size() == 5);
+	auto &l = d.lines[1];
+	CHECK(l.item.buyer_item_id == "6500012G00");
+	CHECK(l.quantity == "76");
+	CHECK(l.unit == "H87");
+	CHECK(l.unit_source == "PC");
+	CHECK(l.package_id.empty());
+	CHECK(l.package_ids == Strs {"6", "7"});
+	auto *split = Find(w, "map.value", "76");
+	REQUIRE(split != nullptr);
+	CHECK(split->message.find("quantity  ") == std::string::npos); // never an empty number in the text
+	CHECK(split->message.find("SN1") != std::string::npos);
+	CHECK(Find(w, "map.not_carried", "SN1") == nullptr);
+}
+
+TEST_CASE("856 item and packs without any SN1: no quantity, and the message says so", "[despatch][x12]") {
+	auto r = MapBytes("ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00401*000000001*0*P*>~"
+	                  "GS*SH*S*R*20260101*0000*1*X*004010~ST*856*0001~BSN*00*N1*20260101*0000~HL*1**S~"
+	                  "HL*2*1*I~LIN**BP*A~HL*3*2*P~HL*4*2*P~CTT*1~SE*9*0001~GE*1*1~IEA*1*000000001~",
+	                  true);
+	REQUIRE(r.advices.size() == 1);
+	REQUIRE(r.advices[0].lines.size() == 1);
+	CHECK(r.advices[0].lines[0].quantity.empty());
+	CHECK(r.advices[0].lines[0].package_ids == Strs {"3", "4"});
+	auto *split = Find(r.warnings[0], "map.value", "split");
+	REQUIRE(split != nullptr);
+	CHECK(split->message.find("quantity  ") == std::string::npos);
+	CHECK(split->message.find("no quantity") != std::string::npos);
+}
+
 TEST_CASE("856 stupidedi 004010 (S/O/I; its N1 swallows the O HL): the line is read, nothing crashes", "[despatch][x12]") {
 	// N1*SU*...~ ends with '~' not '$': N3, N4 and HL*2 are part of the N1 segment, HL*3*2*I has an unknown parent
 	auto r = MapFile("stupidedi/004010__SH856__fail__2.edi", true);
