@@ -147,8 +147,10 @@ COPY (SELECT * EXCLUDE (buyer_reference) FROM billing) TO 'out/edifact' (FORMAT 
   the sequence in a database file and number only rows that pass the check: `ATTACH 'partner_state.duckdb' AS partner_state;
   CREATE SEQUENCE IF NOT EXISTS partner_state.isa_control;` then `COPY (SELECT *, nextval('partner_state.isa_control') AS ctl
   FROM ready) TO 'out/x12' (FORMAT x12, …, control_column 'ctl')` where `ready` holds the rows whose
-  `check_invoice(b, 'x12')` has no error. Duplicates in one COPY are `write.envelope`. A re-sent invoice needs a new
-  reference: for EDIFACT name `control_column` (e.g. `number || '-2'`).
+  `check_invoice(b, 'x12')` has no error; show the user the rows that fail and their problems first, they are not
+  sent. Duplicates in one COPY are `write.envelope`. A re-sent invoice needs a new reference: for EDIFACT name
+  `control_column` with a second sequence (`'R' || nextval('partner_state.resend')`), not a suffix on the number
+  (UNB 0020 holds 14 characters).
 - **Check first:** `check_invoice(b, 'edifact')` / `'x12'`. EN 16931 business rules do not apply; currency, country
   and unit codes do. `buyer_reference` and other fields without a place are `write.not_carried` (leave the column out,
   or `allow_lossy true`). Routing fields (`electronic_address`, `specification_id`) are only `info`.
@@ -158,8 +160,9 @@ COPY (SELECT * EXCLUDE (buyer_reference) FROM billing) TO 'out/edifact' (FORMAT 
   line with a quantity or price needs its unit. A non-zero `totals.prepaid` or `rounding` is refused for X12 even with
   `allow_lossy` (TDS01 is read as the amount due): invoice the rest, or use EDIFACT.
 - **Sub-lines** (`parent_line_id`) are refused for EDI even with `allow_lossy`; fold them into the parent line.
-- **Repeat limits** fail the row with `write.value` on the list: D96A 10 header notes with the terms (D01B 99), 15
-  allowances per line; X12 100 notes, 25 allowances per line and per invoice; 10 VAT rates in both.
+- **Repeat limits** fail the row with `write.value` on the list: D96A 10 header notes with the terms (D01B 99), 5
+  notes per line (D01B 99), 15 allowances per line; X12 100 notes, 25 allowances per line and per invoice; 10 VAT
+  rates in both. Only what is written counts (an empty note, an absent party do not).
 - Guide: docs/guides/06-edi.md (section "Write EDIFACT and X12"); example: examples/08_billing_to_edi.sql.
 
 ## Converting between formats

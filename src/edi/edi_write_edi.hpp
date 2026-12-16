@@ -49,7 +49,7 @@ struct EdiWritten {
 	std::set<std::string> carried;    // model paths the interchange carries as given: what the self-check compares
 	std::vector<std::pair<std::string, std::string>> moved; // list entries that read back at another index
 	std::set<std::string> derived; // paths the reader derives (sums, defaults): compared when it fills them
-	std::set<std::string> exact;   // carried identifiers and codes: compared as text, never as numbers
+	std::set<std::string> numeric; // carried numbers, compared by value; every other value is compared as text
 };
 
 //! Serialises a completed invoice. `env` must have passed CheckEnvelope.

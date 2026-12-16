@@ -188,7 +188,6 @@ public:
 			return std::string();
 		}
 		carried.insert(path);
-		exact.insert(path);
 		return enc;
 	}
 
@@ -207,6 +206,7 @@ public:
 			return std::string();
 		}
 		carried.insert(path);
+		numeric.insert(path);
 		return value;
 	}
 
@@ -216,6 +216,12 @@ public:
 			Value(path, path + " makes " + std::to_string(count) + " " + what + "; " + name_ + " allows at most " +
 			                std::to_string(max) + ": split the invoice, or join entries");
 		}
+	}
+
+	//! A number written in another form (X12's implied decimals): compared by value.
+	void Amount(const std::string &path) {
+		carried.insert(path);
+		numeric.insert(path);
 	}
 
 	void Derived(const std::string &path) {
@@ -279,7 +285,7 @@ public:
 	std::vector<Diagnostic> problems;
 	std::vector<std::string> dropped;
 	std::set<std::string> carried, derived, refused;
-	std::set<std::string> exact; // identifiers and codes: compared as text, never as numbers
+	std::set<std::string> numeric; // numbers: compared by value ("19" is "19.00"); everything else as text
 	//! A list entry that reads back at another index, because an entry before it is not written (or is read
 	//! elsewhere): its source path prefix and the prefix it reads back under.
 	std::vector<std::pair<std::string, std::string>> moved;
@@ -531,6 +537,7 @@ public:
 		if (p.empty()) {
 			return;
 		}
+		parties_++; // one NAD group
 		EdiOut::Element id;
 		if (!p.ids.empty() && !p.ids[0].id.empty()) { // a scheme without its id: the sweep names it
 			auto agency = p.ids[0].scheme.empty() ? std::string() : EdifactAgencyFor(p.ids[0].scheme);
@@ -590,7 +597,8 @@ public:
 		}
 	}
 
-	void Notes(const std::vector<Note> &notes, const std::string &at) {
+	//! The notes as FTX segments; returns how many were written.
+	size_t Notes(const std::vector<Note> &notes, const std::string &at) {
 		size_t out = 0; // FTX notes read back in order, without the ones not written
 		for (size_t i = 0; i < notes.size(); i++) {
 			auto n = Idx(at, i);
@@ -606,6 +614,7 @@ public:
 			o_.Seg("FTX", {{subject}, {}, {}, text});
 			l_.Moved(n, Idx(at, out++));
 		}
+		return out;
 	}
 
 	void Line(const InvoiceLine &line, const std::string &at) {
@@ -639,7 +648,7 @@ public:
 		if (!line.quantity.empty() || !line.unit.empty()) {
 			o_.Seg("QTY", {{"47", l_.Number(at + ".quantity", line.quantity, 15), l_.Code(at + ".unit", line.unit, 3)}});
 		}
-		Notes(line.notes, at + ".notes");
+		l_.Repeats(at + ".notes", Notes(line.notes, at + ".notes"), d01b_ ? 99 : 5, "FTX segments in the line");
 		if (!line.net_amount.empty()) {
 			o_.Seg("MOA", {{"203", l_.Number(at + ".net_amount", line.net_amount, 18)}});
 		}
@@ -666,21 +675,15 @@ public:
 	}
 
 	//! Repeat limits of INVOIC D96A and D01B (UN/EDIFACT directories, as Smooks' DFDL schemas give them).
+	//! Lists written in full; the others (notes, parties, references) are counted as they are written.
 	void Limits(bool d01b) {
-		size_t ftx = v_.payment.terms.empty() ? 0 : 1; // the payment terms are a header FTX too
-		for (auto &n : v_.notes) {
-			ftx += n.subject_code != "AAB";
-		}
-		l_.Repeats("notes", ftx, d01b ? 99 : 10, "header FTX segments with the payment terms");
-		l_.Repeats("other_parties", v_.other_parties.size() + 4, 99, "NAD groups with seller, buyer, delivery and payee");
+		d01b_ = d01b;
 		l_.Repeats("payment.accounts", v_.payment.accounts.size(), 5, "FII segments");
-		l_.Repeats("preceding_invoices", v_.preceding_invoices.size() + 4, 99, "RFF groups with the order, contract and "
-		                                                                     "despatch references");
 		l_.Repeats("allowances_charges", v_.allowances_charges.size(), 9999, "ALC groups");
 		l_.Repeats("vat_breakdown", v_.vat_breakdown.size(), 10, "TAX groups in the summary");
 		l_.Repeats("lines", v_.lines.size(), 9999999, "LIN groups");
 		for (size_t i = 0; i < v_.lines.size(); i++) {
-			l_.Repeats(Idx("lines", i) + ".allowances_charges", v_.lines[i].allowances_charges.size(), d01b ? 30 : 15,
+			l_.Repeats(Idx("lines", i) + ".allowances_charges", v_.lines[i].allowances_charges.size(), d01b_ ? 30 : 15,
 			           "ALC groups in the line");
 		}
 	}
@@ -707,17 +710,20 @@ public:
 		if (!v_.payment.means_code.empty()) {
 			o_.Seg("PAI", {{"", "", l_.Code("payment.means_code", v_.payment.means_code, 3)}});
 		}
-		Notes(v_.notes, "notes");
+		size_t ftx = Notes(v_.notes, "notes");
 		// payment terms as text: FTX+AAB (terms of payments). PAT's C110 has no room for it: D96A's 4277 is a list of
 		// documentary credit draft codes, and 4276 two components of 35 at most.
 		auto terms = l_.Text("payment.terms", v_.payment.terms, 70, 5);
 		if (!terms.empty()) {
-			std::vector<EdiOut::Element> ftx {{"AAB"}, {}, {}, terms};
-			o_.Seg("FTX", std::move(ftx));
+			o_.Seg("FTX", {{"AAB"}, {}, {}, terms});
+			ftx++;
 		}
+		l_.Repeats("notes", ftx, d01b_ ? 99 : 10, "header FTX segments with the payment terms");
+		size_t references = 0; // RFF groups
 		auto rff = [&](const char *q, const char *path, const std::string &value) {
 			if (!value.empty()) {
 				o_.Seg("RFF", {{q, l_.Code(path, value, 35)}});
+				references++;
 			}
 		};
 		rff("ON", "purchase_order_reference", v_.purchase_order_reference);
@@ -728,6 +734,7 @@ public:
 			auto at = Idx("preceding_invoices", i);
 			auto &p = v_.preceding_invoices[i];
 			o_.Seg("RFF", {{"IV", l_.Code(at + ".number", p.number, 35)}});
+			references++;
 			if (!p.issue_date.empty()) {
 				l_.carried.insert(at + ".issue_date");
 				o_.Seg("DTM", {{"171", CompactDate(p.issue_date), "102"}});
@@ -749,6 +756,8 @@ public:
 		             [&](const std::string &role, const edi::Party &p, const std::string &at) {
 			             Party(role.c_str(), p, at, false);
 		             });
+		l_.Repeats("preceding_invoices", references, 99, "RFF groups with the order, contract and despatch references");
+		l_.Repeats("other_parties", parties_, 99, "NAD groups with seller, buyer, delivery and payee");
 		o_.Seg("CUX", {{"2", l_.Code("currency", v_.currency, 3), "4"}});
 		for (size_t i = 0; i < v_.allowances_charges.size(); i++) {
 			Allowance(v_.allowances_charges[i], Idx("allowances_charges", i));
@@ -794,6 +803,8 @@ public:
 private:
 	const Invoice &v_;
 	Ledger &l_;
+	size_t parties_ = 0; // NAD groups written
+	bool d01b_ = false;
 	EdiOut &o_;
 };
 
@@ -828,6 +839,7 @@ public:
 		if (p.empty()) {
 			return;
 		}
+		parties_++; // one N1 loop
 		auto name = l_.Text(at + ".name", p.name, 60, 3);
 		name.resize(3);
 		std::string qualifier, id;
@@ -914,7 +926,7 @@ public:
 				l_.Derived(at + ".price.base_quantity");
 			} else if (b == Decimal(100) || b == Decimal(1000)) {
 				basis = b == Decimal(100) ? "HP" : "TP";
-				l_.carried.insert(at + ".price.base_quantity");
+				l_.Amount(at + ".price.base_quantity");
 			} else {
 				l_.Value(at + ".price.base_quantity", "a price per " + base + " units has no X12 price basis (IT105 knows "
 				                                       "per unit, per hundred HP and per thousand TP); give the price per unit");
@@ -993,13 +1005,12 @@ public:
 			                                 "that makes it so, or write EDIFACT");
 			return;
 		}
-		l_.carried.insert(at + ".net_amount");
+		l_.Amount(at + ".net_amount");
 	}
 
 	//! Repeat limits of the 810 (004010 and 005010 alike), as the oracle's IN810 definition gives them.
+	//! Lists written in full; notes and parties are counted as they are written.
 	void Limits() {
-		l_.Repeats("notes", v_.notes.size(), 100, "NTE segments");
-		l_.Repeats("other_parties", v_.other_parties.size() + 4, 200, "N1 loops with seller, buyer, ship-to and remit-to");
 		l_.Repeats("vat_breakdown", v_.vat_breakdown.size(), 10, "TXI segments in the summary");
 		l_.Repeats("allowances_charges", v_.allowances_charges.size(), 25, "SAC loops in the summary");
 		l_.Repeats("lines", v_.lines.size(), 200000, "IT1 loops");
@@ -1027,13 +1038,15 @@ public:
 		}
 		o_.Flat("BIG", {CompactDate(v_.issue_date), l_.Code("number", v_.number, 22), "",
 		                l_.Code("purchase_order_reference", v_.purchase_order_reference, 22), "", "", transaction});
-		for (size_t i = 0, out = 0; i < v_.notes.size(); i++) {
+		size_t notes = 0;
+		for (size_t i = 0; i < v_.notes.size(); i++) {
 			auto text = l_.Text1(Idx("notes", i) + ".text", v_.notes[i].text, 80);
 			if (!text.empty()) {
 				o_.Flat("NTE", {"", text});
-				l_.Moved(Idx("notes", i), Idx("notes", out++));
+				l_.Moved(Idx("notes", i), Idx("notes", notes++));
 			}
 		}
+		l_.Repeats("notes", notes, 100, "NTE segments");
 		o_.Flat("CUR", {"SE", l_.Code("currency", v_.currency, 3)});
 		if (!v_.sales_order_reference.empty()) {
 			o_.Flat("REF", {"VN", l_.Code("sales_order_reference", v_.sales_order_reference, 30)});
@@ -1053,6 +1066,7 @@ public:
 		             [&](const std::string &role, const edi::Party &p, const std::string &at) {
 			             Party(role.c_str(), p, at);
 		             });
+		l_.Repeats("other_parties", parties_, 200, "N1 loops with seller, buyer, ship-to and remit-to");
 		if (!v_.due_date.empty() || !v_.payment.terms.empty()) {
 			if (!v_.due_date.empty()) {
 				l_.carried.insert("due_date");
@@ -1073,7 +1087,7 @@ public:
 		o_.Flat("TDS", {N2(t.tax_inclusive)});
 		l_.Number("totals.tax_inclusive", N2(t.tax_inclusive), 15);
 		if (IsZeroOrEmpty(t.prepaid) && IsZeroOrEmpty(t.rounding)) {
-			l_.carried.insert("totals.payable"); // the reader reads TDS01 as the amount due
+			l_.Amount("totals.payable"); // the reader reads TDS01 as the amount due
 			l_.Derived("totals.prepaid");
 			l_.Derived("totals.rounding");
 		} else { // never lossy: the partner would read the whole total as due (user decision 2026-12-16)
@@ -1098,7 +1112,7 @@ public:
 		if (v_.vat_breakdown.empty()) {
 			l_.Derived("totals.tax"); // no VAT: 0, and no TXI
 		} else {
-			l_.carried.insert("totals.tax");
+			l_.Amount("totals.tax");
 		}
 		for (size_t i = 0; i < v_.allowances_charges.size(); i++) {
 			Sac(v_.allowances_charges[i], Idx("allowances_charges", i));
@@ -1110,6 +1124,7 @@ public:
 private:
 	const Invoice &v_;
 	Ledger &l_;
+	size_t parties_ = 0; // N1 loops written
 	EdiOut &o_;
 };
 
@@ -1247,7 +1262,7 @@ EdiWritten WriteEdifact(const Invoice &inv, const EdiWriteEnvelope &env, bool al
 	w.carried = std::move(ledger.carried);
 	w.moved = std::move(ledger.moved);
 	w.derived = std::move(ledger.derived);
-	w.exact = std::move(ledger.exact);
+	w.numeric = std::move(ledger.numeric);
 	for (auto &d : w.problems) {
 		if (d.severity == Severity::Error) {
 			return w;
@@ -1286,7 +1301,7 @@ EdiWritten WriteX12(const Invoice &inv, const EdiWriteEnvelope &env, bool allow_
 	w.carried = std::move(ledger.carried);
 	w.moved = std::move(ledger.moved);
 	w.derived = std::move(ledger.derived);
-	w.exact = std::move(ledger.exact);
+	w.numeric = std::move(ledger.numeric);
 	for (auto &d : w.problems) {
 		if (d.severity == Severity::Error) {
 			return w;
@@ -1362,12 +1377,27 @@ std::vector<Diagnostic> SelfCheckEdi(EdiTarget target, const Invoice &completed,
 	};
 	std::map<std::string, std::string> expected, got, recomputed;
 	Invoice a = completed, b = read, c = read;
-	// a derived value is one the reader's invoice, completed as the writer's was, has again (sums, the discount)
-	WriteRequest request;
-	request.format = x12 ? WriteFormat::X12 : WriteFormat::Edifact;
-	CompleteInvoice(c, request);
 	VisitInvoiceStrings(a, [&](const std::string &path, std::string &value) { expected[path] = value; });
 	VisitInvoiceStrings(b, [&](const std::string &path, std::string &value) { got[path] = value; });
+	// a derived value is one the reader's invoice, completed as the writer's was, has again (sums, the discount).
+	// What allow_lossy left out went into the writer's sums too, so it goes back first.
+	std::map<std::string, std::string> restore;
+	for (auto &path : written.dropped) {
+		restore[readback(path)] = expected[path];
+	}
+	VisitInvoiceStrings(c, [&](const std::string &path, std::string &value) {
+		auto it = restore.find(path);
+		if (it != restore.end()) {
+			value = it->second;
+		}
+	});
+	WriteRequest request;
+	request.format = x12 ? WriteFormat::X12 : WriteFormat::Edifact;
+	for (auto &d : CompleteInvoice(c, request)) {
+		if (d.severity == Severity::Error) {
+			internal(d.location, "completed again, it fails: " + d.message);
+		}
+	}
 	VisitInvoiceStrings(c, [&](const std::string &path, std::string &value) { recomputed[path] = value; });
 	auto compare = [&](const std::string &path, bool derived) {
 		auto &want = expected[path];
@@ -1376,7 +1406,7 @@ std::vector<Diagnostic> SelfCheckEdi(EdiTarget target, const Invoice &completed,
 			return; // left empty after completion too (a price per 1, the type 380): nothing to compare
 		}
 		Decimal x, y;
-		bool same = want == have || (!written.exact.count(path) && Decimal::Parse(want, x) &&
+		bool same = want == have || ((derived || written.numeric.count(path)) && Decimal::Parse(want, x) &&
 		                             Decimal::Parse(have, y) && x == y);
 		if (!same) {
 			internal(path, path + " is '" + want + "' but reads back as '" + have + "'");

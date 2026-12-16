@@ -79,6 +79,10 @@ CREATE TABLE us_billing AS SELECT
 ATTACH 'build/example-out/partner_state.duckdb' AS partner_state;
 CREATE SEQUENCE IF NOT EXISTS partner_state.isa_control START 42;
 
+-- what will not be sent, and why (none here): these invoices wait until they are fixed
+SELECT CASE WHEN count(*) = 0 THEN 'PASS every invoice passes the X12 check' ELSE error('FAIL x12 check') END
+FROM (SELECT unnest(check_invoice(b, 'x12')) AS p FROM us_billing b) WHERE p.severity = 'error';
+
 CREATE TEMP TABLE ready AS
 SELECT * FROM us_billing b WHERE len(list_filter(check_invoice(b, 'x12'), lambda p: p.severity = 'error')) = 0;
 

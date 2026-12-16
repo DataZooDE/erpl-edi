@@ -224,7 +224,8 @@ none of `+ : ' ?`). Otherwise, and always for X12, a column gives them. X12 cont
 
 - **Never repeat a number.** A sequence in an in-memory database starts again in the next session; keep it in a
   database file. erpl_edi checks for repeats within one COPY only.
-- **Number only what will be written.** `nextval` runs for every row, also for rows that fail, so check first:
+- **Number only what will be written.** `nextval` runs for every row, also for rows that fail, so check first. List
+  what will not be sent and why, then number and write the rest; the listed invoices wait until they are fixed:
 
 ```sql
 CREATE TABLE us_billing AS SELECT
@@ -234,7 +235,19 @@ CREATE TABLE us_billing AS SELECT
 
 ATTACH 'partner_state.duckdb' AS partner_state;
 CREATE SEQUENCE IF NOT EXISTS partner_state.isa_control;
+```
 
+What will not be sent, and why (nothing here):
+
+```sql
+SELECT number, p.rule, p.location, p.message
+FROM (SELECT number, unnest(check_invoice(b, 'x12')) AS p FROM us_billing b)
+WHERE p.severity = 'error';
+```
+
+Number and write the rest:
+
+```sql
 CREATE TEMP TABLE ready AS
 SELECT * FROM us_billing b WHERE len(list_filter(check_invoice(b, 'x12'), lambda p: p.severity = 'error')) = 0;
 
@@ -247,7 +260,9 @@ reason (a file that exists, a full disk) can still leave a gap; partners accept 
 
 **Sending an invoice again** (the partner lost it, or rejected the interchange) needs a new interchange reference:
 translators reject a reference they have seen as a duplicate. For EDIFACT, where the invoice number is the default
-reference, name `control_column` for the re-send, for example `number || '-2'`.
+reference, name `control_column` for the re-send and take the reference from a second sequence in the same file,
+for example `'R' || nextval('partner_state.resend')`: a suffix on the invoice number can exceed the 14 characters of
+UNB 0020, and comes out the same on the second re-send. For X12 the sequence gives a new number anyway.
 
 ### What EDI has no place for
 
@@ -269,10 +284,10 @@ FROM (SELECT *, '04011000-12345-34' AS buyer_reference FROM partner_billing) b, 
   the remaining amount, or send EDIFACT (`MOA+113`, `MOA+165`).
 - **Text that is too long** for its element (a name over 5 × 35 characters, a note over 5 × 70) is split at spaces
   where EDIFACT allows repeats, otherwise it is `write.not_carried`; `allow_lossy` cuts it. Runs of spaces come back
-  as written.
+  as written when erpl_edi reads the file; a partner's translator may trim the spaces at the end of a piece.
 - **Too many entries** for the message's repeats fail the row with `write.value` on the list: D96A has 10 header
-  `FTX` (the payment terms among them; D01B 99), 15 allowances per line (D01B 30), 10 VAT rates; the X12 810 has 100
-  `NTE`, 25 allowances (`SAC`) per line and per invoice, 10 tax rates.
+  `FTX` (the payment terms among them; D01B 99), 5 notes per line (D01B 99), 15 allowances per line (D01B 30), 10 VAT
+  rates; the X12 810 has 100 `NTE`, 25 allowances (`SAC`) per line and per invoice, 10 tax rates.
 - **Parties** go where the reader finds them again: seller, buyer, delivery and payee as `NAD+SE`, `BY`, `DP`, `PE`
   (X12 `N1*SE`, `BY`, `ST`, `RI`), the others from `other_parties` under their own role. Read files with pairs come
   back as they were: an EDIFACT `NAD+SU` beside `NAD+SE` keeps `SE` in `other_parties`, and so on for `BY`/`IV` and

@@ -161,7 +161,8 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
     control number fails its row; the second row with a control number already used in this COPY fails and names the
     first (`write.envelope`, location `control_column`; X12 numbers compare as numbers, `042` is `42`). A row's content
     is checked first and only a written row takes its number, so a row with content errors names them whatever its
-    number, and which of two rows keeps a number does not depend on thread order. Numbers are never kept by the tool:
+    number and never takes a number from a valid row (of two valid rows with one number, the first to arrive keeps
+    it). Numbers are never kept by the tool:
     uniqueness across COPYs is the user's (guide, example 08 and skill show a sequence in a database file, numbering
     only rows that pass `check_invoice`, and a new reference for a re-sent invoice). Message
     reference UNH 0062 `1`, ST02 `0001`. Envelope problems are listed in the COPY error without the `check_invoice`
@@ -200,10 +201,12 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
     `Number(path, value, digits)`); a table would repeat every call site. The limits are chosen to hold in both
     versions of a target (X12 REF02 30, though 005010 allows 50). Minimums that user data can miss are enforced: X12
     N104 2, N402 2, N403 3, N404 2. A run of spaces survives a split (the extra spaces end a component; the reader does
-    not trim). Repeat limits of the message are checked per list before writing (`Limits()`, from the D96A/D01B
-    directories as Smooks ships them and the oracle's 810 definition): D96A 10 header FTX with the terms (D01B 99), 99
-    NAD, 5 FII, 10 summary TAX, 15 ALC per line (D01B 30); X12 100 NTE, 200 N1 loops, 10 summary TXI, 25 SAC per line
-    and per invoice. A longer list is `write.value` on the list.
+    not trim; a partner's translator may). Repeat limits of the message (from the D96A/D01B directories as Smooks
+    ships them and the oracle's 810 definition): D96A 10 header FTX with the terms (D01B 99), 5 FTX per line (D01B
+    99), 99 NAD, 99 header RFF, 5 FII, 10 summary TAX, 15 ALC per line (D01B 30); X12 100 NTE, 200 N1 loops, 10 summary
+    TXI, 25 SAC per line and per invoice. Lists written in full are checked before writing (`Limits()`); notes,
+    parties and references count the segments actually written (an empty note, an absent main party, a role left out
+    do not count). A longer list is `write.value` on the list.
 
 15. **What is written: one path table.** A table in code gives every model path, per target, one class:
     - *written*: segment, element and position (below);
@@ -262,9 +265,11 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
 17. **Self-check.** Every written interchange is read back with the E1a reader: tokenised, checked with the
     `edi-syntax` and `edi-structure` rules, mapped, and compared with the completed invoice under the path table. Any
     difference is `write.internal` (our bug); user data that would read back differently is caught before, by 13.
-    As built (crew review E1b): carried identifiers and codes are compared as text, other carried values as numbers
-    where both are numbers (`00042` is not `42`, `10.000` is `10`); a *derived* path is compared with the read-back
-    invoice completed again as the writer's was, where that has a value (a wrong `Derived()` claim is caught); list
+    As built (crew review E1b): carried numbers (`Number()`, `Amount()`) are compared by value (`10.000` is `10`),
+    every other carried value as text (`00042` is not `42`, an item name `007` is not `7`); a *derived* path is
+    compared by value with the read-back invoice completed again as the writer's was, after the values `allow_lossy`
+    dropped are put back (they went into the writer's sums), where that has a value; an error in that completion is
+    `write.internal` (a wrong `Derived()` claim is caught); list
     entries are followed to the index they read back at. A property test throws hostile values into random fields
     of real invoices (`ERPL_EDI_PROPERTY_SEED`, `_ROUNDS`): every row is written or fails with named problems, never
     an exception and never `write.internal`.

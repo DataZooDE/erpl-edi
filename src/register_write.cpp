@@ -1130,6 +1130,9 @@ void SetPreparedAt(ClientContext &context, edi::EdiWriteEnvelope &env, const Val
 	string local; // "YYYY-MM-DD HH:MM..."
 	switch (v.type().id()) {
 	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
 	case LogicalTypeId::DATE: {
 		auto cast = v.DefaultTryCastAs(LogicalType::TIMESTAMP);
 		if (!cast || cast->IsNull() || !cast->GetValue<timestamp_t>().IsFinite()) {
