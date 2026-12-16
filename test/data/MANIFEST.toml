@@ -4444,3 +4444,155 @@ path = "test_edi_830_forecast.edi"
 url = "https://raw.githubusercontent.com/dev0088/pyedi830/b9fa5fde2c17f6cb0b1a2402f3f7ff8219814b78/test/test_edi_830_forecast.edi"
 sha256 = "33a227fb1be210b868d5f8ae05b0e505f1444de43140f0f4b1276cf29dc9aee7"
 bytes = 1102
+[source.corpus-zf1]
+repo = "ZUGFeRD/corpus"
+commit = "02d4b5684738cb2d9faac2cec6599dc0e86c16d5"
+licence = "Apache-2.0 (repo); third-party content, provenance mixed"
+mode = "fetch"
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/4s4u/additional-data-sample-1.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/4s4u/additional-data-sample-1.pdf"
+sha256 = "e42098099b27c0523b11eba460b6164718edcb52f921011f43bd177287f96402"
+bytes = 111968
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Intarsys/ZUGFeRD_1p0_BASIC_Einfach.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Intarsys/ZUGFeRD_1p0_BASIC_Einfach.pdf"
+sha256 = "2cea9bb8ffea4031a693baee4cca59203063af9592c7b1b9a0492967d4dfc643"
+bytes = 87894
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Intarsys/ZUGFeRD_1p0_BASIC_Rechnungskorrektur.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Intarsys/ZUGFeRD_1p0_BASIC_Rechnungskorrektur.pdf"
+sha256 = "e07e1d2806389657126ec81bcaeecf3f897b4c9478382962b64147a5ec548054"
+bytes = 112478
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Intarsys/ZUGFeRD_1p0_COMFORT_Einfach.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Intarsys/ZUGFeRD_1p0_COMFORT_Einfach.pdf"
+sha256 = "d4ef7c821871d1a500f14d62bdf18d28773b2805f7bf11231c0c49afa5464972"
+bytes = 90133
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Intarsys/ZUGFeRD_1p0_COMFORT_Haftpflichtversicherung_Versicherungssteuer.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Intarsys/ZUGFeRD_1p0_COMFORT_Haftpflichtversicherung_Versicherungssteuer.pdf"
+sha256 = "e47f76fd2bd93cf87ed9bfd1e4b121d53b22c9cebeecef641aa0c7755f805824"
+bytes = 80504
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Intarsys/ZUGFeRD_1p0_COMFORT_Kraftfahrversicherung_Bruttopreise.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Intarsys/ZUGFeRD_1p0_COMFORT_Kraftfahrversicherung_Bruttopreise.pdf"
+sha256 = "71361ce95adeb2e4c742e10b5c19deb69c0e5ddeb5a5f1ee774b05d39516a9f9"
+bytes = 82384
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Intarsys/ZUGFeRD_1p0_COMFORT_Rabatte.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Intarsys/ZUGFeRD_1p0_COMFORT_Rabatte.pdf"
+sha256 = "d332343aac0b1cab462f078cd1be3333499b02467e1b34d1f3f2155646fcba1b"
+bytes = 102978
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Intarsys/ZUGFeRD_1p0_COMFORT_Rechnungskorrektur.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Intarsys/ZUGFeRD_1p0_COMFORT_Rechnungskorrektur.pdf"
+sha256 = "7cdd04b96a958315e91ed3fe2bfad2bd51b2b2036ce72a18a392755f3d87ed7b"
+bytes = 116930
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Intarsys/ZUGFeRD_1p0_COMFORT_SEPA_Prenotification.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Intarsys/ZUGFeRD_1p0_COMFORT_SEPA_Prenotification.pdf"
+sha256 = "7b652b0bb3b2166b30d4b8ca60a4a690f7bfa6399af3317fcdba3eb01a249b3e"
+bytes = 91348
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Intarsys/ZUGFeRD_1p0_COMFORT_Sachversicherung_berechneter_Steuersatz.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Intarsys/ZUGFeRD_1p0_COMFORT_Sachversicherung_berechneter_Steuersatz.pdf"
+sha256 = "39a17b781e2dcb8e3f76e25e846931717e72feb1bd114dc2e4d0ee85b47d2c2c"
+bytes = 86741
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Intarsys/ZUGFeRD_1p0_EXTENDED_Kostenrechnung.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Intarsys/ZUGFeRD_1p0_EXTENDED_Kostenrechnung.pdf"
+sha256 = "47460b85aebba41905e634413dae59936e9c2fd6a6b5842f0c2cf464bb0d8cc2"
+bytes = 125943
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Intarsys/ZUGFeRD_1p0_EXTENDED_Rechnungskorrektur.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Intarsys/ZUGFeRD_1p0_EXTENDED_Rechnungskorrektur.pdf"
+sha256 = "487e330e99c7b05d9ef08ea1dbe05ea0d90dcbc174f253fd22ff9681a772a285"
+bytes = 118457
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Intarsys/ZUGFeRD_1p0_EXTENDED_Warenrechnung.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Intarsys/ZUGFeRD_1p0_EXTENDED_Warenrechnung.pdf"
+sha256 = "12aa68d6ce97466f7caf24e31c00ce7620942194e62e7a8d89571f92a7ad3ddb"
+bytes = 129342
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Konik/acme_invoice-42_ZUGFeRD.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Konik/acme_invoice-42_ZUGFeRD.pdf"
+sha256 = "a3b700e2db9b61ff8400e9d98aeeca9a8c547fcceb850d11d0a509dbeaadc148"
+bytes = 115940
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Mustangproject/MustangGnuaccountingBeispielRE-20140519_499.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Mustangproject/MustangGnuaccountingBeispielRE-20140519_499.pdf"
+sha256 = "0975c742745fd9aca3811df9b9201d921039436ae2c3fac2039b2496e34fc6b1"
+bytes = 171246
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Mustangproject/MustangGnuaccountingBeispielRE-20140522_501.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Mustangproject/MustangGnuaccountingBeispielRE-20140522_501.pdf"
+sha256 = "c2b40afc0fb0fb680064857ee5b29699bcd86f97fa85a9e0e189cc4355505b78"
+bytes = 171019
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Mustangproject/MustangGnuaccountingBeispielRE-20140703_502.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Mustangproject/MustangGnuaccountingBeispielRE-20140703_502.pdf"
+sha256 = "c1b950edb7bfacaae6d1f803b6aca4eb6d7ac03e698bb0d6fb801af7b86cf522"
+bytes = 171897
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Mustangproject/MustangGnuaccountingBeispielRE-20150613_503.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Mustangproject/MustangGnuaccountingBeispielRE-20150613_503.pdf"
+sha256 = "20aaa920b0f712bfa77b3b53529ffcbfb792bcc6fd48a48a7e1ca9f975f3fe51"
+bytes = 178126
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Mustangproject/MustangGnuaccountingBeispielRE-20151008_504.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Mustangproject/MustangGnuaccountingBeispielRE-20151008_504.pdf"
+sha256 = "1dea8011f7b349a98e998c98a754d781698ddf489f99142ab125d5beb73dcf70"
+bytes = 162908
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Mustangproject/MustangGnuaccountingBeispielRE-20151008_504new.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Mustangproject/MustangGnuaccountingBeispielRE-20151008_504new.pdf"
+sha256 = "0c79f3911564ace7bd354e29ea1c1d1740f3affd3ee346db4ca82eb20c5cbb5e"
+bytes = 163278
+
+[[file]]
+source = "corpus-zf1"
+path = "correct/Mustangproject/MustangGnuaccountingBeispielRE-20170509_505.pdf"
+url = "https://raw.githubusercontent.com/ZUGFeRD/corpus/02d4b5684738cb2d9faac2cec6599dc0e86c16d5/ZUGFeRDv1/correct/Mustangproject/MustangGnuaccountingBeispielRE-20170509_505.pdf"
+sha256 = "f99da68ff2f5fc97a30d183e972bc560987e9116c22c9de0adb6cb794e3505ff"
+bytes = 163575

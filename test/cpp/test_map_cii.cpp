@@ -663,18 +663,6 @@ TEST_CASE("CII robustness: wrong root and missing structure", "[map][cii][hostil
 			CHECK(e.diag.rule == "map.root");
 		}
 	}
-	SECTION("ZUGFeRD 1.0 is rejected by name") {
-		auto files = ListXml("test/data/committed/akretion/xml", "zugferd-basic.xml");
-		REQUIRE(files.size() == 1);
-		std::vector<Diagnostic> w;
-		try {
-			MapFile(files[0], w);
-			FAIL("expected map.root");
-		} catch (EdiError &e) {
-			CHECK(e.diag.rule == "map.root");
-			CHECK(e.diag.message.find("ZUGFeRD 1.0") != std::string::npos);
-		}
-	}
 	SECTION("no ExchangedDocument, no transaction") {
 		std::string xml = "<rsm:CrossIndustryInvoice xmlns:rsm=\"urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100\"/>";
 		std::vector<Diagnostic> w;
