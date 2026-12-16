@@ -686,6 +686,18 @@ TEST_CASE("EDI: the self-check compares identifiers exactly and derived values t
 	auto found = SelfCheckEdi(EdiTarget::Edifact, o.invoice, bad);
 	REQUIRE(found.size() == 1);
 	CHECK(found[0].location == "number");
+	// text compares as text too: an item name '007' that reads back as '7' is named
+	auto t = Billing();
+	t.lines[0].item.name = "007";
+	auto ot = WriteEdiInvoice(t, Edifact(), EdifactEnvelope());
+	REQUIRE(ot.ok());
+	auto wt = WriteEdifact(ot.invoice, EdifactEnvelope(), false);
+	auto imd = wt.payload.find(":::007'");
+	REQUIRE(imd != std::string::npos);
+	wt.payload.replace(imd, 7, ":::7'");
+	auto named = SelfCheckEdi(EdiTarget::Edifact, ot.invoice, wt);
+	REQUIRE(named.size() == 1);
+	CHECK(named[0].location == "lines[1].item.name");
 
 	// a value the writer leaves to the reader (Derived) must come back when the read invoice is completed: the X12
 	// 810 has no line total, the lines say it. An invoice that claims another line total than its lines is named.

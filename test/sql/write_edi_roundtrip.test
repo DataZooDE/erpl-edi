@@ -208,12 +208,13 @@ WHERE l.was IS DISTINCT FROM l.now
 ----
 0
 
-# the check bites: a changed first-line quantity, which no file reported, is found in each file
+# the check bites: a changed first-line quantity, which no file reported, is found in every file that has one
 statement ok
 UPDATE leaves SET now = now || '1' WHERE k = '$.lines[0].quantity' AND now IS NOT NULL;
 
 query I
-SELECT count(DISTINCT l.filename) >= 30 FROM leaves l JOIN xml_pairs p USING (filename)
+SELECT count(DISTINCT l.filename) = (SELECT count(DISTINCT filename) FROM leaves WHERE k = '$.lines[0].quantity' AND now IS NOT NULL)
+FROM leaves l JOIN xml_pairs p USING (filename)
 WHERE l.was IS DISTINCT FROM l.now AND l.k = '$.lines[0].quantity'
   AND NOT coalesce(list_bool_or(list_transform(p.problems, lambda q: l.k = jpath(q.location)
       OR starts_with(l.k, jpath(q.location) || '.') OR starts_with(l.k, jpath(q.location) || '['))), false);

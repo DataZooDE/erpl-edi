@@ -6,11 +6,7 @@
 
 require erpl_edi
 
-# prepared_at without a zone is local time, as UNB and ISA/GS carry it: the session's TimeZone (ICU)
-require icu
-
-statement ok
-SET TimeZone = 'Europe/Berlin';
+# prepared_at in the session's zone (TIMESTAMPTZ, text, the default): write_edi_timezone.test, which needs ICU
 
 # ---- the guide 05 billing tables (examples/05_billing_to_xrechnung.sql) -----------------------------------------
 
@@ -109,11 +105,11 @@ SELECT count(*) FROM validate_document('{TEST_DIR}/edi/*.edi') WHERE severity <>
 ----
 0
 
-# D01B, a test interchange, prepared_at as TIMESTAMPTZ: 09:30 at +01:00 is 09:30 in Berlin, the session's zone
+# D01B, a test interchange, prepared_at as a TIMESTAMP: local time, written as given
 statement ok
 COPY (SELECT * FROM billing WHERE number = 'RE-2026-0101') TO '{TEST_DIR}/edi_d01b' (FORMAT edifact,
       sender '4012345000009', receiver '4098765000002', version 'D01B', test_indicator true,
-      prepared_at TIMESTAMPTZ '2026-12-16 09:30:00+01');
+      prepared_at TIMESTAMP '2026-12-16 09:30');
 
 query I
 SELECT content[1:102] = 'UNA:+.? ''UNB+UNOC:3+4012345000009+4098765000002+261216:0930+RE-2026-0101++++++1''UNH+1+INVOIC:D:01B:UN'''::BLOB
@@ -183,38 +179,15 @@ FROM read_blob('{TEST_DIR}/edi_ack/RE-2026-0101.edi');
 ----
 true
 
-# prepared_at in another session zone: a TIMESTAMPTZ and a text with an offset are converted to it, a text
-# without one is taken in it, a TIMESTAMP is written as given
+# the other timestamp types are timestamps too (written as given)
 statement ok
-SET TimeZone = 'America/New_York';
+COPY (SELECT * FROM billing WHERE number = 'RE-2026-0101') TO '{TEST_DIR}/edi_ms' (FORMAT edifact,
+      sender 'A', receiver 'B', prepared_at TIMESTAMP_MS '2026-12-16 08:30:59.123');
 
-statement ok
-COPY (SELECT * FROM billing WHERE number = 'RE-2026-0101') TO '{TEST_DIR}/edi_ny1' (FORMAT edifact,
-      sender 'A', receiver 'B', prepared_at TIMESTAMPTZ '2026-12-16 09:30:00+01');
-
-statement ok
-COPY (SELECT * FROM billing WHERE number = 'RE-2026-0101') TO '{TEST_DIR}/edi_ny2' (FORMAT edifact,
-      sender 'A', receiver 'B', prepared_at '2026-12-16 10:00+01');
-
-statement ok
-COPY (SELECT * FROM billing WHERE number = 'RE-2026-0101') TO '{TEST_DIR}/edi_ny3' (FORMAT edifact,
-      sender 'A', receiver 'B', prepared_at '2026-12-16 10:00');
-
-statement ok
-COPY (SELECT * FROM billing WHERE number = 'RE-2026-0101') TO '{TEST_DIR}/edi_ny4' (FORMAT edifact,
-      sender 'A', receiver 'B', prepared_at TIMESTAMP '2026-12-16 08:30');
-
-# 08:30 UTC is 03:30 in New York; 10:00 at +01:00 is 04:00
 query I
-SELECT split_part(decode(content[1:60]), '+', 6) FROM read_blob('{TEST_DIR}/edi_ny*/RE-2026-0101.edi') ORDER BY filename;
+SELECT split_part(decode(content[1:60]), '+', 6) FROM read_blob('{TEST_DIR}/edi_ms/RE-2026-0101.edi');
 ----
-261216:0330
-261216:0400
-261216:1000
 261216:0830
-
-statement ok
-SET TimeZone = 'Europe/Berlin';
 
 # a time the envelope cannot hold is refused at bind: infinity, before year 1, after 9999
 statement error
@@ -251,7 +224,62 @@ COPY (SELECT * REPLACE ('RE-2026-0101-LONG' AS number) FROM billing WHERE number
 ----
 <REGEX>:[\s\S]*RE-2026-0101-LONG[\s\S]*control_column[\s\S]*
 
+# an EN 16931 invoice with VAT to a US partner, with allow_lossy: X12 has no VAT category and no VAT on an allowance;
+# both are dropped and named, and the 810 is written (10 x 249.00 - 10.00 = 2480.00, VAT 19 % on it 471.20)
+statement ok
+COPY (SELECT * REPLACE ([struct_update(lines[1], vat := {'category': 'S', 'rate': 19})] AS lines),
+             [{'is_charge': false, 'amount': 10.00, 'vat_category': 'S', 'vat_rate': 19, 'reason': 'Rabatt'}] AS allowances_charges,
+             7 AS ctl
+      FROM us_billing) TO '{TEST_DIR}/x12_vat'
+     (FORMAT x12, sender 'ACMEPUMPS', sender_scheme 'ZZ', receiver '123456789', receiver_scheme '01', control_column 'ctl',
+      allow_lossy true);
+
+query II
+SELECT totals.payable, totals.tax FROM read_invoice('{TEST_DIR}/x12_vat/*.x12');
+----
+2951.20	471.20
+
 # ---- story 3: what cannot be written is named before anything is written --------------------------------------
+
+# a row whose content fails does not take its control number from a valid row (in any order), and a row with both
+# kinds of problem names both
+statement error
+COPY (SELECT * REPLACE (struct_update(seller, name := 'Acme Pumps €') AS seller), 5 AS ctl FROM us_billing
+      UNION ALL SELECT * REPLACE ('INV-2026-0043' AS number), 5 AS ctl FROM us_billing) TO '{TEST_DIR}/x12_order'
+     (FORMAT x12, sender 'ACMEPUMPS', sender_scheme 'ZZ', receiver '123456789', receiver_scheme '01', control_column 'ctl');
+----
+<REGEX>:[\s\S]*seller.name[\s\S]*
+
+statement error
+COPY (SELECT * REPLACE (struct_update(seller, name := 'Acme Pumps €') AS seller), 5 AS ctl FROM us_billing
+      UNION ALL SELECT * REPLACE ('INV-2026-0043' AS number), 5 AS ctl FROM us_billing) TO '{TEST_DIR}/x12_order'
+     (FORMAT x12, sender 'ACMEPUMPS', sender_scheme 'ZZ', receiver '123456789', receiver_scheme '01', control_column 'ctl');
+----
+<!REGEX>:[\s\S]*already used[\s\S]*
+
+statement error
+COPY (SELECT * REPLACE (struct_update(seller, name := 'Acme Pumps €') AS seller), NULL::INT AS ctl FROM us_billing) TO '{TEST_DIR}/x12_both'
+     (FORMAT x12, sender 'ACMEPUMPS', sender_scheme 'ZZ', receiver '123456789', receiver_scheme '01', control_column 'ctl');
+----
+<REGEX>:[\s\S]*(seller.name[\s\S]*control_column is NULL|control_column is NULL[\s\S]*seller.name)[\s\S]*
+
+# a control number that cannot be one fails its row; nothing is written with a stand-in
+statement error
+COPY (SELECT *, '1234567890' AS ctl FROM us_billing) TO '{TEST_DIR}/x12_long'
+     (FORMAT x12, sender 'ACMEPUMPS', sender_scheme 'ZZ', receiver '123456789', receiver_scheme '01', control_column 'ctl');
+----
+<REGEX>:[\s\S]*1234567890[\s\S]*1 to 999999999[\s\S]*
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/x12_long/*');
+----
+0
+
+# group ids are X12's
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/gs' (FORMAT edifact, sender 'A', receiver 'B', group_sender 'APP');
+----
+<REGEX>:[\s\S]*group_sender is for FORMAT x12[\s\S]*
 
 # X12 has no default control number (the invoice number is rarely digits): the error shows how to make one
 statement error
