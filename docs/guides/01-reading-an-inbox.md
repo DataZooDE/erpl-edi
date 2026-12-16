@@ -56,7 +56,7 @@ A file renamed to `.txt` is detected the same way.
 | `peppol` | UBL with the Peppol BIS Billing 3 customization |
 | `cii`, `ubl` | the syntax is known; the specification is something else (`specification_id` shows it) |
 | `order-x` | a Factur-X style order (detected; mapping comes with the order class) |
-| `ksef` | a Polish KSeF FA invoice (detected; mapping comes in a later release) |
+| `ksef` | a Polish KSeF invoice: FA(3) is read ([guide 08](08-ksef.md)); FA(2), the structure before February 2026, is detected and kept in `raw` (`map.not_yet`) |
 | `none` | a PDF without an e-invoice |
 | `unknown` | well-formed XML that is not a business document we know |
 

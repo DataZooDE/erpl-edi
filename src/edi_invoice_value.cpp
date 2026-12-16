@@ -68,6 +68,11 @@ public:
 		return s.empty() ? Value(LogicalType::VARCHAR) : Value(ValidUtf8(s));
 	}
 
+	//! A tri-state flag of the model: "true", "false", or "" (NULL).
+	static Value Bool(const std::string &s) {
+		return s == "true" ? Value::BOOLEAN(true) : s == "false" ? Value::BOOLEAN(false) : Value(LogicalType::BOOLEAN);
+	}
+
 	static Value Strings(const std::vector<std::string> &items) {
 		vector<Value> v;
 		for (auto &s : items) {
@@ -279,6 +284,132 @@ Value AllowanceCharges(Builder &b, const LogicalType &list_type, const std::vect
 	return Builder::List(list_type, std::move(v));
 }
 
+Value VatAmounts(Builder &b, const LogicalType &list_type, const std::vector<edi::KsefVatAmount> &items,
+                 const std::string &path) {
+	auto &t = ListType::GetChildType(list_type);
+	vector<Value> v;
+	for (size_t i = 0; i < items.size(); i++) {
+		auto p = Idx(path, i);
+		v.push_back(Builder::Struct(t, {{"category", Builder::Str(items[i].category)},
+		                                {"rate", b.Dec(items[i].rate, Builder::Child(t, "rate"), p + ".rate")},
+		                                {"taxable", b.Dec(items[i].taxable, Builder::Child(t, "taxable"), p + ".taxable")},
+		                                {"tax", b.Dec(items[i].tax, Builder::Child(t, "tax"), p + ".tax")}}));
+	}
+	return Builder::List(list_type, std::move(v));
+}
+
+Value AmountReasons(Builder &b, const LogicalType &list_type, const std::vector<edi::KsefAmountReason> &items,
+                    const std::string &path) {
+	auto &t = ListType::GetChildType(list_type);
+	vector<Value> v;
+	for (size_t i = 0; i < items.size(); i++) {
+		v.push_back(Builder::Struct(t, {{"amount", b.Dec(items[i].amount, Builder::Child(t, "amount"), Idx(path, i) + ".amount")},
+		                                {"reason", Builder::Str(items[i].reason)}}));
+	}
+	return Builder::List(list_type, std::move(v));
+}
+
+//! The ksef column (ADR 0009 decision 9); NULL when every field is (every format but KSeF).
+Value KsefValue(Builder &b, const LogicalType &T, const edi::KsefInvoice &k) {
+	using B = Builder;
+	auto &an_t = B::Child(T, "annotations");
+	auto &a = k.annotations;
+	auto annotations = B::Struct(an_t, {{"cash_accounting", B::Bool(a.cash_accounting)},
+	                                    {"self_billing", B::Bool(a.self_billing)},
+	                                    {"reverse_charge", B::Bool(a.reverse_charge)},
+	                                    {"split_payment", B::Bool(a.split_payment)},
+	                                    {"triangular", B::Bool(a.triangular)},
+	                                    {"new_transport", B::Bool(a.new_transport)},
+	                                    {"margin_scheme", B::Str(a.margin_scheme)},
+	                                    {"exemption_basis_act", B::Str(a.exemption_basis_act)},
+	                                    {"exemption_basis_directive", B::Str(a.exemption_basis_directive)},
+	                                    {"exemption_basis_other", B::Str(a.exemption_basis_other)}});
+	auto &adv_t = B::Child(T, "advance");
+	auto &inv_t = B::Child(adv_t, "invoices");
+	vector<Value> invoices;
+	for (auto &r : k.advance.invoices) {
+		invoices.push_back(B::Struct(ListType::GetChildType(inv_t), {{"number", B::Str(r.number)}, {"ksef_number", B::Str(r.ksef_number)}}));
+	}
+	auto &part_t = B::Child(adv_t, "partial");
+	auto &part_e = ListType::GetChildType(part_t);
+	vector<Value> partial;
+	for (size_t i = 0; i < k.advance.partial.size(); i++) {
+		auto &z = k.advance.partial[i];
+		auto p = Idx("ksef.advance.partial", i);
+		partial.push_back(B::Struct(part_e, {{"date", b.Date(z.date, p + ".date")},
+		                                     {"amount", b.Dec(z.amount, B::Child(part_e, "amount"), p + ".amount")},
+		                                     {"exchange_rate", b.Dec(z.exchange_rate, B::Child(part_e, "exchange_rate"), p + ".exchange_rate")}}));
+	}
+	auto advance = B::Struct(adv_t, {{"invoices", B::List(inv_t, std::move(invoices))},
+	                                 {"partial", B::List(part_t, std::move(partial))},
+	                                 {"vat", VatAmounts(b, B::Child(adv_t, "vat"), k.advance.vat, "ksef.advance.vat")}});
+	auto &pay_t = B::Child(T, "payment");
+	auto &pp_t = B::Child(pay_t, "partial");
+	auto &pp_e = ListType::GetChildType(pp_t);
+	vector<Value> paid_parts;
+	for (size_t i = 0; i < k.payment.partial.size(); i++) {
+		auto &z = k.payment.partial[i];
+		auto p = Idx("ksef.payment.partial", i);
+		paid_parts.push_back(B::Struct(pp_e, {{"amount", b.Dec(z.amount, B::Child(pp_e, "amount"), p + ".amount")},
+		                                      {"date", b.Date(z.date, p + ".date")},
+		                                      {"means", B::Str(z.means)}}));
+	}
+	auto &fa_t = B::Child(pay_t, "factor_accounts");
+	vector<Value> factor;
+	for (auto &acc : k.payment.factor_accounts) {
+		factor.push_back(B::Struct(ListType::GetChildType(fa_t), {{"iban", B::Str(acc.iban)},
+		                                                          {"account_number", B::Str(acc.account_number)},
+		                                                          {"bic", B::Str(acc.bic)},
+		                                                          {"name", B::Str(acc.name)}}));
+	}
+	auto payment = B::Struct(pay_t, {{"paid", B::Bool(k.payment.paid)},
+	                                 {"paid_date", b.Date(k.payment.paid_date, "ksef.payment.paid_date")},
+	                                 {"partial", B::List(pp_t, std::move(paid_parts))},
+	                                 {"link", B::Str(k.payment.link)},
+	                                 {"ipksef", B::Str(k.payment.ipksef)},
+	                                 {"factor_accounts", B::List(fa_t, std::move(factor))},
+	                                 {"discount_terms", B::Str(k.payment.discount_terms)},
+	                                 {"discount_amount", B::Str(k.payment.discount_amount)}});
+	auto &set_t = B::Child(T, "settlement");
+	auto settlement = B::Struct(set_t, {{"charges", AmountReasons(b, B::Child(set_t, "charges"), k.settlement.charges, "ksef.settlement.charges")},
+	                                    {"deductions", AmountReasons(b, B::Child(set_t, "deductions"), k.settlement.deductions,
+	                                                                 "ksef.settlement.deductions")}});
+	auto &pln_t = B::Child(T, "vat_pln");
+	auto &pln_e = ListType::GetChildType(pln_t);
+	vector<Value> pln;
+	for (size_t i = 0; i < k.vat_pln.size(); i++) {
+		auto p = Idx("ksef.vat_pln", i);
+		pln.push_back(B::Struct(pln_e, {{"category", B::Str(k.vat_pln[i].category)},
+		                                {"rate", b.Dec(k.vat_pln[i].rate, B::Child(pln_e, "rate"), p + ".rate")},
+		                                {"tax", b.Dec(k.vat_pln[i].tax, B::Child(pln_e, "tax"), p + ".tax")}}));
+	}
+	return B::Struct(
+	    T, {{"kind", B::Str(k.kind)},
+	        {"generated_at", b.Timestamp(k.generated_at, "ksef.generated_at")},
+	        {"system_info", B::Str(k.system_info)},
+	        {"issue_place", B::Str(k.issue_place)},
+	        {"annotations", std::move(annotations)},
+	        {"buyer_jst", B::Bool(k.buyer_jst)},
+	        {"buyer_vat_group", B::Bool(k.buyer_vat_group)},
+	        {"buyer_customer_number", B::Str(k.buyer_customer_number)},
+	        {"buyer_id", B::Str(k.buyer_id)},
+	        {"seller_status", B::Str(k.seller_status)},
+	        {"seller_eori", B::Str(k.seller_eori)},
+	        {"buyer_eori", B::Str(k.buyer_eori)},
+	        {"correction", B::Struct(B::Child(T, "correction"), {{"reason", B::Str(k.correction.reason)},
+	                                                             {"type", B::Str(k.correction.type)},
+	                                                             {"period", B::Str(k.correction.period)}})},
+	        {"advance", std::move(advance)},
+	        {"remaining", VatAmounts(b, B::Child(T, "remaining"), k.remaining, "ksef.remaining")},
+	        {"payment", std::move(payment)},
+	        {"settlement", std::move(settlement)},
+	        {"exchange_rate", b.Dec(k.exchange_rate, B::Child(T, "exchange_rate"), "ksef.exchange_rate")},
+	        {"vat_pln", B::List(pln_t, std::move(pln))},
+	        {"fiscal_receipt", B::Bool(k.fiscal_receipt)},
+	        {"related_parties", B::Bool(k.related_parties)},
+	        {"excise_refund", B::Bool(k.excise_refund)}});
+}
+
 } // namespace
 
 //! The core fields an invoice cannot be booked without. A NULL one is a map.missing warning (unless a
@@ -353,7 +484,8 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 		auto &p = inv.preceding_invoices[i];
 		preceding.push_back(B::Struct(ListType::GetChildType(prec_t),
 		                              {{"number", B::Str(p.number)},
-		                               {"issue_date", b.Date(p.issue_date, Idx("preceding_invoices", i) + ".issue_date")}}));
+		                               {"issue_date", b.Date(p.issue_date, Idx("preceding_invoices", i) + ".issue_date")},
+		                               {"ksef_number", B::Str(p.ksef_number)}}));
 	}
 
 	auto &notes_t = B::Child(T, "notes");
@@ -365,9 +497,18 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 
 	auto &other_t = B::Child(T, "other_parties");
 	vector<Value> others;
-	for (auto &o : inv.other_parties) {
+	for (size_t i = 0; i < inv.other_parties.size(); i++) {
+		auto &o = inv.other_parties[i];
 		auto &t = ListType::GetChildType(other_t);
-		others.push_back(B::Struct(t, {{"role", B::Str(o.role)}, {"party", PartyValue(B::Child(t, "party"), o.party)}}));
+		auto &kt = B::Child(t, "ksef");
+		auto ksef = B::Struct(kt, {{"role_code", B::Str(o.ksef.role_code)},
+		                           {"role_text", B::Str(o.ksef.role_text)},
+		                           {"share", b.Dec(o.ksef.share, B::Child(kt, "share"), Idx("other_parties", i) + ".ksef.share")},
+		                           {"customer_number", B::Str(o.ksef.customer_number)},
+		                           {"buyer_id", B::Str(o.ksef.buyer_id)}});
+		others.push_back(B::Struct(t, {{"role", B::Str(o.role)},
+		                               {"party", PartyValue(B::Child(t, "party"), o.party)},
+		                               {"ksef", std::move(ksef)}}));
 	}
 
 	auto &pay_t = B::Child(T, "payment");
@@ -433,6 +574,21 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 		}
 		auto &l = inv.lines[i];
 		auto p = Idx("lines", i);
+		auto &lk_t = B::Child(line_t, "ksef");
+		auto lk_dec = [&](const std::string &v, const char *name) {
+			return b.Dec(v, B::Child(lk_t, name), p + ".ksef." + name);
+		};
+		auto line_ksef = B::Struct(lk_t, {{"gtu", B::Str(l.ksef.gtu)},
+		                                  {"procedure", B::Str(l.ksef.procedure)},
+		                                  {"annex15", B::Bool(l.ksef.annex15)},
+		                                  {"supply", B::Str(l.ksef.supply)},
+		                                  {"oss", B::Bool(l.ksef.oss)},
+		                                  {"excise_amount", lk_dec(l.ksef.excise_amount, "excise_amount")},
+		                                  {"vat_amount", lk_dec(l.ksef.vat_amount, "vat_amount")},
+		                                  {"gross_price", lk_dec(l.ksef.gross_price, "gross_price")},
+		                                  {"gross_amount", lk_dec(l.ksef.gross_amount, "gross_amount")},
+		                                  {"exchange_rate", lk_dec(l.ksef.exchange_rate, "exchange_rate")},
+		                                  {"before_correction", B::Bool(l.ksef.before_correction)}});
 		vector<Value> attrs;
 		for (auto &a : l.item.attributes) {
 			attrs.push_back(B::Struct(ListType::GetChildType(attr_t), {{"name", B::Str(a.name)}, {"value", B::Str(a.value)}}));
@@ -475,7 +631,8 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 		                                 {"classifications", B::List(class_t, std::move(classes))},
 		                                 {"attributes", B::List(attr_t, std::move(attrs))}})},
 		     {"allowances_charges", AllowanceCharges(b, B::Child(line_t, "allowances_charges"), l.allowances_charges,
-		                                             p + ".allowances_charges")}}));
+		                                             p + ".allowances_charges")},
+		     {"ksef", std::move(line_ksef)}}));
 	}
 
 	auto &att_t = B::Child(T, "attachments");
@@ -530,7 +687,8 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 	        {"vat_breakdown", B::List(vat_t, std::move(vat))},
 	        {"totals", std::move(totals)},
 	        {"lines", B::List(lines_t, std::move(lines))},
-	        {"attachments", B::List(att_t, std::move(attachments))}});
+	        {"attachments", B::List(att_t, std::move(attachments))},
+	        {"ksef", KsefValue(b, B::Child(T, "ksef"), inv.ksef)}});
 	MissingCoreFields(result, T, warnings);
 	if (result.IsNull()) {
 		// An invoice row always has its columns; an all-empty invoice is a struct of NULLs.

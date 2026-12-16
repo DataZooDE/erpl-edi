@@ -80,6 +80,7 @@ It is part of the [erpl](https://erpl.io) family, next to
 | Structural (XSD) validation: CII profiles, XRechnung, UBL 2.1 (`validate_document`, `document_valid`) | ✅ |
 | Write XRechnung (UBL, CII), Peppol BIS, EN 16931 UBL and CII (`COPY … (FORMAT xrechnung)`, `to_xrechnung`, `check_invoice`); every file accepted by KoSIT and Mustang in `make oracle` | ✅ |
 | Write ZUGFeRD / Factur-X PDF/A-3b (`COPY … (FORMAT zugferd)`, `to_zugferd_pdf`): EN 16931, XRechnung, EXTENDED; accepted by veraPDF and Mustang | ✅ |
+| Read KSeF FA(3) into the same model, with a `ksef` column for what EN 16931 has not ([guide 08](docs/guides/08-ksef.md)); FA(2) detected | ✅ |
 | Write KSeF, XAdES | planned |
 | Read EDIFACT INVOIC and X12 810 into the same invoice model; `edi_segments()`; envelope checks in `validate_document` | ✅ |
 | Write EDIFACT INVOIC (D96A, D01B) and X12 810 (004010, 005010) (`COPY … (FORMAT edifact \| x12)`); accepted by Smooks and stupidedi in `make oracle` | ✅ |
@@ -269,6 +270,7 @@ documented and which are still assumptions.
 | [06 EDIFACT and X12](docs/guides/06-edi.md) | INVOIC and 810 in `read_invoice`, how values are found, `edi_segments()`, partner quirks, envelope checks; writing INVOIC and 810 with `COPY` |
 | [07 ZUGFeRD PDFs](docs/guides/07-zugferd-pdf.md) | billing tables to ZUGFeRD / Factur-X PDF/A-3: profiles, language, logo, fonts, `to_zugferd_pdf`, own Typst templates and their limits |
 | [08 Orders and despatch advices](docs/guides/08-orders-and-despatch.md) | `read_order`, `read_order_change`, `read_order_response`, `read_despatch_advice`, `read_delivery_schedule` (preview): roles, confirmations, packages and SSCCs per line, units, the 830 week recipe, the parked messages |
+| [08 KSeF](docs/guides/08-ksef.md) | Polish KSeF FA(3) invoices: the columns, corrections, advance and final invoices, the `ksef` column |
 | [Contracts (developers)](docs/dev/CONTRACTS.md) | layers, limits, the raw view, errors, network policy |
 | [Fixture sources](docs/dev/FIXTURE-SOURCES.md) | where every test file comes from, and its licence |
 

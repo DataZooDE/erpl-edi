@@ -120,7 +120,7 @@ error row (`limit.cancelled` is the core's internal name for it).
 | `map.card_number` | the card number is not masked (more than ten plain digits, or characters that are not ASCII); `payment.card.masked_number` keeps the last four digits (`raw` still has the source text) | tell the sender: an invoice must not contain it |
 | `map.other_tax` | a tax that is not VAT, e.g. an excise duty. It is not in `vat_breakdown` or the VAT fields, because it must not look like VAT | read it from `raw`; check the totals by hand |
 | `map.base64` | an embedded attachment is not valid base64; its `content` is NULL | ask the sender |
-| `map.not_yet` | a format we detect but cannot map yet (ZUGFeRD 1.0, KSeF, CII Order-X, the parked EDIFACT ORDRSP, ORDCHG, DELFOR, DELJIT, RECADV and X12 860, 861, 862); in `read_document` the `status` is `unmapped`; the source tree is in `raw` | read the fields you need from `raw` |
+| `map.not_yet` | a format we detect but cannot map yet (KSeF FA(2), CII Order-X, the parked EDIFACT ORDRSP, ORDCHG, DELFOR, DELJIT, RECADV and X12 860, 861, 862); in `read_document` the `status` is `unmapped`; the source tree is in `raw` | read the fields you need from `raw` |
 | `read.not_an_invoice` | `read_invoice` read a document that is not an invoice (a PDF without an e-invoice, an order) | nothing: it is in the inbox, but not an invoice |
 | `read.not_a_despatch_advice` | `read_despatch_advice` read a document that is not a despatch advice (an invoice, an order) | nothing: read it with the reader of its class (`read_document` shows the class) |
 | `read.not_an_order` | `read_order` read a document that is not an order (an invoice, an order change, an ASN) | nothing: read it with the reader of its class (`read_document` shows the class) |
@@ -133,6 +133,17 @@ error row (`limit.cancelled` is the core's internal name for it).
 | `pdf.multiple_candidates` | the PDF carries more than one e-invoice attachment; the best-ranked one was read | `pdf_attachments()` lists them all |
 | `pdf.xmp_profile` | the PDF's XMP metadata names another profile than the XML | the XML wins; tell the sender their PDF metadata is inconsistent |
 | `pdf.hybrid_override` | a hybrid-reference PDF whose two cross-reference sections disagree; read as PDF 1.5 readers do | other readers may see a different file: treat with care |
+
+## KSeF
+
+What the KSeF reader reports besides the warnings above ([08 KSeF](08-ksef.md)):
+
+| Rule | Means | What to do |
+|---|---|---|
+| `map.ksef_rate` | a bucket's rate could not be found: no line, no `P_12Z` and no rate of the bucket fits `P_14`/`P_13`; `rate` is NULL | read the rate from the lines in `raw`, or ask the sender |
+| `map.totals` | as above; in KSeF also when `Rozliczenie/DoZaplaty` is not `P_15` minus the prepaid amount (other charges or deductions, which are in `ksef.settlement`) | check `ksef.settlement` before you pay |
+| `map.assumed` | info: a line's `P_10` (discount) only adds up per unit, so it was taken as quantity × `P_10` | check the line |
+| `map.not_carried` | info: an element without a column (`Zalacznik`, `Zamowienie`, `Rejestry`, `Transport`, a GLN …), once per element path | read it from `raw` |
 
 ## EDIFACT and X12
 
