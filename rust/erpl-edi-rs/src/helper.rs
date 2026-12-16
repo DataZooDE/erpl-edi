@@ -142,7 +142,8 @@ pub fn render(dir: &Path, req: &Request, output_cap: u64) -> Result<Outcome, Fai
     sys::limit(&mut cmd, output_cap);
     let started = Instant::now();
     let mut child = cmd.spawn().map_err(|e| spawn_failure(dir, e))?;
-    let job = sys::contain(&child).map_err(|e| {
+    // Held until the function returns, after the helper has been waited for (Windows: closing it kills the job).
+    let _job = sys::contain(&child).map_err(|e| {
         let _ = child.kill();
         let _ = child.wait();
         Failure::internal(format!("cannot limit the render helper: {e}"))
@@ -164,7 +165,6 @@ pub fn render(dir: &Path, req: &Request, output_cap: u64) -> Result<Outcome, Fai
     let err_t = std::thread::spawn(move || read_capped(stderr, STDERR_CAP));
 
     let (status, timed_out) = wait_with_deadline(&mut child, started + WALL_LIMIT);
-    drop(job);
     let _ = writer.join();
     let (pdf, too_big) = out_t.join().unwrap_or_default();
     let (err, _) = err_t.join().unwrap_or_default();

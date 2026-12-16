@@ -1,18 +1,11 @@
 //! Reading the invoice JSON (edi::InvoiceToJson) tolerantly, with model paths.
 //!
-//! Absent values are omitted by the writer; unknown keys are ignored here. Every value is read through a [`Node`]
+//! Absent values are omitted by the writer; unknown keys are ignored here. Every value is read through an [`At`]
 //! that knows its model path ("lines[2].item.name", 1-based list positions), so the pre-check can name the field.
 
 use serde_json::Value;
 
 /// A value of the invoice JSON and its model path.
-#[derive(Clone, Copy)]
-pub struct Node<'a> {
-    pub value: Option<&'a Value>,
-    path: &'a str,
-}
-
-/// Owned path + node, so that child paths can be built.
 pub struct At<'a> {
     pub value: Option<&'a Value>,
     pub path: String,
@@ -21,10 +14,6 @@ pub struct At<'a> {
 impl<'a> At<'a> {
     pub fn root(v: &'a Value) -> At<'a> {
         At { value: Some(v), path: String::new() }
-    }
-
-    pub fn node(&self) -> Node<'_> {
-        Node { value: self.value, path: &self.path }
     }
 
     pub fn get(&self, key: &str) -> At<'a> {
@@ -66,12 +55,6 @@ impl<'a> At<'a> {
 
     pub fn path(&self) -> &str {
         &self.path
-    }
-}
-
-impl Node<'_> {
-    pub fn path(&self) -> &str {
-        self.path
     }
 }
 
