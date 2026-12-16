@@ -215,7 +215,7 @@ std::string X12Time(std::string_view v) {
 }
 
 void X12MappedUnit(EdiCtx &ctx, size_t at, const std::string &code, std::string &unit, std::string &source,
-                   std::vector<std::string> &warned) {
+                   std::unordered_set<std::string> &warned) {
 	source = code;
 	if (code.empty()) {
 		unit.clear();
@@ -224,8 +224,7 @@ void X12MappedUnit(EdiCtx &ctx, size_t at, const std::string &code, std::string 
 	unit = Rec20ForX12Unit(code);
 	if (unit.empty()) {
 		unit = code;
-		if (std::find(warned.begin(), warned.end(), code) == warned.end()) {
-			warned.push_back(code);
+		if (warned.insert(code).second) {
 			ctx.Warn(at, "X12 unit '" + code + "' is not in the closed UN/ECE Rec 20 map: it is kept as written, and "
 			             "unit_source says so");
 		}

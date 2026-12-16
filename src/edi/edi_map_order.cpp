@@ -337,7 +337,7 @@ Order MapX12Order850(const EdiInterchange &ic, const EdiMessage &m, std::vector<
 		auto at = po1->trigger();
 		auto s = ctx.Use(at);
 		OrderLine l;
-		std::vector<std::string> warned;
+		std::unordered_set<std::string> warned;
 		l.id = std::string(s.Get(0));
 		l.quantity = ctx.Number(at, s.Get(1));
 		X12MappedUnit(ctx, at, std::string(s.Get(2)), l.unit, l.unit_source, warned);
@@ -442,7 +442,7 @@ OrderResponse MapX12OrderResponse855(const EdiInterchange &ic, const EdiMessage 
 		auto at = po1->trigger();
 		auto s = ctx.Use(at);
 		ResponseLine l;
-		std::vector<std::string> warned;
+		std::unordered_set<std::string> warned;
 		std::string po_unit, po_unit_source;
 		l.id = std::string(s.Get(0));
 		l.order_line_id = l.id;

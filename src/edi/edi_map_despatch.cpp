@@ -320,8 +320,8 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 	std::vector<size_t> pack_above(n, kNone); // nearest package strictly above, as a node index
 	std::vector<std::string> package_id(n);
 	std::vector<std::string> order_ref(n); // PRF01 of the node or of its nearest ancestor that has one
-	std::vector<std::string> distinct_orders;
-	std::vector<std::string> warned_units;
+	std::unordered_set<std::string> distinct_orders;
+	std::unordered_set<std::string> warned_units;
 
 	// pass 1: the shipment and order headers, the packages, the order references
 	for (size_t i = 0; i < n; i++) {
@@ -337,9 +337,8 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 		for (auto p : g.Segments(m, "PRF")) {
 			auto s = ctx.Use(p);
 			order_ref[i] = std::string(s.Get(0));
-			if (!order_ref[i].empty() &&
-			    std::find(distinct_orders.begin(), distinct_orders.end(), order_ref[i]) == distinct_orders.end()) {
-				distinct_orders.push_back(order_ref[i]);
+			if (!order_ref[i].empty()) {
+				distinct_orders.insert(order_ref[i]);
 			}
 		}
 		if (level[i] == "S" || level[i] == "O") {
@@ -435,7 +434,7 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 	roles.Take({"BY"}, d.buyer);
 	roles.Rest(d.other_parties);
 	if (distinct_orders.size() == 1) {
-		d.order_reference = distinct_orders[0];
+		d.order_reference = *distinct_orders.begin();
 	}
 
 	// pass 2: the item HLs

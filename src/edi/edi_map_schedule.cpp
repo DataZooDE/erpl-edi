@@ -82,7 +82,7 @@ DeliverySchedule MapX12Schedule830(const EdiInterchange &ic, const EdiMessage &m
 		}
 	}
 
-	std::vector<std::string> warned;
+	std::unordered_set<std::string> warned;
 	for (auto *lin : tree.Children("LIN")) {
 		ScheduleItem item;
 		auto s = ctx.Use(lin->trigger());

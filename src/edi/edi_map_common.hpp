@@ -15,6 +15,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace edi {
@@ -57,7 +58,7 @@ public:
 		d.location = Location(i);
 		d.message = message;
 		bool money = d.rule == "map.totals" || d.rule == "map.totals_unchecked";
-		if (money) { // at most a few per invoice: never crowded out by the cap
+		if (money && money_++ < kMaxMoneyFindings) { // a few per invoice: never crowded out by the cap
 			warnings_.push_back(std::move(d));
 		} else {
 			AddEdiDiagnostic(warnings_, std::move(d));
@@ -117,6 +118,9 @@ public:
 	}
 
 private:
+	//! map.totals findings that bypass the cap; more (a hostile 830 with an SDQ mismatch per FST) go through it
+	static constexpr size_t kMaxMoneyFindings = 20;
+	size_t money_ = 0;
 	char mark_;
 	bool x12_;
 	std::vector<Diagnostic> &warnings_;
@@ -156,7 +160,7 @@ void ReadX12ItemPairs(const EdiSegmentRef &s, size_t first, Item &item, std::str
 //! A unit from an X12 element into `unit` (UN/ECE Rec 20 through the closed map) and `source` (as written). A code
 //! outside the map is kept as written, with one map.value per code in `warned` (decision 5).
 void X12MappedUnit(EdiCtx &ctx, size_t at, const std::string &code, std::string &unit, std::string &source,
-                   std::vector<std::string> &warned);
+                   std::unordered_set<std::string> &warned);
 
 //! UBL helpers shared by the class mappers: text of cbc/cac children, parties, addresses and items.
 namespace ubl {
