@@ -1,7 +1,7 @@
 # ADR 0006: reading EDIFACT and X12 invoices (E1a), writing them (E1b)
 
 Status: accepted for E1a, 2026-12-15, after the design crew review (run 20261215_185824, all five members
-REQUEST_CHANGES on the first draft; every finding is taken over below). E1b: proposed 2026-12-16, crew review pending.
+REQUEST_CHANGES on the first draft; every finding is taken over below). E1b: accepted 2026-12-16 after its design crew review (section E1b).
 
 ## Context
 Many suppliers and retailers still send invoices as EDIFACT INVOIC (Europe; EANCOM in retail) or ANSI X12 810 (North
@@ -108,105 +108,155 @@ SELECT rule, location, message FROM validate_document('inbox/edi/**') WHERE kind
     UNB/ISA as for XML transport headers. On write (E1b) it is never taken from the row: COPY options are the only
     source, so a read → write flow cannot address the file back to the sender.
 
-## E1b: writing INVOIC and 810 (design, 2026-12-16, for the crew review)
+## E1b: writing INVOIC and 810
+
+Accepted 2026-12-16 after the design crew review (run 20261216_105231: five members, REQUEST_CHANGES, findings F1–F18
+taken over below) and the user's decisions.
 
 User decisions (2026-12-16): EDIFACT is plain UN/EDIFACT **D96A** INVOIC (not EANCOM), syntax UNOC version 3, option
-`directory 'D01B'`; X12 810 **004010**, option `version '005010'`; **one file per invoice**, each its own interchange
+`version 'D01B'`; X12 810 **004010**, option `version '005010'`; **one file per invoice**, each its own interchange
 with one message; the interchange control number comes **from a column, or by default from the invoice number** where
-it fits (EDIFACT only).
+it fits (EDIFACT only). **Routing and format metadata are skipped, content is strict** (decision 15). **X12 units go
+through a closed Rec 20 ↔ X12 355 map in both directions** (decision 16). **Characters the wire cannot carry are always
+an error**; `allow_lossy` only ever cuts text that is too long (decision 13).
 
 ### Surface
 
 ```sql
-COPY (SELECT * FROM billing) TO 'out/edifact' (FORMAT edifact,
-      sender '14:4012345000009', receiver '14:4098765000002');            -- control reference = invoice number
-COPY (SELECT *, ctrl FROM billing) TO 'out/x12' (FORMAT x12,
-      sender 'ZZ:ACMEPUMPS', receiver '01:123456789', control_column 'ctrl', version '005010');
+COPY (SELECT * EXCLUDE (buyer_reference) FROM billing) TO 'out/edifact' (FORMAT edifact,
+      sender '4012345000009', sender_scheme '14', receiver '4098765000002', receiver_scheme '14');
+CREATE SEQUENCE isa_ctrl;
+COPY (SELECT *, nextval('isa_ctrl') AS ctrl FROM us_billing) TO 'out/x12' (FORMAT x12,
+      sender 'ACMEPUMPS', sender_scheme 'ZZ', receiver '123456789', receiver_scheme '01', control_column 'ctrl');
 SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- content only, no envelope
 ```
 
-- Files: `{number}.edi` (EDIFACT) and `{number}.x12` (X12) through the W1 sink: staged, renamed, existing files refused
+- Files `{number}.edi` (EDIFACT) and `{number}.x12` through the W1 sink: staged, renamed, existing files refused
   unless `OVERWRITE`, duplicate names an error, `file_column` as for XML. Nothing is written if one row fails.
-- Options of both formats: `sender`, `receiver` (required; `qualifier:id`, the qualifier optional for EDIFACT and
-  required for X12), `control_column`, `test` (default false → UNB 0035 absent / ISA15 `P`; true → `1` / `T`),
-  `prepared_at` (TIMESTAMP; default the transaction's start time in UTC, so that one COPY has one time),
-  `allow_lossy`, `file_column`. EDIFACT only: `directory` (`D96A` default, `D01B`). X12 only: `version` (`004010`
-  default, `005010`). An option of the other format, or of the XML/PDF formats, is a bind error naming its format.
-- The row's `envelope` column (from `read_invoice`) is never used (decision 10); the bind does not warn about it.
-- Scalars `to_edifact`/`to_x12` stay later (Scope); `check_invoice(inv, 'edifact' | 'x12')` exists now.
+- Options: `sender`, `receiver` (required), `sender_scheme`, `receiver_scheme` (the code list of the id: EDIFACT
+  0007 an..4, optional; X12 ISA05/07, 2 characters, required) — separate options, so a value copied from a UNB cannot
+  be swapped without a word; `control_column`; `version` (EDIFACT `D96A` | `D01B`, X12 `004010` | `005010`; the same
+  word as the `version` column of `read_invoice`); `test_indicator` (default false: UNB 0035 absent / ISA15 `P`;
+  true: `1` / `T`); `prepared_at` (TIMESTAMP taken as UTC, or TIMESTAMPTZ converted to UTC; written to the minute;
+  default the transaction's start time, so one COPY has one time); `allow_lossy`; `file_column`. An option of another
+  format is a bind error naming the formats it belongs to; one static option table drives parsing and these errors.
+- The input's `control_column` is not an invoice column (`CheckShape` skips it as it skips `file_column`). The row's
+  `envelope` column (from `read_invoice`) is never used (decision 10).
+- Scalars `to_edifact`/`to_x12` stay later (Scope); `check_invoice(inv, 'edifact' | 'x12')` exists now and checks the
+  content only (no envelope).
 
 ### Decisions
 
-11. **Control numbers.** `control_column` names a column of the input (VARCHAR or integer). EDIFACT UNB 0020: 1–14
-    characters A–Z, a–z, 0–9; X12 ISA13 and GS06: 1–999 999 999, written zero-padded to nine digits. Without the option
-    EDIFACT takes the invoice number if it is such a text, else the row fails (`write.usage`, naming `control_column`);
-    X12 without the option is a bind error. A NULL control number fails its row. Two rows with the same control number
-    in one COPY fail both (`write.usage`, naming the other invoice). Message reference UNH 0062 is `1`, ST02 `0001`;
-    GS06 = ISA13. Numbers are never kept by the tool (no state between COPYs).
+11. **Control numbers.** `control_column` names a VARCHAR or integer column. EDIFACT UNB 0020: 1–14 characters of
+    UNOC other than the service characters `+ : ' ?` and space; X12 ISA13 = GS06: 1–999 999 999, ISA13 zero-padded to
+    nine digits; GE02 = GS06, IEA02 = ISA13. Without the option EDIFACT takes the invoice number if it is such a text
+    (`RE-2026-0101` is), else the row fails (`write.usage`, with the pasteable remedy `control_column` and
+    `regexp_replace`/`nextval`); X12 without the option is a bind error that shows the `CREATE SEQUENCE` recipe. A NULL
+    control number fails its row; the second row with a control number already used in this COPY fails and names the
+    first. Numbers are never kept by the tool: uniqueness across COPYs is the user's (guide and skill say so). Message
+    reference UNH 0062 `1`, ST02 `0001`. Envelope problems are listed in the COPY error without the `check_invoice`
+    hint, which cannot see them.
 
-12. **Envelope values.** EDIFACT: `UNA:+.? '`, `UNB+UNOC:3+id:qualifier+id:qualifier+YYMMDD:HHMM+control'`,
-    `UNH+1+INVOIC:D:96A:UN'` (`01B` for D01B), `UNT+n+1'`, `UNZ+1+control'`. X12: ISA with fixed widths (ISA05/07
-    qualifier, ISA06/08 padded to 15, ISA09/10 YYMMDD/HHMM, ISA11 `U` (004010) or `^` (005010), ISA12 `00401`/`00501`,
-    ISA14 `0`, ISA16 `>`), `GS*IN*sender*receiver*CCYYMMDD*HHMM*control*X*004010`, `ST*810*0001`, `SE`, `GE*1`,
-    `IEA*1`. Separators `*`, `>`, `~`; GS02/GS03 are the ISA ids without padding. A sender/receiver id that does not fit
-    (EDIFACT an..35 and qualifier an..4; X12 id 1–15, qualifier 2) is a bind error.
+12. **Envelope values.** EDIFACT: `UNA:+.? '`, `UNB+UNOC:3+id[:scheme]+id[:scheme]+YYMMDD:HHMM+control[++++++1]'`,
+    `UNH+1+INVOIC:D:96A:UN'` (`01B`), `UNT+n+1'`, `UNZ+1+control'`. X12: ISA fixed width (ISA01/03 `00`, ISA02/04
+    ten spaces, ISA05/07 scheme, ISA06/08 id padded to 15, ISA09/10 YYMMDD/HHMM, ISA11 `U` (004010) or `^` (005010),
+    ISA12 `00401`/`00501`, ISA14 `0`, ISA15, ISA16 `>`; 106 bytes), `GS*IN*id*id*CCYYMMDD*HHMM*n*X*004010` (GS08
+    `005010` for that version), `ST*810*0001`, `SE`, `GE*1*n`, `IEA*1*n`. Separators `*`, `>`, `~`. Ids: EDIFACT an..35,
+    X12 2–15 characters (the ISA and GS limits together); anything else is a bind error. Trailing empty elements and
+    components are left off.
 
 13. **Text on the wire.** EDIFACT: UTF-8 → ISO 8859-1; a character outside it fails the row with `write.value` naming
-    the field and the code point (`U+20AC`) — no transliteration. `+ : ' ?` are escaped with `?`. X12 has no escape
-    character: a value containing `*`, `>`, `~` (and `^` for 005010) fails the row with `write.value`; characters
-    outside printable ASCII fail it too. Control characters (line breaks in notes) fail the row in both. No line
-    breaks between segments. The file is the bytes as sent (ISO 8859-1 / ASCII).
+    the field and the code point (`U+20AC`). If the non-ASCII bytes of the message would be valid UTF-8 (`MÃ¼ller`),
+    the row fails too: receivers that sniff the encoding — our reader among them (decision 4) — would read other text.
+    `+ : ' ?` are escaped with `?`. X12 has no escape character: a value with `*`, `>`, `~` or `^` (in both versions)
+    fails the row; characters outside printable ASCII too. Control characters (a line break in a note) fail the row in
+    both. No transliteration, also not under `allow_lossy`; the guide shows `replace()`/`strip_accents()`. No line
+    breaks between segments. The file holds the bytes as sent (ISO 8859-1 / ASCII), so the writer's result is bytes,
+    not a VARCHAR (`Written.payload`).
 
-14. **Lengths.** Each written element has its D96A / X12 maximum length (an..35 for NAD names, an..70 for FTX 4440,
-    an..512 → 5 × 70 FTX, X12 N102 60, PID05 80, NTE02 80, REF02 30, BIG02 22, …), kept in one table next to the
-    writer. Text that is too long is first spread over the repeats the standard has (C080 5 × 35, C059 4 × 35, FTX 5 ×
-    70, IMD 2 × 35, X12 N2 2 × 60, N3 2 × 55, several NTE/PID); what still does not fit is `write.not_carried` naming
-    the field and the limit — an error, or with `allow_lossy` a warning and the value cut (listed in `dropped`). The
-    reader joins the repeats with a space, so read → write → read keeps text that fits.
+14. **Lengths and splitting.** One table next to the writer gives each written element `{min, max, kind}` with kind
+    text, code or number (D96A EDED and the X12 004010 element dictionary; the same table for D01B and 005010). Codes
+    and numbers never shrink: too long is `write.value`. EDIFACT numbers count digits only (sign and decimal mark do
+    not count); X12 R and N2 count digits. Text is split only over the component repeats inside one segment — C080
+    name 5 × 35, FTX C108 5 × 70, IMD 7008 2 × 35, X12 N1/N2 name — and only at a single space, which the reader's
+    join restores. Address lines map one to one (C059 4 × 35; X12 N3 2 × 55 in up to two N3). One note is one FTX or
+    one NTE (80). What does not fit is `write.not_carried` naming the field and the limit: an error, or with
+    `allow_lossy` a warning and the text cut at the limit (listed in `dropped`).
 
-15. **Content: exactly what the reader carries.** The writer is the inverse of the appendix table (INVOIC) and of the
-    810 paragraph; a field the reader would not read back is not written and is `write.not_carried` (error, or with
-    `allow_lossy` a warning). EDIFACT writes: BGM (type, number), DTM 137/35/13/131/263, PAI, FTX, RFF ON/VN/CT/AAK/IV
-    (+DTM), NAD SE/BY/DP/PE with C082 id (agency 9 for scheme 0088 GLN, 16 for 0060 D-U-N-S, else the ICD scheme as
-    written, which the reader keeps as the scheme; a party's ids after the first are `write.not_carried`),
-    C080 name, C059 street, city, subdivision, postcode, country, RFF VA/FC/GN, CTA+COM TE/EM, FII for the payee
-    accounts, CUX, PAT+DTM 13, ALC (+PCD, MOA 8/25, TAX), LIN (+PIA SA/BP, IMD F, QTY 47, PRI AAA/AAB, MOA 203, TAX,
-    ALC, RFF ON, FTX), UNS S, MOA 79/125/124/77/9/113/165/260/259, TAX+MOA 124/125. X12 writes: BIG (date, number, PO,
-    BIG07 `CR` for 381), CUR (always; BY + currency), REF VN/CT (PO in BIG03), N1 SE/BY/ST/RI (+N2, N3, N4, PER, REF
-    VX/TJ), ITD (ITD06 due date, ITD12 terms), DTM 011, NTE, IT1 (IT102–IT104 R, IT105 PE/HP/TP from the base quantity,
-    IT106.. VP/BP/UP), PID F, line SAC and TXI, TDS01 (N2), summary SAC (N2) and TXI VA, CTT. A type code other than
-    380/381 is `write.value` for X12.
+15. **What is written: one path table.** A table in code gives every model path, per target, one class:
+    - *written*: segment, element and position (below);
+    - *derived*: completion computes it and the reader recomputes or does not need it (X12 `totals.line_net`,
+      `totals.tax_exclusive`, allowance and charge sums): compared by value after the re-read where the reader has it,
+      otherwise not reported;
+    - *routing*: format or routing metadata with no meaning in the message — `specification_id`, `business_process`,
+      `electronic_address` of every party, `envelope`: an Info note, never an error;
+    - *not carried*: content without a place (`buyer_reference`; X12: VAT categories, payment means and accounts,
+      `prepaid`, `rounding`, …): `write.not_carried`, an error, or with `allow_lossy` a warning and listed in `dropped`.
+    The writer check, the self-check (17) and the round-trip tests use this one table.
 
-16. **What the formats require.** Neither has EN 16931's business rules: `CompleteInvoice` gets a per-target
-    policy instead of the `xr`/`peppol` flags. EDI requires number, issue date, currency, seller name and buyer name;
-    it does not require VAT categories, a buyer reference or electronic addresses. The arithmetic is the same
-    (NULL totals computed from the lines, given ones checked, `write.total` on a mismatch); the VAT breakdown is keyed
-    by category and rate, an absent category counts as its own key. Code lists that still apply: currency, country,
-    unit (Rec 20) for EDIFACT; X12 IT103 gets Rec 20 too (no mapping to X12 355 codes: a unit X12 partners do not
-    know is their check).
+    EDIFACT order: `UNH BGM DTM(137,35,13,131,263) PAI FTX* (RFF+DTM)* (NAD FII* RFF* (CTA COM*)*)* CUX (PAT
+    DTM)* (ALC PCD? MOA* TAX?)* (LIN PIA* IMD* QTY FTX* MOA PRI* RFF* TAX? (ALC PCD? MOA* TAX?)*)* UNS MOA* (TAX MOA*)*
+    UNT`: NAD SE/BY/DP/PE plus `other_parties` with their role (the reader keeps unknown roles there; SU/SE and BY/IV
+    pairs from a read are written as read), C082 with agency 9 for scheme 0088 and 16 for 0060 (other schemes: not
+    carried), FII under the seller's NAD for the payee accounts, PRI AAA (net) and AAB (gross) with base quantity and
+    unit, LIN 7143 `EN` for a GTIN, PIA SA/BP, MOA 79/125/124/77/9/113/165/260/259 after UNS. X12 order: `ST BIG NTE*
+    CUR REF* (N1 N2? N3* N4? REF* PER?)* ITD? DTM? (IT1 TXI? PID* SAC*)* TDS TXI* SAC* CTT SE`: BIG01 date, BIG02
+    number, BIG04 purchase order (BIG03 is the order date), BIG07 `CR` for 381 (other type codes: `write.value`), CUR
+    always, REF VN/CT, N1 SE/BY/ST/RI and other roles, N103 `UL` for 0088 and `1` for 0060, IT106 qualifier by GTIN
+    length (12 `UP`, 13 `EN`, 14 `UK`), VP/BP for seller and buyer ids, PID F, SAC02 only for an X12 1300 code (four
+    characters) else `ZZZZ` with the reason in SAC15 (the reader reads `ZZZZ` as no code), TXI VA with amount and rate.
+    X12 constraints (`write.value` naming line and values): a line amount must equal the reader's formula
+    `round(quantity × price × basis, 2) ± SAC`; the price base must be 1, 100 or 1000 (IT105 PE/HP/TP); N2 amounts
+    (TDS01, SAC05) have at most two decimals.
 
-17. **Self-check.** Every written interchange is read back with `ParseEdiInterchanges` and checked with the
-    `edi-syntax` and `edi-structure` rules before it leaves; any finding is `write.internal` (a bug of ours), as the
-    XSD check is for XML.
+16. **What the formats require.** Neither has EN 16931's business rules: `CompleteInvoice` takes a per-target policy
+    (one struct) instead of the `xr`/`peppol` flags. EDI requires number, issue date, currency, seller name and buyer
+    name, and nothing of EN 16931's VAT categories, buyer reference or electronic addresses. The arithmetic stays (NULL
+    totals computed from the lines, given ones checked, `write.total`); the VAT breakdown is keyed by category and rate,
+    an absent category counts as its own key. Code lists: currency, country, unit (Rec 20). X12 units go through one
+    closed Rec 20 ↔ X12 355 table used by writer and reader (C62/H87 ↔ EA, KGM ↔ KG, HUR ↔ HR, LTR ↔ LT, MTR ↔ LM,
+    …): the `unit` column is Rec 20 for X12 invoices too; an unmapped unit fails the row (`write.code`) and reads back
+    as written with `map.value`. Party id schemes go through one shared map too (0088 ↔ 9 / UL, 0060 ↔ 16 / 1).
 
-18. **edi-structure rules** (also in `validate_document` for any file): mandatory segments per message (INVOIC: BGM,
-    DTM 137, UNS, MOA; 810: BIG, TDS), order of the groups as in `edi_groups`, CTT01 = number of IT1 (exists),
-    UNS present once. Not a full directory check: no generated UNECE tables (Scope).
+17. **Self-check.** Every written interchange is read back with the E1a reader: tokenised, checked with the
+    `edi-syntax` and `edi-structure` rules, mapped, and compared with the completed invoice under the path table. Any
+    difference is `write.internal` (our bug); user data that would read back differently is caught before, by 13.
+
+18. **edi-structure rules** (also in `validate_document`): INVOIC has BGM, a DTM, UNS and a MOA after it; 810 has BIG
+    and TDS; CTT01 = number of IT1 (exists; a Warning in `validate_document`, an error in the self-check). No group
+    order rule: `edi_groups` is permissive on purpose and would flag valid EANCOM files.
+
+### Code
+First a refactor commit: `Written.xml` becomes `payload` (bytes) and each format has its suffix; the self-check is
+chosen by format. `src/edi/edi_write_edi.{hpp,cpp}`: `EdiOut`, a segment builder (escaping or rejecting, repertoire,
+`{min, max, kind}`, trailing-empty suppression, UNT/SE counting), the path table, the unit and scheme maps (shared with
+`edi_map_edi.cpp`). Mappers `edi_write_edifact.cpp` and `edi_write_x12.cpp` take the invoice and a separate
+`EdiEnvelope` (never `WriteRequest`, never `inv.envelope`). The tokeniser is not touched.
 
 ### Proof (E1b)
 
-- **Stories (SQL, real data):** the billing table of guide 06 → EDIFACT and X12 files → `read_invoice` gives back the
-  same number, dates, parties, line amounts, totals (hand-computed in the test); envelope fields as given in the options;
-  `test` and `prepared_at` visible in `envelope`; control numbers from a column and from the invoice number; one bad row
-  (a `€` in a name for EDIFACT, a `*` for X12, a duplicate control number) → nothing written, the error names row,
-  field and remedy.
-- **Round trip on the corpus:** every committed INVOIC and 810 sample: read → write → read is equal on the carried
-  paths; the exceptions (text over the limits, qualifiers the reader maps to the same field) are listed with a reason.
-- **Oracle (`make oracle`):** stupidedi 004010 IN810 (structure, codes, lengths) for the X12 files; for EDIFACT a
-  third-party D96A INVOIC structure check if one runs offline (Smooks EDIFACT D96A schemas; otherwise only StAEDI's
-  envelope and syntax validation, and the ADR says so); 005010 gets the envelope check only.
-- **Hostile input:** names of 10 000 characters, all separators in every text field, NULL and empty in every column,
-  10 000 lines — rows fail or are written, never a crash, under `ulimit -v`.
+- **Stories (SQL):** the guide 05 billing view → EDIFACT (with `EXCLUDE (buyer_reference)`, the realistic EDI
+  customer) and a US billing table (ASCII) → X12; `read_invoice` gives back number, dates, parties, line amounts and
+  totals (hand-computed in the test), the envelope as given, `test_indicator` and `prepared_at`, control numbers from a
+  column, from the invoice number and from a sequence. The guide 05 view with `buyer_reference` fails without
+  `allow_lossy` and names the field; one line with SAC, TXI and PID together, one INVOIC line with ALC, RFF and FTX
+  together. One bad row (`€`, `MÃ¼ller`, `*` for X12, a duplicate control number) → nothing written; the error names
+  row, field and remedy.
+- **Golden files:** one `.edi` and one `.x12` written by hand from the standards for one billing row; the writer must
+  produce them byte for byte (with `prepared_at` fixed).
+- **Independent oracles (`make oracle`):** Smooks' EDIFACT D96A and D01B schemas (Apache Daffodil, full validation;
+  a message parsed into `BadMessage` counts as a failure) — checked to reject a missing BGM, a swapped DTM, an 80
+  character name and letters in QTY; stupidedi with a 004010 810 definition completed from the published 004010 810
+  segment table (stupidedi's own lacks NTE, CUR, DTM, line SAC and CTT) for order, element types and lengths, also
+  for 005010 content; the X12 envelope by stupidedi's interchange editor.
+- **Round trips:** every committed INVOIC and 810 sample is lossless, an expected rejection (exact rule), or listed
+  lossy; the XML corpus → EDI → read changes exactly the columns listed in `dropped` (`* EXCLUDE` deny-list, a floor
+  on the number of documents).
+- **Boundaries and hostile input (Catch2 and SQL):** 35/36 and 70/71 characters, `a  b` at a cut, a word longer than
+  35, 5 × 35 + 1; GTIN of 12, 13, 14 digits; a price base of 10; 0.333 × 3; a three-decimal TDS amount; an 18- and a
+  19-digit amount; a negative TDS01; ids of 1, 2, 15, 16 characters; period start only; names of 10 000 characters,
+  every separator in every text field, NULL and empty in every column, 10 000 lines — rows fail or are written, never
+  a crash, under `ulimit -v`.
 
 ## Proof (E1a), as user stories
 1. **AP inbox, EDIFACT:**
