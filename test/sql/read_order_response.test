@@ -1,0 +1,115 @@
+# name: test/sql/read_order_response.test
+# description: E2 stories (ADR 0008): order responses from X12 855 through read_order_response, read_document and
+#   document_parse; the 855 status story (decision 12). Every expected value is read by hand from the file; the
+#   segment is quoted next to it. Peppol OrderResponse use cases: read_order_response_peppol.test.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+SET VARIABLE acks = ['test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi',
+    'test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi',
+    'test/data/committed/stupidedi/004010__X358__basic-po-ack-rejected.edi',
+    'test/data/committed/stupidedi/004010__X358__basic-po-ack-accepted.edi',
+    'test/data/committed/stupidedi/004010__PR855__pass__1.edi'];
+
+# --- the header: BAK02 is normalised (decision 12), the code as written stays -------------------------------------
+# minor-changes BAK*11*AC*XX-1234*20170406***AE123; ship-details BAK*11*AD*XX-1234...; rejected BAK*11*RJ*XX-1234...;
+# accepted BAK*11*AT*XX-1234...; PR855 BAK*00*AT*1D711419*20170502****338093*20170425*CJ
+query TTTTTTTTI
+SELECT parse_filename(filename), status, number, order_reference, order_issue_date, response_code, response,
+       response_code_source, len(lines)
+FROM read_order_response(getvariable('acks')) ORDER BY filename;
+----
+004010__PR855__pass__1.edi	ok	338093	1D711419	2017-05-02	AP	accepted	AT	1
+004010__X358__basic-po-ack-accepted.edi	ok	NULL	XX-1234	2017-04-06	AP	accepted	AT	0
+004010__X358__basic-po-ack-rejected.edi	ok	NULL	XX-1234	2017-04-06	RE	rejected	RJ	0
+004010__X358__po-ack-minor-changes.edi	ok	NULL	XX-1234	2017-04-06	CA	conditionally_accepted	AC	3
+004010__X358__po-ack-ship-details.edi	ok	NULL	XX-1234	2017-04-06	AP	accepted	AD	3
+
+# no BAK09 in the X358 files: the date of GS*SC*1234567890*1234567899*20131001 stands in, and map.assumed says so;
+# PR855 has BAK09 20170425 and N1*SU*SHRADER CANADA
+query TTTT
+SELECT parse_filename(filename), issue_date, list_contains([w.rule FOR w IN warnings], 'map.assumed'), seller.name
+FROM read_order_response(getvariable('acks'))
+WHERE filename LIKE '%minor-changes%' OR filename LIKE '%PR855%' ORDER BY filename;
+----
+004010__PR855__pass__1.edi	2017-04-25	false	SHRADER CANADA
+004010__X358__po-ack-minor-changes.edi	2013-10-01	true	NULL
+
+# --- Story: the 855 status story. Which lines did the supplier not simply accept? ----------------------------------
+# minor-changes: PO1*1*25*EA*9.5*CT*MG*XX-1234 with ACK*IP, ACK*DR***106*20170520, ACK*IQ*20, ACK*IS******MG*XX-1234-A
+#   (changes: 3); PO1*2*75*EA ... with ACK*IA (accepted: 5, left out); PO1*3*48*EA ... with ACK*IR (rejected: 7)
+# ship-details: three PO1 without ACK, PR855: PO1*0001 without ACK. Silence is not acceptance: line_status is NULL.
+query TTTTTT
+SELECT parse_filename(filename), order_reference, response, l.order_line_id, l.line_status,
+       coalesce(array_to_string(l.status_detail, ' '), '')
+FROM read_order_response(getvariable('acks')), unnest(lines) AS u(l)
+WHERE l.line_status IS DISTINCT FROM 'accepted' ORDER BY ALL;
+----
+004010__PR855__pass__1.edi	1D711419	accepted	0001	NULL	(empty)
+004010__X358__po-ack-minor-changes.edi	XX-1234	conditionally_accepted	1	changed	IP DR IQ IS
+004010__X358__po-ack-minor-changes.edi	XX-1234	conditionally_accepted	3	rejected	IR
+004010__X358__po-ack-ship-details.edi	XX-1234	accepted	1	NULL	(empty)
+004010__X358__po-ack-ship-details.edi	XX-1234	accepted	2	NULL	(empty)
+004010__X358__po-ack-ship-details.edi	XX-1234	accepted	3	NULL	(empty)
+
+# the changed line in detail: ACK*IQ*20 (no unit on the ACK: the PO1's EA, mapped to C62), ACK*DR***106*20170520,
+# PO1 price 9.5 and MG XX-1234, ACK*IS ... MG*XX-1234-A the substitute
+query TTTTTTTTT
+SELECT l.status_code, l.quantity, l.unit, l.unit_source, l.promised_delivery.start_date, l.price.net = 9.5,
+       l.item.seller_item_id, l.substituted_item.seller_item_id, (SELECT l3.item.buyer_item_id FROM (SELECT lines[3] AS l3))
+FROM (SELECT lines[1] AS l, lines FROM read_order_response('test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi'));
+----
+3	20.000000	C62	EA	2017-05-20	true	XX-1234	XX-1234-A	AB123-2
+
+# the lines without ACK say so: map.missing naming ACK
+query T
+SELECT list_contains([w.rule FOR w IN warnings IF w.message LIKE '%ACK%'], 'map.missing')
+FROM read_order_response('test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi');
+----
+true
+
+# --- the wrong class -----------------------------------------------------------------------------------------------
+# the 850 of stupidedi X357 (BEG*00*RL*508517) is an order
+query TTT
+SELECT status, number, [w.message FOR w IN warnings IF w.rule = 'read.not_an_order_response'][1]
+FROM read_order_response('test/data/committed/stupidedi/004010__X357__basic-po.edi');
+----
+not_an_order_response	NULL	an order (x12), not an order response; order response columns are NULL (see read_document)
+
+# --- parity of read_document, read_order_response and document_parse ----------------------------------------------
+query I
+SELECT count(*) FROM (
+  SELECT filename, document_index, status, warnings FROM read_document(getvariable('acks')) WHERE class = 'order_response'
+  EXCEPT
+  SELECT filename, document_index, status, warnings FROM read_order_response(getvariable('acks')));
+----
+0
+
+query TT
+SELECT p.doc.order_reference::VARCHAR, p.doc::VARCHAR = d.document::VARCHAR
+FROM (SELECT filename, document_parse(content) AS doc FROM read_blob('test/data/committed/stupidedi/004010__PR855__pass__1.edi')) p
+JOIN read_document('test/data/committed/stupidedi/004010__PR855__pass__1.edi') d USING (filename);
+----
+1D711419	true
+
+# --- the model -----------------------------------------------------------------------------------------------------
+query TI
+SELECT min(description LIKE '%preview%'), count(*) FILTER (description = '')
+FROM erpl_edi_model() WHERE "class" = 'order_response' AND path NOT LIKE '%.%';
+----
+true	0
+
+query T
+SELECT list(column_name)[-3] FROM (DESCRIBE SELECT * FROM read_order_response([]::VARCHAR[], allow_empty := true));
+----
+envelope
+
+query I
+SELECT count(DISTINCT function_name) FROM duckdb_functions()
+WHERE function_name = 'read_order_response' AND description LIKE '%855%' AND description LIKE '%ORDRSP%';
+----
+1

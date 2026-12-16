@@ -1,0 +1,144 @@
+# name: test/sql/read_order.test
+# description: E2 story 7 (ADR 0008): orders from EDIFACT ORDERS and X12 850 through read_order, read_document and
+#   document_parse. Every expected value is read by hand from the file; the segment is quoted next to it. Peppol
+#   Order and OrderChange: read_order_peppol.test.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+# --- Story 7: orders from two syntaxes, the same SQL ---------------------------------------------------------------
+# staedi ORDERS: BGM+220+C1441747; NAD+BY+5400110000009::9; NAD+SU+5013546107732::9+COMPANY ABC;
+#   LIN+1++5400111864181:EN; QTY+21:288 (no unit)
+# staedi dual file, the 850: BEG*00*NE*S115921858; N1*BY*SHIPPING GROUP, INC.; PO1*1*150*EA***IN*02006,
+#   PO1*2*50*EA***IN*02008, PO1*3*25*EA***IN*01019, PO1*4*25*EA***IN*01220 (EA becomes C62)
+# stupidedi X357: BEG*00*RL*508517; N1*BY*ABC Aerospace Corporation; PO1*1*48*EA*3*PE*MG*R5656-2 (MG: the
+#   manufacturer's part number, the seller's)
+query TTTTTTTT
+SELECT format, number, buyer.name, line.id, line.quantity, line.unit, line.unit_source,
+       coalesce(line.item.standard_id.id, line.item.seller_item_id, line.item.buyer_item_id) AS article
+FROM (SELECT format, number, buyer, unnest(lines) AS line
+      FROM read_order(['test/data/committed/staedi/orders-with-group.edi',
+                       'test/data/committed/staedi/invoice810_po850_dual.edi',
+                       'test/data/committed/stupidedi/004010__X357__basic-po.edi']))
+ORDER BY ALL;
+----
+edifact	C1441747	NULL	1	288.000000	NULL	NULL	5400111864181
+x12	508517	ABC Aerospace Corporation	1	48.000000	C62	EA	R5656-2
+x12	S115921858	SHIPPING GROUP, INC.	1	150.000000	C62	EA	02006
+x12	S115921858	SHIPPING GROUP, INC.	2	50.000000	C62	EA	02008
+x12	S115921858	SHIPPING GROUP, INC.	3	25.000000	C62	EA	01019
+x12	S115921858	SHIPPING GROUP, INC.	4	25.000000	C62	EA	01220
+
+# the ORDERS header: DTM+137:200105022200:203; FTX+PUR+1++THIS IS AN EXAMPLE OF EDIFACT FILE.;
+# NAD+BY+5400110000009::9 (agency 9: GS1); PIA+1+8641800:BP; IMD+C++CU::9:WIDGETS; PRI+AAA:12.80:CT:AAE
+query TTTTTTTTT
+SELECT issue_date, issue_time, notes[1].subject_code, buyer.ids[1].scheme, buyer.ids[1].id, seller.name,
+       lines[1].item.buyer_item_id, lines[1].item.name, lines[1].price.net = 12.8
+FROM read_order('test/data/committed/staedi/orders-with-group.edi');
+----
+2001-05-02	22:00	PUR	0088	5400110000009	COMPANY ABC	8641800	WIDGETS	true
+
+# X357: BEG05 20000506; N4*SOMEWHERE*CA*98898; PO1 price 3; AMT*TT*144
+query TTTT
+SELECT issue_date, buyer.address.city, lines[1].price.net = 3, totals.payable = 144
+FROM read_order('test/data/committed/stupidedi/004010__X357__basic-po.edi');
+----
+2000-05-06	SOMEWHERE	true	true
+
+# the 850 of the dual file: BEG05 is 040317, six digits, no date: NULL with map.value naming the column, so the
+# order is 'warning' and not map.missing. REF*PD*040209 is a document reference; FOB*CC; N1*ST*CARGO LIMITED #112
+query TTTTTT
+SELECT status, issue_date, [w.location FOR w IN warnings IF w.rule = 'map.value' AND w.message LIKE '%040317%'],
+       list_contains([r.type_code || ' ' || r.id FOR r IN document_references], 'PD 040209'), delivery_terms,
+       delivery_party.name
+FROM read_order('test/data/committed/staedi/invoice810_po850_dual.edi') WHERE status <> 'not_an_order';
+----
+warning	NULL	[issue_date]	true	CC	CARGO LIMITED #112
+
+# --- Story 8: the wrong class: the two 810s of the dual file, and an ASN ---------------------------------------------
+query ITT
+SELECT document_index, status, [w.message FOR w IN warnings IF w.rule = 'read.not_an_order'][1]
+FROM read_order(['test/data/committed/staedi/invoice810_po850_dual.edi', 'test/data/committed/lailarallc/856_clean.edi'])
+ORDER BY filename, document_index;
+----
+0	not_an_order	a despatch advice (x12), not an order; order columns are NULL (see read_document)
+0	not_an_order	an invoice (x12), not an order; order columns are NULL (see read_document)
+1	not_an_order	an invoice (x12), not an order; order columns are NULL (see read_document)
+2	warning	NULL
+
+# an order is no order change
+query TT
+SELECT status, [w.rule FOR w IN warnings IF w.rule LIKE 'read.%']
+FROM read_order_change('test/data/committed/staedi/orders-with-group.edi');
+----
+not_an_order_change	[read.not_an_order_change]
+
+# --- Story 9: parity of read_document, read_order and document_parse -----------------------------------------------
+statement ok
+SET VARIABLE files = ['test/data/committed/staedi/orders-with-group.edi',
+    'test/data/committed/staedi/invoice810_po850_dual.edi', 'test/data/committed/stupidedi/004010__X357__basic-po.edi'];
+
+query I
+SELECT count(*) FROM (
+  SELECT filename, document_index, status, warnings FROM read_document(getvariable('files')) WHERE class = 'order'
+  EXCEPT
+  SELECT filename, document_index, status, warnings FROM read_order(getvariable('files')));
+----
+0
+
+query I
+SELECT count(*) FROM (
+  SELECT filename, document_index, status FROM read_document(getvariable('files')) WHERE class = 'order'
+  EXCEPT
+  SELECT filename, document_index, status FROM (SELECT * FROM read_order(getvariable('files'))));
+----
+0
+
+query TT
+SELECT p.doc.number::VARCHAR, p.doc::VARCHAR = d.document::VARCHAR
+FROM (SELECT filename, document_parse(content) AS doc FROM read_blob('test/data/committed/staedi/orders-with-group.edi')) p
+JOIN read_document('test/data/committed/staedi/orders-with-group.edi') d USING (filename);
+----
+C1441747	true
+
+# --- the model -----------------------------------------------------------------------------------------------------
+# an order has no change-only columns; read_order_change has them
+query TT
+SELECT list_contains(list(column_name), 'sequence_number'), list(column_name)[-3]
+FROM (DESCRIBE SELECT * FROM read_order([]::VARCHAR[], allow_empty := true));
+----
+false	envelope
+
+query T
+SELECT list_contains(list(column_name), 'sequence_number')
+FROM (DESCRIBE SELECT * FROM read_order_change([]::VARCHAR[], allow_empty := true));
+----
+true
+
+query TTI
+SELECT "class", min(description LIKE '%preview%'), count(*) FILTER (description = '')
+FROM erpl_edi_model() WHERE "class" IN ('order', 'order_change') AND path NOT LIKE '%.%' GROUP BY ALL ORDER BY ALL;
+----
+order	true	0
+order_change	true	0
+
+# the shared types have the invoice's: party, price, totals, allowances and charges, item
+query I
+SELECT count(*) FROM (
+  SELECT column_name, column_type FROM (DESCRIBE SELECT seller AS party, lines[1].price AS price, totals,
+                                        allowances_charges, lines[1].item AS item
+                                        FROM read_order([]::VARCHAR[], allow_empty := true))
+  EXCEPT
+  SELECT column_name, column_type FROM (DESCRIBE SELECT seller AS party, lines[1].price AS price, totals,
+                                        allowances_charges, lines[1].item AS item
+                                        FROM read_invoice([]::VARCHAR[], allow_empty := true)));
+----
+0
+
+query I
+SELECT count(DISTINCT function_name) FROM duckdb_functions()
+WHERE function_name = 'read_order' AND description LIKE '%ORDERS%' AND description LIKE '%850%';
+----
+1

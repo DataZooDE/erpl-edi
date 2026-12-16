@@ -39,10 +39,6 @@ bool Contains(const std::vector<const char *> &list, const std::string &s) {
 	return std::any_of(list.begin(), list.end(), [&](const char *x) { return s == x; });
 }
 
-//! The E2 classes whose readers come with their mappers (edi_map_order, edi_map_schedule). Each must leave this
-//! list in the commit that adds its first mapper.
-const std::set<std::string> PENDING = {"order", "order_response", "order_change", "delivery_schedule"};
-
 void WalkTable(const FieldTable &t, const std::string &prefix, std::vector<std::string> &problems, int depth = 0) {
 	REQUIRE(depth < 8);
 	std::set<std::string> names;
@@ -140,10 +136,6 @@ TEST_CASE("Class list: every class has a reader or is parked (ADR 0008, Scope)",
 			CHECK_FALSE(any_mapper);
 			continue;
 		}
-		if (PENDING.count(c.name)) {
-			CHECK_FALSE(any_mapper); // the class has its mapper now: take it out of PENDING
-			continue;
-		}
 		CHECK(any_mapper);
 		// every message type and root of a class with a reader is mapped, or parked by name
 		auto covered = [&](const char *type, const char *syntax) {
@@ -190,8 +182,16 @@ TEST_CASE("Descriptors: every path has a type, a description and an accessor", "
 			UNSCOPED_INFO(p);
 		}
 	}
-	REQUIRE(FindClass("despatch_advice") != nullptr);
-	CHECK(FindClass("despatch_advice")->fields != nullptr);
+	for (auto name : {"order", "order_change", "order_response", "despatch_advice", "delivery_schedule"}) {
+		INFO(name);
+		REQUIRE(FindClass(name) != nullptr);
+		REQUIRE(FindClass(name)->fields != nullptr);
+		// every class: the shared header first, the envelope last (as read_invoice)
+		auto &fields = FindClass(name)->fields().fields;
+		REQUIRE(fields.size() > 2);
+		CHECK(fields.front().name == "specification_id");
+		CHECK(fields.back().name == "envelope");
+	}
 	REQUIRE(FindClass("invoice") != nullptr);
 	CHECK(FindClass("invoice")->fields == nullptr); // hand-written
 }
@@ -316,4 +316,58 @@ TEST_CASE("A parked message type keeps map.not_yet and no model", "[classes]") {
 	CHECK(docs[0].model == nullptr);
 	CHECK(docs[0].document_json.empty());
 	CHECK(Has(docs[0].warnings, "map.not_yet"));
+}
+
+// ---- the other E2 classes -------------------------------------------------------------------------------------------
+
+TEST_CASE("Descriptors: an order has no change-only fields, an order change has them", "[classes][fields]") {
+	auto paths = [](const char *cls) {
+		std::set<std::string> out;
+		for (auto &r : FieldRows(FindClass(cls)->fields())) {
+			out.insert(r.path);
+		}
+		return out;
+	};
+	REQUIRE(FindClass("order")->fields != nullptr);
+	REQUIRE(FindClass("order_change")->fields != nullptr);
+	auto order = paths("order"), change = paths("order_change");
+	for (auto p : {"sequence_number", "order_reference", "lines[].status_code", "lines[].line_status"}) {
+		INFO(p);
+		CHECK(order.count(p) == 0);
+		CHECK(change.count(p) == 1);
+	}
+	CHECK(order.count("lines[].partial_delivery") == 1);
+	CHECK(order.count("totals.payable") == 1);
+	CHECK(paths("order_response").count("lines[].status_detail") == 1);
+	CHECK(paths("delivery_schedule").count("items[].schedule[].period_total") == 1);
+}
+
+TEST_CASE("ParseDocuments maps ORDERS, 850, 855 and 830 through the class table", "[classes]") {
+	// BGM+220+C1441747
+	auto orders = Parse(Slurp("test/data/committed/staedi/orders-with-group.edi"));
+	REQUIRE(orders.size() == 1);
+	REQUIRE(orders[0].model != nullptr);
+	CHECK(std::get<Order>(*orders[0].model).number == "C1441747");
+	CHECK(orders[0].document_json.find("\"number\":\"C1441747\"") != std::string::npos);
+	// GS*PO with ST*850*000191240 after two 810s; BEG*00*NE*S115921858
+	auto dual = Parse(Slurp("test/data/committed/staedi/invoice810_po850_dual.edi"));
+	REQUIRE(dual.size() == 3);
+	CHECK(dual[0].invoice != nullptr);
+	REQUIRE(dual[2].model != nullptr);
+	CHECK(std::get<Order>(*dual[2].model).number == "S115921858");
+	// BAK*11*AC*XX-1234*20170406***AE123
+	auto ack = Parse(Slurp("test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi"));
+	REQUIRE(ack.size() == 1);
+	REQUIRE(ack[0].model != nullptr);
+	CHECK(std::get<OrderResponse>(*ack[0].model).order_reference == "XX-1234");
+	CHECK(ack[0].document_json.find("\"status_detail\":[\"IP\",\"DR\",\"IQ\",\"IS\"]") != std::string::npos);
+	// BFR*00*107917420230130161236
+	auto fc = Parse(Slurp("test/data/committed/pyedi830/test_edi_830_forecast.edi"));
+	REQUIRE(fc.size() == 1);
+	REQUIRE(fc[0].model != nullptr);
+	CHECK(std::get<DeliverySchedule>(*fc[0].model).number == "107917420230130161236");
+	CHECK(fc[0].document_json.find("\"period_total\":\"144\"") != std::string::npos); // FST*144
+	for (auto *d : {&orders[0], &dual[2], &ack[0], &fc[0]}) {
+		CHECK_FALSE(Has(d->warnings, "map.not_yet"));
+	}
 }

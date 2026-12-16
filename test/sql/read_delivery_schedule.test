@@ -1,0 +1,183 @@
+# name: test/sql/read_delivery_schedule.test
+# description: E2 story 4 (ADR 0008): X12 830 forecasts through read_delivery_schedule, read_document and
+#   document_parse; the done-when demand-per-article-and-week query, its "left out" query, the SDQ-mismatch and the
+#   mixed-units stories. Every expected value is read by hand from the file; the segment is quoted next to it.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+# --- the header ----------------------------------------------------------------------------------------------------
+# pyedi830: BFR*00*107917420230130161236**BB*A*20230129*20230729*20230130 (BFR04 BB is neither DL nor SH:
+#   date_kind NULL with map.value); N1*BY*LOBLAWS INC.*9*2471916380099, N1*TO*Heartland Sweeteners LLC (no column
+#   for TO: other_parties)
+# PS830: BFR*00*0259083902*0259083903*SH*A*20030401*20040331*20030728; N1*BT* NISSAN NORTH AMERICA, INC. (with the
+#   leading space as written, hence trim)
+query TTTTTTTTTI
+SELECT parse_filename(filename), schedule_kind, purpose_code, number, horizon_start, horizon_end, issue_date,
+       trim(buyer.name), other_parties[1].role || ' ' || other_parties[1].party.name, len(items)
+FROM read_delivery_schedule(['test/data/committed/pyedi830/test_edi_830_forecast.edi',
+                             'test/data/committed/stupidedi/004010__PS830__pass__1.edi'])
+ORDER BY filename;
+----
+test_edi_830_forecast.edi	forecast	00	107917420230130161236	2023-01-29	2023-07-29	2023-01-30	LOBLAWS INC.	TO Heartland Sweeteners LLC	2
+004010__PS830__pass__1.edi	forecast	00	0259083902	2003-04-01	2004-03-31	2003-07-28	NISSAN NORTH AMERICA, INC.	NULL	2
+
+query T
+SELECT [w.rule FOR w IN warnings IF w.message LIKE '%BB%']
+FROM read_delivery_schedule('test/data/committed/pyedi830/test_edi_830_forecast.edi');
+----
+[map.value]
+
+# --- Story 4: the done-when query, demand per article, ISO week and unit -------------------------------------------
+# pyedi830, LIN**UK*10060383117488: FST*144*D*X*20230129*20230204 (its middle 2023-02-01 is in 2023-W05) and
+#   FST*216*D*X*20230205*20230211 (middle 2023-02-08, W06); LIN**UK*10060383103115: FST*175 (W05) and FST*325 (W06).
+#   Every FST has SDQ*CA lines that add up to it; CA is XCS. PS830 only has FST03 F (flexible): left out.
+query TTTT
+WITH l AS (SELECT coalesce(it.item.standard_id.id, it.item.buyer_item_id) AS article, unnest(it.schedule) AS sl
+           FROM (SELECT unnest(items) AS it
+                 FROM read_delivery_schedule(['test/data/committed/pyedi830/test_edi_830_forecast.edi',
+                                              'test/data/committed/stupidedi/004010__PS830__pass__1.edi'])))
+SELECT article, strftime(sl.period.start_date + (sl.period.end_date - sl.period.start_date) // 2, '%G-W%V') AS week,
+       sl.unit, sum(sl.quantity) AS demand
+FROM l
+WHERE sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
+  AND sl.period.end_date >= sl.period.start_date AND sl.period.end_date - sl.period.start_date <= 7
+GROUP BY ALL ORDER BY ALL;
+----
+10060383103115	2023-W05	XCS	175.000000
+10060383103115	2023-W06	XCS	325.000000
+10060383117488	2023-W05	XCS	144.000000
+10060383117488	2023-W06	XCS	216.000000
+
+# what that recipe left out: PS830's six FST*n*C|D*F of LIN**BP*2371M5S111RE (3, 4, 3, 4, 3, 3) and the one of the
+# second LIN (FST*3*C*F), all flexible, discrete (BFR05 A), UIT*PC (H87)
+query TTTIT
+WITH l AS (SELECT unnest(it.schedule) AS sl
+           FROM (SELECT unnest(items) AS it
+                 FROM read_delivery_schedule(['test/data/committed/pyedi830/test_edi_830_forecast.edi',
+                                              'test/data/committed/stupidedi/004010__PS830__pass__1.edi'])))
+SELECT sl.period_type, sl.quantity_basis, sl.unit, count(*), sum(sl.quantity)
+FROM l
+WHERE NOT (sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
+           AND sl.period.end_date >= sl.period.start_date AND sl.period.end_date - sl.period.start_date <= 7)
+GROUP BY ALL ORDER BY ALL;
+----
+flexible	discrete	H87	7	23.000000
+
+# the lines of the first FST: SDQ*CA*9*2471916380028*72, SDQ*CA*9*2489580680020*0, SDQ*CA*9*2471916380022*72; one
+# line per SDQ location, period_total is FST01 144 on each, commitment D is planning; FST03 X is no period code
+query TTTTTTTTT
+SELECT sl.source, sl.location.id.scheme, sl.location.id.id, sl.quantity, sl.period_total, sl.unit, sl.unit_source,
+       sl.commitment || ' ' || sl.commitment_code, sl.period_type || ' ' || sl.period_code
+FROM (SELECT unnest(items[1].schedule[1:3]) AS sl
+      FROM read_delivery_schedule('test/data/committed/pyedi830/test_edi_830_forecast.edi'));
+----
+sdq	9	2471916380028	72.000000	144.000000	XCS	CA	planning D	other X
+sdq	9	2489580680020	0.000000	144.000000	XCS	CA	planning D	other X
+sdq	9	2471916380022	72.000000	144.000000	XCS	CA	planning D	other X
+
+# PS830: FST*3*C*F*20030401*20030812 is firm, FST*4*D*F*20030401*20030928 planning; SHP*02*24*011*20030821 is the
+# cumulative quantity; N1*SF*NMMC/HITACHI AUTOMOTIVE PRODUCT on the first LIN, N1*ST*NISSAN SMYRNA on the second
+query TTTTTTTT
+SELECT items[1].item.buyer_item_id, items[1].schedule[1].commitment, items[1].schedule[2].commitment,
+       items[1].schedule[1].source, items[1].cumulative_quantity, items[1].cumulative_since,
+       items[1].ship_from.name, items[2].ship_to.name
+FROM read_delivery_schedule('test/data/committed/stupidedi/004010__PS830__pass__1.edi');
+----
+2371M5S111RE	firm	planning	fst	24.000000	2003-08-21	NMMC/HITACHI AUTOMOTIVE PRODUCT	NISSAN SMYRNA
+
+# --- Story: the SDQ mismatch (hand-edited) --------------------------------------------------------------------------
+# FST*100*D*X*20230129*20230204 with SDQ*CA*9*2471916380028*40 and SDQ*CA*9*2471916380022*50: the lines count (90),
+# period_total keeps the stated 100, and map.totals says so
+query TTTT
+SELECT status, list_transform(items[1].schedule, x -> x.quantity::VARCHAR), items[1].schedule[1].period_total,
+       [w.rule FOR w IN warnings IF w.message LIKE '%100%' AND w.message LIKE '%90%']
+FROM read_delivery_schedule('test/data/committed/pyedi830/830_sdq_mismatch.x12');
+----
+warning	[40.000000, 50.000000]	100.000000	[map.totals]
+
+query TTT
+SELECT strftime(sl.period.start_date + (sl.period.end_date - sl.period.start_date) // 2, '%G-W%V'), sl.unit,
+       sum(sl.quantity)
+FROM (SELECT unnest(it.schedule) AS sl FROM (SELECT unnest(items) AS it
+      FROM read_delivery_schedule('test/data/committed/pyedi830/830_sdq_mismatch.x12')))
+GROUP BY ALL;
+----
+2023-W05	XCS	90.000000
+
+# --- Story: mixed units (hand-edited) -------------------------------------------------------------------------------
+# the second SDQ of the first FST*144 is SDQ*EA*9*2489580680020*0: the same week has two units, so the recipe gives two
+# rows for 10060383117488 in 2023-W05; the reader never converts
+query TTTT
+WITH l AS (SELECT coalesce(it.item.standard_id.id, it.item.buyer_item_id) AS article, unnest(it.schedule) AS sl
+           FROM (SELECT unnest(items) AS it
+                 FROM read_delivery_schedule('test/data/committed/pyedi830/830_mixed_units.x12')))
+SELECT article, strftime(sl.period.start_date + (sl.period.end_date - sl.period.start_date) // 2, '%G-W%V') AS week,
+       sl.unit, sum(sl.quantity) AS demand
+FROM l
+WHERE article = '10060383117488' AND sl.period.start_date = DATE '2023-01-29'
+GROUP BY ALL ORDER BY ALL;
+----
+10060383117488	2023-W05	C62	0.000000
+10060383117488	2023-W05	XCS	144.000000
+
+# the unit CASE recipe: one unit per week, with a pack size the reader does not know (here: one case, CA/XCS, holds
+# 12 pieces, as PO4*12 says). C62 and EA both mean one piece.
+query TTT
+WITH l AS (SELECT coalesce(it.item.standard_id.id, it.item.buyer_item_id) AS article, unnest(it.schedule) AS sl
+           FROM (SELECT unnest(items) AS it
+                 FROM read_delivery_schedule('test/data/committed/pyedi830/830_mixed_units.x12')))
+SELECT article, strftime(sl.period.start_date + (sl.period.end_date - sl.period.start_date) // 2, '%G-W%V') AS week,
+       sum(CASE WHEN sl.unit = 'XCS' THEN sl.quantity * 12 WHEN sl.unit IN ('C62', 'EA') THEN sl.quantity END) AS pieces
+FROM l
+WHERE article = '10060383117488' AND sl.period.start_date = DATE '2023-01-29'
+GROUP BY ALL;
+----
+10060383117488	2023-W05	1728.000000
+
+# --- the wrong class -----------------------------------------------------------------------------------------------
+query TT
+SELECT status, [w.message FOR w IN warnings IF w.rule = 'read.not_a_delivery_schedule'][1]
+FROM read_delivery_schedule('test/data/committed/stupidedi/004010__X357__basic-po.edi');
+----
+not_a_delivery_schedule	an order (x12), not a delivery schedule; delivery schedule columns are NULL (see read_document)
+
+# --- parity of read_document, read_delivery_schedule and document_parse --------------------------------------------
+statement ok
+SET VARIABLE files = ['test/data/committed/pyedi830/test_edi_830_forecast.edi',
+    'test/data/committed/pyedi830/830_sdq_mismatch.x12', 'test/data/committed/stupidedi/004010__PS830__pass__1.edi'];
+
+query I
+SELECT count(*) FROM (
+  SELECT filename, document_index, status, warnings FROM read_document(getvariable('files')) WHERE class = 'delivery_schedule'
+  EXCEPT
+  SELECT filename, document_index, status, warnings FROM read_delivery_schedule(getvariable('files')));
+----
+0
+
+query TT
+SELECT p.doc.number::VARCHAR, p.doc::VARCHAR = d.document::VARCHAR
+FROM (SELECT filename, document_parse(content) AS doc FROM read_blob('test/data/committed/pyedi830/830_sdq_mismatch.x12')) p
+JOIN read_document('test/data/committed/pyedi830/830_sdq_mismatch.x12') d USING (filename);
+----
+107917420230130161236	true
+
+# --- the model -----------------------------------------------------------------------------------------------------
+query TI
+SELECT min(description LIKE '%preview%'), count(*) FILTER (description = '')
+FROM erpl_edi_model() WHERE "class" = 'delivery_schedule' AND path NOT LIKE '%.%';
+----
+true	0
+
+query T
+SELECT list(column_name)[-3] FROM (DESCRIBE SELECT * FROM read_delivery_schedule([]::VARCHAR[], allow_empty := true));
+----
+envelope
+
+query I
+SELECT count(DISTINCT function_name) FROM duckdb_functions()
+WHERE function_name = 'read_delivery_schedule' AND description LIKE '%830%' AND description LIKE '%forecast%';
+----
+1

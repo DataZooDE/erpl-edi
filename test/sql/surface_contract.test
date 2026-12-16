@@ -153,7 +153,7 @@ query T
 SELECT list(DISTINCT function_name ORDER BY function_name) FROM duckdb_functions()
 WHERE function_name LIKE 'read\_%' ESCAPE '\' AND 'edi' = ANY(categories);
 ----
-[read_despatch_advice, read_document, read_invoice]
+[read_delivery_schedule, read_despatch_advice, read_document, read_invoice, read_order, read_order_change, read_order_response]
 
 query III
 SELECT (SELECT count(*) - count(DISTINCT column_name)
@@ -164,3 +164,27 @@ SELECT (SELECT count(*) - count(DISTINCT column_name)
         FROM (DESCRIBE SELECT * FROM read_despatch_advice([]::VARCHAR[], allow_empty := true, include_raw := true)));
 ----
 0	0	0
+
+query IIII
+SELECT (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_order([]::VARCHAR[], allow_empty := true, include_raw := true))),
+       (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_order_change([]::VARCHAR[], allow_empty := true, include_raw := true))),
+       (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_order_response([]::VARCHAR[], allow_empty := true, include_raw := true))),
+       (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_delivery_schedule([]::VARCHAR[], allow_empty := true, include_raw := true)));
+----
+0	0	0	0
+
+# no column of any reader needs quoting: none is a reserved word
+query I
+SELECT count(*) FROM (
+  SELECT column_name FROM (DESCRIBE SELECT * FROM read_order([]::VARCHAR[], allow_empty := true))
+  UNION ALL SELECT column_name FROM (DESCRIBE SELECT * FROM read_order_change([]::VARCHAR[], allow_empty := true))
+  UNION ALL SELECT column_name FROM (DESCRIBE SELECT * FROM read_order_response([]::VARCHAR[], allow_empty := true))
+  UNION ALL SELECT column_name FROM (DESCRIBE SELECT * FROM read_despatch_advice([]::VARCHAR[], allow_empty := true))
+  UNION ALL SELECT column_name FROM (DESCRIBE SELECT * FROM read_delivery_schedule([]::VARCHAR[], allow_empty := true)))
+WHERE column_name IN (SELECT keyword_name FROM duckdb_keywords() WHERE keyword_category = 'reserved');
+----
+0
