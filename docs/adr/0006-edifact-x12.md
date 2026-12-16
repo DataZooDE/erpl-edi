@@ -302,12 +302,12 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
 
 ### Code
 First a refactor commit: `Written.xml` becomes `payload` (bytes) and each format has its suffix; the self-check is
-chosen by format. `src/edi/edi_write_edi.{hpp,cpp}`: `EdiOut`, a segment builder (escaping or rejecting, repertoire,
-`{min, max, kind}`, trailing-empty suppression, UNT/SE counting), the path table, the unit and scheme maps (shared with
-`edi_map_edi.cpp`). Mappers `edi_write_edifact.cpp` and `edi_write_x12.cpp` take the invoice and a separate
-`EdiEnvelope` (never `WriteRequest`, never `inv.envelope`). The tokeniser is not touched. As built, both mappers live
-in `edi_write_edi.cpp` next to the ledger they share, and the envelope struct is `EdiWriteEnvelope` (the reader has an
-`EdiEnvelope`). The COPY options come from one table in `register_write.cpp` (name, formats, type).
+chosen by format. As built, `src/edi/edi_write_edi.{hpp,cpp}` holds `EdiOut` (a segment builder: escaping or
+rejecting, repertoire, trailing-empty suppression, UNT/SE counting), the ledger (path table, element limits at the
+ledger calls, repeat limits), both writers next to the ledger they share, the envelope struct `EdiWriteEnvelope` (the
+reader has an `EdiEnvelope`) and the read-back self-check; the unit and scheme maps are shared with the reader in
+`src/edi/edi_map_edi.cpp`. The writers take the invoice and the envelope, never `WriteRequest` or `inv.envelope`. The
+tokeniser is not touched. The COPY options come from one table in `register_write.cpp` (name, formats, type).
 
 ### Proof (E1b)
 
