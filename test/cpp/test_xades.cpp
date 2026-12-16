@@ -11,9 +11,11 @@
 #include <openssl/evp.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <random>
 #include <fstream>
 #include <sstream>
 
@@ -459,6 +461,121 @@ TEST_CASE("XAdES budgets: cancellation stops verification", "[xades][budget]") {
 	ParseContext ctx(Limits(), &cancel);
 	auto bytes = Slurp(X + "positive/xmlsec-rsa.xml");
 	CHECK_THROWS_AS(xa::Verify(ByteView(bytes), xa::VerifyOptions(), &ctx), EdiError);
+}
+
+// Hostile shapes (crew F7): canonicalisation stays linear in attributes and in namespace declarations. The old code
+// merged attributes with one vector scan each and copied the namespace map per element: minutes for these inputs.
+namespace {
+//! xmlsec-rsa.xml with `attrs` inserted into the root's start tag and `kids` before <Challenge>.
+std::string Hostile(const std::string &attrs, const std::string &kids) {
+	auto bytes = Slurp(X + "positive/xmlsec-rsa.xml");
+	auto root = bytes.find("<AuthTokenRequest ");
+	REQUIRE(root != std::string::npos);
+	bytes.insert(root + 18, attrs);
+	auto pos = bytes.find("<Challenge>");
+	REQUIRE(pos != std::string::npos);
+	bytes.insert(pos, kids);
+	return bytes;
+}
+double Seconds(const std::function<void()> &f) {
+	auto t0 = std::chrono::steady_clock::now();
+	f();
+	return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+} // namespace
+
+TEST_CASE("XAdES hostile: 100 000 attributes on one element are canonicalised in linear time", "[xades][budget]") {
+	std::string attrs;
+	for (int i = 0; i < 100000; i++) {
+		attrs += "a" + std::to_string(i) + "=\"1\" ";
+	}
+	auto bytes = Hostile(attrs, "");
+	xa::VerifyResult r;
+	auto took = Seconds([&] { r = xa::Verify(ByteView(bytes)); });
+	CHECK(took < 3.0);
+	CHECK(r.reason == xa::Reason::digest_mismatch); // the root's attributes are signed content
+}
+
+TEST_CASE("XAdES hostile: 4 000 namespaces over 60 000 elements are canonicalised in linear time", "[xades][budget]") {
+	std::string attrs, kids;
+	for (int i = 0; i < 4000; i++) {
+		attrs += "xmlns:p" + std::to_string(i) + "=\"urn:p" + std::to_string(i) + "\" ";
+	}
+	for (int i = 0; i < 60000; i++) {
+		kids += "<a/>";
+	}
+	auto bytes = Hostile(attrs, kids);
+	xa::VerifyResult r;
+	auto took = Seconds([&] { r = xa::Verify(ByteView(bytes)); });
+	CHECK(took < 3.0);
+	CHECK(r.reason == xa::Reason::digest_mismatch);
+	// inclusive C14N of a subtree below: every in-scope namespace on the apex once, nothing on its children
+	auto d = C14nDocument::Parse(ByteView(bytes));
+	auto challenge = d->root().child("Challenge");
+	REQUIRE(challenge);
+	auto b = C14nBudget::ForInput(bytes.size(), nullptr);
+	std::string inc;
+	took = Seconds([&] { inc = CanonicalSubtree(*d, d->root(), C14nMethod::Inclusive, false, b); });
+	CHECK(took < 3.0);
+	CHECK(inc.find("<a></a><a></a>") != std::string::npos);
+}
+
+TEST_CASE("C14N: namespaces declared below are undone on the way up", "[xades][c14n]") {
+	// a sibling must not see a namespace its predecessor declared; xmlns="" undeclares only below it
+	const std::string in = "<r xmlns=\"urn:d\" xmlns:p=\"urn:p\"><a xmlns:q=\"urn:q\" q:x=\"1\"><b xmlns=\"\"/></a>"
+	                       "<c p:y=\"2\"/><d xmlns:p=\"urn:p\"/><e xmlns:p=\"urn:p2\" p:z=\"3\"/></r>";
+	auto d = C14nDocument::Parse(ByteView(in));
+	auto b = C14nBudget::ForInput(in.size(), nullptr);
+	CHECK(CanonicalDocument(*d, C14nMethod::Inclusive, false, pugi::xml_node(), b) ==
+	      "<r xmlns=\"urn:d\" xmlns:p=\"urn:p\"><a xmlns:q=\"urn:q\" q:x=\"1\"><b xmlns=\"\"></b></a>"
+	      "<c p:y=\"2\"></c><d></d><e xmlns:p=\"urn:p2\" p:z=\"3\"></e></r>");
+	auto b2 = C14nBudget::ForInput(in.size(), nullptr);
+	CHECK(CanonicalDocument(*d, C14nMethod::Exclusive, false, pugi::xml_node(), b2) ==
+	      "<r xmlns=\"urn:d\"><a xmlns:q=\"urn:q\" q:x=\"1\"><b xmlns=\"\"></b></a>"
+	      "<c xmlns:p=\"urn:p\" p:y=\"2\"></c><d></d><e xmlns:p=\"urn:p2\" p:z=\"3\"></e></r>");
+}
+
+TEST_CASE("fuzz: XAdES verification never crashes on mutated signatures", "[.fuzz][xades]") {
+	std::vector<std::string> corpus;
+	for (const char *p : {"positive/xmlsec-rsa.xml", "ours/erpl-rsa.xml", "src/auth.xml"}) {
+		corpus.push_back(Slurp(X + p));
+	}
+	// the hostile shapes above, small
+	corpus.push_back(Hostile("a1=\"1\" a2=\"2\" xml:lang=\"pl\" ", "<a xmlns:p=\"urn:p\"><b xmlns=\"\" p:c=\"1\"/></a>"));
+	const char *seed_env = getenv("EDI_FUZZ_SEED");
+	const char *iter_env = getenv("EDI_FUZZ_ITERS");
+	std::mt19937_64 rng(seed_env ? strtoull(seed_env, nullptr, 10) : 20261216ull);
+	const int iterations = iter_env ? atoi(iter_env) : 5000;
+	static const char *tokens[] = {" xmlns=\"\"", " xmlns:p=\"urn:p\"", " xmlns:ds=\"urn:x\"", " xml:lang=\"x\"",
+	                               " p:a=\"1\"", "<a>", "</a>", "<!---->", "<?pi x?>", "<![CDATA[]]>", "&#x9;", "\r\n",
+	                               "<ds:Reference URI=\"\">", "<ds:Transform Algorithm=\"http://www.w3.org/2001/10/xml-exc-c14n#\"/>",
+	                               "<!DOCTYPE r>", "\xC3", "&amp;"};
+	int malformed = 0;
+	for (int it = 0; it < iterations; it++) {
+		std::string data = corpus[rng() % corpus.size()];
+		int muts = 1 + rng() % 4;
+		for (int m = 0; m < muts && !data.empty(); m++) {
+			size_t at = rng() % data.size();
+			switch (rng() % 4) {
+			case 0:
+				data.erase(at, std::min<size_t>(1 + rng() % 100, data.size() - at));
+				break;
+			case 1: {
+				size_t len = std::min<size_t>(1 + rng() % 100, data.size() - at);
+				data.insert(rng() % data.size(), data.substr(at, len));
+				break;
+			}
+			case 2:
+				data[at] = static_cast<char>(rng());
+				break;
+			default:
+				data.insert(at, tokens[rng() % (sizeof(tokens) / sizeof(tokens[0]))]);
+			}
+		}
+		auto r = xa::Verify(ByteView(data)); // throws only for a bad option; never for the document
+		malformed += r.reason == xa::Reason::malformed;
+	}
+	CHECK(malformed > 0);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

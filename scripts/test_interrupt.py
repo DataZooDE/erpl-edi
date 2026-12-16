@@ -4,7 +4,8 @@
 # ///
 """Cancellation end to end (crew review R-F6): Connection.interrupt() during a long read_document
 stops the query promptly with DuckDB's interrupt error. It never turns into error rows, also not
-under ignore_errors := true, and the scan does not go on to the next files.
+under ignore_errors := true, and the scan does not go on to the next files. The same for
+xades_verify over large signed documents (ADR 0009 crew F8): the canonicaliser polls the interrupt.
 
     uv run --script scripts/test_interrupt.py [extension path]
 """
@@ -62,6 +63,46 @@ def run(ignore_errors: bool, files: list) -> str:
     return ""
 
 
+def run_xades() -> str:
+    """xades_verify on 2 000 rows of a 4 MB signed request: minutes of work in one chunk."""
+    with open(os.path.join(ROOT, "test/data/xades/positive/xmlsec-rsa.xml"), encoding="utf-8") as f:
+        signed = f.read()
+    at = signed.index("<Challenge>")
+    big = signed[:at] + "<a x=\"1\">text</a>" * 200000 + signed[at:]
+    con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
+    con.execute(f"LOAD '{EXT}'")
+    con.execute("SET threads = 2")
+    con.execute("CREATE TABLE docs AS SELECT ?::VARCHAR AS doc", [big])
+    outcome = {}
+
+    def query():
+        try:
+            outcome["result"] = con.execute(
+                "SELECT count(*) FROM docs, range(2000) WHERE xades_verify(doc || repeat(' ', range::INT % 2)).intact"
+            ).fetchone()
+        except duckdb.InterruptException:
+            outcome["interrupted"] = True
+        except Exception as e:
+            outcome["error"] = f"{type(e).__name__}: {e}"
+
+    t = threading.Thread(target=query)
+    t.start()
+    time.sleep(1.0)
+    t_interrupt = time.monotonic()
+    con.interrupt()
+    t.join(timeout=60)
+    if t.is_alive():
+        return "query still running 60 s after interrupt()"
+    stop = time.monotonic() - t_interrupt
+    if "result" in outcome:
+        return f"query finished instead of being interrupted: {outcome['result']}"
+    if "error" in outcome:
+        return f"wrong error: {outcome['error']}"
+    if stop > 5.0:
+        return f"interrupt took {stop:.1f} s to stop xades_verify"
+    return ""
+
+
 def main() -> int:
     # distinct paths (the reader de-duplicates a list): symlinks to the same file
     tmp = tempfile.mkdtemp(prefix="edi-interrupt-")
@@ -80,6 +121,11 @@ def main() -> int:
     for f in files:
         os.unlink(f)
     os.rmdir(tmp)
+    problem = run_xades()
+    if problem:
+        print(f"FAIL interrupt (xades_verify): {problem}")
+        return 1
+    print("ok   interrupt stops xades_verify")
     return 0
 
 
