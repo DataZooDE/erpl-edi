@@ -22,8 +22,8 @@ std::string ReadFile(const std::string &path) {
 	return s.str();
 }
 
-// The guide 05 billing row RE-2026-0101 as the SQL layer hands it over (DECIMAL and INTEGER columns as text),
-// without buyer_reference (an EDI customer has no Leitweg-ID).
+// The guide 05 billing row RE-2026-0101 (examples/05_billing_to_xrechnung.sql) as the SQL layer hands it over
+// (DECIMAL and INTEGER columns as text), without buyer_reference (an EDI customer has no Leitweg-ID).
 Invoice Billing() {
 	Invoice v;
 	v.number = "RE-2026-0101";
@@ -41,6 +41,7 @@ Invoice Billing() {
 	v.seller.contact.email = "rechnung@muster-pumpen.example";
 	v.seller.electronic_address = {"EM", "rechnung@muster-pumpen.example"};
 	v.buyer.name = "Stadtwerke Musterstadt";
+	v.buyer.address.lines = {"Hafenstraße 1"};
 	v.buyer.address.postcode = "20095";
 	v.buyer.address.city = "Hamburg";
 	v.buyer.address.country = "DE";
@@ -48,6 +49,8 @@ Invoice Billing() {
 	v.payment.means_code = "58";
 	PaymentAccount account;
 	account.iban = "DE02120300000000202051";
+	account.name = "Muster Pumpen GmbH";
+	v.payment.terms = "Zahlbar innerhalb von 30 Tagen ohne Abzug.";
 	v.payment.accounts = {account};
 	auto line = [](const char *id, const char *qty, const char *unit, const char *price, const char *rate, const char *name) {
 		InvoiceLine l;
@@ -225,7 +228,7 @@ TEST_CASE("EDIFACT: service characters in text are released with ?", "[write_edi
 	auto o = WriteEdiInvoice(v, Edifact(), EdifactEnvelope());
 	INFO(Problems(o));
 	REQUIRE(o.ok());
-	CHECK(o.payload.find("NAD+BY+++A?+B?: O?'Neil??++Hamburg") != std::string::npos);
+	CHECK(o.payload.find("NAD+BY+++A?+B?: O?'Neil??+Hafenstra\xDF" "e 1+Hamburg") != std::string::npos);
 }
 
 TEST_CASE("EDIFACT: text is split over component repeats at a single space; what does not fit is not carried", "[write_edi]") {
@@ -366,7 +369,7 @@ TEST_CASE("EDIFACT: a full invoice reads back as written (allowances, parties, r
 	v.seller.legal_id = {"", "HRB 12345"};
 	v.buyer.vat_id = "DE987654321";
 	v.payee.name = "Factoring AG";
-	v.payment.terms = "Zahlbar innerhalb von 30 Tagen ohne Abzug"; // FTX+AAB, 5 × 70 characters
+	v.payment.terms = "Zahlbar innerhalb von 30 Tagen ohne Abzug"; // FTX+AAB, 5 × 70 characters (no '.' here)
 	v.lines[0].price.gross = "259.00"; // 10.00 off per piece
 	v.lines[0].item.description = std::string("Edelstahl, ") + std::string(30, 'x') + " DN 40 PN 16";
 	AllowanceCharge rabatt;

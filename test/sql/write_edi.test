@@ -1,0 +1,230 @@
+# name: test/sql/write_edi.test
+# description: E1b (ADR 0006, decisions 10-18) — COPY (FORMAT edifact) and (FORMAT x12): the billing data of guide 05
+#   as an EDIFACT INVOIC for a partner on EDI, a US invoice as X12 810. The expected bytes are the golden files in
+#   test/data/edi_golden, written by hand; the other values are worked out in the comments.
+# group: [erpl_edi]
+
+require erpl_edi
+
+# ---- the guide 05 billing tables (examples/05_billing_to_xrechnung.sql) -----------------------------------------
+
+statement ok
+CREATE TABLE customers AS SELECT * FROM (VALUES
+  ('K-1001', 'Stadtwerke Musterstadt', 'Hafenstraße 1', '20095', 'Hamburg', 'DE', 'eingang@stadtwerke.example'),
+  ('K-1002', 'Kunde AG',               'Ringstraße 7',  '80333', 'München', 'DE', 'rechnung@kunde.example')
+) t(customer_no, name, street, postcode, city, country, email);
+
+statement ok
+CREATE TABLE invoice_header AS SELECT * FROM (VALUES
+  ('RE-2026-0101', DATE '2026-12-15', DATE '2027-01-14', 'K-1001'),
+  ('RE-2026-0102', DATE '2026-12-15', DATE '2027-01-14', 'K-1002')
+) t(number, issue_date, due_date, customer_no);
+
+statement ok
+CREATE TABLE invoice_line AS SELECT * FROM (VALUES
+  ('RE-2026-0101', 1, 'Kreiselpumpe KP-40', 4,   'H87', 249.00, 19),
+  ('RE-2026-0101', 2, 'Montage',            3.5, 'HUR',  85.00, 19),
+  ('RE-2026-0101', 3, 'Fachbuch Pumpen',    1,   'H87',  39.90,  7),
+  ('RE-2026-0102', 1, 'Dichtungssatz',      10,  'C62',  12.50, 19),
+  ('RE-2026-0102', 2, 'Wartung',            1,   'H87', 180.00, 19)
+) t(number, pos, article, quantity, unit, price, vat_rate);
+
+# as in guide 05, without buyer_reference: an EDI customer is addressed through the interchange, not a Leitweg-ID
+statement ok
+CREATE VIEW billing AS
+SELECT h.number, h.issue_date, h.due_date, 'EUR' AS currency,
+       {'name': 'Muster Pumpen GmbH', 'vat_id': 'DE123456789',
+        'address': {'lines': ['Industriestraße 5'], 'postcode': '10115', 'city': 'Berlin', 'country': 'DE'},
+        'contact': {'name': 'Erika Muster', 'phone': '+49 30 1234567', 'email': 'rechnung@muster-pumpen.example'},
+        'electronic_address': {'scheme': 'EM', 'id': 'rechnung@muster-pumpen.example'}} AS seller,
+       {'name': c.name, 'address': {'lines': [c.street], 'postcode': c.postcode, 'city': c.city, 'country': c.country},
+        'electronic_address': {'scheme': 'EM', 'id': c.email}} AS buyer,
+       {'means_code': '58', 'accounts': [{'iban': 'DE02120300000000202051', 'name': 'Muster Pumpen GmbH'}],
+        'terms': 'Zahlbar innerhalb von 30 Tagen ohne Abzug.'} AS payment,
+       list({'id': l.pos::VARCHAR, 'quantity': l.quantity, 'unit': l.unit, 'price': {'net': l.price},
+             'vat': {'category': 'S', 'rate': l.vat_rate}, 'item': {'name': l.article}} ORDER BY l.pos) AS lines
+FROM invoice_header h JOIN customers c USING (customer_no) JOIN invoice_line l USING (number)
+GROUP BY ALL;
+
+# ---- story 1: the billing team sends both invoices to a partner on EDIFACT ------------------------------------------
+
+# the content check comes first, as for XML: [] means the invoice can be written (the electronic addresses are
+# routing metadata of e-invoice networks: an Info note each, not a problem)
+query II
+SELECT number, list_filter(check_invoice(b, 'edifact'), lambda p: p.severity <> 'info') FROM billing b ORDER BY 1;
+----
+RE-2026-0101	[]
+RE-2026-0102	[]
+
+# one interchange per invoice, named after it; the interchange reference is the invoice number
+statement ok
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/edi' (FORMAT edifact, sender '4012345000009', sender_scheme '14',
+      receiver '4098765000002', receiver_scheme '14', prepared_at TIMESTAMP '2026-12-16 08:30');
+
+query I
+SELECT parse_filename(file) FROM glob('{TEST_DIR}/edi/*') ORDER BY 1;
+----
+RE-2026-0101.edi
+RE-2026-0102.edi
+
+# byte for byte the golden file (ISO 8859-1: 'ß' is one byte)
+query I
+SELECT a.content = b.content FROM read_blob('{TEST_DIR}/edi/RE-2026-0101.edi') a,
+       read_blob('test/data/edi_golden/billing_RE-2026-0101.edi') b;
+----
+true
+
+# read back: RE-2026-0101 is 4 × 249.00 + 3.5 × 85.00 = 1293.50 at 19 %, 39.90 at 7 %; VAT 245.77 + 2.79 = 248.56;
+# due 1581.96. RE-2026-0102: 10 × 12.50 + 180.00 = 305.00, VAT 57.95, due 362.95
+query IIIIIII
+SELECT number, format, status, totals.line_net, totals.tax, totals.payable, payment.terms
+FROM read_invoice('{TEST_DIR}/edi/*.edi') ORDER BY 1;
+----
+RE-2026-0101	edifact	ok	1333.4000	248.5600	1581.9600	Zahlbar innerhalb von 30 Tagen ohne Abzug.
+RE-2026-0102	edifact	ok	305.0000	57.9500	362.9500	Zahlbar innerhalb von 30 Tagen ohne Abzug.
+
+# the lines and the buyer come back as written
+query IIII
+SELECT l.item.name, l.quantity, l.unit, l.net_amount FROM read_invoice('{TEST_DIR}/edi/RE-2026-0101.edi'), unnest(lines) AS u(l)
+ORDER BY l.id;
+----
+Kreiselpumpe KP-40	4.0000	H87	996.0000
+Montage	3.5000	HUR	297.5000
+Fachbuch Pumpen	1.0000	H87	39.9000
+
+query III
+SELECT buyer.name, buyer.address.lines, envelope.control_reference FROM read_invoice('{TEST_DIR}/edi/RE-2026-0102.edi');
+----
+Kunde AG	[Ringstraße 7]	RE-2026-0102
+
+# validate_document finds nothing to report in what was written
+query I
+SELECT count(*) FROM validate_document('{TEST_DIR}/edi/*.edi') WHERE severity <> 'info';
+----
+0
+
+# D01B, a test interchange, prepared_at as TIMESTAMPTZ (09:30 at +01:00 is 08:30 UTC)
+statement ok
+COPY (SELECT * FROM billing WHERE number = 'RE-2026-0101') TO '{TEST_DIR}/edi_d01b' (FORMAT edifact,
+      sender '4012345000009', receiver '4098765000002', version 'D01B', test_indicator true,
+      prepared_at TIMESTAMPTZ '2026-12-16 09:30:00+01');
+
+query I
+SELECT content[1:102] = 'UNA:+.? ''UNB+UNOC:3+4012345000009+4098765000002+261216:0830+RE-2026-0101++++++1''UNH+1+INVOIC:D:01B:UN'''::BLOB
+FROM read_blob('{TEST_DIR}/edi_d01b/RE-2026-0101.edi');
+----
+true
+
+# ---- story 2: a US invoice as X12 810, the control numbers from a sequence --------------------------------------
+
+statement ok
+CREATE TABLE us_billing AS SELECT
+  'INV-2026-0042' AS number, DATE '2026-12-15' AS issue_date, DATE '2027-01-14' AS due_date, 'USD' AS currency,
+  'PO-7781' AS purchase_order_reference,
+  {'name': 'Acme Pumps Inc', 'ids': [{'scheme': '0060', 'id': '123456789'}],
+   'address': {'lines': ['100 Main Street'], 'city': 'Springfield', 'subdivision': 'IL', 'postcode': '62701', 'country': 'US'}} AS seller,
+  {'name': 'Riverside Water Co',
+   'address': {'lines': ['5 River Road'], 'city': 'Riverside', 'subdivision': 'CA', 'postcode': '92501', 'country': 'US'}} AS buyer,
+  {'terms': 'Net 30'} AS payment,
+  [{'id': '1', 'quantity': 10, 'unit': 'C62', 'price': {'net': 249.00},
+    'item': {'name': 'Centrifugal pump CP-40', 'seller_item_id': 'CP-40', 'standard_id': {'scheme': '0160', 'id': '00012345678905'}}},
+   {'id': '2', 'quantity': 2.5, 'unit': 'HUR', 'price': {'net': 85.00}, 'item': {'name': 'Installation'}}] AS lines;
+
+statement ok
+CREATE SEQUENCE isa_control START 42;
+
+statement ok
+COPY (SELECT *, nextval('isa_control') AS ctl FROM us_billing) TO '{TEST_DIR}/x12' (FORMAT x12, sender 'ACMEPUMPS',
+      sender_scheme 'ZZ', receiver '123456789', receiver_scheme '01', control_column 'ctl',
+      prepared_at TIMESTAMP '2026-12-16 08:30');
+
+query I
+SELECT a.content = b.content FROM read_blob('{TEST_DIR}/x12/INV-2026-0042.x12') a,
+       read_blob('test/data/edi_golden/us_billing_INV-2026-0042.x12') b;
+----
+true
+
+# 10 × 249.00 + 2.5 × 85.00 = 2702.50; X12's EA and HR come back as the Rec 20 units C62 and HUR
+query IIII
+SELECT number, format, totals.payable, list(l.unit ORDER BY l.id) FROM read_invoice('{TEST_DIR}/x12/*.x12'), unnest(lines) AS u(l)
+GROUP BY ALL;
+----
+INV-2026-0042	x12	2702.5000	[C62, HUR]
+
+# ---- story 3: what cannot be written is named before anything is written --------------------------------------
+
+# X12 has no default control number (the invoice number is rarely digits): the error shows how to make one
+statement error
+COPY (SELECT * FROM us_billing) TO '{TEST_DIR}/x12_none' (FORMAT x12, sender 'ACMEPUMPS', sender_scheme 'ZZ',
+      receiver '123456789', receiver_scheme '01');
+----
+<REGEX>:[\s\S]*control_column[\s\S]*CREATE SEQUENCE[\s\S]*
+
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/no_sender' (FORMAT edifact, receiver '4098765000002');
+----
+<REGEX>:[\s\S]*option 'sender' is required[\s\S]*
+
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/bad_version' (FORMAT edifact, sender 'A', receiver 'B', version 'D93A');
+----
+<REGEX>:[\s\S]*'D96A' or 'D01B'[\s\S]*
+
+# an option of another format says whose it is; an unknown one gets DuckDB's nearest names
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/syntax' (FORMAT edifact, sender 'A', receiver 'B', syntax 'cii');
+----
+<REGEX>:[\s\S]*option syntax is for FORMAT xrechnung[\s\S]*
+
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/sender_xml' (FORMAT xrechnung, sender 'A');
+----
+<REGEX>:[\s\S]*option sender is for FORMAT edifact and x12[\s\S]*
+
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/unknown' (FORMAT edifact, sender 'A', receiver 'B', sendr 'C');
+----
+<REGEX>:[\s\S]*Unrecognized option "sendr"[\s\S]*Candidate options: "sender"[\s\S]*
+
+# a control number used twice fails the second invoice and names the first; nothing is written
+statement error
+COPY (SELECT *, 'SAME' AS ctl FROM billing) TO '{TEST_DIR}/dup' (FORMAT edifact, sender 'A', receiver 'B', control_column 'ctl');
+----
+<REGEX>:[\s\S]*control number 'SAME' is already used by invoice 'RE-2026-010[12]'[\s\S]*Nothing was written[\s\S]*
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/dup/*');
+----
+0
+
+# an envelope problem is not a problem of the invoice: no check_invoice hint, which would show nothing
+statement error
+COPY (SELECT *, 'A B' AS ctl FROM billing) TO '{TEST_DIR}/space' (FORMAT edifact, sender 'A', receiver 'B', control_column 'ctl');
+----
+<REGEX>:[\s\S]*write\.envelope[\s\S]*Nothing was written\.\s*
+
+# content without a place fails the row unless allow_lossy (user decision 2026-12-16)
+statement error
+COPY (SELECT *, '04011000-12345-34' AS buyer_reference FROM billing) TO '{TEST_DIR}/lossy' (FORMAT edifact,
+      sender 'A', receiver 'B');
+----
+<REGEX>:[\s\S]*buyer_reference[\s\S]*write\.not_carried[\s\S]*
+
+statement ok
+COPY (SELECT *, '04011000-12345-34' AS buyer_reference FROM billing) TO '{TEST_DIR}/lossy' (FORMAT edifact,
+      sender 'A', receiver 'B', allow_lossy true);
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/lossy/*.edi');
+----
+2
+
+# a character outside ISO 8859-1 is an error, never replaced (user decision 2026-12-16)
+query III
+SELECT p.rule, p.location, p.message LIKE '%U+20AC%'
+FROM (SELECT * REPLACE (list_transform(lines, lambda l: struct_update(l, item := {'name': 'Pumpe 249 €'})) AS lines)
+      FROM billing WHERE number = 'RE-2026-0102') b, unnest(check_invoice(b, 'edifact')) AS u(p)
+WHERE p.severity = 'error' ORDER BY 2;
+----
+write.value	lines[1].item.name	true
+write.value	lines[2].item.name	true
