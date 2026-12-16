@@ -141,7 +141,7 @@ Templates may have at most 256 KB.
 | Rule | When |
 |---|---|
 | `write.value` (location `buyer.name` …) | a character no built-in font has; a logo that is not PNG, JPEG or SVG, is damaged, or an SVG that loads files or URLs |
-| `write.limit` | more than 5 000 lines, a logo over 5 MB or 4096 × 4096 px, a PDF over 50 MB, a template over 256 KB |
+| `write.limit` | more than 5 000 lines or 20 000 list entries in all; a text field over 64 KB, a word over 1 000 characters, over 2 MB of text in all; a logo over 5 MB or 4096 × 4096 px, an SVG logo that expands to more than 50 000 elements; a PDF over 50 MB; a template over 256 KB |
 | `write.template` | an own template failed: time, memory, stack, crash, or the helper cannot run (a directory that is not private, or does not allow running programs) |
 | `write.usage` | an option that cannot work: language, accent, a footer over 2000 bytes, an unknown profile |
 | `write.not_carried` (location `specification_id`) | the row names another profile or CIUS in BT-24 than the one written; `allow_lossy` makes it a warning |

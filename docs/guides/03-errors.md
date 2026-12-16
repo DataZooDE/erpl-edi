@@ -208,7 +208,7 @@ first ten, each with invoice number, field (`location`), business term and remed
 | `write.not_carried` | the target format cannot hold a filled field, or the reader already lost it | write another format, leave the field out, or pass `allow_lossy` to make it a warning |
 | `write.schema` | the written XML failed its XSD | a defect of erpl_edi: please report it |
 | `write.file` | an unsafe or colliding file name, an existing file, or a failed write or rename | another `file_column`, `OVERWRITE`, or the file system's message |
-| `write.limit` | ZUGFeRD PDF: more than 5 000 lines, a logo over 5 MB or 4096 × 4096 px, a PDF over 50 MB, a template over 256 KB | split the invoice, a smaller logo or template |
+| `write.limit` | ZUGFeRD PDF: more than 5 000 lines or 20 000 list entries, a text field over 64 KB, a word over 1 000 characters, over 2 MB of text, a logo over 5 MB or 4096 × 4096 px (an SVG over 50 000 elements), a PDF over 50 MB, a template over 256 KB | split the invoice, shorten the text, a smaller logo or template |
 | `write.template` | ZUGFeRD PDF: an own template exceeded its time, memory or stack, crashed, or the helper process cannot run | fix the template, or leave `template` out for the built-in one |
 | `write.usage` | an option that cannot work (unknown format, profile, language, an accent that is not `#RRGGBB`) | the message lists what is possible |
 | `write.internal` | the PDF renderer failed in a way it should not | a defect of erpl_edi: please report it |
