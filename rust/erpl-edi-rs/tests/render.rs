@@ -258,17 +258,21 @@ fn options_accent_footer_and_usage_errors() {
         (r#"{"accent":"blue"}"#, "#RRGGBB"),
         (r#"{"colour":"x"}"#, "unknown option"),
         (r#"{"dropped":[1]}"#, "dropped"),
-        (r#"{"dropped":["lines[0]"]}"#, "lines[0]"),
     ] {
         let e = render_err(&xml, &inv, opts);
         assert_eq!((e.status, e.rule.as_str()), (2, "write.usage"), "{opts}");
         assert!(e.message.contains(needle), "{opts}: {}", e.message);
     }
-    let e = call(&xml, inv.to_string().as_bytes(), "{}", b"", b"\x89PNG").unwrap_err();
-    assert_eq!(e.status, 2);
-    assert!(e.message.contains("logo_type"));
-    let e = call(b"", inv.to_string().as_bytes(), "{}", b"", b"").unwrap_err();
-    assert_eq!(e.status, 2);
+    // Violations of the C++ -> Rust contract are bugs (write.internal), not the user's options (N5).
+    let internal = |xml: &[u8], opts: &str, logo: &[u8], needle: &str| {
+        let e = call(xml, inv.to_string().as_bytes(), opts, b"", logo).unwrap_err();
+        assert_eq!((e.status, e.rule.as_str()), (3, "write.internal"), "{needle}: {e:?}");
+        assert!(e.message.contains(needle), "{needle}: {}", e.message);
+    };
+    internal(&xml, "{}", b"\x89PNG", "logo_type");
+    internal(b"", "{}", b"", "xml is empty");
+    internal(b"\xff\xfe<x/>", "{}", b"", "not UTF-8");
+    internal(&xml, r#"{"dropped":["lines[0]"]}"#, b"", "lines[0]");
     // An own template without a helper directory (the C++ side always passes one): write.template.
     let e = call(&xml, inv.to_string().as_bytes(), "{}", b"#[x]", b"").unwrap_err();
     assert_eq!((e.status, e.rule.as_str(), e.location.as_str()), (1, "write.template", "template"), "{e:?}");
