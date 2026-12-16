@@ -4,7 +4,7 @@
 // annotations have no EN 16931 term and there are no document-level allowances. The mapping:
 //   - buckets -> vat_breakdown (decision 4, read in reverse); a bucket's rate comes from its lines' P_12, else (ZAL)
 //     from Zamowienie/P_12Z, else from P_14/P_13 against the bucket's allowed rates; when none decides, map.ksef_rate;
-//   - KOR with P_15 <= 0 -> 381 with every amount negated, else 384 as written; before-correction lines (StanPrzed)
+//   - KOR with P_15 < 0 -> 381 with every amount negated, else (zero too) 384 as written; before-correction lines (StanPrzed)
 //     are removed (quantity and net negated), so the lines add up to the buckets (decision 3);
 //   - ROZ: vat_breakdown from the lines (full value), the buckets go to ksef.remaining, prepaid = full gross - P_15;
 //   - FA(3) data without an EN 16931 term -> Invoice::ksef and the nested ksef fields (decision 9);
@@ -13,6 +13,7 @@
 
 #include "edi_decimal.hpp"
 #include "edi_map.hpp"
+#include "edi_project_ksef.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -343,6 +344,10 @@ private:
 				continue; // a line note: Lines()
 			}
 			auto key = T(d, "Klucz");
+			if (key == "erpl-edi:v1:BT-20") { // payment terms in free text, as the writer keeps them (crew F10)
+				inv.payment.terms += (inv.payment.terms.empty() ? "" : "; ") + T(d, "Wartosc");
+				continue;
+			}
 			inv.notes.push_back({key == "Uwagi" ? std::string() : key, T(d, "Wartosc")});
 		}
 		for (auto *n : {"NrFaKorygowany", "Podmiot1K", "Podmiot2K", "P_15ZK", "KursWalutyZK", "Zamowienie"}) {
@@ -1106,12 +1111,20 @@ private:
 		if (!kor_) {
 			return;
 		}
+		// below zero a 381 with positive amounts; zero (a data-only or balanced correction) and above a 384 (crew F1)
 		Decimal p15;
-		bool credit = Dec(inv.totals.tax_inclusive, p15) && !(Decimal(0) < p15);
+		bool credit = Dec(inv.totals.tax_inclusive, p15) && p15.IsNegative();
 		inv.type_code = credit ? "381" : "384";
-		if (!credit) {
-			return;
+		if (credit) {
+			NegateKsefAmounts(inv);
 		}
+	}
+};
+
+} // namespace
+
+void NegateKsefAmounts(Invoice &inv) {
+	{
 		for (auto &l : inv.lines) {
 			l.quantity = Neg(l.quantity);
 			l.net_amount = Neg(l.net_amount);
@@ -1143,9 +1156,7 @@ private:
 			*s = Neg(*s);
 		}
 	}
-};
-
-} // namespace
+}
 
 Invoice MapKsefInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings, const ParseContext *cancel) {
 	const auto &r = doc.root;

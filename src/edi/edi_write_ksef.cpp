@@ -387,6 +387,19 @@ bool ComparedAsTotal(const std::string &pattern) {
 	                   [&](const char *p) { return pattern.compare(0, std::char_traits<char>::length(p), p) == 0; });
 }
 
+//! A KOR as the reader types it (decision 3 after the crew's F1): P_15 below zero is a 381 with positive amounts,
+//! else a 384 as written. A 384 adding up below zero reads back as a 381, a zero-sum 381 as a 384 (its amounts
+//! written negated); both are the same invoice.
+Invoice NormalisedKor(Invoice inv) {
+	Decimal total;
+	Decimal::Parse(inv.totals.tax_inclusive, total);
+	if ((inv.type_code == "384" && total.IsNegative()) || (inv.type_code == "381" && total.IsZero())) {
+		inv.type_code = inv.type_code == "384" ? "381" : "384";
+		NegateKsefAmounts(inv);
+	}
+	return inv;
+}
+
 std::vector<Diagnostic> SelfCheck(const Invoice &completed, const KsefProjection &projection, const std::string &xml) {
 	std::vector<Diagnostic> problems;
 	auto internal = [&](const std::string &at, const std::string &what) {
@@ -444,7 +457,7 @@ std::vector<Diagnostic> SelfCheck(const Invoice &completed, const KsefProjection
 		}
 	}
 	std::map<std::string, std::string> expected, got;
-	Invoice a = completed;
+	Invoice a = NormalisedKor(completed);
 	VisitInvoiceStrings(a, [&](const std::string &path, std::string &value) { expected[path] = value; });
 	VisitInvoiceStrings(back, [&](const std::string &path, std::string &value) { got[path] = value; });
 	auto under_dropped = [&](const std::string &path) {
@@ -455,9 +468,10 @@ std::vector<Diagnostic> SelfCheck(const Invoice &completed, const KsefProjection
 		}
 		return false;
 	};
+	// FA(3) flags are 1 or absent: an explicit false reads back as absent (crew F5)
 	auto same = [](const std::string &x, const std::string &y) {
 		Decimal dx, dy;
-		return x == y || (Decimal::Parse(x, dx) && Decimal::Parse(y, dy) && dx == dy);
+		return x == y || (x == "false" && y.empty()) || (Decimal::Parse(x, dx) && Decimal::Parse(y, dy) && dx == dy);
 	};
 	for (auto &e : expected) {
 		auto &path = e.first;
@@ -476,7 +490,7 @@ std::vector<Diagnostic> SelfCheck(const Invoice &completed, const KsefProjection
 	                                                                 {"totals.payable", &Totals::payable},
 	                                                                 {"totals.tax_in_tax_currency", &Totals::tax_in_tax_currency}};
 	for (auto &t : TOTALS) {
-		auto &want = completed.totals.*t.second;
+		auto &want = a.totals.*t.second;
 		auto &have = back.totals.*t.second;
 		if (!want.empty() && !same(want, have)) {
 			internal(t.first, std::string(t.first) + " is '" + want + "' but reads back as '" + have + "'");
@@ -527,6 +541,10 @@ bool KsefDroppable(const std::string &path) {
 bool ValidNip(const std::string &nip) {
 	static const int WEIGHTS[] = {6, 5, 7, 2, 3, 4, 5, 6, 7};
 	if (nip.size() != 10 || nip.find_first_not_of("0123456789") != std::string::npos) {
+		return false;
+	}
+	// TNrNIP: [1-9]((\d[1-9])|([1-9]\d))\d{7}
+	if (nip[0] == '0' || (nip[1] == '0' && nip[2] == '0')) {
 		return false;
 	}
 	int sum = 0;

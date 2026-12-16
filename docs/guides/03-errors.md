@@ -120,7 +120,7 @@ error row (`limit.cancelled` is the core's internal name for it).
 | `map.card_number` | the card number is not masked (more than ten plain digits, or characters that are not ASCII); `payment.card.masked_number` keeps the last four digits (`raw` still has the source text) | tell the sender: an invoice must not contain it |
 | `map.other_tax` | a tax that is not VAT, e.g. an excise duty. It is not in `vat_breakdown` or the VAT fields, because it must not look like VAT | read it from `raw`; check the totals by hand |
 | `map.base64` | an embedded attachment is not valid base64; its `content` is NULL | ask the sender |
-| `map.not_yet` | a format we detect but cannot map yet (KSeF FA(2), CII Order-X, the parked EDIFACT ORDRSP, ORDCHG, DELFOR, DELJIT, RECADV and X12 860, 861, 862); in `read_document` the `status` is `unmapped`; the source tree is in `raw` | read the fields you need from `raw` |
+| `map.not_yet` | a format we detect but cannot map yet (KSeF FA(2), CII Order-X, the parked EDIFACT ORDRSP, ORDCHG, DELFOR, DELJIT, RECADV and X12 860, 861, 862, and other EDIFACT and X12 messages without a mapping); in `read_document` the `status` is `unmapped`; the source tree is in `raw` | read the fields you need from `raw` |
 | `read.not_an_invoice` | `read_invoice` read a document that is not an invoice (a PDF without an e-invoice, an order) | nothing: it is in the inbox, but not an invoice |
 | `read.not_a_despatch_advice` | `read_despatch_advice` read a document that is not a despatch advice (an invoice, an order) | nothing: read it with the reader of its class (`read_document` shows the class) |
 | `read.not_an_order` | `read_order` read a document that is not an order (an invoice, an order change, an ASN) | nothing: read it with the reader of its class (`read_document` shows the class) |
@@ -155,6 +155,7 @@ When writing, FA(3) needs more than EN 16931 and has less room ([08 KSeF](08-kse
 | `write.defaulted` | info: an annotation (`P_16` … `P_PMarzyN`, `JST`, `GV`) that no fact, column or option decides was written as "no" | check it for the invoice: this is not tax advice. Set the `ksef.annotations` column or the COPY option |
 | `write.dropped` | info: a field FA(3) has no place for was left out because `drop` names it | nothing to do |
 | `write.not_carried` | a filled field FA(3) has no place for; the message names the `drop` entry that leaves it out | `drop := ['buyer_reference', …]`, `allow_lossy`, or leave the field NULL |
+| `write.value` | a value FA(3) cannot take: a NIP that fails its check digit or pattern, a date before 2006 (2016 for payment dates) or after 2050-01-01, `ksef.generated_at` with an offset, an e-mail without `@`, too many characters or decimals; or a 381 whose amounts add up below zero (write it as 384) | fix the column the `location` names |
 
 ## EDIFACT and X12
 
@@ -215,7 +216,7 @@ give one row per problem with a stable `code`. For a mapping gap, `kind` and `so
 | `invoice.not_carried` | content or a reader warning the IDoc would lose; `source` says which | look at the invoice; accept the kind only if someone handles it outside the IDoc |
 | `invoice.po_conflict` | a line references an item of another purchase order than the one the line itself, or else the header, names | clarify the purchase order; map both references to the same PO if they are the same one |
 | `invoice.unreadable` | the file could not be read; the message ends with the reader's rule | see the error rows above |
-| `invoice.unmapped` | a recognised format without a mapping yet (ZUGFeRD 1.0, KSeF) | book it by hand |
+| `invoice.unmapped` | a recognised format without a mapping yet (KSeF FA(2), an order) | book it by hand |
 | `invoice.not_an_invoice` | another document, or a PDF without an e-invoice | nothing, or file it elsewhere |
 | `encode.value` | a value does not fit its SAP field (too long); it is never cut | shorten it at the source, or book it by hand |
 

@@ -83,7 +83,8 @@ struct VerifyOptions {
 	std::optional<std::string> certificate;
 };
 
-//! Verify one document. Never throws for document content; cancellation through `ctx` throws EdiError.
+//! Verify one document. Never throws for document content; cancellation through `ctx` throws EdiError; a
+//! `certificate` that is no X.509 certificate throws XadesError bad_option.
 VerifyResult Verify(ByteView xml, const VerifyOptions &options = VerifyOptions(), const ParseContext *ctx = nullptr);
 
 //! Why signing (or loading a key) was refused: `code` is a reason code where one fits (duplicate_id, malformed,

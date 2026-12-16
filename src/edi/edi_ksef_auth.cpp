@@ -31,6 +31,25 @@ bool Printable(const std::string &s) {
 	return true;
 }
 
+//! The number of characters of valid UTF-8, or -1 when it is not UTF-8.
+long Utf8Chars(const std::string &s) {
+	long n = 0;
+	for (size_t i = 0; i < s.size(); n++) {
+		unsigned char c = s[i];
+		size_t len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+		if (len == 0 || i + len > s.size()) {
+			return -1;
+		}
+		for (size_t k = 1; k < len; k++) {
+			if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) {
+				return -1;
+			}
+		}
+		i += len;
+	}
+	return n;
+}
+
 std::string Escape(const std::string &s) {
 	std::string r;
 	for (char c : s) {
@@ -69,10 +88,16 @@ std::string KsefAuthTokenRequest(const std::string &challenge, const std::string
 	}
 	if (std::string(element) == "Nip") {
 		if (!ValidNip(context_value)) {
-			Bad("context_value is not a NIP: ten digits with the check digit (weights 6 5 7 2 3 4 5 6 7)");
+			Bad("context_value is not a NIP: ten digits, not starting with 0 or with 00 after the first, with the check digit "
+			    "(weights 6 5 7 2 3 4 5 6 7)");
 		}
-	} else if (context_value.empty() || context_value.size() > 64 || !Printable(context_value)) {
-		Bad(std::string("context_value for ") + element + " must be 1 to 64 printable characters");
+	} else {
+		auto chars = Utf8Chars(context_value);
+		if (chars < 1 || chars > 64 || !Printable(context_value) || context_value.front() == ' ' ||
+		    context_value.back() == ' ') {
+			Bad(std::string("context_value for ") + element +
+			    " must be 1 to 64 printable characters (UTF-8) without spaces around them");
+		}
 	}
 	auto subject = Lower(subject_type);
 	const char *subject_out = subject == "certificatesubject"       ? "certificateSubject"

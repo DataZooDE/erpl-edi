@@ -53,7 +53,7 @@ FA(3) has one structure for all kinds; `ksef.kind` is `RodzajFaktury`.
 | `ksef.kind` | `type_code` | Amounts |
 |---|---|---|
 | `VAT` | `380` (`389` with self-billing, `P_17`) | as written |
-| `KOR` | `381` when the correction reduces (`P_15` ≤ 0), else `384` | a `381` is negated, so it books like any credit note; a `384` is the difference as written |
+| `KOR` | `381` when the correction reduces (`P_15` < 0), else `384` (a zero sum too) | a `381` is negated, so it books like any credit note; a `384` is the difference as written |
 | `ZAL` | `386` | the advance received; `vat_breakdown` from `P_13_x`/`P_14_x` |
 | `ROZ` | `380` | `lines` and `vat_breakdown` at full value, `totals.prepaid` the advances; the buckets (what is still to pay) are in `ksef.remaining` |
 
@@ -128,10 +128,11 @@ How the columns become FA(3):
 | document `allowances_charges` | FA(3) has none: each becomes a line of its own (negative for an allowance), with a `DodatkowyOpis` marker `erpl-edi:v1:BG-20`/`BG-21` that reads back as the allowance or charge (`write.converted`, info) |
 | line allowances | `P_10` (the discount of the line); a line charge has no place |
 | `payment.means_code` | `FormaPlatnosci` 10 → 1, 48/54/55 → 2, 20 → 4, 30/31/42/58 → 6, 68 → 7; others `PlatnoscInna` with `means_text` |
-| `payment.terms` | `TerminPlatnosci/TerminOpis` when it reads `<number> <unit> <event>` (`30 dni od daty wystawienia`), else a note |
+| `payment.terms` | `TerminPlatnosci/TerminOpis` when it reads `<number> <unit> <event>` (`30 dni od daty wystawienia`); any other text (at most 256 characters) a `DodatkowyOpis` with `Klucz` `erpl-edi:v1:BT-20`, which reads back as `payment.terms` |
 | `ksef.payment` | `paid` with `paid_date` is `Zaplacono`; `partial` the `ZaplataCzesciowa` list with `ZnacznikZaplatyCzesciowej` 1 (a part paid), or 2 when `paid` is true and two or more parts paid it all |
 | `totals.prepaid` | `Rozliczenie/Odliczenia` with the reason `Zapłacono wcześniej (BT-113)`; `DoZaplaty` is what is left |
-| `type_code` 381 | `KOR` with the amounts negated (a credit reduces); `preceding_invoices` and `ksef.correction.reason` are needed. 384 is a `KOR` that adds |
+| `type_code` 381 | `KOR` with the amounts negated (a credit reduces): give a 381 positive amounts, else `write.value` names 384; `preceding_invoices` and `ksef.correction.reason` are needed. A 384 is the difference as given, any sign: read back, one below zero is a 381, a zero sum a 384. A correction with annex-15 lines needs `ksef.annotations.split_payment` or the option (`write.missing`): it follows the corrected invoice |
+| dates, NIP, e-mail | what the FA(3) schema would refuse is `write.value` on the column: `P_1`, `P_6` and the correction dates from 2006-01-01, payment dates from 2016-07-01, to 2050-01-01; a NIP not starting with 0 nor with 00 after the first digit; an e-mail `text@text`; `ksef.generated_at` UTC without an offset |
 | another currency | `KursWaluty` per line and the VAT in PLN (`P_14_xW`) from `ksef.exchange_rate`, or the buckets in `ksef.vat_pln` |
 
 ### What FA(3) cannot carry: `drop`

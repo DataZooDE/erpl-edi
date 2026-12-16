@@ -859,6 +859,27 @@ bool ReasonFromString(const std::string &s, Reason &out) {
 
 VerifyResult Verify(ByteView xml, const VerifyOptions &options, const ParseContext *ctx) {
 	Crypto crypto = Crypto::NotReached;
+	// the expected signer, as DER: a certificate that does not parse is the caller's mistake (crew F14)
+	std::string want_der;
+	if (options.certificate) {
+		auto &want = *options.certificate;
+		X509Ptr x;
+		if (want.find("-----BEGIN") != std::string::npos) {
+			BioPtr b(BIO_new_mem_buf(want.data(), (int)want.size()));
+			x.reset(PEM_read_bio_X509(b.get(), nullptr, nullptr, nullptr));
+		} else if (!want.empty() && want.size() <= (1u << 20)) {
+			auto *p = reinterpret_cast<const unsigned char *>(want.data());
+			x.reset(d2i_X509(nullptr, &p, (long)want.size()));
+			if (x && p != reinterpret_cast<const unsigned char *>(want.data()) + want.size()) {
+				x.reset(); // bytes after the certificate
+			}
+		}
+		ERR_clear_error();
+		if (!x) {
+			throw XadesError("bad_option", "certificate is not an X.509 certificate (PEM or DER)");
+		}
+		want_der = Der(x.get());
+	}
 	try {
 		std::unique_ptr<C14nDocument> d;
 		try {
@@ -987,14 +1008,7 @@ VerifyResult Verify(ByteView xml, const VerifyOptions &options, const ParseConte
 		}
 
 		if (options.certificate) {
-			std::string want = *options.certificate;
-			if (want.find("-----BEGIN") != std::string::npos) {
-				BioPtr b(BIO_new_mem_buf(want.data(), (int)want.size()));
-				X509Ptr x(PEM_read_bio_X509(b.get(), nullptr, nullptr, nullptr));
-				ERR_clear_error();
-				want = x ? Der(x.get()) : std::string();
-			}
-			if (want != signer_der) {
+			if (want_der != signer_der) {
 				Reject(Reason::signer_mismatch, "the signer is not the given certificate");
 			}
 		}

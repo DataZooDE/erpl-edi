@@ -97,6 +97,34 @@ std::string PercentEncode(const std::string &s) {
 	return out;
 }
 
+//! YYYY-MM-DD with a real month and day.
+bool CalendarDate(const std::string &s) {
+	if (s.size() != 10 || s[4] != '-' || s[7] != '-' || !Digits(s.substr(0, 4)) || !Digits(s.substr(5, 2)) ||
+	    !Digits(s.substr(8, 2))) {
+		return false;
+	}
+	int y = std::stoi(s.substr(0, 4)), m = std::stoi(s.substr(5, 2)), d = std::stoi(s.substr(8, 2));
+	static const int DAYS[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+	if (m < 1 || m > 12 || d < 1) {
+		return false;
+	}
+	bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+	return d <= DAYS[m - 1] + (m == 2 && leap ? 1 : 0);
+}
+
+//! An xsd:dateTime in UTC as FA(3) writes it: YYYY-MM-DDTHH:MM:SS[.f…]Z, every part in range.
+bool UtcDateTime(const std::string &x) {
+	if (x.size() < 20 || x[10] != 'T' || x[13] != ':' || x[16] != ':' || x.back() != 'Z' || !CalendarDate(x.substr(0, 10))) {
+		return false;
+	}
+	auto hh = x.substr(11, 2), mm = x.substr(14, 2), ss = x.substr(17, 2);
+	if (!Digits(hh) || !Digits(mm) || !Digits(ss) || std::stoi(hh) > 23 || std::stoi(mm) > 59 || std::stoi(ss) > 59) {
+		return false;
+	}
+	auto rest = x.substr(19, x.size() - 20); // between the seconds and Z
+	return rest.empty() || (rest[0] == '.' && rest.size() >= 2 && rest.size() <= 10 && Digits(rest.substr(1)));
+}
+
 std::string Idx(const std::string &path, size_t i) {
 	return path + "[" + std::to_string(i + 1) + "]";
 }
@@ -179,6 +207,17 @@ private:
 		}
 		return value;
 	}
+	//! A date FA(3) holds from `min` to 2050-01-01 (TDataT from 2006-01-01, TData from 2016-07-01).
+	void Date(const std::string &path, const std::string &value, const char *min, const char *element) {
+		if (value.empty()) {
+			return;
+		}
+		if (!CalendarDate(value) || value < min || value > "2050-01-01") {
+			Problem("write.value", path,
+			        "'" + BoundedSnippet(value) + "' is not a date FA(3) takes for " + element + " (" + min +
+			            " to 2050-01-01)");
+		}
+	}
 	//! A number given as is (a ksef field, not completed): its shortest text, at least `min_places` decimals; more than
 	//! `places` decimals do not fit the FA(3) type (TKwotowy 2, TIlosci 6, TKwotowy2 8): write.value. A DECIMAL column
 	//! arrives with its scale (1500.0000000000), which is the same number.
@@ -236,6 +275,15 @@ private:
 		}
 		out_.kind = kind;
 		negate_ = t == "381";
+		// decision 3 as decided after the crew's F1: a 384 is written as given, whatever its sign; a 381 states
+		// positive amounts (EN 16931) and is negated on write. A 381 adding up below zero would be written as an
+		// increase.
+		if (t == "381" && Dec(v_.totals.tax_inclusive).IsNegative()) {
+			Problem("write.value", "type_code",
+			        "a 381 credit note states its amounts as positive (FA(3) gets them negated), but this one adds up to " +
+			            v_.totals.tax_inclusive +
+			            ": write a correction with negative amounts as 384, or give the 381 positive amounts");
+		}
 		kor_ = kind == "KOR" || kind == "KOR_ZAL" || kind == "KOR_ROZ";
 		roz_ = kind == "ROZ";
 		zal_ = kind == "ZAL";
@@ -260,11 +308,10 @@ private:
 			if (!x.empty() && x.back() != 'Z') {
 				x += 'Z';
 			}
-			bool shape = x.size() >= 20 && Digits(x.substr(0, 4)) && x[4] == '-' && x[7] == '-' && x[10] == 'T' &&
-			             x[13] == ':' && x[16] == ':';
-			if (!shape || x.substr(0, 10) < "2021-10-01" || x.substr(0, 10) > "2050-01-01") {
+			if (!UtcDateTime(x) || x.substr(0, 10) < "2021-10-01" || x.substr(0, 10) > "2050-01-01") {
 				Problem("write.value", "ksef.generated_at",
-				        "'" + BoundedSnippet(at) + "' is not a time FA(3) takes (UTC, from 2021-10-01 to 2050-01-01)");
+				        "'" + BoundedSnippet(at) + "' is not a time FA(3) takes: UTC as YYYY-MM-DD HH:MM:SS[.f] without an "
+				        "offset, from 2021-10-01 to 2050-01-01");
 			}
 			out_.generated_at = x;
 		}
@@ -280,11 +327,13 @@ private:
 		out_.currency = v_.currency;
 		Take("issue_date");
 		out_.p1_date = v_.issue_date;
+		Date("issue_date", v_.issue_date, "2006-01-01", "P_1");
 		out_.p1m = Text("ksef.issue_place", k.issue_place, 256, "P_1M");
 		out_.p2_number = Text("number", v_.number, 256, "P_2");
 		if (!v_.delivery.date.empty()) {
 			Take("delivery.date");
 			out_.p6 = v_.delivery.date;
+			Date("delivery.date", v_.delivery.date, "2006-01-01", "P_6");
 		} else if (!v_.period_start.empty() || !v_.period_end.empty()) {
 			if (v_.period_start.empty() || v_.period_end.empty()) {
 				Problem("write.missing", v_.period_start.empty() ? "period_start" : "period_end",
@@ -294,6 +343,8 @@ private:
 			Take("period_end");
 			out_.p6_od = v_.period_start;
 			out_.p6_do = v_.period_end;
+			Date("period_start", v_.period_start, "2006-01-01", "P_6_Od");
+			Date("period_end", v_.period_end, "2006-01-01", "P_6_Do");
 		}
 		auto flag = [&](const std::string &value, const char *path, std::string &into) {
 			if (value == "true") {
@@ -361,6 +412,13 @@ private:
 
 	void Contact(const Party &p, const std::string &at, KsefPartyOut &o) {
 		o.email = Text(at + ".contact.email", p.contact.email, 255, "Email");
+		// TAdresEmail: (.)+@(.)+, at least 3 characters
+		auto atpos = o.email.find('@');
+		if (!o.email.empty() && (atpos == std::string::npos || atpos == 0 || atpos + 1 == o.email.size() ||
+		                         o.email.find_first_of("\r\n") != std::string::npos)) {
+			Problem("write.value", at + ".contact.email",
+			        "'" + BoundedSnippet(o.email) + "' is not an e-mail address FA(3) takes (text@text)");
+		}
 		Take(at + ".contact.phone");
 		o.phone = p.contact.phone;
 		if (Utf8Length(o.phone) > 16) {
@@ -680,6 +738,7 @@ private:
 				Take(at + ".period_start");
 				Take(at + ".period_end");
 				o.p6a = l.period_start;
+				Date(at + ".period_start", l.period_start, "2006-01-01", "P_6A");
 			}
 			o.p7 = Text(at + ".item.name", l.item.name, 512, "P_7");
 			o.indeks = Text(at + ".item.seller_item_id", l.item.seller_item_id, 50, "Indeks");
@@ -1183,7 +1242,16 @@ private:
 		// split payment: annex-15 goods and services in an invoice whose gross exceeds 15 000 PLN
 		bool annex15 = std::any_of(v_.lines.begin(), v_.lines.end(), [](const InvoiceLine &l) { return l.ksef.annex15 == "true"; });
 		bool split = false;
-		if (annex15) {
+		if (annex15 && kor_) {
+			// on a correction the duty follows the corrected invoice, which this invoice's P_15 does not show (a question
+			// for the tax adviser, ADR 0009 Risks): the row or the option says it
+			if (a.split_payment.empty() && opt_.split_payment.empty()) {
+				Problem("write.missing", "ksef.annotations.split_payment",
+				        "a correction with annex-15 goods or services: whether split payment (P_18A) applies follows the "
+				        "corrected invoice, which the correction's own amount does not show; set "
+				        "ksef.annotations.split_payment or the option split_payment");
+			}
+		} else if (annex15) {
 			auto gross = Dec(v_.totals.tax_inclusive).Abs();
 			if (v_.currency != "PLN") {
 				if (v_.ksef.exchange_rate.empty() && !Said("write.missing", "ksef.exchange_rate")) {
@@ -1310,6 +1378,7 @@ private:
 				if (p.issue_date.empty()) {
 					Problem("write.missing", at + ".issue_date", "FA(3) needs the date of the corrected invoice");
 				}
+				Date(at + ".issue_date", p.issue_date, "2006-01-01", "DataWystFaKorygowanej");
 				if (!p.ksef_number.empty() && !KsefNumberShape(p.ksef_number)) {
 					Problem("write.value", at + ".ksef_number",
 					        "'" + BoundedSnippet(p.ksef_number) + "' is not a KSeF number (NIP-YYYYMMDD-XXXXXX-XXXXXX-XX)");
@@ -1327,6 +1396,7 @@ private:
 				auto at = Idx("ksef.advance.partial", i);
 				Take(at + ".date");
 				auto z = k.advance.partial[i];
+				Date(at + ".date", z.date, "2006-01-01", "P_6Z");
 				z.amount = Signed(Num(at + ".amount", z.amount, 2, 2, "P_15Z"), negate_);
 				z.exchange_rate = Num(at + ".exchange_rate", z.exchange_rate, 6, 0, "KursWalutyZW");
 				out_.partial_advance.push_back(z);
@@ -1453,6 +1523,7 @@ private:
 			if (k.paid_date.empty()) {
 				Problem("write.missing", "ksef.payment.paid_date", "a paid invoice (Zaplacono) needs the date of payment");
 			}
+			Date("ksef.payment.paid_date", k.paid_date, "2016-07-01", "DataZaplaty");
 		}
 		for (size_t i = 0; i < k.partial.size(); i++) {
 			auto at = Idx("ksef.payment.partial", i);
@@ -1464,6 +1535,7 @@ private:
 			if (z.date.empty()) {
 				Problem("write.missing", at + ".date", "a partial payment needs its date");
 			}
+			Date(at + ".date", z.date, "2016-07-01", "DataZaplatyCzesciowej");
 			out_.excused.insert(at + ".means");
 			auto code = Digits(z.means) && z.means.size() <= 3 ? z.means : std::string();
 			out_.partial_payments.push_back({z.amount, z.date, Means(code, code.empty() ? z.means : std::string())});
@@ -1484,6 +1556,7 @@ private:
 		}
 		Take("due_date");
 		out_.termin = v_.due_date;
+		Date("due_date", v_.due_date, "2016-07-01", "Termin");
 		if (!p.terms.empty()) {
 			// TerminOpis: "<count> <unit> <starting event>", as the reader puts it
 			auto a = p.terms.find(' '), b = a == std::string::npos ? a : p.terms.find(' ', a + 1);
@@ -1493,6 +1566,13 @@ private:
 				out_.termin_ilosc = p.terms.substr(0, a);
 				out_.termin_jednostka = p.terms.substr(a + 1, b - a - 1);
 				out_.termin_zdarzenie = p.terms.substr(b + 1);
+			}
+			if (out_.termin_ilosc.empty()) {
+				// free text: a document note with a marker that reads back as payment.terms, after the model's own
+				// document notes
+				auto text = Text("payment.terms", p.terms, 256, "DodatkowyOpis/Wartosc (payment.terms as a note)");
+				auto pos = std::find_if(out_.notes.begin(), out_.notes.end(), [](const KsefNoteOut &n) { return !n.nr.empty(); });
+				out_.notes.insert(pos, {"", "erpl-edi:v1:BT-20", text});
 			}
 		}
 		Take("payment.means_code");

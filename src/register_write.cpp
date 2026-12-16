@@ -334,10 +334,21 @@ public:
 		return out;
 	}
 
+	//! A timestamp column as UTC text "YYYY-MM-DD HH:MM:SS[.ffffff]": a TIMESTAMPTZ converted (its text would carry the
+	//! session's offset, crew F6), a TIMESTAMP as it is (the model column is UTC), anything else as its text.
+	static string Utc(const In &in) {
+		auto *v = in.Raw();
+		if (v && v->type().id() == LogicalTypeId::TIMESTAMP_TZ) {
+			auto t = v->GetValue<timestamp_tz_t>();
+			return Value::IsFinite(t) ? Timestamp::ToString(timestamp_t(t.value)) : in.Str();
+		}
+		return in.Str();
+	}
+
 	//! The `ksef` column (ADR 0009 decision 9).
 	void Ksef(const In &k, edi::KsefInvoice &out) {
 		out.kind = k["kind"].Str();
-		out.generated_at = k["generated_at"].Str();
+		out.generated_at = Utc(k["generated_at"]);
 		out.system_info = k["system_info"].Str();
 		out.issue_place = k["issue_place"].Str();
 		auto a = k["annotations"];

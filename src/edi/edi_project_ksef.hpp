@@ -133,6 +133,9 @@ struct KsefProjection {
 
 //! The projection of a completed invoice (CompleteInvoice ran with format ksef). Problems go to `problems`
 //! (DiagKind::Write); errors stop the invoice.
+//! Every amount a KOR carries with its sign negated (the reader's 381 rule, decision 3); edi_map_ksef.cpp.
+void NegateKsefAmounts(Invoice &inv);
+
 KsefProjection ProjectKsef(const Invoice &completed, const KsefOptions &options, bool allow_lossy,
                            std::vector<Diagnostic> &problems);
 

@@ -204,8 +204,12 @@ SELECT xades_verify(signed, certificate := pem).intact FROM requests;   -- also 
      - EN 16931 credit notes (381) carry positive amounts. KOR carries signed differences.
      - **Write 381:** every amount is negated (line quantity and net amount, buckets, `P_15`). The price stays positive
        (`P_8B` −1, `P_9A` 90, `P_11` −90, as in brochure example 23).
-     - **Write 384:** the amounts as given (differences).
-     - **Read KOR** with `P_15` ≤ 0 → 381 with every amount negated; with `P_15` > 0 → 384 as written.
+     - **Write 384:** the amounts as given (differences), whatever their sign.
+     - **A 381 states positive amounts**; one that adds up below zero is `write.value` on `type_code`, naming 384
+       (user decision after the crew's F1).
+     - **Read KOR** with `P_15` < 0 → 381 with every amount negated; with `P_15` ≥ 0, a zero sum included → 384 as
+       written. The read-back compares this normalised form: a negative 384 that reads back as a positive 381 is the
+       same invoice, and so is a zero-sum 381 that reads back as a 384.
    - **Before-correction lines (`StanPrzed`).**
      - The reader turns each before line into a model line with its quantity and net amount negated (the "removal"
        method, which the brochure calls equivalent) and `lines[].ksef.before_correction` = true. So the lines add up
@@ -395,13 +399,23 @@ Where the writer, as built in Phase 2, differs from or adds to the decisions abo
 - **A buyer without a Polish or EU VAT id** goes as `NrID` with `KodKraju`; it reads back as `buyer.tax_number`, so
   the self-check excuses `buyer.vat_id` there.
 - **One `TerminPlatnosci`.** `due_date` is `Termin`; `payment.terms` is `TerminOpis` (`Ilosc`, `Jednostka`,
-  `ZdarzeniePoczatkowe`) only when it reads `<number> <unit> <event>`, else it stays a note.
+  `ZdarzeniePoczatkowe`) when it reads `<number> <unit> <event>`. Any other text is a document `DodatkowyOpis` with
+  `Klucz` `erpl-edi:v1:BT-20` (at most 256 characters), which the reader gives back as `payment.terms` (crew F10).
 - **`KursWaluty` on the lines** (`FaWiersz/KursWaluty`) for an invoice in another currency; `KursWalutyZ` only on ZAL.
 - **`ZnacznikZaplatyCzesciowej`** follows its XSD annotation: written with the partial payments (the schema puts it in
   their sequence), `1` while a part is paid, `2` when `ksef.payment.paid` is true and two or more parts paid it in
   full; the reader maps `2` to `paid`. One part that pays all is `Zaplacono` with its date.
 - **The read-back compares each bucket**: every written `P_13_x`/`P_14_x` against what the VAT breakdown puts into
   it (signed as written), besides the totals; a ROZ writes what is still to pay, which the totals check covers.
+- **What only the schema would refuse is the row's `write.value`** (crew F4), never `write.schema`: the NIP pattern
+  `[1-9]((\d[1-9])|([1-9]\d))\d{7}` (also in `ksef_auth_request`), the date ranges (`TDataT` 2006-01-01, `TData`
+  2016-07-01, both to 2050-01-01), `DataWytworzeniaFa` as a UTC dateTime without an offset, and an e-mail `text@text`.
+  `write.schema` stays the backstop for a bug of ours.
+- **FA(3) flags are 1 or absent**: an explicit `false` (`before_correction`, `annex15`, `oss`, `fiscal_receipt`, …)
+  reads back as absent, and the read-back takes the two as equal (crew F5).
+- **Split payment on a correction is not derived** (crew F13): a KOR with annex-15 lines needs
+  `ksef.annotations.split_payment` or the option `split_payment`, else `write.missing`; the correction's own `P_15`
+  says nothing about the corrected invoice's gross. Question 2 for the tax adviser (Risks).
 
 ### XAdES in SQL as built
 
@@ -639,6 +653,10 @@ Where the writer, as built in Phase 2, differs from or adds to the decisions abo
 - **Polish tax law in code.** The bucket table (decision 4), the Adnotacje derivations (decision 6), the KOR sign rule
   and ROZ (decision 3) must be confirmed by a Polish tax adviser before release. Until then the guide marks them as
   "not tax advice". Defaults of "no" may be wrong for some issuers, and `write.defaulted` makes every one visible.
+  Questions for the tax adviser:
+  1. Do ROZ buckets carry what is still to pay (decision 3)?
+  2. Does split payment (`P_18A`) on a correction follow the corrected invoice's gross (crew F13)? Until answered,
+     the writer asks the row or the option instead of deriving it.
 - **C14N bugs are signature-bypass bugs.** Mitigations: the narrow normative grammar, two oracles, attack, grammar and
   budget mutants, fuzzing, and the gate. Inclusive C14N for `SignedInfo` widens the code; it is needed only for the
   .NET shape.
