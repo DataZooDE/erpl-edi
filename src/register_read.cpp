@@ -1,10 +1,12 @@
-// read_document / read_invoice: table functions over DuckDB's file system.
+// read_document and the class readers (read_invoice, read_despatch_advice, ...): table functions over DuckDB's file
+// system. Every class reader is built from its ClassSpec (edi_classes_sql, ADR 0008 decision 1).
 
 #include "erpl_edi_functions.hpp"
 #include "erpl_edi_banner.hpp"
 #include "edi_doc.hpp"
 #include "edi_files.hpp"
 #include "edi_types.hpp"
+#include "edi_classes_sql.hpp"
 
 #include "edi_document.hpp"
 #include "edi_xml.hpp"
@@ -27,14 +29,14 @@ namespace {
 
 // --- the scan ---------------------------------------------------------------------
 //
-// read_document and read_invoice are one table function each (not macros over an internal scan), so
+// read_document and every class reader are one table function each (not macros over an internal scan), so
 // a wrong argument names the function the user called and a misspelt parameter is reported by name.
-// read_invoice builds its edi_invoice columns in C++ from the mapped model, strictly: a value that
-// does not convert is NULL plus a map.value warning, never a silent NULL.
+// A class reader builds its columns in C++ from the mapped model, strictly: a value that does not convert is NULL
+// plus a map.value warning, never a silent NULL.
 
-//! Kinds of output column; read_invoice's invoice fields are InvoiceField with their child index.
+//! Kinds of output column; a class reader's fields are ClassField with their child index.
 enum class Col { Filename, DocumentIndex, Status, Format, Syntax, Container, Version, Profile, Class, SpecificationId,
-	             Document, Raw, Warnings, Error, InvoiceField };
+	             Document, Raw, Warnings, Error, ClassField };
 
 const char *const FORMATS[] = {"auto", "zugferd", "xrechnung", "peppol", "order-x", "ksef",
                                "cii",  "ubl",     "edifact",   "x12",    nullptr};
@@ -44,16 +46,23 @@ constexpr idx_t DEFAULT_MAXIMUM_OBJECT_SIZE = 16 * 1024 * 1024;
 //! bytes, not only by rows: 2048 rows of 16 MiB documents would be 32 GiB).
 constexpr idx_t CHUNK_BYTE_BUDGET = 64 * 1024 * 1024;
 
+//! Which class a registered reader is for.
+struct ClassFunctionInfo : public TableFunctionInfo {
+	explicit ClassFunctionInfo(const ClassSpec &spec) : spec(spec) {
+	}
+	const ClassSpec &spec;
+};
+
 struct ReadBindData : public TableFunctionData {
-	string caller; // read_document / read_invoice
-	bool invoice = false;
+	string caller; // read_document / read_<class>
+	const ClassSpec *cls = nullptr; // nullptr: read_document
 	vector<string> files;
 	string format = "auto";
 	bool ignore_errors = false;
 	idx_t maximum_object_size = DEFAULT_MAXIMUM_OBJECT_SIZE;
 	bool include_raw = false;
 	vector<std::pair<Col, idx_t>> columns;
-	LogicalType invoice_type;
+	LogicalType class_type;
 };
 
 struct ReadGlobalState : public GlobalTableFunctionState {
@@ -61,8 +70,8 @@ struct ReadGlobalState : public GlobalTableFunctionState {
 	idx_t max_threads = 1;
 	vector<column_t> column_ids;
 	bool need_document = false, need_raw = false;
-	//! read_document runs read_invoice's value checks (map.value) when status or warnings is selected, so
-	//! one file has one status in both functions.
+	//! read_document runs the class reader's value checks (map.value, map.missing) when status or warnings is
+	//! selected, so one file has one status in both functions.
 	bool need_value_checks = false;
 	idx_t MaxThreads() const override {
 		return max_threads;
@@ -75,7 +84,7 @@ struct ReadRow {
 	int64_t document_index = -1; // -1: the file failed as a whole (NULL); a failed EDI message keeps its index
 	edi::Detection detection;
 	string status;
-	Value invoice; // read_invoice: the edi_invoice struct (NULL when not an invoice)
+	Value value; // a class reader: the class struct (NULL when the document is of another class)
 	string document_json, raw_json;
 	vector<edi::Diagnostic> warnings;
 	edi::Diagnostic error;
@@ -92,14 +101,14 @@ Value StrOrNull(const string &s) {
 
 
 unique_ptr<FunctionData> ReadBind(ClientContext &context, TableFunctionBindInput &input,
-                                  vector<LogicalType> &return_types, vector<Identifier> &names, bool invoice) {
+                                  vector<LogicalType> &return_types, vector<Identifier> &names, const ClassSpec *cls) {
 	auto bind = make_uniq<ReadBindData>();
-	bind->invoice = invoice;
-	bind->caller = invoice ? "read_invoice" : "read_document";
+	bind->cls = cls;
+	bind->caller = cls ? cls->function : "read_document";
 	// The raw column exists only with include_raw (never a silently NULL column): read_document has it by
-	// default, read_invoice (wide rows, typically SELECT *) only with include_raw := true. It is built only
-	// when the query selects it.
-	bind->include_raw = !invoice;
+	// default, a class reader (wide rows, typically SELECT *) as its spec says, false for all of them. It is built
+	// only when the query selects it.
+	bind->include_raw = !cls; // a class reader has no raw column by default
 	bool allow_empty = false;
 	for (auto &kv : input.named_parameters) {
 		auto key = StringUtil::Lower(kv.first.GetIdentifierName());
@@ -149,13 +158,13 @@ unique_ptr<FunctionData> ReadBind(ClientContext &context, TableFunctionBindInput
 	add("container", Col::Container, LogicalType::VARCHAR);
 	add("version", Col::Version, LogicalType::VARCHAR);
 	add("profile", Col::Profile, LogicalType::VARCHAR);
-	bind->invoice_type = ParseEdiType(EdiInvoiceTypeSql());
-	if (invoice) {
-		auto &children = StructType::GetChildTypes(bind->invoice_type);
+	if (cls) {
+		bind->class_type = cls->type();
+		auto &children = StructType::GetChildTypes(bind->class_type);
 		for (idx_t i = 0; i < children.size(); i++) {
 			names.emplace_back(Identifier(children[i].first));
 			return_types.push_back(children[i].second);
-			bind->columns.emplace_back(Col::InvoiceField, i);
+			bind->columns.emplace_back(Col::ClassField, i);
 		}
 	} else {
 		add("class", Col::Class, LogicalType::VARCHAR);
@@ -172,12 +181,12 @@ unique_ptr<FunctionData> ReadBind(ClientContext &context, TableFunctionBindInput
 
 unique_ptr<FunctionData> ReadDocumentBind(ClientContext &context, TableFunctionBindInput &input,
                                           vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return ReadBind(context, input, return_types, names, false);
+	return ReadBind(context, input, return_types, names, nullptr);
 }
 
-unique_ptr<FunctionData> ReadInvoiceBind(ClientContext &context, TableFunctionBindInput &input,
-                                         vector<LogicalType> &return_types, vector<Identifier> &names) {
-	return ReadBind(context, input, return_types, names, true);
+unique_ptr<FunctionData> ReadClassBind(ClientContext &context, TableFunctionBindInput &input,
+                                       vector<LogicalType> &return_types, vector<Identifier> &names) {
+	return ReadBind(context, input, return_types, names, &input.info->Cast<ClassFunctionInfo>().spec);
 }
 
 unique_ptr<GlobalTableFunctionState> ReadInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
@@ -189,7 +198,7 @@ unique_ptr<GlobalTableFunctionState> ReadInitGlobal(ClientContext &context, Tabl
 		if (id < bind.columns.size()) {
 			state->need_document |= bind.columns[id].first == Col::Document;
 			state->need_raw |= bind.columns[id].first == Col::Raw;
-			state->need_value_checks |= !bind.invoice && (bind.columns[id].first == Col::Status ||
+			state->need_value_checks |= !bind.cls && (bind.columns[id].first == Col::Status ||
 			                                               bind.columns[id].first == Col::Warnings);
 		}
 	}
@@ -220,18 +229,20 @@ string Article(const string &word) {
 	return (!word.empty() && string("aeiou").find(word[0]) != string::npos ? "an " : "a ") + word;
 }
 
-edi::Diagnostic NotAnInvoice(const edi::Detection &d) {
+//! The warning of a class reader's row whose document is of another class (or of none).
+edi::Diagnostic NotAClass(const ClassSpec &spec, const edi::Detection &d) {
 	edi::Diagnostic w;
 	w.kind = edi::DiagKind::Mapping;
 	w.severity = edi::Severity::Warning;
-	w.rule = "read.not_an_invoice";
+	w.rule = spec.not_rule;
+	auto columns = string(spec.info->noun) + " columns are NULL";
 	if (d.format == "none") {
-		w.message = "the PDF has no embedded e-invoice; invoice columns are NULL";
+		w.message = "the PDF has no embedded e-invoice; " + columns;
 	} else if (d.document_class.empty()) {
-		w.message = edi::DescribeUnknownXml(d) + "; invoice columns are NULL";
+		w.message = edi::DescribeUnknownXml(d) + "; " + columns;
 	} else {
-		w.message = Article(d.document_class) + " (" + d.format + "), not an invoice; invoice columns are NULL (see "
-		            "read_document)";
+		w.message = edi::ClassWithArticle(d.document_class) + " (" + d.format + "), not " +
+		            edi::ClassWithArticle(spec.info->name) + "; " + columns + " (see read_document)";
 	}
 	return w;
 }
@@ -245,14 +256,14 @@ bool HasWarnings(const vector<edi::Diagnostic> &warnings) {
 	return false;
 }
 
-//! ok | warning | unmapped | not_an_invoice | unrecognised | error (see the README).
+//! ok | warning | unmapped | not_a_<class> | unrecognised | error (see the README).
 string Status(const ReadBindData &bind, const ReadRow &row, bool mapped) {
 	auto &d = row.detection;
 	if (d.document_class.empty()) {
 		return "unrecognised"; // a PDF without an e-invoice, XML that is no business document
 	}
-	if (bind.invoice && d.document_class != "invoice") {
-		return "not_an_invoice";
+	if (bind.cls && d.document_class != bind.cls->info->name) {
+		return bind.cls->not_status;
 	}
 	if (!mapped) {
 		return "unmapped";
@@ -291,6 +302,7 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 		options.format = bind.format;
 		options.include_raw = global.need_raw;
 		options.document_json = global.need_document;
+		options.wanted_class = bind.cls ? bind.cls->info->name : string();
 		auto docs = edi::ParseDocuments(edi::ByteView(bytes), ctx, options);
 		int64_t index = 0;
 		vector<ReadRow> parsed;
@@ -332,8 +344,8 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 				row.detection = std::move(doc.detection);
 				row.warnings = std::move(doc.warnings);
 				row.error = std::move(doc.error);
-				if (bind.invoice) {
-					row.invoice = Value(bind.invoice_type);
+				if (bind.cls) {
+					row.value = Value(bind.class_type);
 				}
 				parsed.push_back(std::move(row));
 				continue;
@@ -345,31 +357,36 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 			row.document_json = std::move(doc.document_json);
 			row.raw_json = std::move(doc.raw_json);
 			row.warnings = std::move(doc.warnings);
-			bool mapped = doc.invoice != nullptr;
-			if (bind.invoice) {
-				if (row.detection.document_class == "invoice" && doc.invoice) {
-					row.invoice = InvoiceToValue(*doc.invoice, bind.invoice_type, row.warnings, &context);
+			bool mapped = HasModel(doc);
+			// the spec of the document's own class: the reader's, or for read_document the one that reads it
+			const ClassSpec *spec = bind.cls ? bind.cls : FindClassSpec(row.detection.document_class);
+			bool own_class = spec && row.detection.document_class == spec->info->name;
+			if (bind.cls) {
+				if (own_class && mapped) {
+					row.value = spec->to_value(*spec, doc, bind.class_type, row.warnings, &context);
+					spec->check_minimum(*spec, doc, row.warnings);
 				} else {
-					row.invoice = Value(bind.invoice_type);
-					if (row.detection.document_class != "invoice") {
-						row.warnings.push_back(NotAnInvoice(row.detection));
+					row.value = Value(bind.class_type);
+					if (!own_class) {
+						row.warnings.push_back(NotAClass(*spec, row.detection));
 					}
 				}
-				// An invoice we recognise but cannot map yet (ZUGFeRD 1.0, KSeF) is a warning here, not
-				// a note: its invoice columns are NULL.
+				// A document of the reader's class that we cannot map yet (ZUGFeRD 1.0, KSeF) is a warning here,
+				// not a note: its class columns are NULL.
 				for (auto &w : row.warnings) {
-					if (w.rule == "map.not_yet" && row.detection.document_class == "invoice") {
+					if (w.rule == "map.not_yet" && own_class) {
 						w.severity = edi::Severity::Warning;
 					}
 				}
-			} else if (global.need_value_checks && doc.invoice) {
-				InvoiceToValue(*doc.invoice, bind.invoice_type, row.warnings, &context); // the warnings, not the value
+			} else if (global.need_value_checks && spec && mapped) {
+				spec->to_value(*spec, doc, spec->type(), row.warnings, &context); // the warnings, not the value
+				spec->check_minimum(*spec, doc, row.warnings);
 			}
 			row.status = Status(bind, row, mapped);
-			// What the row keeps until the chunk is emitted: the JSON texts and, roughly, the invoice Value.
+			// What the row keeps until the chunk is emitted: the JSON texts and, roughly, the class Value.
 			size += row.raw_json.size() + row.document_json.size();
-			if (doc.invoice && (bind.invoice || global.need_value_checks)) {
-				size += 4096 + 1024 * doc.invoice->lines.size();
+			if (spec && own_class && mapped && (bind.cls || global.need_value_checks)) {
+				size += spec->row_bytes(doc);
 			}
 			parsed.push_back(std::move(row));
 		}
@@ -513,9 +530,9 @@ void ReadFunction(ClientContext &context, TableFunctionInput &input, DataChunk &
 			case Col::Error:
 				v = row.failed ? DiagnosticValue(row.error) : Value(DiagnosticType());
 				break;
-			case Col::InvoiceField:
-				v = row.failed || row.invoice.IsNull() ? Value(StructType::GetChildType(bind.invoice_type, col.second))
-				                                       : StructValue::GetChildren(row.invoice)[col.second];
+			case Col::ClassField:
+				v = row.failed || row.value.IsNull() ? Value(StructType::GetChildType(bind.class_type, col.second))
+				                                     : StructValue::GetChildren(row.value)[col.second];
 				break;
 			default:
 				break;
@@ -527,12 +544,15 @@ void ReadFunction(ClientContext &context, TableFunctionInput &input, DataChunk &
 	output.SetChildCardinality(count);
 }
 
-TableFunctionSet ReadSet(const char *name, table_function_bind_t bind) {
+TableFunctionSet ReadSet(const char *name, table_function_bind_t bind, const ClassSpec *spec = nullptr) {
 	TableFunctionSet set(name);
 	for (auto &arg : vector<LogicalType> {LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR)}) {
 		TableFunction f(Identifier(name), vector<LogicalType> {arg}, EDI_GUARD(ReadFunction), bind, ReadInitGlobal,
 		                ReadInitLocal);
 		f.projection_pushdown = true;
+		if (spec) {
+			f.function_info = make_shared_ptr<ClassFunctionInfo>(*spec);
+		}
 		// 2.0: optional named parameters are typed **kwargs on the signature (as read_csv).
 		f.GetSignature().WithTypedKwargs(Identifier("options"), [](auto &kwargs) {
 			kwargs.Add(Identifier("format"), LogicalType::VARCHAR);
@@ -563,16 +583,10 @@ void RegisterReadFunctions(ExtensionLoader &loader) {
 	    {"SELECT filename, status, format, profile, document.number::VARCHAR FROM read_document('inbox/**', "
 	     "ignore_errors := true)"},
 	    params);
-	RegisterDocTableFunctionSet(
-	    loader, ReadSet("read_invoice", EDI_GUARD(ReadInvoiceBind)),
-	    "Read e-invoices into the canonical EN 16931 invoice model: one row per document with status (ok, "
-	    "warning, unmapped, not_an_invoice, unrecognised, error) and typed columns (number, issue_date, seller, "
-	    "buyer, totals, lines, ...) of the edi_invoice type, from ZUGFeRD/Factur-X PDFs and XML, XRechnung CII "
-	    "and UBL, and Peppol BIS Billing 3 alike. Same arguments as read_document; include_raw := true adds the "
-	    "raw column (the source tree as VARIANT).",
-	    {"SELECT filename, status, number, seller.name, totals.payable FROM read_invoice('inbox/**', "
-	     "ignore_errors := true)"},
-	    params);
+	for (auto &spec : ClassSpecs()) {
+		RegisterDocTableFunctionSet(loader, ReadSet(spec.function, EDI_GUARD(ReadClassBind), &spec), spec.description,
+		                            {spec.example}, params);
+	}
 }
 
 } // namespace duckdb

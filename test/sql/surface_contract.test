@@ -147,3 +147,66 @@ statement error
 SELECT * FROM read_document('test/data/no_such_invoice.xml')
 ----
 <!REGEX>:.*Please report.*
+
+# --- ADR 0008 (F4): column names are unique in every registered reader ---------------------------------------------
+query T
+SELECT list(DISTINCT function_name ORDER BY function_name) FROM duckdb_functions()
+WHERE function_name LIKE 'read\_%' ESCAPE '\' AND 'edi' = ANY(categories);
+----
+[read_delivery_schedule, read_despatch_advice, read_document, read_invoice, read_order, read_order_change, read_order_response]
+
+query III
+SELECT (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_document([]::VARCHAR[], allow_empty := true))),
+       (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_invoice([]::VARCHAR[], allow_empty := true, include_raw := true))),
+       (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_despatch_advice([]::VARCHAR[], allow_empty := true, include_raw := true)));
+----
+0	0	0
+
+query IIII
+SELECT (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_order([]::VARCHAR[], allow_empty := true, include_raw := true))),
+       (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_order_change([]::VARCHAR[], allow_empty := true, include_raw := true))),
+       (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_order_response([]::VARCHAR[], allow_empty := true, include_raw := true))),
+       (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_delivery_schedule([]::VARCHAR[], allow_empty := true, include_raw := true)));
+----
+0	0	0	0
+
+# no column of any reader needs quoting: none is a reserved word
+query I
+SELECT count(*) FROM (
+  SELECT column_name FROM (DESCRIBE SELECT * FROM read_order([]::VARCHAR[], allow_empty := true))
+  UNION ALL SELECT column_name FROM (DESCRIBE SELECT * FROM read_order_change([]::VARCHAR[], allow_empty := true))
+  UNION ALL SELECT column_name FROM (DESCRIBE SELECT * FROM read_order_response([]::VARCHAR[], allow_empty := true))
+  UNION ALL SELECT column_name FROM (DESCRIBE SELECT * FROM read_despatch_advice([]::VARCHAR[], allow_empty := true))
+  UNION ALL SELECT column_name FROM (DESCRIBE SELECT * FROM read_delivery_schedule([]::VARCHAR[], allow_empty := true)))
+WHERE column_name IN (SELECT keyword_name FROM duckdb_keywords() WHERE keyword_category = 'reserved');
+----
+0
+
+# --- crew F6: a class reader maps only its own class; on another class the row is exactly as before E2 -------------
+# the 850 of staedi's dual file (ST*850*000191240) in read_invoice, and stupidedi X357's 850 in read_despatch_advice:
+# no mapping finding of the order, only the reader's read.not_a_<class>
+query TT
+SELECT status, array_to_string([w.rule FOR w IN warnings], ', ')
+FROM read_invoice('test/data/committed/staedi/invoice810_po850_dual.edi') WHERE document_index = 2;
+----
+not_an_invoice	read.not_an_invoice
+
+query TT
+SELECT status, array_to_string([w.rule FOR w IN warnings], ', ')
+FROM read_despatch_advice('test/data/committed/stupidedi/004010__X357__basic-po.edi');
+----
+not_a_despatch_advice	read.not_a_despatch_advice
+
+# a class without a mapping keeps its map.not_yet note, as released (Order-X in read_invoice)
+query T
+SELECT array_to_string([w.rule FOR w IN warnings], ', ')
+FROM read_invoice('test/data/committed/akretion/xml/order-x-basic.xml');
+----
+map.not_yet, read.not_an_invoice

@@ -38,3 +38,14 @@ erpl_edi_free_buf	C ABI of the Rust renderer (rust/include/erpl_edi_rs.h), not S
 erpl_edi_render_pdf	C ABI of the Rust renderer (rust/include/erpl_edi_rs.h), not SQL
 edi_write_edi	core source file name (src/edi/edi_write_edi.*)
 edi_map_edi	core source file name (src/edi/edi_map_edi.cpp)
+edi_map_despatch	core source file name (src/edi/edi_map_despatch.*), ADR 0008
+edi_map_order	core source file name (src/edi/edi_map_order.*), ADR 0008
+edi_map_schedule	core source file name (src/edi/edi_map_schedule.*), ADR 0008
+edi_map_common	core source file name (src/edi/edi_map_common.*), ADR 0008
+edi_model_json	core source file name (src/edi/edi_model_json.cpp), ADR 0008
+edi_classes	core source file name (src/edi/edi_classes.*), ADR 0008
+edi_classes_sql	DuckDB-layer source file name (src/edi_classes_sql.*), ADR 0008
+edi_types	DuckDB-layer source file name (src/edi_types.cpp)
+document_json	the core's JSON of a parsed document (ParsedDocument::document_json), not a SQL function
+document_references	a column of the order, order response, despatch advice and delivery schedule readers (ADR 0008)
+read_receiving_advice	ADR 0008: deliberately not registered (RECADV is parked)

@@ -1,0 +1,51 @@
+# name: test/sql/read_despatch_advice_peppol.test
+# description: E2 story (ADR 0008): the done-when ASN query over three syntaxes, with the fetched Peppol BIS Despatch
+#   Advice use case 3 (no licence to commit it; make fixtures). Expected values are read by hand from the files.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+require-env ERPL_EDI_REQUIRE_FIXTURES
+
+# Peppol UC3: <cbc:ID>1238</cbc:ID>; OrderReference 4321; DespatchLine 1..4 with DeliveredQuantity unitCode="EA"
+#   10, 23, 500, 12, OrderLineReference/LineID 1..4, StandardItemIdentification 05702938473625, 7611104117051,
+#   08886765117054, 057098987656543; lines 1 and 2 in THU 340123450000000014, lines 3 and 4 in THU 354123450000000106.
+# apiome DESADV and lailarallc 856: see read_despatch_advice.test.
+query TTTTTTTTTT
+SELECT format, number, line.package_id, line.ssccs, line.order_reference, line.order_line_id,
+       coalesce(line.item.standard_id.id, line.item.seller_item_id, line.item.buyer_item_id) AS article,
+       line.quantity, line.unit, line.unit_source
+FROM (SELECT format, number, unnest(lines) AS line
+      FROM read_despatch_advice(['test/data/committed/apiome/03-typical-desadv-d01b.edi',
+                                 'test/data/committed/lailarallc/856_clean.edi',
+                                 'test/data/external/peppol-poacc/Despatch Advice use cases/DespatchAdvice-BIS3_UseCase3.xml']))
+ORDER BY ALL;
+----
+edifact	DESADV-88120	1	[312345678900001234]	PO-0001	1	WIDGET-001	100.000000	NULL	NULL
+edifact	DESADV-88120	1	[312345678900001234]	PO-0001	2	GADGET-007	50.000000	NULL	NULL
+peppol	1238	340123450000000014	[340123450000000014]	4321	1	05702938473625	10.000000	EA	EA
+peppol	1238	340123450000000014	[340123450000000014]	4321	2	7611104117051	23.000000	EA	EA
+peppol	1238	354123450000000106	[354123450000000106]	4321	3	08886765117054	500.000000	EA	EA
+peppol	1238	354123450000000106	[354123450000000106]	4321	4	057098987656543	12.000000	EA	EA
+x12	SHP20260510001	3	[000787420312340014]	4500012345	NULL	012345678901	48.000000	CS	CS
+x12	SHP20260510001	3	[000787420312340014]	4500012345	NULL	012345678902	72.000000	CS	CS
+x12	SHP20260510001	6	[000787420312340021]	4500012345	NULL	012345678903	36.000000	CS	CS
+
+# 340123450000000014 has a wrong GS1 check digit (ADR 0008, Risks): a warning, the value is kept
+query TT
+SELECT status, len([w FOR w IN warnings IF w.rule = 'map.value' AND w.message LIKE '%check digit%']) > 0
+FROM read_despatch_advice('test/data/external/peppol-poacc/Despatch Advice use cases/DespatchAdvice-BIS3_UseCase3.xml');
+----
+warning	true
+
+# read_document and document_parse agree with the reader
+query TTT
+SELECT d.class, d.status, p.doc::VARCHAR = d.document::VARCHAR
+FROM (SELECT filename, document_parse(content) AS doc
+      FROM read_blob('test/data/external/peppol-poacc/Despatch Advice use cases/DespatchAdvice-BIS3_UseCase3.xml')) p
+JOIN read_document('test/data/external/peppol-poacc/Despatch Advice use cases/DespatchAdvice-BIS3_UseCase3.xml') d
+USING (filename);
+----
+despatch_advice	warning	true

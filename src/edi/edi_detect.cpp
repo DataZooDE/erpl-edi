@@ -1,4 +1,5 @@
 #include "edi_detect.hpp"
+#include "edi_classes.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -169,19 +170,10 @@ Detection DetectXml(const XmlDocument &doc) {
 	}
 	if (root.ns.rfind(UBL_PREFIX, 0) == 0) {
 		d.syntax = "ubl";
-		static const std::pair<const char *, const char *> classes[] = {
-		    {"Invoice", "invoice"},
-		    {"CreditNote", "invoice"},
-		    {"Order", "order"},
-		    {"OrderResponse", "order_response"},
-		    {"OrderChange", "order_change"},
-		    {"DespatchAdvice", "despatch_advice"},
-		    {"ReceiptAdvice", "receiving_advice"},
-		};
-		for (auto &c : classes) {
-			if (root.name == c.first && EndsWith(root.ns, std::string(c.first) + "-2")) {
-				d.document_class = c.second;
-			}
+		// the roots come from the class list (edi_classes); the namespace must be the root's own
+		auto cls = UblClass(root.name);
+		if (!cls.empty() && EndsWith(root.ns, root.name + "-2")) {
+			d.document_class = cls;
 		}
 		auto cust = root.child(ns::UBL_CBC, "CustomizationID");
 		ClassifyUblCustomization(cust ? cust->text : "", d);

@@ -6,6 +6,7 @@
 #include "edi_doc.hpp"
 #include "edi_files.hpp"
 #include "edi_types.hpp"
+#include "edi_classes_sql.hpp"
 
 #include "edi_document.hpp"
 #include "edi_xml.hpp"
@@ -249,26 +250,48 @@ unique_ptr<FunctionData> ModelBind(ClientContext &, TableFunctionBindInput &, ve
 	return make_uniq<TableFunctionData>();
 }
 
-unique_ptr<GlobalTableFunctionState> ModelInit(ClientContext &, TableFunctionInitInput &) {
-	auto s = make_uniq<ModelState>();
-	Flatten("invoice", "", ParseEdiType(EdiInvoiceTypeSql()), s->rows);
+//! Join the rows of one class's type with its descriptions: every field described once, nothing extra.
+void DescribeRows(const string &cls, vector<EdiModelEntry> described, vector<ModelRow> &rows, idx_t first) {
 	unordered_map<string, EdiModelEntry> entries;
-	for (auto &e : EdiInvoiceModelEntries()) {
+	for (auto &e : described) {
 		auto path = e.path;
 		if (!entries.emplace(path, std::move(e)).second) {
-			throw InternalException("erpl_edi_model: '%s' is described twice", path);
+			throw InternalException("erpl_edi_model: '%s' of %s is described twice", path, cls);
 		}
 	}
-	for (auto &r : s->rows) {
+	for (idx_t i = first; i < rows.size(); i++) {
+		auto &r = rows[i];
 		auto it = entries.find(r.path);
 		if (it == entries.end()) {
-			throw InternalException("erpl_edi_model: '%s' has no description", r.path);
+			throw InternalException("erpl_edi_model: '%s' of %s has no description", r.path, cls);
 		}
 		r.entry = std::move(it->second);
 		entries.erase(it);
 	}
 	if (!entries.empty()) {
-		throw InternalException("erpl_edi_model: '%s' is described but not a field", entries.begin()->first);
+		throw InternalException("erpl_edi_model: '%s' of %s is described but not a field", entries.begin()->first, cls);
+	}
+}
+
+unique_ptr<GlobalTableFunctionState> ModelInit(ClientContext &, TableFunctionInitInput &) {
+	auto s = make_uniq<ModelState>();
+	Flatten("invoice", "", ParseEdiType(EdiInvoiceTypeSql()), s->rows);
+	DescribeRows("invoice", EdiInvoiceModelEntries(), s->rows, 0);
+	// the E2 classes: type and descriptions from one descriptor table (ADR 0008, decision 3); a preview until E2
+	// writing freezes them (decision 18)
+	for (auto &spec : ClassSpecs()) {
+		if (!spec.info->fields) {
+			continue;
+		}
+		auto first = s->rows.size();
+		Flatten(spec.info->name, "", spec.type(), s->rows);
+		vector<EdiModelEntry> described;
+		for (auto &r : edi::FieldRows(spec.info->fields())) {
+			auto top = r.path.find('.') == string::npos;
+			described.push_back({r.path, {}, r.cardinality,
+			                     top ? r.description + " (preview: fields may still be renamed)" : r.description});
+		}
+		DescribeRows(spec.info->name, std::move(described), s->rows, first);
 	}
 	return std::move(s);
 }

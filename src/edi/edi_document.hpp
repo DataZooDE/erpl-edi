@@ -3,6 +3,7 @@
 // The document pipeline: bytes -> detection -> parse -> canonical document (JSON) +
 // raw view (JSON). One entry point for the DuckDB layer and for tests.
 
+#include "edi_classes.hpp"
 #include "edi_core.hpp"
 #include "edi_detect.hpp"
 #include "edi_model.hpp"
@@ -21,12 +22,19 @@ struct ParseOptions {
 	bool keep_xml = false;      // keep the parsed XML tree in ParsedDocument::xml (validation)
 	bool map = true;            // map to the canonical class (off: detection, raw and xml only)
 	bool document_json = true;  // also serialise the canonical document as JSON (read_document)
+	//! The class a class reader wants (read_invoice: "invoice"); "" maps every class (read_document). A document of
+	//! another class is not mapped and carries no mapping finding, only a map.not_yet note when its class has no
+	//! mapping at all, as released (ADR 0008, crew F6).
+	std::string wanted_class;
 };
 
 struct ParsedDocument {
 	Detection detection;
 	std::string document_json;   // canonical class as JSON ("" if not mapped or not requested)
 	std::shared_ptr<const Invoice> invoice; // the mapped invoice (class "invoice" with a mapping), when options.map
+	//! Any other mapped class (ADR 0008, decision 2), through the (class, syntax) table of edi_classes. The invoice
+	//! moves into it when E2 writing lands.
+	std::shared_ptr<const ClassModel> model;
 	std::string raw_json;        // grouped raw view ("" if not requested or not available)
 	std::vector<Diagnostic> warnings;
 	std::shared_ptr<const XmlDocument> xml; // the business document's XML tree, when keep_xml

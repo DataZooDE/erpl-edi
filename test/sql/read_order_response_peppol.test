@@ -1,0 +1,35 @@
+# name: test/sql/read_order_response_peppol.test
+# description: E2 story (ADR 0008): Peppol BIS OrderResponse use cases 1 to 5 (fetched, no licence to commit them;
+#   make fixtures). Expected values are read by hand from the files; the element is quoted next to it.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+require-env ERPL_EDI_REQUIRE_FIXTURES
+
+# UC1 <cbc:ID>101</cbc:ID>, OrderResponseCode CA, three OrderLines; UC2 101, CA, two; UC3 4552, RE, none;
+# UC4 4552, CA, one; UC5 101, AP, none
+query TTTTI
+SELECT parse_filename(filename), number, response_code, response, coalesce(len(lines), 0)
+FROM read_order_response('test/data/external/peppol-poacc/Order-response use cases/UC*_Order_response.xml')
+ORDER BY filename;
+----
+UC1_Order_response.xml	101	CA	conditionally_accepted	3
+UC2_Order_response.xml	101	CA	conditionally_accepted	2
+UC3_Order_response.xml	4552	RE	rejected	0
+UC4_Order_response.xml	4552	CA	conditionally_accepted	1
+UC5_Order_response.xml	101	AP	accepted	0
+
+# UC1: LineStatusCode 5, 7, 3 with OrderLineReference/LineID 1, 2, 3; line 3 offers SellersItemIdentification SN-36
+# with StandardItemIdentification 8722700577588 (schemeID 0160) instead
+query TTTTTT
+SELECT l.order_line_id, l.status_code, l.line_status, l.substituted_item.seller_item_id,
+       l.substituted_item.standard_id.id, l.substituted_item.standard_id.scheme
+FROM read_order_response('test/data/external/peppol-poacc/Order-response use cases/UC1_Order_response.xml'),
+     unnest(lines) AS u(l) ORDER BY 1;
+----
+1	5	accepted	NULL	NULL	NULL
+2	7	rejected	NULL	NULL	NULL
+3	3	changed	SN-36	8722700577588	0160

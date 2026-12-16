@@ -193,7 +193,10 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 	if (!options.map) {
 		return out;
 	}
-	if (d.document_class == "invoice") {
+	bool wanted = options.wanted_class.empty() || options.wanted_class == d.document_class;
+	if (!wanted) {
+		// another class than the reader's: not mapped; the note only when nothing could map it
+	} else if (d.document_class == "invoice") {
 		// CII D16B+ only: ZUGFeRD 1.0 (root CrossIndustryDocument, ram :12) is another schema.
 		if (d.syntax == "cii" && doc.root.name == "CrossIndustryInvoice") {
 			out.invoice = std::make_shared<const Invoice>(MapCiiInvoice(doc, out.warnings, &ctx));
@@ -203,8 +206,18 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 		if (out.invoice && options.document_json) {
 			out.document_json = InvoiceToJson(*out.invoice);
 		}
+	} else if (auto mapper = FindMapper(d.document_class, d.syntax)) {
+		if (mapper->xml) { // the other classes, by (class, syntax) (ADR 0008, decision 2)
+			out.model = std::make_shared<const ClassModel>(mapper->xml(doc, out.warnings));
+			if (options.document_json) {
+				out.document_json = ClassToJson(d.document_class, *out.model);
+			}
+		}
 	}
-	if (!out.invoice && !d.document_class.empty()) {
+	bool can_map = d.document_class == "invoice" ? (d.syntax == "ubl" || (d.syntax == "cii" && doc.root.name == "CrossIndustryInvoice"))
+	                                             : FindMapper(d.document_class, d.syntax) != nullptr &&
+	                                                   FindMapper(d.document_class, d.syntax)->xml != nullptr;
+	if (!out.invoice && !out.model && !d.document_class.empty() && (wanted || !can_map)) {
 		Diagnostic w;
 		w.kind = DiagKind::Mapping;
 		w.severity = Severity::Info;
@@ -216,21 +229,19 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 	return out;
 }
 
-//! The canonical class of an EDI message type (UNH 0065 / ST01); "" for types without one.
-std::string EdiClass(const std::string &type) {
-	static const std::pair<const char *, const char *> CLASSES[] = {
-	    {"INVOIC", "invoice"},          {"810", "invoice"},           {"ORDERS", "order"},
-	    {"850", "order"},               {"ORDRSP", "order_response"}, {"855", "order_response"},
-	    {"ORDCHG", "order_change"},     {"860", "order_change"},      {"DESADV", "despatch_advice"},
-	    {"856", "despatch_advice"},     {"RECADV", "receiving_advice"}, {"861", "receiving_advice"},
-	    {"DELFOR", "delivery_schedule"}, {"DELJIT", "delivery_schedule"}, {"830", "delivery_schedule"},
-	    {"862", "delivery_schedule"}};
-	for (auto &c : CLASSES) {
-		if (type == c.first) {
-			return c.second;
+//! A message type with a mapper for its class and syntax that is not parked by name (ADR 0008, Scope).
+bool Mapped(const std::string &cls, const std::string &type, bool x12) {
+	auto mapper = FindMapper(cls, x12 ? "x12" : "edifact");
+	if (!mapper || !mapper->edi) {
+		return false;
+	}
+	auto info = FindClass(cls);
+	for (auto t : info->parked_types) {
+		if (type == t) {
+			return false;
 		}
 	}
-	return std::string();
+	return true;
 }
 
 //! One row per message, across all interchanges (ADR 0006, decisions 6 and 8). Interchange warnings (UNZ count,
@@ -276,13 +287,25 @@ std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const Par
 			if (options.include_raw) {
 				doc.raw_json = EdiRawJson(ic, m);
 			}
-			if (options.map && d.document_class == "invoice") {
+			bool wanted = options.wanted_class.empty() || options.wanted_class == d.document_class;
+			bool mappable = d.document_class == "invoice" || Mapped(d.document_class, m.type, x12);
+			if (options.map && !wanted && mappable) {
+				// another class than the reader's (crew F6): not mapped, no finding of that mapper
+			} else if (options.map && d.document_class == "invoice") {
 				std::vector<Diagnostic> mapped; // its own capped list: tokeniser noise must not crowd out mapping findings
 				doc.invoice = std::make_shared<const Invoice>(x12 ? MapX12Invoice(ic, m, mapped)
 				                                                  : MapEdifactInvoic(ic, m, mapped));
 				doc.warnings.insert(doc.warnings.end(), mapped.begin(), mapped.end());
 				if (options.document_json) {
 					doc.document_json = InvoiceToJson(*doc.invoice);
+				}
+			} else if (options.map && Mapped(d.document_class, m.type, x12)) {
+				std::vector<Diagnostic> mapped; // as for the invoice: its own capped list
+				auto mapper = FindMapper(d.document_class, d.syntax);
+				doc.model = std::make_shared<const ClassModel>(mapper->edi(ic, m, mapped));
+				doc.warnings.insert(doc.warnings.end(), mapped.begin(), mapped.end());
+				if (options.document_json) {
+					doc.document_json = ClassToJson(d.document_class, *doc.model);
 				}
 			} else if (options.map) {
 				Diagnostic w;

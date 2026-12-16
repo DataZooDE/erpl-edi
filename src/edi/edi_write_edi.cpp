@@ -439,18 +439,6 @@ std::string CompactDate(const std::string &iso) { // YYYY-MM-DD → CCYYMMDD
 	return out;
 }
 
-struct UnitPair {
-	const char *rec20, *x12;
-};
-// UN/ECE Rec 20 ↔ X12 355, both ways: the codes whose meaning is the same in both lists (decision 16). Package
-// units are Rec 21 codes, which the EN 16931 unit list writes with an X: XBX box, XCS case, XCT carton.
-const UnitPair UNITS[] = {
-    {"C62", "EA"}, {"H87", "PC"}, {"HUR", "HR"}, {"MIN", "MJ"}, {"DAY", "DA"}, {"WEE", "WK"}, {"MON", "MO"},
-    {"ANN", "YR"}, {"KGM", "KG"}, {"GRM", "GR"}, {"LTR", "LT"}, {"MTR", "MR"}, {"DZN", "DZ"}, {"PR", "PR"},
-    {"SET", "ST"}, {"XBX", "BX"}, {"XCT", "CT"}, {"XCS", "CA"}, {"XPK", "PK"}, {"XRO", "RL"}, {"LBR", "LB"}, {"FOT", "FT"},
-    {"INH", "IN"}, {"GLL", "GA"}, {"KWH", "KH"},
-};
-
 // ---- EDIFACT INVOIC ---------------------------------------------------------------------------------------------
 
 //! A sub-line has no place in either message, and leaving out only the link would be wrong: the reader adds every
@@ -1427,24 +1415,6 @@ std::vector<Diagnostic> SelfCheckEdi(EdiTarget target, const Invoice &completed,
 		}
 	}
 	return problems;
-}
-
-std::string X12UnitFor(const std::string &rec20) {
-	for (auto &u : UNITS) {
-		if (rec20 == u.rec20) {
-			return u.x12;
-		}
-	}
-	return std::string();
-}
-
-std::string Rec20ForX12Unit(const std::string &x12) {
-	for (auto &u : UNITS) {
-		if (x12 == u.x12) {
-			return u.rec20;
-		}
-	}
-	return std::string();
 }
 
 std::string EdifactAgencyFor(const std::string &icd) {

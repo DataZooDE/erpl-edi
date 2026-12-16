@@ -1,0 +1,92 @@
+# name: test/sql/read_order_peppol.test
+# description: E2 stories (ADR 0008): the Peppol BIS Order example and the OrderChange story (fetched, no licence to
+#   commit them; make fixtures). Expected values are read by hand from the files; the element is quoted next to it.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+require-env ERPL_EDI_REQUIRE_FIXTURES
+
+# Order_Example.xml: cbc:ID 34, SalesOrderID 112233, IssueDate 2018-09-01, IssueTime 12:30:00, OrderTypeCode 220,
+# DocumentCurrencyCode NOK, CustomerReference 9000012345; BuyerCustomerParty Helseforetak (EndpointID 0088
+# 7300010000001), SellerSupplierParty Medical; DeliveryTerms/ID FOB; AnticipatedMonetaryTotal LineExtensionAmount
+# 6525.00, PayableAmount 6363
+query TTTTTTTTTTTTT
+SELECT status, specification_id, number, sales_order_reference, issue_date, issue_time, type_code, currency,
+       buyer_reference, buyer.name, seller.name, delivery_terms, totals.line_net = 6525 AND totals.payable = 6363
+FROM read_order('test/data/external/peppol-poacc/Order_Example.xml');
+----
+ok	urn:fdc:peppol.eu:poacc:trns:order:3	34	112233	2018-09-01	12:30:00	220	NOK	9000012345	Helseforetak	Medical	FOB	true
+
+# OrderLine 1: Quantity unitCode="EA" 120, LineExtensionAmount 6300.00, PartialDeliveryIndicator false, PriceAmount
+# 50.000, Item/Name Needle 4mm; OrderLine 2: Quantity unitCode="EA" 15, LineExtensionAmount 225.00,
+# PartialDeliveryIndicator true, PriceAmount 15.000, Item/Name Wet tissues
+query TTTTTTT
+SELECT l.id, l.quantity, l.unit, l.net_amount, l.partial_delivery, l.price.net, l.item.name
+FROM read_order('test/data/external/peppol-poacc/Order_Example.xml'), unnest(lines) AS u(l)
+WHERE l.id IN ('1', '2') ORDER BY 1;
+----
+1	120.000000	EA	6300.0000	false	50.0000000000	Needle 4mm
+2	15.000000	EA	225.0000	true	15.0000000000	Wet tissues
+
+# --- Story: the OrderChange story ----------------------------------------------------------------------------------
+# OrderChange_Example.xml: cbc:ID Change-1, SequenceNumberID 1, OrderReference/ID Order-1, two lines with
+#   LineStatusCode 3, Quantity unitCode="NAR" 5 and 50.
+# OrderChange_sc2.xml: Change-2, SequenceNumberID 2, Order-1; line 1 LineStatusCode 4 (Note: No changes to order
+#   line), Quantity 5; line 2 LineStatusCode 2 (Note: Order line to be deleted), Quantity 50.
+# The latest change per order and line: sequence_number orders the changes.
+query TTTTTTT
+SELECT order_reference, number, sequence_number, l.id, l.status_code, l.line_status, l.quantity
+FROM read_order_change(['test/data/external/peppol-poacc/OrderChange_Example.xml',
+                        'test/data/external/peppol-poacc/Advanced Ordering scenarios/advanced_ordering_sc2/OrderChange_sc2.xml']),
+     unnest(lines) AS u(l)
+ORDER BY ALL;
+----
+Order-1	Change-1	1	1	3	changed	5.000000
+Order-1	Change-1	1	2	3	changed	50.000000
+Order-1	Change-2	2	1	4	unchanged	5.000000
+Order-1	Change-2	2	2	2	deleted	50.000000
+
+query TTT
+SELECT order_reference, l.id, arg_max(l.line_status, sequence_number::INTEGER)
+FROM read_order_change(['test/data/external/peppol-poacc/OrderChange_Example.xml',
+                        'test/data/external/peppol-poacc/Advanced Ordering scenarios/advanced_ordering_sc2/OrderChange_sc2.xml']),
+     unnest(lines) AS u(l)
+GROUP BY ALL ORDER BY ALL;
+----
+Order-1	1	unchanged
+Order-1	2	deleted
+
+# the same through read_document: both files are order changes, with the same status and warnings
+statement ok
+SET VARIABLE changes = ['test/data/external/peppol-poacc/OrderChange_Example.xml',
+    'test/data/external/peppol-poacc/Advanced Ordering scenarios/advanced_ordering_sc2/OrderChange_sc2.xml'];
+
+query TI
+SELECT list(DISTINCT class), count(*) FROM read_document(getvariable('changes'));
+----
+[order_change]	2
+
+query I
+SELECT count(*) FROM (
+  SELECT filename, status, warnings, document.sequence_number::VARCHAR FROM read_document(getvariable('changes'))
+  EXCEPT
+  SELECT filename, status, warnings, sequence_number FROM read_order_change(getvariable('changes')));
+----
+0
+
+# QuotationDocumentReference/ID QuoteID123 is a document reference
+query T
+SELECT list_contains([r.id FOR r IN document_references], 'QuoteID123')
+FROM read_order_change('test/data/external/peppol-poacc/OrderChange_Example.xml');
+----
+true
+
+# an OrderChange is no order, and an Order no order change
+query TT
+SELECT (SELECT status FROM read_order('test/data/external/peppol-poacc/OrderChange_Example.xml')),
+       (SELECT status FROM read_order_change('test/data/external/peppol-poacc/Order_Example.xml'));
+----
+not_an_order	not_an_order_change

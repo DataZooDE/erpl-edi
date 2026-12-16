@@ -1,4 +1,5 @@
 #include "edi_document.hpp"
+#include "edi_fields.hpp"
 #include "edi_raw.hpp"
 
 namespace edi {
@@ -47,6 +48,22 @@ public:
 			}
 			Obj o(out_);
 			fill(o, items[i]);
+		}
+		out_ += ']';
+	}
+	template <class F>
+	void listn(const char *key, size_t n, F &&fill) {
+		if (n == 0) {
+			return;
+		}
+		Key(key);
+		out_ += '[';
+		for (size_t i = 0; i < n; i++) {
+			if (i) {
+				out_ += ',';
+			}
+			Obj o(out_);
+			fill(o, i);
 		}
 		out_ += ']';
 	}
@@ -145,7 +162,45 @@ void AllowanceCharges(Obj &o, const std::vector<AllowanceCharge> &acs) {
 	});
 }
 
+//! One struct from its descriptor table (ADR 0008, decision 3), sparse as the invoice.
+void FieldsObj(Obj &o, const FieldTable &table, const void *p) {
+	for (auto &f : table.fields) {
+		auto key = f.name.c_str();
+		switch (f.type) {
+		case FieldType::Boolean: {
+			auto v = f.text(p);
+			if (!v.empty()) {
+				o.boolean(key, v == "true");
+			}
+			break;
+		}
+		case FieldType::TextList:
+			o.strings(key, f.texts(p));
+			break;
+		case FieldType::Struct: {
+			auto child = f.child(p);
+			o.obj(key, [&](Obj &x) { FieldsObj(x, *f.table, child); });
+			break;
+		}
+		case FieldType::StructList:
+			o.listn(key, f.size(p), [&](Obj &x, size_t i) { FieldsObj(x, *f.table, f.at(p, i)); });
+			break;
+		default: // text, decimal, date, timestamp, integer: the exact text
+			o.str(key, f.text(p));
+		}
+	}
+}
+
 } // namespace
+
+std::string FieldsToJson(const FieldTable &table, const void *object) {
+	std::string out;
+	{
+		Obj o(out);
+		FieldsObj(o, table, object);
+	}
+	return out;
+}
 
 std::string InvoiceToJson(const Invoice &inv) {
 	std::string out;
