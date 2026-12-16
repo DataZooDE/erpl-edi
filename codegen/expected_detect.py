@@ -61,6 +61,11 @@ for name, (fmt, syn, prof, cls) in ak.items():
     add(C / "akretion" / "xml" / name, fmt, syn, "xml", prof, cls)
 add(C / "akretion" / "pdf" / "invoice_EN16931.pdf", "zugferd", "cii", "pdf", "EN16931")
 
+# KSeF client templates: the clients are KSeF's own (CIRFMF), the file names say FA(3) ("fa-3", "v3"). FA(3) has no
+# profile (its version, FA(3), is not a column here), so the profile is empty (NULL).
+for p in sorted((C / "ksef" / "fa3").glob("*.xml")):
+    add(p, "ksef", "ksef", "xml", "")
+
 w = sys.stdout
 w.write("path,format,syntax,container,profile,class\n")
 for r in rows:

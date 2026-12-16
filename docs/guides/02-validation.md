@@ -111,6 +111,11 @@ ORDER BY filename;
 | `xsd.datatype` | not a valid date, decimal, boolean, … |
 | `xsd.length` | too short or too long (e.g. a unit code over 3 characters) |
 | `xsd.enumeration` | not one of the allowed values |
+| `xsd.pattern` | the text does not match the type's pattern (a KSeF NIP with a letter, a date with a time zone) |
+| `xsd.range` | a number or date outside the type's bounds (a KSeF date before 2006-01-01, a percentage over 100) |
+| `xsd.digits` | more digits, or more decimal places, than the type allows (a KSeF amount with three decimals) |
+| `xsd.fixed` | a value that differs from the one the schema fixes (KSeF `kodSystemowy="FA (3)"`) |
+| `xsd.union` | valid for none of the member types of a union type |
 | `xsd.attribute_missing` / `xsd.attribute_unexpected` | a required attribute is missing / an undeclared one is present |
 | `xsd.too_many_violations` | the document had more than `max_violations` (default 1000) findings: the first `max_violations` are listed, then this row, and the rest of that document is skipped |
 | `xsd.no_schema` | `kind = 'scope'`, severity `info`: no schema covers the document (ZUGFeRD 1.0, Order-X, other classes, a PDF without an e-invoice). Not a violation. |

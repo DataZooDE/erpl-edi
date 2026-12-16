@@ -163,3 +163,16 @@ test/data/committed/akretion/xml/order-x-comfort.xml,order-x,cii,xml,COMFORT,ord
 test/data/committed/akretion/xml/ubl-21-en16931.xml,ubl,ubl,xml,EN16931,invoice
 test/data/committed/akretion/xml/ubl-21-extended-ctc-fr.xml,ubl,ubl,xml,EXTENDED-CTC-FR,invoice
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,zugferd,cii,pdf,EN16931,invoice
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests-invoice-template-fa-3-with-custom-Subject2.xml,ksef,ksef,xml,,invoice
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests-invoice-template-fa-3-with-custom-Subject3.xml,ksef,ksef,xml,,invoice
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests-invoice-template-fa-3.xml,ksef,ksef,xml,,invoice
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-attachment.xml,ksef,ksef,xml,,invoice
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-custom-Subject2.xml,ksef,ksef,xml,,invoice
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-custom-Subject3.xml,ksef,ksef,xml,,invoice
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-disallowed-unicode-characters.xml,ksef,ksef,xml,,invoice
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-multiple-Subject3.xml,ksef,ksef,xml,,invoice
+test/data/committed/ksef/fa3/cs-KSeF.DemoWebApp-invoice-template-fa-3.xml,ksef,ksef,xml,,invoice
+test/data/committed/ksef/fa3/java-invoices-invoice-template-fa-3-with-custom-subject_2.xml,ksef,ksef,xml,,invoice
+test/data/committed/ksef/fa3/java-invoices-invoice-template-fa-3-with-custom-subject_3.xml,ksef,ksef,xml,,invoice
+test/data/committed/ksef/fa3/java-invoices-invoice-template_v3.xml,ksef,ksef,xml,,invoice
+test/data/committed/ksef/fa3/java-invoices-invoice_template_v3_self_invoicing.xml,ksef,ksef,xml,,invoice
