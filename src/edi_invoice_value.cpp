@@ -2,6 +2,7 @@
 
 #include "duckdb/main/client_context.hpp"
 #include "edi_files.hpp"
+#include "edi_fields.hpp"
 
 namespace duckdb {
 
@@ -160,6 +161,23 @@ public:
 			return Value(LogicalType::DATE);
 		}
 		return std::move(*cast);
+	}
+
+	//! Decimal digits (an optional sign) into BIGINT: a count, a depth.
+	Value Int(const std::string &text, const std::string &path) {
+		if (text.empty()) {
+			return Value(LogicalType::BIGINT);
+		}
+		size_t start = text[0] == '-' || text[0] == '+' ? 1 : 0;
+		bool ok = text.size() > start && text.size() - start <= 18;
+		for (size_t i = start; ok && i < text.size(); i++) {
+			ok = text[i] >= '0' && text[i] <= '9';
+		}
+		if (!ok) {
+			Warn(path, "'" + Snippet(text) + "' is not a whole number; " + path + " is NULL");
+			return Value(LogicalType::BIGINT);
+		}
+		return Value::BIGINT(std::stoll(text));
 	}
 
 	Value Timestamp(const std::string &text, const std::string &path) {
@@ -521,6 +539,88 @@ Value InvoiceToValue(const edi::Invoice &inv, const LogicalType &T, std::vector<
 			nulls.emplace_back(c.second);
 		}
 		return Value::STRUCT(T, std::move(nulls));
+	}
+	return result;
+}
+
+namespace {
+
+//! One struct from its descriptor table (ADR 0008, decision 3); the type was generated from the same table, so the
+//! children line up by index. Values are converted as for the invoice (map.value with the path).
+Value FieldsValue(Builder &b, const edi::FieldTable &table, const void *p, const LogicalType &type,
+                  const std::string &prefix, ClientContext *context) {
+	auto &children = StructType::GetChildTypes(type);
+	if (children.size() != table.fields.size()) {
+		throw InternalException("erpl_edi: descriptor table and type differ at '%s'", prefix);
+	}
+	vector<Value> values;
+	values.reserve(children.size());
+	bool any = false;
+	for (idx_t i = 0; i < children.size(); i++) {
+		auto &f = table.fields[i];
+		auto &t = children[i].second;
+		auto path = prefix + f.name;
+		Value v;
+		switch (f.type) {
+		case edi::FieldType::Text:
+			v = Builder::Str(f.text(p));
+			break;
+		case edi::FieldType::Decimal:
+			v = b.Dec(f.text(p), t, path);
+			break;
+		case edi::FieldType::Date:
+			v = b.Date(f.text(p), path);
+			break;
+		case edi::FieldType::Timestamp:
+			v = b.Timestamp(f.text(p), path);
+			break;
+		case edi::FieldType::Integer:
+			v = b.Int(f.text(p), path);
+			break;
+		case edi::FieldType::Boolean: {
+			auto s = f.text(p);
+			v = s.empty() ? Value(LogicalType::BOOLEAN) : Value::BOOLEAN(s == "true");
+			break;
+		}
+		case edi::FieldType::TextList:
+			v = Builder::Strings(f.texts(p));
+			break;
+		case edi::FieldType::Struct:
+			v = FieldsValue(b, *f.table, f.child(p), t, path + ".", context);
+			break;
+		case edi::FieldType::StructList: {
+			auto n = f.size(p);
+			vector<Value> items;
+			items.reserve(n);
+			for (size_t k = 0; k < n; k++) {
+				if (context && (k & 0xFF) == 0xFF && context->IsInterrupted()) {
+					throw InterruptException();
+				}
+				auto item = FieldsValue(b, *f.table, f.at(p, k), ListType::GetChildType(t), Idx(path, k) + ".", context);
+				items.push_back(std::move(item));
+			}
+			v = Builder::List(t, std::move(items));
+			break;
+		}
+		}
+		any |= !v.IsNull();
+		values.push_back(std::move(v));
+	}
+	return any ? Value::STRUCT(type, std::move(values)) : Value(type);
+}
+
+} // namespace
+
+Value FieldsToValue(const edi::FieldTable &table, const void *object, const LogicalType &type,
+                    std::vector<edi::Diagnostic> &warnings, ClientContext *context) {
+	Builder b(warnings);
+	auto result = FieldsValue(b, table, object, type, "", context);
+	if (result.IsNull()) { // a row always has its columns
+		vector<Value> nulls;
+		for (auto &c : StructType::GetChildTypes(type)) {
+			nulls.emplace_back(c.second);
+		}
+		return Value::STRUCT(type, std::move(nulls));
 	}
 	return result;
 }

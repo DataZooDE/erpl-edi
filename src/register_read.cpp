@@ -352,7 +352,7 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 			ReadRow row;
 			row.filename = path;
 			row.document_index = index++;
-			row.detection = std::move(doc.detection);
+			row.detection = doc.detection; // a copy: the spec's to_value reads the document's class from doc
 			row.document_json = std::move(doc.document_json);
 			row.raw_json = std::move(doc.raw_json);
 			row.warnings = std::move(doc.warnings);

@@ -33,13 +33,13 @@ x12	SHP20260510001	6	[000787420312340021]	4500012345	NULL	012345678903	36.000000
 # the reader says what it did: the AI 00 dropped (info) and the check digit (4, should be 2) of the DESADV SSCC; the
 # unit CS of the 856. Both are warnings, so status 'warning'.
 query TTT
-SELECT format, status, list_sort(list_distinct([w.rule || ':' || w.severity FOR w IN warnings IF w.rule = 'map.value']))
+SELECT format, status, array_to_string(list_sort(list_distinct([w.rule || ':' || w.severity FOR w IN warnings IF w.rule = 'map.value'])), ' ')
 FROM read_despatch_advice(['test/data/committed/apiome/03-typical-desadv-d01b.edi',
                            'test/data/committed/lailarallc/856_clean.edi'])
 ORDER BY format;
 ----
-edifact	warning	[map.value:info, map.value:warning]
-x12	warning	[map.value:warning]
+edifact	warning	map.value:info map.value:warning
+x12	warning	map.value:warning
 
 # header, parties, shipment and packages, typed. DTM+137:202608160700:203; DTM+11:202608170900:203;
 # NAD+ST+BUYER01WH1::9++Acme Retail Warehouse 1+Havenweg 12+Rotterdam++3011 XX+NL; TDT+20+TRK-4471+3++CARRIER01::172;
@@ -112,28 +112,28 @@ lailarallc/856_clean.edi	despatch_advice	warning
 
 # SELECT status alone, SELECT * and the reader give the same status and warnings
 statement ok
-CREATE TABLE files AS SELECT unnest(['test/data/committed/apiome/03-typical-desadv-d01b.edi',
+SET VARIABLE files = ['test/data/committed/apiome/03-typical-desadv-d01b.edi',
     'test/data/committed/apiome/desadv_pallet_carton.edi', 'test/data/committed/lailarallc/856_clean.edi',
-    'test/data/committed/lailarallc/856_pallet_only_sscc.x12', 'test/data/committed/ediflow/desadv.edi']) AS f;
+    'test/data/committed/lailarallc/856_pallet_only_sscc.x12', 'test/data/committed/ediflow/desadv.edi'];
 
 query I
 SELECT count(*) FROM (
-  SELECT filename, document_index, status, warnings FROM read_document((SELECT list(f) FROM files))
+  SELECT filename, document_index, status, warnings FROM read_document(getvariable('files'))
   EXCEPT
-  SELECT filename, document_index, status, warnings FROM read_despatch_advice((SELECT list(f) FROM files)));
+  SELECT filename, document_index, status, warnings FROM read_despatch_advice(getvariable('files')));
 ----
 0
 
 query I
 SELECT count(*) FROM (
-  SELECT filename, status FROM read_document((SELECT list(f) FROM files))
+  SELECT filename, status FROM read_document(getvariable('files'))
   EXCEPT
-  SELECT filename, status FROM (SELECT * FROM read_despatch_advice((SELECT list(f) FROM files))));
+  SELECT filename, status FROM (SELECT * FROM read_despatch_advice(getvariable('files'))));
 ----
 0
 
 query I
-SELECT count(*) FROM read_document((SELECT list(f) FROM files)) WHERE class = 'despatch_advice' AND status IN ('ok', 'warning');
+SELECT count(*) FROM read_document(getvariable('files')) WHERE class = 'despatch_advice' AND status IN ('ok', 'warning');
 ----
 5
 
@@ -181,7 +181,7 @@ SELECT count(*) FROM (
 
 # the function is found by the message types it reads
 query I
-SELECT count(*) FROM duckdb_functions()
+SELECT count(DISTINCT function_name) FROM duckdb_functions()
 WHERE function_name = 'read_despatch_advice' AND description LIKE '%ASN%' AND description LIKE '%DESADV%' AND description LIKE '%856%';
 ----
 1

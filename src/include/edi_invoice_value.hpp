@@ -13,6 +13,7 @@
 #include "duckdb.hpp"
 #include "edi_core.hpp"
 #include "edi_model.hpp"
+#include "edi_fields.hpp"
 
 namespace duckdb {
 
@@ -20,5 +21,10 @@ namespace duckdb {
 //! invoice polls for cancellation (InterruptException) while its lines are built.
 Value InvoiceToValue(const edi::Invoice &invoice, const LogicalType &invoice_type,
                      std::vector<edi::Diagnostic> &warnings, ClientContext *context = nullptr);
+
+//! A class from its descriptor table (ADR 0008, decision 3) as a value of the type generated from the same table,
+//! converted as above. The result is never NULL: a row always has its columns.
+Value FieldsToValue(const edi::FieldTable &table, const void *object, const LogicalType &type,
+                    std::vector<edi::Diagnostic> &warnings, ClientContext *context = nullptr);
 
 } // namespace duckdb

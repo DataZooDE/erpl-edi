@@ -34,20 +34,42 @@ LogicalType DespatchAdviceType() {
 	return type;
 }
 
-// Red stub: the story test comes first.
-Value ModelValue(const edi::ParsedDocument &, const LogicalType &type, std::vector<edi::Diagnostic> &, ClientContext *) {
-	vector<Value> nulls;
-	for (auto &c : StructType::GetChildTypes(type)) {
-		nulls.emplace_back(c.second);
+//! The class columns of any descriptor class, walked from its table.
+Value ModelValue(const edi::ParsedDocument &doc, const LogicalType &type, std::vector<edi::Diagnostic> &warnings,
+                 ClientContext *context) {
+	auto info = edi::FindClass(doc.detection.document_class);
+	return FieldsToValue(info->fields(), edi::ModelObject(*doc.model), type, warnings, context);
+}
+
+void MissingField(std::vector<edi::Diagnostic> &warnings, const char *path, const string &what) {
+	for (auto &w : warnings) {
+		if (w.location == path) {
+			return; // a map.value warning already says why it is NULL
+		}
 	}
-	return Value::STRUCT(type, std::move(nulls));
+	edi::Diagnostic d;
+	d.kind = edi::DiagKind::Mapping;
+	d.severity = edi::Severity::Warning;
+	d.rule = "map.missing";
+	d.location = path;
+	d.message = what + "; " + path + " is NULL";
+	warnings.push_back(std::move(d));
 }
 
-void DespatchMinimum(const edi::ParsedDocument &, std::vector<edi::Diagnostic> &) {
+//! number and one line (ADR 0008, Surface).
+void DespatchMinimum(const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings) {
+	auto &d = std::get<edi::DespatchAdvice>(*doc.model);
+	if (d.number.empty()) {
+		MissingField(warnings, "number", "the despatch advice has no number");
+	}
+	if (d.lines.empty()) {
+		MissingField(warnings, "lines", "the despatch advice has no line");
+	}
 }
 
-idx_t DespatchRowBytes(const edi::ParsedDocument &) {
-	return 4096;
+idx_t DespatchRowBytes(const edi::ParsedDocument &doc) {
+	auto &d = std::get<edi::DespatchAdvice>(*doc.model);
+	return 4096 + 1024 * (d.lines.size() + d.packages.size());
 }
 
 } // namespace
