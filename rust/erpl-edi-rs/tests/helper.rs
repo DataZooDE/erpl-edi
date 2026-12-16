@@ -182,6 +182,10 @@ fn a_helper_dir_without_exec_permission_is_write_template() {
 /// A real noexec mount: re-run this test binary inside an unprivileged user + mount namespace with a noexec tmpfs as
 /// helper_dir. Needs unprivileged user namespaces (not available on every CI runner: then this reports it and passes;
 /// the permission-bit test above covers the same error path everywhere).
+///
+/// The inner run is chrooted into a fresh tmpfs: inside a user namespace every directory owned by the real root shows
+/// as the overflow uid (65534), which the ancestor check (N3) rightly refuses, so "/" must be one the namespace owns.
+/// /usr, /etc, /dev, /proc and the workspace are bind-mounted in; the helper_dir is /h, a noexec tmpfs, mode 0700.
 #[test]
 #[cfg(target_os = "linux")]
 fn a_noexec_mount_is_write_template() {
@@ -192,22 +196,33 @@ fn a_noexec_mount_is_write_template() {
         render(&xml_for("en16931"), &json("full.json"), "{}");
         return;
     }
-    let mnt = tmp("noexec-mnt");
-    std::fs::create_dir_all(&mnt).unwrap();
+    let root = tmp("noexec-root");
+    std::fs::create_dir_all(&root).unwrap();
     let probe = std::process::Command::new("unshare").args(["-rm", "true"]).status();
     if !matches!(probe, Ok(s) if s.success()) {
         eprintln!("NOTE: no unprivileged user namespaces here; the real noexec mount test did not run");
         return;
     }
     let exe = std::env::current_exe().unwrap();
+    // The workspace (test binary, test data, CARGO_TARGET_TMPDIR) at its own path inside the chroot.
+    let ws = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
     let script = format!(
-        "mount -t tmpfs -o noexec,size=128m,mode=0700 tmpfs '{m}' && exec '{exe}' --exact a_noexec_mount_is_write_template --nocapture",
-        m = mnt.display(),
+        r#"set -e
+R='{r}'
+mount -t tmpfs -o size=16m,mode=0755 tmpfs "$R"
+for d in usr lib lib64 bin sbin etc dev proc; do
+  if [ -L "/$d" ]; then cp -P "/$d" "$R/"; elif [ -d "/$d" ]; then mkdir "$R/$d"; mount --rbind "/$d" "$R/$d"; fi
+done
+mkdir -p "$R{ws}"; mount --rbind '{ws}' "$R{ws}"
+mkdir "$R/h"; mount -t tmpfs -o noexec,size=128m,mode=0700 tmpfs "$R/h"
+exec chroot "$R" '{exe}' --exact a_noexec_mount_is_write_template --nocapture"#,
+        r = root.display(),
+        ws = ws.display(),
         exe = exe.display()
     );
     let out = std::process::Command::new("unshare")
         .args(["-rm", "sh", "-c", &script])
-        .env("ERPL_NOEXEC_DIR", &mnt)
+        .env("ERPL_NOEXEC_DIR", "/h")
         .output()
         .unwrap();
     let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -257,6 +272,20 @@ fn an_unsafe_helper_dir_is_refused() {
     let file = helper_dir("a-file");
     std::fs::write(&file, b"x").unwrap();
     template_err(&file);
+
+    // N3: a private leaf under a parent anyone can write (not sticky): the parent could swap the leaf. Refused,
+    // naming the parent. The same parent with the sticky bit (like /tmp) is fine.
+    let parent = helper_dir("open-parent");
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let leaf = parent.join("leaf");
+    std::fs::create_dir(&leaf).unwrap();
+    std::fs::set_permissions(&leaf, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let e = template_err(&leaf);
+    assert!(e.message.contains(&format!("{} ", parent.display())) && e.message.contains("writable"), "{}", e.message);
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    own(OWN, &leaf).unwrap_or_else(|e| panic!("{e:?}"));
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     // A pre-created private directory of this user works; a missing one is created 0700.
     let ok = helper_dir("mode0700");

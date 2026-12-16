@@ -207,7 +207,9 @@ fn open_verified(path: &Path) -> std::io::Result<Option<std::fs::File>> {
         return Ok(None);
     }
     let stamp = Stamp::of(path, &md);
-    if VERIFIED.lock().unwrap_or_else(|e| e.into_inner()).contains(&stamp) {
+    // Windows: no cache, the helper is hashed before every start (std exposes no file index there, so a Stamp
+    // could be forged by a same-size rewrite with restored times; N3).
+    if cfg!(not(windows)) && VERIFIED.lock().unwrap_or_else(|e| e.into_inner()).contains(&stamp) {
         return Ok(Some(file));
     }
     let mut h = Sha256::new();
@@ -304,6 +306,48 @@ fn private_dir(dir: &Path) -> Result<(), Failure> {
             dir,
             format_args!("is writable by group or others (mode {:o}); chmod 700 it or choose another", md.mode() & 0o7777),
         ));
+    }
+    safe_ancestors(dir, euid)
+}
+
+/// Every ancestor of the helper directory, as written and after resolving symbolic links, must be owned by root or
+/// this user and not writable by group or others unless sticky (like /tmp): otherwise its other writers could
+/// rename the private directory away and put their own in its place (N3). A symbolic link on the way must be owned
+/// by root or this user too.
+#[cfg(unix)]
+fn safe_ancestors(dir: &Path, euid: u32) -> Result<(), Failure> {
+    use std::os::unix::fs::MetadataExt;
+    let check = |p: &Path| -> Result<(), Failure> {
+        let md = std::fs::symlink_metadata(p)
+            .map_err(|e| dir_failure(dir, format_args!("has a parent {} that cannot be read: {e}", p.display())))?;
+        if md.uid() != 0 && md.uid() != euid {
+            return Err(dir_failure(
+                dir,
+                format_args!("has a parent {} owned by uid {}, neither root nor this user (uid {euid})", p.display(), md.uid()),
+            ));
+        }
+        if !md.file_type().is_symlink() && md.mode() & 0o022 != 0 && md.mode() & 0o1000 == 0 {
+            return Err(dir_failure(
+                dir,
+                format_args!(
+                    "has a parent {} writable by group or others without the sticky bit (mode {:o})",
+                    p.display(),
+                    md.mode() & 0o7777
+                ),
+            ));
+        }
+        Ok(())
+    };
+    let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) else { return Ok(()) };
+    for p in parent.ancestors() {
+        check(p)?;
+    }
+    let real = std::fs::canonicalize(parent)
+        .map_err(|e| dir_failure(dir, format_args!("has a parent {} that cannot be resolved: {e}", parent.display())))?;
+    if real != parent {
+        for p in real.ancestors() {
+            check(p)?;
+        }
     }
     Ok(())
 }
@@ -488,11 +532,17 @@ mod sys {
         if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) == 0 {
             return;
         }
+        cloexec_loop();
+    }
+
+    /// The fallback: every fd below the HARD NOFILE limit (a descriptor opened while the soft limit was higher may
+    /// lie above the current soft one; N9), at most 2^20. Async-signal-safe (getrlimit, fcntl).
+    pub(super) unsafe fn cloexec_loop() {
         let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-        let max = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) == 0 && lim.rlim_cur != libc::RLIM_INFINITY {
+        let max = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) == 0 && lim.rlim_max != libc::RLIM_INFINITY {
             #[allow(clippy::unnecessary_cast)] // rlim_t is u32 on 32-bit Linux
-            let cur = lim.rlim_cur as u64;
-            cur.min(1 << 20) as i32
+            let hard = lim.rlim_max as u64;
+            hard.min(1 << 20) as i32
         } else {
             1 << 20
         };
@@ -718,6 +768,33 @@ mod sys {
 mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
+
+    /// The fallback loop reaches a descriptor above the soft NOFILE limit (below the hard one).
+    #[test]
+    fn cloexec_fallback_reaches_up_to_the_hard_limit() {
+        unsafe {
+            let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim), 0);
+            let fd = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY); // without O_CLOEXEC
+            assert!(fd >= 0);
+            #[allow(clippy::unnecessary_cast)]
+            let hard = (lim.rlim_max as u64).min(1 << 20) as i32;
+            let high = (hard - 1).min(4000);
+            if high <= fd || libc::dup2(fd, high) != high {
+                libc::close(fd);
+                return; // no room above: nothing to show here
+            }
+            libc::close(fd);
+            // Lower the soft limit below the descriptor, as a host may do after opening it.
+            let low = libc::rlimit { rlim_cur: 64, rlim_max: lim.rlim_max };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &low), 0);
+            sys::cloexec_loop();
+            let flags = libc::fcntl(high, libc::F_GETFD);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &lim);
+            libc::close(high);
+            assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0, "fd {high} above the soft limit was not marked");
+        }
+    }
 
     #[test]
     fn sigkill_is_the_cpu_limit_only_near_ten_cpu_seconds() {

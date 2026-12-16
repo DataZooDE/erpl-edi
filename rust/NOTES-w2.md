@@ -130,3 +130,19 @@
   "NBSP reaches write.internal" did not reproduce; "X" x 40000 (no separator at all) was the write.internal case.
   Now: "x " x 20000 renders; "x" + NBSP/NNBSP/FIGURE SPACE/WJ x 10000 -> write.limit notes[1].text; 1200 CJK chars
   in a note and a 1200-char attachment uri render.
+- N2/N8: remove_stale only after a new helper was written; deletes other-version helpers and .erpl-edi-render-*.tmp
+  only when not modified for 7 days. install is serialised per process (Mutex); temp names carry an atomic
+  counter. Found by the new test (8 parallel first installs into one fresh dir, before the Mutex): one install
+  failed "does not match its SHA-256 right after it was written" - a sibling's rename unlinked the inode being
+  verified, which changes its ctime. Now: one write; the final verification is also retried 3 times, for the same
+  race between processes.
+- N3: Unix: every ancestor of helper_dir, as written and canonicalised, must be owned by root or the euid and not
+  group/other-writable unless sticky (/tmp passes); symlinks on the way must be owned by root or the euid. Test:
+  0700 leaf under a 0777 parent -> write.template naming the parent; the parent with 1777 -> renders. Windows: no
+  verified-stamp cache any more (hash before every start; std has no file index there); the reparse-point check stays.
+  The real noexec test had to change: inside an unprivileged user namespace root-owned directories show as the
+  overflow uid 65534, which the ancestor check refuses, so the inner run now chroots into a namespace-owned tmpfs
+  (bind-mounting /usr, /etc, /dev, /proc and the workspace) with /h as the noexec helper_dir. Runs here.
+- N9: the cloexec fallback loop goes up to the HARD NOFILE limit (capped at 2^20); unit test: an fd at 4000 with the
+  soft limit lowered to 64 is marked. Note: on macOS the hard limit is often unlimited, so the fallback (no
+  close_range there) makes up to 2^20 fcntl calls per helper start (not measured on a Mac).
