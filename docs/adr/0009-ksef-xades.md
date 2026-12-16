@@ -445,6 +445,12 @@ Where the writer, as built in Phase 2, differs from or adds to the decisions abo
   `OPENSSL_cleanse` by an RAII buffer, also when an exception passes (crew F12).
 - `xades_sign` and `xades_verify` pass a `ParseContext` whose cancel check polls the query's interrupt (crew F8);
   a cancelled call stops the query. An unparsable `certificate :=` is `xades_verify: … [xades.bad_option]` (F14).
+- Canonicalisation is linear in attributes and namespace declarations (crew F7): one namespace map per pass,
+  changed on the way down and restored on the way up (no copy per element), inclusive C14N compares only what an
+  element declares against its parent, and attributes merge with inherited `xml:*` by one set lookup. Hostile
+  shapes (100 000 attributes on one element; 4 000 namespaces over 60 000 elements) are core tests with a time
+  bound, `make fuzz` mutates signed requests through `Verify`, and `scripts/test_interrupt.py` interrupts
+  `xades_verify` over 2 000 rows of a 4 MB request.
 - DuckDB's own query log keeps statement text, so a password written as a literal in `CREATE SECRET` is there while
   logging is on; the guide says so and shows `getvariable`. erpl_edi itself logs nothing.
 - `ksef_auth_request` checks a NIP's check digit; an `InternalId` or `NipVatUe` value only for 1 to 64 printable

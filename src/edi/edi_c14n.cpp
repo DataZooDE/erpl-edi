@@ -12,6 +12,7 @@
 #include <cctype>
 #include <cstring>
 #include <map>
+#include <set>
 
 namespace edi {
 
@@ -452,12 +453,56 @@ bool IsNsDecl(const char *name) {
 
 using NsMap = std::map<std::string, std::string>; // prefix ("" = default) -> URI; an empty default is erased
 
+//! A namespace map changed on the way down the tree and restored on the way up (crew F7): the work is linear in the
+//! declarations, where a copy per element was depth x declarations.
+class NsStack {
+public:
+	NsStack() = default;
+	explicit NsStack(NsMap initial) : m_(std::move(initial)) {}
+	const NsMap &map() const { return m_; }
+	size_t Mark() const { return log_.size(); }
+	void Set(const std::string &k, const std::string &v) {
+		Log(k);
+		m_[k] = v;
+	}
+	void Erase(const std::string &k) {
+		Log(k);
+		m_.erase(k);
+	}
+	void Rollback(size_t mark) {
+		while (log_.size() > mark) {
+			auto &u = log_.back();
+			if (u.had) {
+				m_[u.key] = std::move(u.old);
+			} else {
+				m_.erase(u.key);
+			}
+			log_.pop_back();
+		}
+	}
+
+private:
+	struct Undo {
+		std::string key;
+		bool had;
+		std::string old;
+	};
+	void Log(const std::string &k) {
+		auto it = m_.find(k);
+		log_.push_back({k, it != m_.end(), it != m_.end() ? it->second : std::string()});
+	}
+	NsMap m_;
+	std::vector<Undo> log_;
+};
+
 struct NsPass {
 	std::unordered_map<const void *, std::string> &out;
 	const ParseContext *ctx;
 	uint64_t seen = 0;
+	NsStack scope_;
 
-	void Element(pugi::xml_node e, NsMap scope) {
+	void Element(pugi::xml_node e) {
+		const size_t mark = scope_.Mark();
 		if (++seen % 4096 == 0 && ctx) {
 			ctx->CheckCancel();
 		}
@@ -478,9 +523,9 @@ struct NsPass {
 					Malformed("a relative namespace URI");
 				}
 				if (v.empty()) {
-					scope.erase("");
+					scope_.Erase("");
 				} else {
-					scope[""] = v;
+					scope_.Set("", v);
 				}
 			} else if (std::strncmp(n, "xmlns:", 6) == 0) {
 				std::string p = n + 6;
@@ -494,7 +539,7 @@ struct NsPass {
 					Malformed("a relative namespace URI");
 				}
 				if (p != "xml") {
-					scope[p] = v;
+					scope_.Set(p, v);
 				}
 			}
 		}
@@ -505,8 +550,8 @@ struct NsPass {
 			if (p == "xmlns") {
 				Malformed("the xmlns prefix on an element");
 			}
-			auto it = scope.find(p);
-			if (it == scope.end()) {
+			auto it = scope_.map().find(p);
+			if (it == scope_.map().end()) {
 				if (p.empty()) {
 					return std::string();
 				}
@@ -534,9 +579,10 @@ struct NsPass {
 		}
 		for (auto c : e.children()) {
 			if (c.type() == pugi::node_element) {
-				Element(c, scope);
+				Element(c);
 			}
 		}
+		scope_.Rollback(mark);
 	}
 };
 
@@ -642,28 +688,64 @@ struct Canon {
 		w.Put("-->");
 	}
 
-	//! `parent_scope`: the namespaces in scope at e's parent. `rendered`: inclusive - the in-scope namespaces of the
-	//! nearest output ancestor (empty at the apex); exclusive - what output ancestors rendered.
-	//! `inherited`: xml:* attributes to add (the inclusive apex of a document subset).
-	void Element(pugi::xml_node e, const NsMap &parent_scope, const NsMap &rendered,
-	             const std::vector<AttrOut> &inherited) {
-		NsMap scope = parent_scope;
-		Declare(e, scope);
+	NsStack scope_;    // the namespaces in scope at the element being written
+	NsStack rendered_; // exclusive: what output ancestors rendered
+
+	//! `apex`: the first element written (a document's root, a subset's apex), whose output ancestors rendered
+	//! nothing; below it, inclusive C14N declares only what an element changes against its parent (whose scope its
+	//! output parent rendered). `inherited`: xml:* attributes to add (the inclusive apex of a document subset).
+	void Element(pugi::xml_node e, const std::vector<AttrOut> &inherited, bool apex) {
+		const size_t scope_mark = scope_.Mark(), rendered_mark = rendered_.Mark();
+		// what e declares, with the parent's binding of each prefix
+		std::vector<std::string> declared, parent_uris; // the prefixes e declares, and the parent's URI for each
+		for (auto a : e.attributes()) {
+			const char *n = a.name();
+			if (std::strcmp(n, "xmlns") == 0) {
+				declared.emplace_back();
+			} else if (std::strncmp(n, "xmlns:", 6) == 0 && std::strcmp(n + 6, "xml") != 0) {
+				declared.emplace_back(n + 6);
+			}
+		}
+		std::sort(declared.begin(), declared.end());
+		declared.erase(std::unique(declared.begin(), declared.end()), declared.end());
+		parent_uris.reserve(declared.size());
+		std::vector<bool> had(declared.size());
+		for (size_t i = 0; i < declared.size(); i++) {
+			auto it = scope_.map().find(declared[i]);
+			had[i] = it != scope_.map().end();
+			parent_uris.push_back(had[i] ? it->second : std::string());
+		}
+		for (auto a : e.attributes()) {
+			if (std::strcmp(a.name(), "xmlns") == 0) {
+				if (*a.value()) {
+					scope_.Set("", a.value());
+				} else {
+					scope_.Erase("");
+				}
+			} else if (std::strncmp(a.name(), "xmlns:", 6) == 0 && std::strcmp(a.name() + 6, "xml") != 0) {
+				scope_.Set(a.name() + 6, a.value());
+			}
+		}
+		const NsMap &scope = scope_.map();
 		std::vector<std::pair<std::string, std::string>> decls; // prefix, uri ("" uri = xmlns="")
-		NsMap next_rendered;
 		if (method == C14nMethod::Inclusive) {
-			for (auto &kv : scope) {
-				auto it = rendered.find(kv.first);
-				if (it == rendered.end() || it->second != kv.second) {
+			if (apex) {
+				for (auto &kv : scope) {
 					decls.emplace_back(kv.first, kv.second);
 				}
+			} else {
+				for (size_t i = 0; i < declared.size(); i++) {
+					auto it = scope.find(declared[i]);
+					if (it != scope.end()) {
+						if (!had[i] || parent_uris[i] != it->second) {
+							decls.emplace_back(it->first, it->second);
+						}
+					} else if (had[i]) { // xmlns="" undeclaring the parent's default
+						decls.emplace_back("", "");
+					}
+				}
 			}
-			if (!scope.count("") && rendered.count("")) {
-				decls.emplace_back("", "");
-			}
-			next_rendered = scope;
 		} else {
-			next_rendered = rendered;
 			std::vector<std::string> used;
 			used.push_back(C14nDocument::Prefix(e.name()));
 			for (auto a : e.attributes()) {
@@ -683,33 +765,40 @@ struct Canon {
 				}
 				auto it = scope.find(p);
 				std::string uri = it == scope.end() ? std::string() : it->second;
-				auto r = next_rendered.find(p);
+				auto r = rendered_.map().find(p);
 				if (p.empty() && uri.empty()) {
-					if (r != next_rendered.end() && !r->second.empty()) {
+					if (r != rendered_.map().end() && !r->second.empty()) {
 						decls.emplace_back("", "");
-						next_rendered[""] = "";
+						rendered_.Set("", "");
 					}
 					continue;
 				}
-				if (r == next_rendered.end() || r->second != uri) {
+				if (r == rendered_.map().end() || r->second != uri) {
 					decls.emplace_back(p, uri);
-					next_rendered[p] = uri;
+					rendered_.Set(p, uri);
 				}
 			}
 		}
 		std::sort(decls.begin(), decls.end());
-		std::vector<AttrOut> attrs = inherited;
+		std::vector<AttrOut> attrs;
 		for (auto a : e.attributes()) {
 			if (IsNsDecl(a.name())) {
 				continue;
 			}
 			auto p = C14nDocument::Prefix(a.name());
 			std::string ns = p.empty() ? std::string() : p == "xml" ? std::string(kXmlNs) : scope.at(p);
-			std::string local = C14nDocument::Local(a.name());
-			attrs.erase(std::remove_if(attrs.begin(), attrs.end(),
-			                           [&](const AttrOut &x) { return x.ns == ns && x.local == local; }),
-			            attrs.end());
-			attrs.push_back({ns, local, a.name(), a.value()});
+			attrs.push_back({ns, C14nDocument::Local(a.name()), a.name(), a.value()});
+		}
+		if (!inherited.empty()) { // an own attribute wins over an inherited one (one set lookup each: crew F7)
+			std::set<std::pair<std::string, std::string>> own;
+			for (auto &x : attrs) {
+				own.emplace(x.ns, x.local);
+			}
+			for (auto &x : inherited) {
+				if (!own.count({x.ns, x.local})) {
+					attrs.push_back(x);
+				}
+			}
 		}
 		std::sort(attrs.begin(), attrs.end(), [](const AttrOut &x, const AttrOut &y) {
 			return x.ns != y.ns ? x.ns < y.ns : x.local < y.local;
@@ -740,7 +829,7 @@ struct Canon {
 			switch (c.type()) {
 			case pugi::node_element:
 				if (c != excluded) {
-					Element(c, scope, next_rendered, none);
+					Element(c, none, false);
 				}
 				break;
 			case pugi::node_pcdata:
@@ -762,6 +851,8 @@ struct Canon {
 		w.Put("</");
 		w.Put(e.name());
 		w.Put(">");
+		scope_.Rollback(scope_mark);
+		rendered_.Rollback(rendered_mark);
 	}
 };
 
@@ -809,8 +900,8 @@ std::unique_ptr<C14nDocument> C14nDocument::Parse(ByteView bytes, const C14nLimi
 	if (!root || sc.root_name != root.name() || CountElements(d->doc_) != sc.elements) {
 		Malformed("the parsed tree differs from the scanned markup");
 	}
-	NsPass ns {d->element_ns_, ctx};
-	ns.Element(root, NsMap());
+	NsPass ns {d->element_ns_, ctx, 0, NsStack()};
+	ns.Element(root);
 	d->root_start = sc.root_start;
 	d->root_end = sc.root_end;
 	d->root_empty = sc.root_empty;
@@ -863,7 +954,7 @@ std::string CanonicalDocument(const C14nDocument &d, C14nMethod method, bool wit
 	bool after = false;
 	for (auto n : d.doc().children()) {
 		if (n.type() == pugi::node_element) {
-			c.Element(n, NsMap(), NsMap(), {});
+			c.Element(n, {}, true);
 			after = true;
 			continue;
 		}
@@ -898,6 +989,7 @@ std::string CanonicalSubtree(const C14nDocument &d, pugi::xml_node apex, C14nMet
 		Canon::Declare(*it, scope);
 	}
 	std::vector<AttrOut> inherited; // C14N 1.0 document subsets: xml:* of ancestors outside the node set
+	std::set<std::string> seen;
 	if (method == C14nMethod::Inclusive) {
 		for (auto &p : chain) {
 			for (auto a : p.attributes()) {
@@ -905,13 +997,14 @@ std::string CanonicalSubtree(const C14nDocument &d, pugi::xml_node apex, C14nMet
 					continue;
 				}
 				std::string local = a.name() + 4;
-				if (std::none_of(inherited.begin(), inherited.end(), [&](const AttrOut &x) { return x.local == local; })) {
+				if (seen.insert(local).second) { // the nearest ancestor's value
 					inherited.push_back({kXmlNs, local, a.name(), a.value()});
 				}
 			}
 		}
 	}
-	c.Element(apex, scope, NsMap(), inherited);
+	c.scope_ = NsStack(std::move(scope));
+	c.Element(apex, inherited, true);
 	return std::move(c.w.out);
 }
 
