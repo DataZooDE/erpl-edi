@@ -78,8 +78,11 @@ SELECT check_invoice(b, 'zugferd') FROM billing b;                              
    breakdown per category with exemption reasons, totals, payment terms with IBAN, notes. Invoice strings reach Typst
    only as data (`sys.inputs`), never as markup or `eval`; an item named `#import "x"` prints literally. The bundled
    template runs in-process, bounded by its input: at most 5 000 lines per invoice (measured: 1.4 s, 315 MB), decoded
-   logo at most 4096 × 4096 px and 5 MB, output at most 50 MB; beyond that `write.limit` names the cap. Its look is the
-   user's decision from renderings.
+   logo at most 4096 × 4096 px and 5 MB, output at most 50 MB; beyond that `write.limit` names the cap. **Look (user decision 2026-12-16, from three
+   renderings):** DIN 5008 form B letter: sender line and address window, a key-value block for number, dates,
+   references and Leitweg-ID, thin rules, Noto Sans in black and grey, VAT breakdown and totals side by side, payment
+   block with IBAN, three-column footer with the seller's legal details. Logo, accent colour and footer text are
+   options. All dates in the label language's format (including the service period).
 
 5. **Own templates run in a guarded helper process (user decision).** OS resource limits apply per process, so a
    `template` render runs in a child: the extension carries a small renderer executable inside itself, writes it once
@@ -99,9 +102,15 @@ SELECT check_invoice(b, 'zugferd') FROM billing b;                              
    processes: there `template` is refused at bind.
 
 6. **Fonts are bundled**, not taken from the system, for reproducible output: one OFL sans family (regular, bold;
-   Latin, Latin Extended, Greek, Cyrillic) with its licence in `THIRD_PARTY_NOTICES`. A character outside the fonts is
-   decided by a spike before the code (CJK and emoji names through veraPDF): either a bundled fallback (Noto subset,
-   size stated) or an error `write.value` naming the field. Never a `.notdef` box: that breaks PDF/A (veraPDF 6.2.11.8).
+   Latin, Latin Extended, Greek, Cyrillic) with its licence in `THIRD_PARTY_NOTICES`. **Fallbacks (user decision
+   2026-12-16, after the glyph spike):** Noto Sans Arabic Regular (0.27 MB), Noto Emoji monochrome (1.98 MB) and Noto
+   Sans CJK SC Regular (16.4 MB, stored xz-compressed at about 10.7 MB); about 20 MB of fonts. Typst falls back by
+   coverage, so templates name no fonts. Before rendering, every string is checked against the cmaps of the bundled
+   fonts: an uncovered character (Hebrew, Thai, …) is `write.value` naming the field and the code point (`U+05D0`).
+   krilla's own refusal under PDF/A-3b ("could not be displayed with font") is the backstop and maps to the same rule.
+   Never a `.notdef` box: that breaks PDF/A (veraPDF 6.2.11.8). Spike: Noto Sans alone fails CJK, emoji and Arabic in
+   krilla's export without any Typst warning; with the fallbacks all five test cases pass veraPDF 3b; the German PDF is
+   byte-identical with or without the fallback fonts present.
 
 7. **Reproducible for identical inputs.** Same row, profile, options, template, logo and renderer version give the same
    bytes: the PDF creation date is the issue date, the document id is a hash of the XML bytes (not the invoice number,
@@ -142,6 +151,4 @@ SELECT check_invoice(b, 'zugferd') FROM billing b;                              
 - The binary size before and after is reported in the PR.
 
 ## Open before the code
-- Confirm the attachment name and conformance level for the XRECHNUNG profile from the pinned specification revision.
-- The glyph spike (decision 6) and whether krilla refuses `.notdef` under A-3b by itself.
 - The helper on macOS and Windows (the limits are measured on Linux only).
