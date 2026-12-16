@@ -157,6 +157,46 @@ pub fn package(page_pdf: &[u8], xml: &[u8], profile: Profile, date: (i32, u8, u8
     Ok(out)
 }
 
+pub(crate) const RSM: &str = "urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100";
+pub(crate) const RAM: &str = "urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100";
+
+/// The XML's GuidelineID (BT-24, rsm:ExchangedDocumentContext/ram:GuidelineSpecifiedDocumentContextParameter/ram:ID)
+/// must belong to the profile (ADR 0007 decision 2): en16931 exactly urn:cen.eu:en16931:2017, extended exactly the
+/// Factur-X EXTENDED id, xrechnung the KoSIT XRechnung 3.0 CIUS id or its extension id.
+pub fn guideline(xml: &[u8], profile: Profile) -> Result<(), String> {
+    const EN: &str = "urn:cen.eu:en16931:2017";
+    const EXT: &str = "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended";
+    const XR: &str = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0";
+    const XR_EXT: &str = "#conformant#urn:xeinkauf.de:kosit:extension:xrechnung_3.0";
+    let text = std::str::from_utf8(xml).map_err(|_| "the XML is not UTF-8, so its GuidelineID cannot be read".to_string())?;
+    let doc = roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { allow_dtd: false, ..Default::default() })
+        .map_err(|e| format!("the XML cannot be parsed to read its GuidelineID: {e}"))?;
+    let root = doc.root_element();
+    if !root.has_tag_name((RSM, "CrossIndustryInvoice")) {
+        return Err("the XML is not a CII rsm:CrossIndustryInvoice, so it has no GuidelineID".into());
+    }
+    let ids: Vec<String> = root
+        .children()
+        .filter(|n| n.has_tag_name((RSM, "ExchangedDocumentContext")))
+        .flat_map(|c| c.children().filter(|n| n.has_tag_name((RAM, "GuidelineSpecifiedDocumentContextParameter"))))
+        .flat_map(|g| g.children().filter(|n| n.has_tag_name((RAM, "ID"))))
+        .map(|n| n.text().unwrap_or("").trim().to_string())
+        .collect();
+    let [id] = ids.as_slice() else {
+        return Err(format!("the XML has {} GuidelineIDs (BT-24); exactly one is required", ids.len()));
+    };
+    let ok = match profile {
+        Profile::En16931 => id == EN,
+        Profile::Extended => id == EXT,
+        Profile::Xrechnung => id.starts_with(XR) && (id.len() == XR.len() || id[XR.len()..].starts_with(XR_EXT)),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("the XML's GuidelineID (BT-24) {id:?} does not belong to profile {}", profile.level()))
+    }
+}
+
 fn str_of(o: &Object) -> Option<Vec<u8>> {
     match o {
         Object::String(s, _) => Some(s.clone()),
@@ -257,7 +297,7 @@ pub fn check(pdf: &[u8], profile: Profile, xml: &[u8]) -> Result<(), String> {
     if !xmp.contains(FX_NS) || !xmp.contains("<pdfaSchema:prefix>fx</pdfaSchema:prefix>") {
         return Err("XMP has no Factur-X extension schema".into());
     }
-    Ok(())
+    guideline(xml, profile)
 }
 
 #[cfg(test)]
@@ -299,10 +339,61 @@ mod tests {
         out
     }
 
-    const XML: &[u8] = b"<?xml version=\"1.0\"?><rsm:CrossIndustryInvoice xmlns:rsm=\"x\"/>";
+    /// A CII skeleton carrying `id` as BT-24 (rsm:ExchangedDocumentContext/ram:GuidelineSpecifiedDocumentContextParameter/ram:ID).
+    fn cii(id: &str) -> Vec<u8> {
+        format!(
+            "<?xml version=\"1.0\"?><rsm:CrossIndustryInvoice xmlns:rsm=\"{RSM}\" xmlns:ram=\"{RAM}\">\
+             <rsm:ExchangedDocumentContext><ram:GuidelineSpecifiedDocumentContextParameter><ram:ID> {id}\n</ram:ID>\
+             </ram:GuidelineSpecifiedDocumentContextParameter></rsm:ExchangedDocumentContext></rsm:CrossIndustryInvoice>"
+        )
+        .into_bytes()
+    }
+
+    const EN: &str = "urn:cen.eu:en16931:2017";
+    const EXT: &str = "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended";
+    const XR: &str = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0";
+    const XR_EXT: &str = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0#conformant#urn:xeinkauf.de:kosit:extension:xrechnung_3.0";
+
+    fn xml_of(p: Profile) -> Vec<u8> {
+        cii(match p {
+            Profile::En16931 => EN,
+            Profile::Xrechnung => XR,
+            Profile::Extended => EXT,
+        })
+    }
 
     fn packaged(p: Profile) -> Vec<u8> {
-        package(&minimal_pdf(), XML, p, (2026, 12, 15)).unwrap()
+        package(&minimal_pdf(), &xml_of(p), p, (2026, 12, 15)).unwrap()
+    }
+
+    #[test]
+    fn guideline_id_must_match_the_profile() {
+        use Profile::*;
+        for (p, id) in [(En16931, EN), (Extended, EXT), (Xrechnung, XR), (Xrechnung, XR_EXT)] {
+            let x = cii(id);
+            let pdf = package(&minimal_pdf(), &x, p, (2026, 12, 15)).unwrap();
+            check(&pdf, p, &x).unwrap_or_else(|e| panic!("{p:?} {id}: {e}"));
+        }
+        for (p, id) in [
+            (En16931, XR),
+            (En16931, EXT),
+            (En16931, "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0"),
+            (Extended, EN),
+            (Xrechnung, EN),
+            (Xrechnung, "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_2.3"),
+            (En16931, ""),
+        ] {
+            let x = cii(id);
+            let pdf = package(&minimal_pdf(), &x, p, (2026, 12, 15)).unwrap();
+            let e = check(&pdf, p, &x).unwrap_err();
+            assert!(e.contains("GuidelineID") && e.contains(id), "{p:?} {id}: {e}");
+        }
+        // No BT-24 at all, two of them, or not CII.
+        let none = format!("<rsm:CrossIndustryInvoice xmlns:rsm=\"{RSM}\"/>").into_bytes();
+        let two = String::from_utf8(cii(EN)).unwrap().replace("</rsm:ExchangedDocumentContext>", "<ram:GuidelineSpecifiedDocumentContextParameter xmlns:ram=\"urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100\"><ram:ID>urn:cen.eu:en16931:2017</ram:ID></ram:GuidelineSpecifiedDocumentContextParameter></rsm:ExchangedDocumentContext>").into_bytes();
+        for x in [none, two, b"<Invoice/>".to_vec(), b"not xml".to_vec()] {
+            assert!(guideline(&x, En16931).unwrap_err().contains("GuidelineID"), "{}", String::from_utf8_lossy(&x));
+        }
     }
 
     fn edit(pdf: &[u8], f: impl FnOnce(&mut Document)) -> Vec<u8> {
@@ -320,15 +411,15 @@ mod tests {
     #[test]
     fn accepts_each_profile() {
         for p in [Profile::En16931, Profile::Xrechnung, Profile::Extended] {
-            check(&packaged(p), p, XML).unwrap();
+            check(&packaged(p), p, &xml_of(p)).unwrap();
         }
     }
 
     #[test]
     fn rejects_the_other_profiles_package() {
-        let e = check(&packaged(Profile::En16931), Profile::Xrechnung, XML).unwrap_err();
+        let e = check(&packaged(Profile::En16931), Profile::Xrechnung, &xml_of(Profile::En16931)).unwrap_err();
         assert!(e.contains("xrechnung.xml"), "{e}");
-        let e = check(&packaged(Profile::En16931), Profile::Extended, XML).unwrap_err();
+        let e = check(&packaged(Profile::En16931), Profile::Extended, &xml_of(Profile::En16931)).unwrap_err();
         assert!(e.contains("ConformanceLevel"), "{e}");
     }
 
@@ -340,7 +431,7 @@ mod tests {
             spec.set("F", Object::String(b"invoice.xml".to_vec(), StringFormat::Literal));
             spec.set("UF", Object::String(b"invoice.xml".to_vec(), StringFormat::Literal));
         });
-        let e = check(&pdf, Profile::En16931, XML).unwrap_err();
+        let e = check(&pdf, Profile::En16931, &xml_of(Profile::En16931)).unwrap_err();
         assert!(e.contains("invoice.xml"), "{e}");
     }
 
@@ -348,8 +439,8 @@ mod tests {
     fn rejects_two_attachments() {
         // Package twice: the second call appends a second file specification, as a template's pdf.attach would.
         let once = packaged(Profile::En16931);
-        let twice = package(&once, XML, Profile::En16931, (2026, 12, 15)).unwrap();
-        let e = check(&twice, Profile::En16931, XML).unwrap_err();
+        let twice = package(&once, &xml_of(Profile::En16931), Profile::En16931, (2026, 12, 15)).unwrap();
+        let e = check(&twice, Profile::En16931, &xml_of(Profile::En16931)).unwrap_err();
         assert!(e.contains("exactly one"), "{e}");
     }
 
@@ -361,17 +452,17 @@ mod tests {
             let x = String::from_utf8(s.content.clone()).unwrap().replace("<fx:ConformanceLevel>XRECHNUNG</fx:ConformanceLevel>", "");
             s.set_content(x.into_bytes());
         });
-        let e = check(&pdf, Profile::Xrechnung, XML).unwrap_err();
+        let e = check(&pdf, Profile::Xrechnung, &xml_of(Profile::Xrechnung)).unwrap_err();
         assert!(e.contains("no ConformanceLevel"), "{e}");
 
         let pdf = edit(&packaged(Profile::En16931), |doc| {
             let id = spec_id(doc);
             doc.get_dictionary_mut(id).unwrap().set("AFRelationship", Object::Name(b"Data".to_vec()));
         });
-        assert!(check(&pdf, Profile::En16931, XML).unwrap_err().contains("AFRelationship"));
+        assert!(check(&pdf, Profile::En16931, &xml_of(Profile::En16931)).unwrap_err().contains("AFRelationship"));
 
         let e = check(&packaged(Profile::En16931), Profile::En16931, b"<other/>").unwrap_err();
         assert!(e.contains("differs"), "{e}");
-        assert!(check(&minimal_pdf(), Profile::En16931, XML).unwrap_err().contains("/AF"));
+        assert!(check(&minimal_pdf(), Profile::En16931, &xml_of(Profile::En16931)).unwrap_err().contains("/AF"));
     }
 }

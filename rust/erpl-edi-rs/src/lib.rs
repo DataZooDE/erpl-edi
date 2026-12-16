@@ -82,6 +82,8 @@ pub fn render_pdf(xml: &[u8], invoice_json: &[u8], options_json: &[u8], template
     if std::str::from_utf8(xml).is_err() {
         return Err(Failure::usage("xml is not UTF-8"));
     }
+    // The C++ side writes the XML for the profile; a GuidelineID of another profile is a bug (backstop, decision 2).
+    package::guideline(xml, opts.profile).map_err(|e| Failure::internal(format!("package check: {e}")))?;
     if !logo.is_empty() && opts.logo_type.is_none() {
         return Err(Failure::usage("logo_type (png, jpeg or svg) is required when a logo is given"));
     }

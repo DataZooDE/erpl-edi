@@ -450,3 +450,15 @@ fn subtracted_amounts_are_negated_not_forced_negative() {
     // The line-level allowance (25.00) is unchanged: still shown subtracted.
     assert_has(&t, "Nachlass: Mengenrabatt: -25,00", "line allowance");
 }
+
+/// The XML's BT-24 must belong to the profile (the C++ side guarantees it; this is the backstop): a mismatch is a
+/// bug, write.internal, on both paths.
+#[test]
+fn guideline_id_of_another_profile_is_internal() {
+    let inv = json("full.json").to_string();
+    for (xml, profile) in [("en16931", "xrechnung"), ("xrechnung", "en16931"), ("en16931", "extended"), ("extended", "en16931")] {
+        let e = call(&xml_for(xml), inv.as_bytes(), &format!(r#"{{"profile":"{profile}"}}"#), b"", b"").unwrap_err();
+        assert_eq!((e.status, e.rule.as_str()), (3, "write.internal"), "{xml} as {profile}: {e:?}");
+        assert!(e.message.contains("GuidelineID"), "{}", e.message);
+    }
+}
