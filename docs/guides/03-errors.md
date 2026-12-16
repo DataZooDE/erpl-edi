@@ -241,7 +241,7 @@ first ten, each with invoice number, field (`location`), business term and remed
 | `write.file` | an unsafe or colliding file name, an existing file, or a failed write or rename | another `file_column`, `OVERWRITE`, or the file system's message |
 | `write.limit` | ZUGFeRD PDF: more than 5 000 lines or 20 000 list entries, a text field over 64 KB, a word over 1 000 characters, over 2 MB of text, a logo over 5 MB or 4096 × 4096 px (an SVG over 50 000 elements), a PDF over 50 MB, a template over 256 KB | split the invoice, shorten the text, a smaller logo or template |
 | `write.template` | ZUGFeRD PDF: an own template exceeded its time, memory or stack, crashed, or the helper process cannot run | fix the template, or leave `template` out for the built-in one |
-| `write.usage` | an option that cannot work (unknown format, profile, language, an accent that is not `#RRGGBB`) | the message lists what is possible |
+| `write.usage` | an option that cannot work (unknown format, profile, language, an accent that is not `#RRGGBB`); KSeF: a `drop` entry for a field the invoice writes to FA(3) | the message lists what is possible; remove the field from the row instead of dropping it |
 | `write.envelope` | EDIFACT / X12: a control number that is NULL, malformed (X12: not a whole number from 1 to 999999999; EDIFACT: over 14 characters, a space or `+ : ' ?`) or used twice in one COPY; a bind error for a sender, receiver, scheme, version or `prepared_at` that UNB or ISA cannot hold | the message names the option or column; `control_column` with a sequence |
 | `write.internal` | the PDF renderer failed in a way it should not, or an EDI interchange or KSeF file would not read back as the invoice given | a defect of erpl_edi: please report it |
 

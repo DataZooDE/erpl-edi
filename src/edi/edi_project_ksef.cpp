@@ -142,6 +142,80 @@ bool KsefNumberShape(const std::string &s) {
 	return s[10] == '-' && s[19] == '-';
 }
 
+std::string BuyerCountryOf(const Invoice &v) {
+	auto &c = v.buyer.address.country;
+	if (!c.empty()) {
+		return c;
+	}
+	auto &vat = v.buyer.vat_id;
+	if (vat.size() > 2 && vat[0] >= 'A' && vat[0] <= 'Z' && vat[1] >= 'A' && vat[1] <= 'Z') {
+		return vat.substr(0, 2) == "EL" ? "GR" : vat.substr(0, 2);
+	}
+	return "";
+}
+
+bool MarginOf(const Invoice &v, const std::string &category) {
+	if (category != "E") {
+		return false;
+	}
+	if (!v.ksef.annotations.margin_scheme.empty()) {
+		return true;
+	}
+	for (auto &b : v.vat_breakdown) {
+		auto &c = b.exemption_code;
+		if (b.category == "E" && (c == "VATEX-EU-D" || c == "VATEX-EU-F" || c == "VATEX-EU-I" || c == "VATEX-EU-J")) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! The bucket of a category and rate with the line facts (decision 4): -1 for no FA(3) rate, -2 for K without its
+//! supply, -3 for AE without the buyer's country.
+int BucketOf(const Invoice &v, const std::string &category, const std::string &rate, const std::string &oss,
+             const std::string &supply) {
+	auto r = Dec(rate);
+	auto is = [&](int x) { return r == Decimal(x); };
+	if (category == "S") {
+		if (oss == "true") {
+			return B_OSS;
+		}
+		if (is(23) || is(22)) {
+			return 0;
+		}
+		if (is(8) || is(7)) {
+			return 1;
+		}
+		if (is(5)) {
+			return 2;
+		}
+		if (is(4) || is(3)) {
+			return 3;
+		}
+		return -1;
+	}
+	if (category == "Z") {
+		return B_KR;
+	}
+	if (category == "K") {
+		return supply == "goods" ? B_WDT : supply == "services" ? B_NP2 : -2;
+	}
+	if (category == "G") {
+		return B_EX;
+	}
+	if (category == "E") {
+		return MarginOf(v, category) ? B_MARGIN : B_ZW;
+	}
+	if (category == "O") {
+		return B_NP1;
+	}
+	if (category == "AE") {
+		auto country = BuyerCountryOf(v);
+		return country.empty() ? -3 : country == "PL" ? B_OO : InEu(country) ? B_NP2 : B_NP1;
+	}
+	return -1;
+}
+
 class Projector {
 public:
 	Projector(const Invoice &inv, const KsefOptions &opt, bool lossy, std::vector<Diagnostic> &problems)
@@ -632,87 +706,30 @@ private:
 
 	// ---- buckets (decision 4) -----------------------------------------------------------------------------------
 	std::string BuyerCountry() {
-		auto &c = v_.buyer.address.country;
-		if (!c.empty()) {
-			return c;
-		}
-		auto &vat = v_.buyer.vat_id;
-		if (vat.size() > 2 && vat[0] >= 'A' && vat[0] <= 'Z' && vat[1] >= 'A' && vat[1] <= 'Z') {
-			return vat.substr(0, 2) == "EL" ? "GR" : vat.substr(0, 2);
-		}
-		return "";
-	}
-
-	bool Margin(const std::string &category) {
-		if (category != "E") {
-			return false;
-		}
-		if (!v_.ksef.annotations.margin_scheme.empty()) {
-			return true;
-		}
-		for (auto &b : v_.vat_breakdown) {
-			auto &c = b.exemption_code;
-			if (b.category == "E" &&
-			    (c == "VATEX-EU-D" || c == "VATEX-EU-F" || c == "VATEX-EU-I" || c == "VATEX-EU-J")) {
-				return true;
-			}
-		}
-		return false;
+		return BuyerCountryOf(v_);
 	}
 
 	//! The bucket of a category and rate with the line facts; -1 after a problem at `at`.
 	int Classify(const std::string &category, const std::string &rate, const std::string &oss, const std::string &supply,
 	             const std::string &at) {
-		auto r = Dec(rate);
-		auto is = [&](int x) { return r == Decimal(x); };
-		if (category == "S") {
-			if (oss == "true") {
-				return B_OSS;
-			}
-			if (is(23) || is(22)) {
-				return 0;
-			}
-			if (is(8) || is(7)) {
-				return 1;
-			}
-			if (is(5)) {
-				return 2;
-			}
-			if (is(4) || is(3)) {
-				return 3;
-			}
-		} else if (category == "Z") {
-			return B_KR;
-		} else if (category == "K") {
-			if (supply == "goods") {
-				return B_WDT;
-			}
-			if (supply == "services") {
-				return B_NP2;
-			}
+		int b = BucketOf(v_, category, rate, oss, supply);
+		if (b == -2) {
 			Problem("write.missing", at,
 			        "an intra-community supply (K) is goods (0 WDT) or services (np II) in FA(3): set lines[].ksef.supply");
 			return -1;
-		} else if (category == "G") {
-			return B_EX;
-		} else if (category == "E") {
-			return Margin(category) ? B_MARGIN : B_ZW;
-		} else if (category == "O") {
-			return B_NP1;
-		} else if (category == "AE") {
-			auto country = BuyerCountry();
-			if (country.empty()) {
-				Problem("write.missing", "buyer.address.country",
-				        "reverse charge (AE) is oo for a buyer in Poland, np II in another EU state and np I outside the EU: "
-				        "FA(3) needs the buyer's country");
-				return -1;
-			}
-			return country == "PL" ? B_OO : InEu(country) ? B_NP2 : B_NP1;
 		}
-		Problem("write.code", at,
-		        "VAT category " + category + (rate.empty() ? "" : " at " + rate + " %") +
-		            " has no FA(3) rate (P_12); the buckets are: " + BUCKET_TABLE);
-		return -1;
+		if (b == -3) {
+			Problem("write.missing", "buyer.address.country",
+			        "reverse charge (AE) is oo for a buyer in Poland, np II in another EU state and np I outside the EU: "
+			        "FA(3) needs the buyer's country");
+			return -1;
+		}
+		if (b == -1) {
+			Problem("write.code", at,
+			        "VAT category " + category + (rate.empty() ? "" : " at " + rate + " %") +
+			            " has no FA(3) rate (P_12); the buckets are: " + BUCKET_TABLE);
+		}
+		return b;
 	}
 
 	static const char *P12(int b, const std::string &rate) {
@@ -1642,68 +1659,37 @@ private:
 		}
 	}
 
-	// ---- everything not carried ---------------------------------------------------------------------------------
-	static bool Derived(const std::string &pattern) {
-		return pattern.compare(0, 13, "vat_breakdown") == 0 ||
-		       (pattern.compare(0, 7, "totals.") == 0 && pattern != "totals.rounding");
-	}
-
-	//! The droppable pattern covering `path`, instantiated with its list positions ("lines[2].allowances_charges[1]").
-	static bool Covering(const std::string &path, std::string &pattern, std::string &location) {
-		auto p = KsefPattern(path);
-		const std::string *best = nullptr;
-		for (auto &d : KsefDroppablePaths()) {
-			if (p.compare(0, d.size(), d) == 0 && (p.size() == d.size() || p[d.size()] == '.' || p[d.size()] == '[') &&
-			    (!best || d.size() > best->size())) {
-				best = &d;
-			}
-		}
-		if (!best) {
-			return false;
-		}
-		pattern = *best;
-		// walk the pattern over the path: "[]" in the pattern is "[n]" in the path
+	// ---- everything not carried (decision 1's table, edi_write_ksef.cpp) -------------------------------------------
+	//! `path` cut after the part `pattern` names: "[]" in the pattern is "[n]" in the path, and a pattern naming a list
+	//! takes its entry ("lines[2].allowances_charges[1]" for "lines[].allowances_charges").
+	static std::string Instantiate(const std::string &path, const std::string &pattern) {
 		size_t i = 0, j = 0;
 		while (j < pattern.size() && i < path.size()) {
 			if (pattern[j] == '[' && path[i] == '[') {
-				auto close = path.find(']', i);
-				i = close + 1;
+				i = path.find(']', i) + 1;
 				j += 2;
 			} else {
 				i++;
 				j++;
 			}
 		}
-		if (i < path.size() && path[i] == '[') { // the list entry itself
+		if (i < path.size() && path[i] == '[') {
 			i = path.find(']', i) + 1;
 		}
-		location = path.substr(0, i);
-		return true;
-	}
-
-	static std::string Routing(const std::string &path) {
-		if (path == "specification_id" || path == "business_process") {
-			return path;
-		}
-		if (path.compare(0, 9, "envelope.") == 0) {
-			return "envelope";
-		}
-		return "";
+		return path.substr(0, i);
 	}
 
 	void Sweep() {
 		Invoice copy = v_;
 		std::set<std::string> said;
 		auto unplaced = [&](const std::string &path) {
-			std::string pattern, location;
-			bool droppable = Covering(path, pattern, location);
-			if (!droppable) {
-				location = path;
-			}
+			auto *rule = KsefDropRuleFor(KsefPattern(path));
+			std::string pattern = rule ? rule->pattern : std::string();
+			auto location = rule ? Instantiate(path, pattern) : path;
 			if (!said.insert(location).second) {
 				return;
 			}
-			if (droppable && std::find(opt_.drop.begin(), opt_.drop.end(), pattern) != opt_.drop.end()) {
+			if (rule && std::find(opt_.drop.begin(), opt_.drop.end(), pattern) != opt_.drop.end()) {
 				Problem("write.dropped", location, location + " has no place in FA(3); left out as drop asks", Severity::Info);
 				out_.dropped.push_back(location);
 				return;
@@ -1716,15 +1702,38 @@ private:
 			}
 			Problem("write.not_carried", location,
 			        location + " has a value that FA(3) has no place for; leave it NULL" +
-			            (droppable ? ", name it in drop ['" + pattern + "'] to leave it out," : std::string(",")) +
+			            (rule ? ", name it in drop ['" + pattern + "'] to leave it out," : std::string(",")) +
 			            " or pass allow_lossy := true");
+		};
+		// a drop entry naming what is written (crew F2): it is not left out, so say so
+		std::set<std::string> usage_said;
+		auto written_but_dropped = [&](const std::string &path) {
+			auto p = KsefPattern(path);
+			for (auto &d : opt_.drop) {
+				if (p.compare(0, d.size(), d) == 0 && (p.size() == d.size() || p[d.size()] == '.' || p[d.size()] == '[')) {
+					auto location = Instantiate(path, d);
+					if (usage_said.insert(location).second) {
+						Problem("write.usage", location,
+						        location + " is written to FA(3), so drop ['" + d +
+						            "'] cannot leave it out; remove it from the row instead");
+					}
+				}
+			}
 		};
 		std::set<std::string> routing_noted;
 		VisitInvoiceStrings(copy, [&](const std::string &path, std::string &value) {
-			if (value.empty() || out_.carried.count(path) || Derived(KsefPattern(path))) {
+			if (value.empty()) {
 				return;
 			}
-			auto routing = Routing(path);
+			if (out_.carried.count(path)) {
+				written_but_dropped(path);
+				return;
+			}
+			auto *rule = KsefRuleFor(KsefPattern(path));
+			if (rule && rule->cls == KsefPathClass::Derived) {
+				return;
+			}
+			auto routing = rule && rule->cls == KsefPathClass::Routing ? std::string(rule->pattern) : std::string();
 			if (!routing.empty()) {
 				if (routing_noted.insert(routing).second) {
 					Problem("write.not_carried", routing,
@@ -1769,6 +1778,10 @@ std::string KsefPattern(const std::string &path) {
 		}
 	}
 	return out;
+}
+
+int KsefLineBucket(const Invoice &inv, const InvoiceLine &line) {
+	return BucketOf(inv, line.vat.category, line.vat.rate, line.ksef.oss, line.ksef.supply);
 }
 
 KsefProjection ProjectKsef(const Invoice &completed, const KsefOptions &options, bool allow_lossy,

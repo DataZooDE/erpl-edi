@@ -146,8 +146,14 @@ SELECT to_ksef(b, drop := ['buyer_reference'], prepared_at := TIMESTAMPTZ '2026-
 FROM billing_pl b;
 ```
 
-`drop` takes only paths FA(3) leaves out; any other path is a binder error that lists them. `allow_lossy := true`
-writes the file and turns every such error into a warning, without naming each field: prefer `drop`.
+`drop` takes only paths FA(3) may leave out; any other path is a binder error that lists them. A path FA(3) carries
+only in some cases (`preceding_invoices` outside a KOR, `other_parties` in a role FA(3) has no place for,
+`lines[].item.classifications` other than PKWiU, CN and PKOB) is accepted, but when the invoice at hand writes it, it is
+an error `write.usage` at that place: drop cannot take back what the file says; remove it from the row instead. The
+`payee` is never written as such (a factor goes as `other_parties` with role 1). `erpl_edi_model()` lists for every
+field what FA(3) does with it (`ksef`: `written`, `conditional`, `derived`, `routing` or `not_carried`) and the
+`drop` entry that covers it (`ksef_drop`). `allow_lossy := true` writes the file and turns every `write.not_carried`
+into a warning, without naming each field: prefer `drop`.
 
 ### Annotations: the issuer's statements
 

@@ -13,6 +13,7 @@
 #include "edi_xsd.hpp"
 
 #include <algorithm>
+#include <deque>
 #include <map>
 
 namespace edi {
@@ -373,18 +374,11 @@ std::string Serialise(const KsefProjection &p) {
 
 // ---- read-back self-check ----------------------------------------------------------------------------------------
 
-//! Paths the self-check does not compare one by one: the buckets are compared as totals (decision 4), and these
-//! read back in another place or form (K services as AE, an IBAN-shaped account number, a line's base unit).
-bool ComparedAsTotal(const std::string &pattern) {
-	static const char *const PREFIXES[] = {"vat_breakdown", "totals.", "ksef.vat_pln", "ksef.remaining", "ksef.advance.vat",
-	                                       "lines[].ksef.supply", "lines[].ksef.oss", "lines[].vat.category",
-	                                       "lines[].item.classifications", "lines[].price.base_unit",
-	                                       "lines[].allowances_charges[].vat_", "tax_currency",
-	                                       "payment.accounts[].iban", "payment.accounts[].account_number",
-	                                       "ksef.payment.factor_accounts[].iban",
-	                                       "ksef.payment.factor_accounts[].account_number"};
-	return std::any_of(std::begin(PREFIXES), std::end(PREFIXES),
-	                   [&](const char *p) { return pattern.compare(0, std::char_traits<char>::length(p), p) == 0; });
+//! Paths the self-check does not compare one by one (decision 1's table): compared by a check of their own, or
+//! read back in another form.
+bool NotComparedOneByOne(const std::string &pattern) {
+	auto *r = KsefRuleFor(pattern);
+	return !r || r->compare != KsefCompare::Exact;
 }
 
 //! A KOR as the reader types it (decision 3 after the crew's F1): P_15 below zero is a 381 with positive amounts,
@@ -476,7 +470,7 @@ std::vector<Diagnostic> SelfCheck(const Invoice &completed, const KsefProjection
 	for (auto &e : expected) {
 		auto &path = e.first;
 		if (e.second.empty() || !projection.carried.count(path) || projection.excused.count(path) ||
-		    ComparedAsTotal(KsefPattern(path)) || under_dropped(path)) {
+		    NotComparedOneByOne(KsefPattern(path)) || under_dropped(path)) {
 			continue;
 		}
 		auto it = got.find(path);
@@ -485,8 +479,10 @@ std::vector<Diagnostic> SelfCheck(const Invoice &completed, const KsefProjection
 			internal(path, path + " is '" + BoundedSnippet(e.second) + "' but reads back as '" + BoundedSnippet(have) + "'");
 		}
 	}
-	// the sums the buckets carry (decision 4)
+	// the sums the buckets carry (decision 4), and what Rozliczenie carries
 	const std::pair<const char *, std::string Totals::*> TOTALS[] = {{"totals.tax_inclusive", &Totals::tax_inclusive},
+	                                                                 {"totals.tax_exclusive", &Totals::tax_exclusive},
+	                                                                 {"totals.prepaid", &Totals::prepaid},
 	                                                                 {"totals.payable", &Totals::payable},
 	                                                                 {"totals.tax_in_tax_currency", &Totals::tax_in_tax_currency}};
 	for (auto &t : TOTALS) {
@@ -494,6 +490,50 @@ std::vector<Diagnostic> SelfCheck(const Invoice &completed, const KsefProjection
 		auto &have = back.totals.*t.second;
 		if (!want.empty() && !same(want, have)) {
 			internal(t.first, std::string(t.first) + " is '" + want + "' but reads back as '" + have + "'");
+		}
+	}
+	// the paths with a comparison of their own (decision 1's table, crew F9)
+	auto idx = [](const std::string &p, size_t i) { return p + "[" + std::to_string(i + 1) + "]"; };
+	auto nrrb = [](const PaymentAccount &x) { return x.iban.empty() ? x.account_number : x.iban; };
+	auto accounts = [&](const std::vector<PaymentAccount> &want, const std::vector<PaymentAccount> &have, const char *at) {
+		for (size_t i = 0; i < want.size(); i++) {
+			auto w = nrrb(want[i]), h = i < have.size() ? nrrb(have[i]) : std::string();
+			auto field = idx(at, i) + (want[i].iban.empty() ? ".account_number" : ".iban");
+			if (w != h && !under_dropped(field)) {
+				internal(field, field + " is '" + BoundedSnippet(w) + "' but NrRB reads back as '" + BoundedSnippet(h) + "'");
+			}
+		}
+	};
+	accounts(a.payment.accounts, back.payment.accounts, "payment.accounts");
+	accounts(a.ksef.payment.factor_accounts, back.ksef.payment.factor_accounts, "ksef.payment.factor_accounts");
+	for (size_t i = 0; i < a.lines.size() && i < back.lines.size(); i++) {
+		auto at = idx("lines", i);
+		auto &want = a.lines[i];
+		auto &have = back.lines[i];
+		// the bucket stands for category, supply and oss (K services read back as AE, both np II)
+		int bw = KsefLineBucket(a, want), bh = KsefLineBucket(back, have);
+		if (bw >= 0 && bw != bh) {
+			internal(at + ".vat.category", at + " is in bucket " + KsefBucket(bw).taxable + " but reads back in " +
+			                                   (bh >= 0 ? KsefBucket(bh).taxable : "none"));
+		}
+		if (i < projection.lines.size()) {
+			auto &out = projection.lines[i];
+			const std::pair<const char *, const std::string *> schemes[] = {{"PKWiU", &out.pkwiu}, {"CN", &out.cn}, {"PKOB", &out.pkob}};
+			for (auto &sc : schemes) {
+				if (sc.second->empty()) {
+					continue;
+				}
+				bool found = std::any_of(have.item.classifications.begin(), have.item.classifications.end(),
+				                         [&](const Classification &c) { return c.scheme == sc.first && c.id == *sc.second; });
+				if (!found) {
+					internal(at + ".item.classifications", std::string(sc.first) + " " + BoundedSnippet(*sc.second) +
+					                                           " does not read back");
+				}
+			}
+		}
+		if (!want.price.base_unit.empty() && projection.carried.count(at + ".price.base_unit") && have.unit != want.price.base_unit) {
+			internal(at + ".price.base_unit", "the base unit " + BoundedSnippet(want.price.base_unit) +
+			                                      " (the line's unit) reads back as " + BoundedSnippet(have.unit));
 		}
 	}
 	if (back.lines.size() != completed.lines.size() || back.allowances_charges.size() != completed.allowances_charges.size()) {
@@ -514,22 +554,216 @@ std::vector<Diagnostic> KsefReadBackCheck(const Invoice &completed, const KsefPr
 	return SelfCheck(completed, projection, xml);
 }
 
+namespace {
+
+using Cls = KsefPathClass;
+using Cmp = KsefCompare;
+
+//! One party's fields: what FA(3) has of a party (`written` ones), the rest not carried, each its own drop entry.
+void Party(std::vector<KsefPathRule> &out, const char *prefix, Cls has, std::vector<std::string> written,
+           std::vector<std::string> conditional = {}) {
+	static const char *const FIELDS[] = {"name", "trading_name", "ids", "legal_id", "vat_id", "tax_number", "legal_info",
+	                                     "electronic_address", "address.lines", "address.city", "address.postcode",
+	                                     "address.subdivision", "address.country", "contact.name", "contact.phone",
+	                                     "contact.email"};
+	static std::deque<std::string> names; // the patterns live as long as the table (a deque never moves them)
+	for (auto *f : FIELDS) {
+		names.push_back(std::string(prefix) + "." + f);
+		const char *pattern = names.back().c_str();
+		std::string field = f;
+		bool is_written = std::find(written.begin(), written.end(), field) != written.end();
+		bool is_conditional = std::find(conditional.begin(), conditional.end(), field) != conditional.end();
+		// the address lines, city, postcode and subdivision are AdresL1/AdresL2 (decision 2): not compared one by one
+		auto cmp = field.compare(0, 8, "address.") == 0 && field != "address.country" ? Cmp::Excused : Cmp::Exact;
+		if (is_conditional) {
+			out.push_back({pattern, Cls::Conditional, true, cmp});
+		} else if (is_written) {
+			out.push_back({pattern, has, false, cmp});
+		} else {
+			out.push_back({pattern, Cls::NotCarried, true, Cmp::Excused});
+		}
+	}
+}
+
+std::vector<KsefPathRule> BuildRules() {
+	static const std::vector<std::string> ADDRESS = {"address.lines", "address.city", "address.postcode",
+	                                                 "address.subdivision", "address.country"};
+	auto with = [](std::vector<std::string> a, std::vector<std::string> b) {
+		a.insert(a.end(), b.begin(), b.end());
+		return a;
+	};
+	std::vector<KsefPathRule> r = {
+	    // header and references
+	    {"specification_id", Cls::Routing, false, Cmp::Excused},
+	    {"business_process", Cls::Routing, false, Cmp::Excused},
+	    {"envelope", Cls::Routing, false, Cmp::Excused},
+	    {"type_code", Cls::Written, false, Cmp::Exact}, // compared after the KOR normalisation (decision 3)
+	    {"number", Cls::Written, false, Cmp::Exact},
+	    {"issue_date", Cls::Written, false, Cmp::Exact},
+	    {"due_date", Cls::Written, false, Cmp::Exact},
+	    {"tax_point_date", Cls::NotCarried, true, Cmp::Excused},
+	    {"tax_point_code", Cls::NotCarried, true, Cmp::Excused},
+	    {"period_start", Cls::Conditional, false, Cmp::Exact}, // OkresFa, unless delivery.date is P_6
+	    {"period_end", Cls::Conditional, false, Cmp::Exact},
+	    {"currency", Cls::Written, false, Cmp::Exact},
+	    {"tax_currency", Cls::Conditional, false, Cmp::Excused}, // another currency: P_14_xW are in PLN
+	    {"buyer_reference", Cls::NotCarried, true, Cmp::Excused},
+	    {"purchase_order_reference", Cls::Written, false, Cmp::Exact},
+	    {"sales_order_reference", Cls::NotCarried, true, Cmp::Excused},
+	    {"contract_reference", Cls::Written, false, Cmp::Exact},
+	    {"project_reference", Cls::NotCarried, true, Cmp::Excused},
+	    {"tender_reference", Cls::NotCarried, true, Cmp::Excused},
+	    {"despatch_advice_reference", Cls::Written, false, Cmp::Exact},
+	    {"receiving_advice_reference", Cls::NotCarried, true, Cmp::Excused},
+	    {"buyer_accounting_reference", Cls::NotCarried, true, Cmp::Excused},
+	    {"invoiced_object", Cls::NotCarried, true, Cmp::Excused},
+	    {"preceding_invoices", Cls::Conditional, true, Cmp::Exact}, // a KOR's DaneFaKorygowanej
+	    {"notes", Cls::Written, false, Cmp::Exact},
+	    {"attachments", Cls::NotCarried, true, Cmp::Excused},
+	    {"payee", Cls::NotCarried, true, Cmp::Excused}, // a factor is other_parties role 1 (Podmiot3), not BG-10
+	    {"other_parties", Cls::Conditional, true, Cmp::Exact}, // Podmiot3 / PodmiotUpowazniony, in a role FA(3) has
+	    {"delivery.date", Cls::Written, false, Cmp::Exact},
+	    {"delivery.party", Cls::NotCarried, true, Cmp::Excused},
+	    // payment (decision 8)
+	    {"payment.means_code", Cls::Written, false, Cmp::Excused}, // 58 is written 6 and reads back 30
+	    {"payment.means_text", Cls::Written, false, Cmp::Excused},
+	    {"payment.reference", Cls::NotCarried, true, Cmp::Excused},
+	    {"payment.accounts[].iban", Cls::Written, false, Cmp::Own}, // NrRB: an IBAN or another account number
+	    {"payment.accounts[].account_number", Cls::Written, false, Cmp::Own},
+	    {"payment.accounts[].bic", Cls::Written, false, Cmp::Exact},
+	    {"payment.accounts[].name", Cls::Written, false, Cmp::Exact},
+	    {"payment.card", Cls::NotCarried, true, Cmp::Excused},
+	    {"payment.mandate", Cls::NotCarried, true, Cmp::Excused},
+	    {"payment.terms", Cls::Written, false, Cmp::Exact}, // TerminOpis, or a note erpl-edi:v1:BT-20
+	    // document allowances and charges: lines with a marker (decision 5)
+	    {"allowances_charges", Cls::Written, false, Cmp::Exact},
+	    // the buckets and P_15 (decision 4)
+	    {"vat_breakdown", Cls::Derived, false, Cmp::Own},
+	    {"totals", Cls::Derived, false, Cmp::Own},
+	    {"totals.rounding", Cls::NotCarried, true, Cmp::Excused},
+	    // lines
+	    {"lines[].id", Cls::Written, false, Cmp::Exact},
+	    {"lines[].parent_line_id", Cls::NotCarried, true, Cmp::Excused},
+	    {"lines[].notes", Cls::Written, false, Cmp::Exact},
+	    {"lines[].quantity", Cls::Written, false, Cmp::Exact},
+	    {"lines[].unit", Cls::Written, false, Cmp::Exact},
+	    {"lines[].net_amount", Cls::Written, false, Cmp::Exact},
+	    {"lines[].purchase_order_reference", Cls::NotCarried, true, Cmp::Excused},
+	    {"lines[].purchase_order_line_reference", Cls::NotCarried, true, Cmp::Excused},
+	    {"lines[].despatch_advice_reference", Cls::NotCarried, true, Cmp::Excused},
+	    {"lines[].buyer_accounting_reference", Cls::NotCarried, true, Cmp::Excused},
+	    {"lines[].invoiced_object", Cls::NotCarried, true, Cmp::Excused},
+	    {"lines[].period_start", Cls::Conditional, true, Cmp::Exact}, // P_6A when it is the period's last day too
+	    {"lines[].period_end", Cls::Conditional, true, Cmp::Exact},
+	    {"lines[].price.net", Cls::Written, false, Cmp::Exact},
+	    {"lines[].price.gross", Cls::NotCarried, true, Cmp::Excused},
+	    {"lines[].price.discount", Cls::NotCarried, true, Cmp::Excused},
+	    {"lines[].price.base_quantity", Cls::Written, false, Cmp::Exact},
+	    {"lines[].price.base_unit", Cls::Conditional, true, Cmp::Own}, // when it is the line's unit
+	    {"lines[].vat.category", Cls::Written, false, Cmp::Own},      // the line's bucket
+	    {"lines[].vat.rate", Cls::Written, false, Cmp::Exact},
+	    {"lines[].item.name", Cls::Written, false, Cmp::Exact},
+	    {"lines[].item.description", Cls::NotCarried, true, Cmp::Excused},
+	    {"lines[].item.seller_item_id", Cls::Written, false, Cmp::Exact},
+	    {"lines[].item.buyer_item_id", Cls::NotCarried, true, Cmp::Excused},
+	    {"lines[].item.standard_id", Cls::Conditional, true, Cmp::Exact}, // GTIN (scheme 0160)
+	    {"lines[].item.origin_country", Cls::NotCarried, true, Cmp::Excused},
+	    {"lines[].item.classifications", Cls::Conditional, true, Cmp::Own}, // one PKWiU, CN, PKOB without a version
+	    {"lines[].item.attributes", Cls::NotCarried, true, Cmp::Excused},
+	    {"lines[].allowances_charges", Cls::Conditional, true, Cmp::Exact}, // P_10; a line charge has no place
+	    {"lines[].allowances_charges[].vat_category", Cls::Conditional, false, Cmp::Excused}, // the line's VAT
+	    {"lines[].allowances_charges[].vat_rate", Cls::Conditional, false, Cmp::Excused},
+	    {"lines[].ksef", Cls::Written, false, Cmp::Exact},
+	    {"lines[].ksef.supply", Cls::Written, false, Cmp::Own}, // the line's bucket
+	    {"lines[].ksef.oss", Cls::Written, false, Cmp::Own},
+	    // ksef (decision 9)
+	    {"ksef", Cls::Written, false, Cmp::Exact},
+	    {"ksef.annotations.new_transport", Cls::Conditional, true, Cmp::Exact}, // true: no columns for the details
+	    {"ksef.correction", Cls::Conditional, true, Cmp::Exact},                // a KOR's
+	    {"ksef.advance.partial", Cls::Conditional, false, Cmp::Exact},          // ZAL
+	    {"ksef.advance.vat", Cls::Conditional, false, Cmp::Own},                // ROZ: the buckets
+	    {"ksef.remaining", Cls::Conditional, false, Cmp::Own},                  // ROZ: the buckets
+	    {"ksef.vat_pln", Cls::Conditional, false, Cmp::Own},                    // another currency: P_14_xW
+	    {"ksef.exchange_rate", Cls::Conditional, true, Cmp::Exact},             // another currency, or ZAL
+	    {"ksef.payment.partial[].means", Cls::Written, false, Cmp::Excused},
+	    {"ksef.payment.factor_accounts[].iban", Cls::Written, false, Cmp::Own},
+	    {"ksef.payment.factor_accounts[].account_number", Cls::Written, false, Cmp::Own},
+	};
+	// Podmiot1, Podmiot2, PodmiotUpowazniony (tax representative), Podmiot3 (decision 7)
+	Party(r, "seller", Cls::Written, with(ADDRESS, {"name", "vat_id", "tax_number", "legal_info", "contact.phone", "contact.email"}));
+	Party(r, "buyer", Cls::Written, with(ADDRESS, {"name", "vat_id", "contact.phone", "contact.email"}), {});
+	for (auto &x : r) { // the NIP or NrID of a buyer without a VAT id
+		if (std::string(x.pattern) == "buyer.tax_number") {
+			x = {x.pattern, Cls::Conditional, false, Cmp::Exact};
+		}
+	}
+	Party(r, "tax_representative", Cls::Written,
+	      with(ADDRESS, {"name", "vat_id", "tax_number", "contact.phone", "contact.email"}));
+	Party(r, "other_parties[].party", Cls::Conditional,
+	      with(ADDRESS, {"name", "vat_id", "tax_number", "contact.phone", "contact.email"}), {"ids"}); // ids: IDWew
+	return r;
+}
+
+bool Covers(const std::string &rule, const std::string &pattern) {
+	return pattern.compare(0, rule.size(), rule) == 0 &&
+	       (pattern.size() == rule.size() || pattern[rule.size()] == '.' || pattern[rule.size()] == '[');
+}
+
+} // namespace
+
+const std::vector<KsefPathRule> &KsefPathRules() {
+	static const std::vector<KsefPathRule> rules = BuildRules();
+	return rules;
+}
+
+const KsefPathRule *KsefRuleFor(const std::string &pattern) {
+	const KsefPathRule *best = nullptr;
+	for (auto &r : KsefPathRules()) {
+		size_t n = std::char_traits<char>::length(r.pattern);
+		if (Covers(r.pattern, pattern) && (!best || n > std::char_traits<char>::length(best->pattern))) {
+			best = &r;
+		}
+	}
+	return best;
+}
+
+const KsefPathRule *KsefDropRuleFor(const std::string &pattern) {
+	const KsefPathRule *best = nullptr;
+	for (auto &r : KsefPathRules()) {
+		size_t n = std::char_traits<char>::length(r.pattern);
+		if (r.droppable && Covers(r.pattern, pattern) && (!best || n > std::char_traits<char>::length(best->pattern))) {
+			best = &r;
+		}
+	}
+	return best;
+}
+
+const char *ToString(KsefPathClass c) {
+	switch (c) {
+	case KsefPathClass::Written:
+		return "written";
+	case KsefPathClass::Conditional:
+		return "conditional";
+	case KsefPathClass::Derived:
+		return "derived";
+	case KsefPathClass::Routing:
+		return "routing";
+	case KsefPathClass::NotCarried:
+		return "not_carried";
+	}
+	return "";
+}
+
 const std::vector<std::string> &KsefDroppablePaths() {
-	static const std::vector<std::string> paths {
-	    "buyer_reference", "specification_id", "business_process", "tax_point_date", "tax_point_code",
-	    "sales_order_reference", "project_reference", "tender_reference", "receiving_advice_reference",
-	    "buyer_accounting_reference", "invoiced_object", "seller.trading_name", "seller.ids", "seller.legal_id",
-	    "seller.electronic_address", "seller.contact.name", "buyer.trading_name", "buyer.ids", "buyer.legal_id",
-	    "buyer.electronic_address", "buyer.contact.name", "buyer.legal_info", "payee", "tax_representative",
-	    "other_parties", "delivery.party", "payment.reference", "payment.card", "payment.mandate", "payment.terms",
-	    "attachments", "totals.rounding", "preceding_invoices", "ksef.exchange_rate", "ksef.annotations.new_transport",
-	    "ksef.advance.invoices", "ksef.correction", "lines[].item.description", "lines[].item.buyer_item_id",
-	    "lines[].item.origin_country", "lines[].item.attributes", "lines[].item.classifications",
-	    "lines[].item.standard_id", "lines[].price.gross", "lines[].price.discount", "lines[].price.base_unit",
-	    "lines[].allowances_charges", "lines[].period_start", "lines[].period_end", "lines[].purchase_order_reference",
-	    "lines[].purchase_order_line_reference", "lines[].despatch_advice_reference",
-	    "lines[].buyer_accounting_reference", "lines[].invoiced_object", "lines[].parent_line_id",
-	    "lines[].ksef.exchange_rate"};
+	static const std::vector<std::string> paths = [] {
+		std::vector<std::string> out;
+		for (auto &r : KsefPathRules()) {
+			if (r.droppable) {
+				out.push_back(r.pattern);
+			}
+		}
+		return out;
+	}();
 	return paths;
 }
 
@@ -612,22 +846,6 @@ WriteOutcome WriteKsefInvoice(Invoice inv, const WriteRequest &request, const Ks
 	r.dropped = std::move(projection.dropped);
 	r.invoice = std::move(inv);
 	return r;
-}
-
-// test scaffolding: the table comes with the feature commit
-const std::vector<KsefPathRule> &KsefPathRules() {
-	static const std::vector<KsefPathRule> none;
-	return none;
-}
-const KsefPathRule *KsefRuleFor(const std::string &) {
-	static const KsefPathRule none {"", KsefPathClass::Written, false, KsefCompare::Exact};
-	return &none;
-}
-const KsefPathRule *KsefDropRuleFor(const std::string &) {
-	return nullptr;
-}
-const char *ToString(KsefPathClass) {
-	return "";
 }
 
 } // namespace edi

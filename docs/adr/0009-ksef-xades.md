@@ -413,6 +413,16 @@ Where the writer, as built in Phase 2, differs from or adds to the decisions abo
   `write.schema` stays the backstop for a bug of ours.
 - **FA(3) flags are 1 or absent**: an explicit `false` (`before_correction`, `annex15`, `oss`, `fiscal_receipt`, …)
   reads back as absent, and the read-back takes the two as equal (crew F5).
+- **One table classifies every model path** (crew F11): `KsefPathRules()` in `edi_write_ksef.cpp` says per pattern
+  whether FA(3) writes it, writes it in some cases, derives it, treats it as routing or has no place for it, whether
+  `drop` may name it, and how the read-back compares it. The projection's sweep, the `drop` check and the
+  self-check use it, and `erpl_edi_model()` shows it (`ksef`, `ksef_drop`); a SQL test pins it against the model.
+- **`drop` on a written path is `write.usage`** (crew F2): a conditional path the invoice writes (a KOR's
+  `preceding_invoices` and `ksef.correction`, an `other_parties` entry in a role FA(3) has) cannot be dropped; the
+  error is per place. `payee` is never written: a factor is `other_parties` with role 1, so `drop ['payee']` is fine.
+- **The read-back compares more** (crew F9): the account numbers (`NrRB` against `iban` or `account_number`), each
+  line's bucket (category, rate, OSS, supply), the classifications as written (`PKWiU`, `CN`, `PKOB`), `base_unit`,
+  `prepaid` and `tax_exclusive`. Addresses and means of payment read back in another form and stay excused.
 - **Split payment on a correction is not derived** (crew F13): a KOR with annex-15 lines needs
   `ksef.annotations.split_payment` or the option `split_payment`, else `write.missing`; the correction's own `P_15`
   says nothing about the corrected invoice's gross. Question 2 for the tax adviser (Risks).
