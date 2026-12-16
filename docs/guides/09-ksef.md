@@ -1,4 +1,4 @@
-# 08 KSeF: Polish e-invoices (FA(3))
+# 09 KSeF: Polish e-invoices (FA(3))
 
 Since 2026 an invoice between Polish taxpayers is an XML file in the national system KSeF, in the structure FA(3).
 `read_invoice` reads FA(3) files into the same columns as an XRechnung or a ZUGFeRD invoice, so one query books
@@ -94,7 +94,7 @@ identifiers have no column. Each such element is an info `map.not_carried` once 
 the XML of one row. Every file is checked against the FA(3) schema and read back before it is written: if the file
 would not read back as the invoice given, nothing is written (`write.internal`). Uploading to KSeF (and the KSeF
 number it assigns) is your system's part; erpl_edi writes the files. The example
-[`examples/09_billing_to_ksef.sql`](../../examples/09_billing_to_ksef.sql) runs end to end.
+[`examples/10_billing_to_ksef.sql`](../../examples/10_billing_to_ksef.sql) runs end to end.
 
 ```sql
 CREATE TABLE billing_pl AS SELECT

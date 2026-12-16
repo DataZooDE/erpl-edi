@@ -37,7 +37,7 @@ FROM read_invoice('test/data/ksef/*.xml');
   (386, advance), `ROZ` (380, final; `totals.prepaid` the advances, `ksef.remaining` what is still to pay).
 - A file does not hold its KSeF number: it is in the download's filename.
 - Lines before a correction have `ksef.before_correction = true`, negated.
-- Guide: docs/guides/08-ksef.md.
+- Guide: docs/guides/09-ksef.md.
 
 ## Write
 
@@ -97,7 +97,7 @@ COPY (SELECT * FROM billing) TO 'out/ksef' (FORMAT ksef,
 - `to_ksef(b, drop := [...], cash_accounting := false, ...)` returns the XML; `check_invoice(b, 'ksef', drop := ...)`
   takes the same named options.
 - All or nothing: one bad invoice writes no file. Every file is checked against the FA(3) schema and read back first.
-- Example: examples/09_billing_to_ksef.sql.
+- Example: examples/10_billing_to_ksef.sql.
 
 ## Sign the KSeF login (XAdES)
 
@@ -126,4 +126,4 @@ SELECT v.intact, v.reason, v.signer.nip FROM (SELECT xades_verify(content) AS v 
 
 - `intact` with `reason = 'ok'`; otherwise the reason (`digest_mismatch`: edited after signing; guide 03 lists them).
 - Intact is not trusted: no chain or revocation check. Read values from `signed_xml`, not from the file.
-- Guide: docs/guides/08-ksef.md section 6.
+- Guide: docs/guides/09-ksef.md section 6.

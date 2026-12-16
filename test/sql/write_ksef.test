@@ -355,8 +355,8 @@ EXECUTE ksef_now;
 true
 
 
-# ---- crew review: a KOR, a ZAL, a ROZ and a EUR KOR written to disk and read back (as example 09, section 7) --------
-# Every amount is worked out by hand in example 09; scripts/oracle_ksef.sh checks example 09's files with xmllint.
+# ---- crew review: a KOR, a ZAL, a ROZ and a EUR KOR written to disk and read back (as example 10, section 7) --------
+# Every amount is worked out by hand in example 10; scripts/oracle_ksef.sh checks example 10's files with xmllint.
 
 statement ok
 CREATE TABLE parties AS SELECT

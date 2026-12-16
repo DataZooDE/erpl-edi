@@ -1,5 +1,5 @@
--- 09: the billing view of example 05, for a Polish seller, written as KSeF FA(3) files for upload.
--- Run: scripts/run_examples.sh examples/09_billing_to_ksef.sql   (from the repository root)
+-- 10: the billing view of example 05, for a Polish seller, written as KSeF FA(3) files for upload.
+-- Run: scripts/run_examples.sh examples/10_billing_to_ksef.sql   (from the repository root)
 -- Expected values are worked out by hand in the comments. make oracle checks the files with xmllint against the
 -- official FA(3) schema. The annotations FA(3) asks for are tax statements: check them with your tax adviser.
 

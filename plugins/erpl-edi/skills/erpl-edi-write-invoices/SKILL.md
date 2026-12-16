@@ -173,7 +173,7 @@ COPY (SELECT * EXCLUDE (buyer_reference) FROM billing) TO 'out/edifact' (FORMAT 
 Check with `check_invoice(b, 'ksef', drop := [...])`. A field FA(3) has no place for is an error until the user names
 it in `drop`; the issuer's annotations (`cash_accounting`, `self_billing`, ...) that nothing decides are written as
 "no" and listed as `write.defaulted`: these are tax statements, say so, give no tax advice. Use the erpl-edi-ksef
-skill; guide: docs/guides/08-ksef.md (section 5); example: examples/09_billing_to_ksef.sql.
+skill; guide: docs/guides/09-ksef.md (section 5); example: examples/10_billing_to_ksef.sql.
 
 ## Converting between formats
 

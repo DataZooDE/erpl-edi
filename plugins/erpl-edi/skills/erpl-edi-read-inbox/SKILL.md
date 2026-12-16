@@ -195,7 +195,7 @@ FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
   - `ksef` with `version = 'FA(3)'` is a Polish KSeF invoice, mapped like the others; what EN 16931 has no term
     for is in the `ksef` column (NULL for other formats): `ksef.kind` (VAT, KOR, ZAL, ROZ), `ksef.annotations.*`
     as booleans, `ksef.remaining` (ROZ), `ksef.vat_pln`. A KOR that reduces is type 381 with positive amounts.
-    The KSeF number is not in the file: take it from the filename. Guide: docs/guides/08-ksef.md.
+    The KSeF number is not in the file: take it from the filename. Guide: docs/guides/09-ksef.md.
 - **`profile`**: `MINIMUM`, `BASIC WL`, `BASIC`, `EN16931`, `EXTENDED`, `XRECHNUNG`, `BIS Billing 3.0`.
 
 ## Rules: errors and warnings

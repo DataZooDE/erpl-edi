@@ -659,7 +659,7 @@ Where the writer, as built in Phase 2, differs from or adds to the decisions abo
   1 000 certificates, a DOCTYPE, and fuzz seeds from every vector.
 
 ## Docs
-- **Guide `08-ksef.md`:**
+- **Guide `09-ksef.md`:**
   - reading, the `ksef` struct, the KSeF number from the filename;
   - the bucket table, corrections and signs;
   - Adnotacje: derived, options, defaults, and "not tax advice";
@@ -673,7 +673,7 @@ Where the writer, as built in Phase 2, differs from or adds to the decisions abo
   `map.ksef_rate`, and the `reason` codes.
 - **README:** the format table, ZUGFeRD 1.0 marked as read.
 - **Skills:** extend `erpl-edi-read-inbox` and `erpl-edi-write-invoices`; add `erpl-edi-ksef`.
-- **Example:** `examples/09_billing_to_ksef.sql`, CI-tested.
+- **Example:** `examples/10_billing_to_ksef.sql`, CI-tested.
 - **Release note:** the new `ksef` column and the new nested fields.
 
 ## Risks

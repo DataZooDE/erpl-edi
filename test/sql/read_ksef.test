@@ -100,7 +100,7 @@ FROM inbox WHERE filename = 'test/data/ksef/eur.xml';
 ----
 EUR	PLN	980.9700	4.265100	980.9700	05901234123457
 
-# the KSeF number is not in the XML; KSeF names downloads after it, so the filename gives it (guide 08)
+# the KSeF number is not in the XML; KSeF names downloads after it, so the filename gives it (guide 09)
 query T
 SELECT regexp_extract('ksef/1111111111-20260915-0A1B2C-3D4E5F-A1.xml', '(\d{10}-\d{8}-[0-9A-F]{6}-?[0-9A-F]{6}-[0-9A-F]{2})');
 ----

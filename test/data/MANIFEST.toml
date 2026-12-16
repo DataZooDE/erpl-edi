@@ -4444,6 +4444,7 @@ path = "test_edi_830_forecast.edi"
 url = "https://raw.githubusercontent.com/dev0088/pyedi830/b9fa5fde2c17f6cb0b1a2402f3f7ff8219814b78/test/test_edi_830_forecast.edi"
 sha256 = "33a227fb1be210b868d5f8ae05b0e505f1444de43140f0f4b1276cf29dc9aee7"
 bytes = 1102
+
 [source.corpus-zf1]
 repo = "ZUGFeRD/corpus"
 commit = "02d4b5684738cb2d9faac2cec6599dc0e86c16d5"
