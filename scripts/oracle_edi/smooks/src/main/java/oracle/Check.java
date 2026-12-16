@@ -19,7 +19,9 @@ import org.smooks.io.source.StreamSource;
  * the EN 16931 code lists, which it checks when it completes the invoice, even where the directory is older. D96A and
  * D01B lack many of them (4461 payment means 58, 5189 allowance reason 95, 4451 note subjects, ...), so the six
  * elements filled from those lists get a code the directory lists before validating, and the output says which values
- * were swapped: 1001 (BGM), 4451 (FTX), 4461 (PAI), 5305 (TAX), 5189 and 7161 (ALC). Nothing else is changed.
+ * were swapped: 1001 (BGM), 4451 (FTX), 4461 (PAI), 5305 (TAX), 5189 and 7161 (ALC). Nothing else is changed, and a
+ * value is swapped only if the file fails with it: each swapped value is put back once and kept when the file still
+ * passes, so the note names exactly the codes the directory does not list.
  *
  * <p>Usage: java -cp "classes:lib/*" oracle.Check d96a|d01b file...
  */
@@ -49,7 +51,8 @@ public class Check {
         return out;
     }
 
-    static String neutralise(String text, List<String> notes) {
+    /** Swaps the codes of CURRENT_CODES; the n-th candidate is left as it is when n is in `keep`. */
+    static String neutralise(String text, List<String> notes, java.util.Set<Integer> keep) {
         if (!text.startsWith("UNA:+.? '")) {
             return text; // our writer always sends this UNA; anything else is validated as it is
         }
@@ -68,6 +71,9 @@ public class Check {
                     continue;
                 }
                 notes.add(rule[0] + " " + components.get(c));
+                if (keep.contains(notes.size() - 1)) {
+                    continue;
+                }
                 components.set(c, rule[3]);
                 elements.set(e, String.join(":", components));
                 changed = true;
@@ -77,6 +83,30 @@ public class Check {
             }
         }
         return head + String.join("'", segments);
+    }
+
+    /** null when the interchange validates against the directory, else why not. */
+    static String validate(Smooks smooks, String text, String dir) {
+        try {
+            StringSink sink = new StringSink();
+            smooks.filterSource(new StreamSource(new ByteArrayInputStream(text.getBytes(StandardCharsets.ISO_8859_1))), sink);
+            String xml = sink.getResult();
+            // A message that does not fit the directory's structure is parsed into BadMessage, not refused.
+            int badAt = xml.indexOf("BadMessage");
+            if (badAt < 0) {
+                return null;
+            }
+            int seg = xml.indexOf("<Name>", badAt);
+            String first = seg < 0 ? "?" : xml.substring(seg + 6, xml.indexOf("</Name>", seg));
+            return "the message does not fit the " + dir + " INVOIC structure (BadMessage, first segment not placed: "
+                    + first + ")";
+        } catch (Exception e) {
+            Throwable t = e;
+            while (t.getCause() != null) {
+                t = t.getCause();
+            }
+            return String.valueOf(t.getMessage());
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -89,33 +119,30 @@ public class Check {
         int bad = 0;
         try (Smooks smooks = new Smooks(new ByteArrayInputStream(cfg.getBytes(StandardCharsets.UTF_8)))) {
             for (int i = 1; i < args.length; i++) {
+                String text = new String(Files.readAllBytes(Path.of(args[i])), StandardCharsets.ISO_8859_1);
                 List<String> notes = new ArrayList<>();
-                String text = neutralise(new String(Files.readAllBytes(Path.of(args[i])), StandardCharsets.ISO_8859_1), notes);
-                String note = notes.isEmpty() ? "" : " (EN 16931 codes not checked against " + dir + ": " + String.join(", ", notes) + ")";
-                try {
-                    StringSink sink = new StringSink();
-                    byte[] bytes = text.getBytes(StandardCharsets.ISO_8859_1);
-                    smooks.filterSource(new StreamSource(new ByteArrayInputStream(bytes)), sink);
-                    String xml = sink.getResult();
-                    // A message that does not fit the directory's structure is parsed into BadMessage, not refused.
-                    int badAt = xml.indexOf("BadMessage");
-                    if (badAt >= 0) {
-                        bad++;
-                        int seg = xml.indexOf("<Name>", badAt);
-                        String first = seg < 0 ? "?" : xml.substring(seg + 6, xml.indexOf("</Name>", seg));
-                        System.out.println("FAIL " + args[i] + ": the message does not fit the " + dir
-                                + " INVOIC structure (BadMessage, first segment not placed: " + first + ")");
-                    } else {
-                        System.out.println("OK " + args[i] + note);
-                    }
-                } catch (Exception e) {
+                String failure = validate(smooks, neutralise(text, notes, new java.util.HashSet<>()), dir);
+                if (failure != null) {
                     bad++;
-                    Throwable t = e;
-                    while (t.getCause() != null) {
-                        t = t.getCause();
-                    }
-                    System.out.println("FAIL " + args[i] + ": " + t.getMessage());
+                    System.out.println("FAIL " + args[i] + ": " + failure);
+                    continue;
                 }
+                java.util.Set<Integer> valid = new java.util.HashSet<>();
+                for (int k = 0; k < notes.size(); k++) {
+                    java.util.Set<Integer> trial = new java.util.HashSet<>(valid);
+                    trial.add(k);
+                    if (validate(smooks, neutralise(text, new ArrayList<>(), trial), dir) == null) {
+                        valid.add(k);
+                    }
+                }
+                List<String> unlisted = new ArrayList<>();
+                for (int k = 0; k < notes.size(); k++) {
+                    if (!valid.contains(k)) {
+                        unlisted.add(notes.get(k));
+                    }
+                }
+                System.out.println("OK " + args[i] + (unlisted.isEmpty() ? ""
+                        : " (EN 16931 codes " + dir + " does not list: " + String.join(", ", unlisted) + ")"));
             }
         }
         System.exit(bad == 0 ? 0 : 1);

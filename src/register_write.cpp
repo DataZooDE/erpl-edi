@@ -1199,12 +1199,13 @@ unique_ptr<FunctionData> CopyBindFor(ClientContext &context, CopyFunctionBindInp
 		if (prepared != given.end()) {
 			SetPreparedAt(env, prepared->second, result->caller);
 		} else { // the transaction's start, as current_timestamp
-			SetPreparedAt(env, Value::TIMESTAMPTZ(timestamp_tz_t(MetaTransaction::Get(context).GetCurrentTransactionStartTimestamp())),
-			              result->caller);
+			auto start = MetaTransaction::Get(context).GetCurrentTransactionStartTimestamp();
+			SetPreparedAt(env, Value::TIMESTAMPTZ(timestamp_tz_t(start)), result->caller);
 		}
 		auto problems = edi::CheckEnvelope(target, env);
 		if (!problems.empty()) {
-			throw BinderException("%s: %s [write.envelope]", result->caller, StringUtil::Join(vector<string>(problems.begin(), problems.end()), "; "));
+			vector<string> list(problems.begin(), problems.end());
+			throw BinderException("%s: %s [write.envelope]", result->caller, StringUtil::Join(list, "; "));
 		}
 		if (target == edi::EdiTarget::X12 && control_column.empty()) {
 			throw BinderException(

@@ -216,6 +216,7 @@ FROM (SELECT * REPLACE (struct_update(seller, electronic_address := {'scheme': '
 | `write.not_carried` | the format cannot hold it (an error unless `allow_lossy`) |
 | `write.schema` | the written XML failed its XSD: a defect of erpl_edi, please report it |
 | `write.file` | a file name or an existing file |
+| `write.envelope` | EDIFACT / X12 only: a control number that is malformed or used twice ([guide 06](06-edi.md#control-numbers)) |
 
 COPY and the `to_*` functions report the first ten problems, each with invoice number, field and remedy, then the
 number of invoices with problems and the query that lists them all. See also [03 Errors](03-errors.md#writing-invoices).

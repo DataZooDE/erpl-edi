@@ -4,6 +4,7 @@
 #include "catch.hpp"
 #include "edi_complete.hpp"
 #include "edi_write_edi.hpp"
+#include "edi_codelists.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -310,6 +311,18 @@ TEST_CASE("X12: units go through the closed Rec 20 map; an unmapped unit is writ
 	CHECK(Rec20ForX12Unit("EA") == "C62");
 	CHECK(Rec20ForX12Unit("HR") == "HUR");
 	CHECK(X12UnitFor("EA").empty()); // Rec 20 EA is not in the map: C62 or H87 say what is meant
+	// every X12 355 code of the map reads as a code of the EN 16931 unit list (BR-CL-23) and writes back as itself:
+	// package units are Rec 21 (X + code), not the bare X12 letters (BX box, CA case, CT carton, PK package, RL roll)
+	for (const char *x12 : {"EA", "PC", "HR", "MJ", "DA", "WK", "MO", "YR", "KG", "GR", "LT", "MR", "DZ", "PR", "SET",
+	                        "BX", "CA", "CT", "PK", "RL", "LB", "FT", "IN", "GA", "KH"}) {
+		INFO(x12);
+		auto rec20 = Rec20ForX12Unit(x12);
+		CHECK(InCodeList(CodeList::Unit, rec20));
+		CHECK(X12UnitFor(rec20) == x12);
+	}
+	CHECK(Rec20ForX12Unit("BX") == "XBX");
+	CHECK(Rec20ForX12Unit("CA") == "XCS");
+	CHECK(Rec20ForX12Unit("CT") == "XCT");
 	auto v = UsBilling();
 	v.lines[1].unit = "MTQ"; // cubic metre: no X12 code in the map
 	auto o = WriteEdiInvoice(v, X12(), X12Envelope());

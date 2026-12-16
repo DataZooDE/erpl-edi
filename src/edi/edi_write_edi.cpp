@@ -400,11 +400,12 @@ std::string CompactDate(const std::string &iso) { // YYYY-MM-DD → CCYYMMDD
 struct UnitPair {
 	const char *rec20, *x12;
 };
-// UN/ECE Rec 20 ↔ X12 355, both ways: the codes whose meaning is the same in both lists (decision 16)
+// UN/ECE Rec 20 ↔ X12 355, both ways: the codes whose meaning is the same in both lists (decision 16). Package
+// units are Rec 21 codes, which the EN 16931 unit list writes with an X: XBX box, XCS case, XCT carton.
 const UnitPair UNITS[] = {
     {"C62", "EA"}, {"H87", "PC"}, {"HUR", "HR"}, {"MIN", "MJ"}, {"DAY", "DA"}, {"WEE", "WK"}, {"MON", "MO"},
     {"ANN", "YR"}, {"KGM", "KG"}, {"GRM", "GR"}, {"LTR", "LT"}, {"MTR", "MR"}, {"DZN", "DZ"}, {"PR", "PR"},
-    {"SET", "SET"}, {"BX", "BX"}, {"CT", "CT"}, {"CS", "CA"}, {"PK", "PK"}, {"RO", "RL"}, {"LBR", "LB"}, {"FOT", "FT"},
+    {"SET", "SET"}, {"XBX", "BX"}, {"XCT", "CT"}, {"XCS", "CA"}, {"XPK", "PK"}, {"XRO", "RL"}, {"LBR", "LB"}, {"FOT", "FT"},
     {"INH", "IN"}, {"GLL", "GA"}, {"KWH", "KH"},
 };
 

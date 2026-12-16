@@ -5,7 +5,7 @@ description: >
   or invoices read with read_invoice into XRechnung (UBL or CII), Peppol BIS Billing 3.0, or EN 16931 UBL/CII files
   with COPY ... (FORMAT xrechnung | peppol | ubl | cii), or into XML text with to_xrechnung/to_peppol/to_ubl/to_cii,
   or into ZUGFeRD / Factur-X PDF/A-3 invoices (a readable page with the CII XML inside) with COPY ... (FORMAT zugferd)
-  or to_zugferd_pdf.
+  or to_zugferd_pdf, or into EDIFACT INVOIC / X12 810 interchanges for EDI partners with COPY ... (FORMAT edifact | x12).
   Use when the user wants to issue e-invoices (the German e-invoicing mandate, Leitweg-ID, public buyers, Peppol),
   convert an invoice from one format to another, or find out why an invoice cannot be written: check_invoice lists
   every problem with field, business term and remedy before anything is written.
@@ -88,6 +88,8 @@ ORDER BY number, p.location;
 | `write.not_carried` | the target format cannot hold that field: another format, drop the field, or `allow_lossy := true` (it stays listed as a warning) |
 | `write.schema` | a defect of erpl_edi: report it at https://github.com/DataZooDE/erpl-edi/issues |
 | `write.file` | file name, collision or existing file: `file_column`, or `OVERWRITE` |
+| `write.envelope` | EDIFACT / X12 control number malformed or used twice: `control_column` with a sequence |
+| `write.internal` | an EDI interchange would not read back as given: a defect of erpl_edi, report it |
 
 ## Write
 
@@ -125,6 +127,30 @@ COPY (SELECT * FROM billing) TO 'out/zugferd' (FORMAT zugferd, language 'de');
 - **As a BLOB** (e-mail attachment): `to_zugferd_pdf(b, language := 'en', logo := (SELECT content FROM read_blob('logo.png')))`.
 - **Own Typst template:** `template 'invoice.typ'`, run in a guarded helper process (`write.template` when it fails or
   exceeds its limits; not in DuckDB-Wasm). Guide: docs/guides/07-zugferd-pdf.md.
+
+## EDIFACT and X12 for EDI partners
+
+```sql
+COPY (SELECT * EXCLUDE (buyer_reference) FROM billing) TO 'out/edifact' (FORMAT edifact,
+      sender '4012345000009', sender_scheme '14', receiver '4098765000002', receiver_scheme '14');
+```
+
+- **One interchange per invoice**, `{number}.edi`: plain UN/EDIFACT INVOIC D96A, UNOC (ISO 8859-1); `version 'D01B'`.
+  X12 810: `FORMAT x12`, `version '004010'` (default) or `'005010'`, ASCII only.
+- **Envelope from the options**, never from the rows: `sender`, `receiver` (required), `sender_scheme`,
+  `receiver_scheme` (X12: required, e.g. `ZZ`, `01`), `test_indicator true`, `prepared_at` (TIMESTAMP = UTC; default
+  the transaction start). Ask the user for the partner ids; do not invent them.
+- **Control numbers:** EDIFACT uses the invoice number when it fits (1 to 14 characters, no spaces or `+ : ' ?`). X12
+  always needs `control_column`: `CREATE SEQUENCE isa_control; COPY (SELECT *, nextval('isa_control') AS ctl FROM
+  billing) TO 'out/x12' (FORMAT x12, …, control_column 'ctl')`. Numbers must be unique per partner across runs: use a
+  sequence in a persistent database, erpl_edi does not remember them. Duplicates in one COPY are `write.envelope`.
+- **Check first:** `check_invoice(b, 'edifact')` / `'x12'`. EN 16931 business rules do not apply; currency, country
+  and unit codes do. `buyer_reference` and other fields without a place are `write.not_carried` (leave the column out,
+  or `allow_lossy true`). Routing fields (`electronic_address`, `specification_id`) are only `info`.
+- **Characters are never replaced:** `€` fails EDIFACT, anything non-ASCII fails X12, line breaks and tabs fail both.
+  Repair in the query: `regexp_replace(text, '\s+', ' ', 'g')`, `strip_accents(name)` for X12.
+- **X12 units** go through a closed map (C62↔EA, H87↔PC, HUR↔HR, KGM↔KG, …); the `unit` column stays Rec 20.
+- Guide: docs/guides/06-edi.md (section "Write EDIFACT and X12"); example: examples/08_billing_to_edi.sql.
 
 ## Converting between formats
 

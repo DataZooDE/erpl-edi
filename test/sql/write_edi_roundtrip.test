@@ -58,7 +58,7 @@ FROM (SELECT *, check_invoice(e, 'edifact') AS p FROM edi e WHERE format = 'edif
 #   - D93A: unit PCE, no CUX, DTM+4 '19999715' (month 97, the reader already lost it);
 #   - D97B bad: QTY '1020A' and PRI '$1.179' (the reader already lost them), no NAD+BY;
 #   - stupidedi 810: N1 BT/ST only, no seller or buyer;
-#   - staedi 810: unit CS has no Rec 20 counterpart in the closed map; the second 810's TDS does not add up;
+#   - staedi 810 (the second of each file): TDS 2554.38, the lines give 1851.00;
 #   - edinet 810a: TDS 365.96, the lines and SAC give 371.96
 query IIII
 SELECT f, i, format, list_has_any(rules, ['write.code', 'write.total', 'write.missing', 'write.not_carried']) FROM edi_check
@@ -70,61 +70,74 @@ edifact.Issue288.D01B.INVOIC.edi	0	edifact	true
 invoic.txt	0	edifact	true
 invoic_d93a_una.edi	0	edifact	true
 invoic_d97b_bad.edi	0	edifact	true
-invoice810_po850_dual.edi	0	x12	true
 invoice810_po850_dual.edi	1	x12	true
-simple810.edi	0	x12	true
 simple810.edi	1	x12	true
 x12.810a.edi	0	x12	true
 
 # the exact rule for the cases above whose cause is a single fact
 query III
 SELECT f, i, list_sort(rules) FROM edi_check
-WHERE f IN ('004010__IN810__pass__1.edi', 'simple810.edi', 'x12.810a.edi', 'invoic_d97b_bad.edi') ORDER BY f, i;
+WHERE f IN ('004010__IN810__pass__1.edi', 'simple810.edi', 'x12.810a.edi', 'invoic_d97b_bad.edi') AND len(rules) > 0 ORDER BY f, i;
 ----
 004010__IN810__pass__1.edi	0	[write.missing]
 invoic_d97b_bad.edi	0	[write.missing, write.not_carried]
-simple810.edi	0	[write.code]
-simple810.edi	1	[write.code, write.total]
+simple810.edi	1	[write.total]
 x12.810a.edi	0	[write.total]
 
-# the rest is written and comes back equal; the totals the file left out are filled in, the stated ones stay
+# the rest is written in its own syntax and comes back equal, except: the totals the file left out are filled in (the
+# stated ones stay), and a line without an id gets its position (EDIFACT LIN 1082 is mandatory; the same for X12)
 statement ok
-CREATE TABLE edi_ok AS SELECT *, parse_filename(filename) AS target, row_number() OVER (ORDER BY filename) AS ctl FROM edi
+CREATE TABLE edi_ok AS SELECT *, parse_filename(filename, true) || '_' || document_index AS target,
+       row_number() OVER (ORDER BY filename, document_index) AS ctl FROM edi
 WHERE (parse_filename(filename), document_index) IN (SELECT (f, i) FROM edi_check WHERE len(rules) = 0);
 
-query I
-SELECT target FROM edi_ok ORDER BY 1;
+# the staedi 810s use X12 unit CA (case), which reads as the Rec 21 code XCS and is written back as CA
+query II
+SELECT target, format FROM edi_ok ORDER BY 1;
 ----
-invoic_d97b.edi
-invoic_d97b_una.edi
-wrapped_invoic_d97b.edi
+invoic_d97b_0	edifact
+invoic_d97b_una_0	edifact
+invoice810_po850_dual_0	x12
+simple810_0	x12
+wrapped_invoic_d97b_0	edifact
 
 statement ok
-COPY (FROM edi_ok) TO '{TEST_DIR}/edi_rt' (FORMAT edifact, sender 'A', receiver 'B', control_column 'ctl', file_column 'target');
+COPY (FROM edi_ok WHERE format = 'edifact') TO '{TEST_DIR}/edi_rt' (FORMAT edifact, sender 'A', receiver 'B',
+      control_column 'ctl', file_column 'target');
 
 statement ok
-CREATE TABLE edi_back AS SELECT * FROM read_invoice('{TEST_DIR}/edi_rt/*.edi');
+COPY (FROM edi_ok WHERE format = 'x12') TO '{TEST_DIR}/edi_rt' (FORMAT x12, sender 'AA', receiver 'BB',
+      sender_scheme 'ZZ', receiver_scheme 'ZZ', control_column 'ctl', file_column 'target');
+
+statement ok
+CREATE TABLE edi_back AS SELECT * FROM read_invoice(['{TEST_DIR}/edi_rt/*.edi', '{TEST_DIR}/edi_rt/*.x12']);
+
+statement ok
+CREATE MACRO numbered(ls) AS list_transform(ls, lambda l, i: struct_update(l, id := coalesce(l.id, i::VARCHAR)));
 
 # every stated total stays; none of them is invented where the file had one
 query I
-SELECT count(*) FROM edi_ok a JOIN edi_back b ON a.target = parse_filename(b.filename)
+SELECT count(*) FROM edi_ok a JOIN edi_back b ON a.target = parse_filename(b.filename, true)
 WHERE a.totals.tax_inclusive IS DISTINCT FROM b.totals.tax_inclusive OR a.totals.payable IS DISTINCT FROM b.totals.payable;
 ----
 0
 
-# 1020 × 1.179 + 20 × 20.50 = 1612.58 lines, + 525.00 charge = 2137.58, no VAT
+# D97B: 1020 × 1.179 + 20 × 20.50 = 1612.58 lines, + 525.00 charge = 2137.58, no VAT
 query IIIII
-SELECT DISTINCT b.totals.line_net, b.totals.charges, b.totals.tax_exclusive, b.totals.tax, b.totals.tax_inclusive FROM edi_back b;
+SELECT DISTINCT b.totals.line_net, b.totals.charges, b.totals.tax_exclusive, b.totals.tax, b.totals.tax_inclusive
+FROM edi_back b WHERE format = 'edifact';
 ----
 1612.5800	525.0000	2137.5800	0.0000	2137.5800
 
 query II
 SELECT
-  (SELECT count(*) FROM (SELECT target k, * EXCLUDE (target, ctl, filename, status, version, envelope, warnings, error, totals) FROM edi_ok
-                         EXCEPT SELECT parse_filename(filename), * EXCLUDE (filename, status, version, envelope, warnings, error, totals) FROM edi_back)),
+  (SELECT count(*) FROM (SELECT target k, * EXCLUDE (target, ctl, filename, status, version, envelope, warnings, error, totals, lines),
+                                numbered(lines) FROM edi_ok
+                         EXCEPT SELECT parse_filename(filename, true), * EXCLUDE (filename, status, version, envelope, warnings, error, totals, lines),
+                                lines FROM edi_back)),
   (SELECT count(*) FROM edi_back);
 ----
-0	3
+0	5
 
 # ---- 3. the committed XML invoices as EDIFACT ----------------------------------------------------------------------
 

@@ -150,10 +150,11 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
 11. **Control numbers.** `control_column` names a VARCHAR or integer column. EDIFACT UNB 0020: 1–14 characters of
     UNOC other than the service characters `+ : ' ?` and space; X12 ISA13 = GS06: 1–999 999 999, ISA13 zero-padded to
     nine digits; GE02 = GS06, IEA02 = ISA13. Without the option EDIFACT takes the invoice number if it is such a text
-    (`RE-2026-0101` is), else the row fails (`write.usage`, with the pasteable remedy `control_column` and
-    `regexp_replace`/`nextval`); X12 without the option is a bind error that shows the `CREATE SEQUENCE` recipe. A NULL
+    (`RE-2026-0101` is), else the row fails (`write.envelope`, location `number`, naming `control_column` as the
+    remedy); X12 without the option is a bind error that shows the `CREATE SEQUENCE` recipe. A NULL
     control number fails its row; the second row with a control number already used in this COPY fails and names the
-    first. Numbers are never kept by the tool: uniqueness across COPYs is the user's (guide and skill say so). Message
+    first (`write.envelope`, location `control_column`; X12 numbers compare as numbers, `042` is `42`). Numbers are never
+    kept by the tool: uniqueness across COPYs is the user's (guide and skill say so). Message
     reference UNH 0062 `1`, ST02 `0001`. Envelope problems are listed in the COPY error without the `check_invoice`
     hint, which cannot see them.
 
@@ -170,7 +171,9 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
     the row fails too: receivers that sniff the encoding — our reader among them (decision 4) — would read other text.
     `+ : ' ?` are escaped with `?`. X12 has no escape character: a value with `*`, `>`, `~` or `^` (in both versions)
     fails the row; characters outside printable ASCII too. Control characters (a line break in a note) fail the row in
-    both. No transliteration, also not under `allow_lossy`; the guide shows `replace()`/`strip_accents()`. No line
+    both; their message shows the repair `regexp_replace(<text>, '\s+', ' ', 'g')`, since line breaks and tabs in XML
+    notes and addresses are the most common case. No transliteration, also not under `allow_lossy`; the guide shows
+    `replace()`/`strip_accents()`. No line
     breaks between segments. The file holds the bytes as sent (ISO 8859-1 / ASCII), so the writer's result is bytes,
     not a VARCHAR (`Written.payload`).
 
@@ -194,8 +197,8 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
       `prepaid`, `rounding`, …): `write.not_carried`, an error, or with `allow_lossy` a warning and listed in `dropped`.
     The writer check, the self-check (17) and the round-trip tests use this one table.
 
-    EDIFACT order: `UNH BGM DTM(137,35,13,131,263) PAI FTX* (RFF+DTM)* (NAD FII* RFF* (CTA COM*)*)* CUX (PAT
-    DTM)* (ALC PCD? MOA* TAX?)* (LIN PIA* IMD* QTY FTX* MOA PRI* RFF* TAX? (ALC PCD? MOA* TAX?)*)* UNS MOA* (TAX MOA*)*
+    EDIFACT order: `UNH BGM DTM(137,35,13,131,263) PAI FTX* (RFF+DTM)* (NAD FII* RFF* (CTA COM*)*)* CUX
+    (ALC PCD? MOA* TAX?)* (LIN PIA* IMD* QTY FTX* MOA PRI* RFF* TAX? (ALC PCD? MOA* TAX?)*)* UNS MOA* (TAX MOA*)*
     UNT`: NAD SE/BY/DP/PE plus `other_parties` with their role (the reader keeps unknown roles there; SU/SE and BY/IV
     pairs from a read are written as read), C082 with agency 9 for scheme 0088 and 16 for 0060 (other schemes: not
     carried), FII under the seller's NAD for the payee accounts, PRI AAA (net) and AAB (gross) with base quantity and
@@ -214,9 +217,14 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
     name, and nothing of EN 16931's VAT categories, buyer reference or electronic addresses. The arithmetic stays (NULL
     totals computed from the lines, given ones checked, `write.total`); the VAT breakdown is keyed by category and rate,
     an absent category counts as its own key. Code lists: currency, country, unit (Rec 20). X12 units go through one
-    closed Rec 20 ↔ X12 355 table used by writer and reader (C62/H87 ↔ EA, KGM ↔ KG, HUR ↔ HR, LTR ↔ LT, MTR ↔ LM,
+    closed Rec 20 ↔ X12 355 table used by writer and reader (C62/H87 ↔ EA, KGM ↔ KG, HUR ↔ HR, LTR ↔ LT, MTR ↔ MR,
     …): the `unit` column is Rec 20 for X12 invoices too; an unmapped unit fails the row (`write.code`) and reads back
     as written with `map.value`. Party id schemes go through one shared map too (0088 ↔ 9 / UL, 0060 ↔ 16 / 1).
+
+    As built: the EN 16931 business rules (BR-…) are not applied to EDI at all — an allowance or charge needs no reason
+    (ALC and SAC carry none), a VAT id needs no country prefix, a party id scheme need not be ISO 6523 (only 0088 and
+    0060 have a place; any other is `write.not_carried`), and there is no due-date warning (BR-CO-25). The partner
+    files of the corpus showed all four (staedi INVOIC D97B, stupidedi 810).
 
 17. **Self-check.** Every written interchange is read back with the E1a reader: tokenised, checked with the
     `edi-syntax` and `edi-structure` rules, mapped, and compared with the completed invoice under the path table. Any
@@ -226,12 +234,34 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
     and TDS; CTT01 = number of IT1 (exists; a Warning in `validate_document`, an error in the self-check). No group
     order rule: `edi_groups` is permissive on purpose and would flag valid EANCOM files.
 
+19. **Code lists (as built, user decision 2026-12-16 "write current codes").** The model's codes are EN 16931's
+    (UNTDID as of today); D96A's code lists are older. The writer writes the codes as given and does not map them back:
+    D96A lacks EN codes in 1001 (25 document types), 4451 (213 note subjects), 4461 (19 payment means), 5305 (4 VAT
+    categories), 5189 (17 allowance reasons) and 7161 (54 charge reasons); D01B lacks fewer. Currency and country are
+    not enumerated in either. The Smooks oracle therefore may swap a value in exactly these six elements (BGM 1001,
+    FTX 4451, PAI 4461, TAX 5305, ALC C552 5189, ALC C214 7161) for one the directory lists, and only when the file
+    fails with it: each swapped value is put back once and kept if the file still passes, so its output names exactly
+    the codes the directory does not list (for the corpus: PAI `58`, SEPA credit transfer, and ALC `95`, discount).
+    Everything else is validated in full. Two placements follow from the D96A schema (Smooks found both): payment terms go in **FTX+AAB**
+    (5 × 70; PAT's C110 4277 is mandatory and a 1–6 draft code in D96A, which the model does not have), and the
+    reader reads FTX+AAB as `payment.terms`; an allowance's reason code goes in **ALC C552 5189** (component 2), a
+    charge's in C214 7161. A note without a subject is written with `AAI` (general information) and reads back with
+    that subject. X12 SAC02 takes a 1300 code of four characters, else `ZZZZ` with the reason in SAC15; the reader reads
+    `ZZZZ` as no code.
+
+    Normalisation a round trip shows (test/sql/write_edi_roundtrip.test): `price.discount` is not repeated when gross
+    and net are written (completion checks net = gross − discount first), and totals that are 0 (allowances, charges,
+    prepaid, rounding) are left out; the totals a read file left out are filled in by completion, and a line without an
+    id gets its position (LIN 1082 is mandatory; X12 the same, for one rule).
+
 ### Code
 First a refactor commit: `Written.xml` becomes `payload` (bytes) and each format has its suffix; the self-check is
 chosen by format. `src/edi/edi_write_edi.{hpp,cpp}`: `EdiOut`, a segment builder (escaping or rejecting, repertoire,
 `{min, max, kind}`, trailing-empty suppression, UNT/SE counting), the path table, the unit and scheme maps (shared with
 `edi_map_edi.cpp`). Mappers `edi_write_edifact.cpp` and `edi_write_x12.cpp` take the invoice and a separate
-`EdiEnvelope` (never `WriteRequest`, never `inv.envelope`). The tokeniser is not touched.
+`EdiEnvelope` (never `WriteRequest`, never `inv.envelope`). The tokeniser is not touched. As built, both mappers live
+in `edi_write_edi.cpp` next to the ledger they share, and the envelope struct is `EdiWriteEnvelope` (the reader has an
+`EdiEnvelope`). The COPY options come from one table in `register_write.cpp` (name, formats, type).
 
 ### Proof (E1b)
 
