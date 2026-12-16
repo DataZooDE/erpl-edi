@@ -247,3 +247,28 @@ TEST_CASE("830 hostile: SDQ sums that disagree with every FST stay within the fi
 	CHECK(Find(w, "map.totals", "add up to 1") != nullptr);
 	CHECK(w.size() <= kMaxEdiDiagnostics + 25); // the money exemption is bounded too
 }
+
+TEST_CASE("830 SHP 01 receipt keeps the unit as written, like every other unit (crew F15)", "[schedule]") {
+	std::string x830 = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00401*000000001*0*P*>~"
+	                   "GS*PS*S*R*20260101*0000*1*X*004010~ST*830*0001~BFR*00*F-2**DL*A*20260101*20260131*20260101~"
+	                   "LIN*1*BP*A-1~UIT*EA~FST*5*C*D*20260105~SHP*01*7*050*20260103~REF*SI*SHIP-9~CTT*1~SE*9*0001~"
+	                   "GE*1*1~IEA*1*000000001~";
+	ParseContext ctx;
+	std::vector<Diagnostic> w;
+	DeliverySchedule d;
+	for (auto &ic : ParseX12(ByteView(x830), ctx)) {
+		for (auto &m : ic.messages) {
+			d = MapX12Schedule830(ic, m, w);
+		}
+	}
+	REQUIRE(d.items.size() == 1);
+	auto json = FieldsToJson(DeliveryScheduleFields(), &d);
+	CHECK(json.find("\"unit\":\"C62\",\"unit_source\":\"EA\",\"date\":\"2026-01-03\",\"reference\":\"SHIP-9\"") !=
+	      std::string::npos);
+}
+
+TEST_CASE("Field tables: a child table of another struct is refused when the table is built (crew F15)", "[fields]") {
+	// ScheduleItem::item is an Item: the Party table does not describe it
+	CHECK_THROWS(FieldsOf<ScheduleItem>().Obj("item", &ScheduleItem::item, PartyFields(), "wrong table"));
+	CHECK_NOTHROW(FieldsOf<ScheduleItem>().Obj("item", &ScheduleItem::item, ItemFields(), "right table"));
+}

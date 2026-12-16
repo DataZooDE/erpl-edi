@@ -189,3 +189,10 @@ SELECT count(DISTINCT function_name) FROM duckdb_functions()
 WHERE function_name = 'read_delivery_schedule' AND description LIKE '%830%' AND description LIKE '%forecast%';
 ----
 1
+
+# a receipt keeps its unit as written, like every other unit (decision 5, crew F15)
+query T
+SELECT array_to_string(list(path ORDER BY path), ', ') FROM erpl_edi_model()
+WHERE "class" = 'delivery_schedule' AND path LIKE 'items[].last_receipts[].unit%';
+----
+items[].last_receipts[].unit, items[].last_receipts[].unit_source

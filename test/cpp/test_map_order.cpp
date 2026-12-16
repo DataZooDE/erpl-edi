@@ -528,3 +528,37 @@ TEST_CASE("UBL OrderResponse UC1 to UC5 give CA, CA, RE, CA, AP", "[order][ubl]"
 		CHECK_FALSE(r.response.empty());
 	}
 }
+
+TEST_CASE("850: an unknown unit warns once per message, not once per line (crew F15)", "[order][x12]") {
+	std::string x850 = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00401*000000001*0*P*>~"
+	                   "GS*PO*S*R*20260101*0000*1*X*004010~ST*850*0001~BEG*00*NE*PO-2**20260101~"
+	                   "PO1*1*5*Q7*1.00**BP*A~PO1*2*6*Q7*1.00**BP*B~CTT*2~SE*6*0001~GE*1*1~IEA*1*000000001~";
+	auto r = MapType<Order>(x850, true, "850", MapX12Order850);
+	REQUIRE(r.docs.size() == 1);
+	REQUIRE(r.docs[0].lines.size() == 2);
+	CHECK(r.docs[0].lines[1].unit_source == "Q7");
+	size_t n = 0;
+	for (auto &w : r.warnings[0]) {
+		n += w.message.find("'Q7'") != std::string::npos;
+	}
+	CHECK(n == 1);
+}
+
+TEST_CASE("UBL OrderResponse: an unknown LineStatusCode warns, as in OrderChange (crew F15)", "[order][ubl]") {
+	const std::string xml =
+	    "<?xml version=\"1.0\"?><OrderResponse xmlns=\"urn:oasis:names:specification:ubl:schema:xsd:OrderResponse-2\" "
+	    "xmlns:cac=\"urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2\" "
+	    "xmlns:cbc=\"urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2\">"
+	    "<cbc:ID>R1</cbc:ID><cbc:IssueDate>2026-01-02</cbc:IssueDate><cbc:OrderResponseCode>CA</cbc:OrderResponseCode>"
+	    "<cac:OrderReference><cbc:ID>PO-1</cbc:ID></cac:OrderReference>"
+	    "<cac:OrderLine><cac:LineItem><cbc:ID>1</cbc:ID><cbc:LineStatusCode>9</cbc:LineStatusCode>"
+	    "<cac:Item><cbc:Name>N</cbc:Name></cac:Item></cac:LineItem></cac:OrderLine></OrderResponse>";
+	ParseContext ctx;
+	auto doc = ParseXml(ByteView(xml), ctx);
+	std::vector<Diagnostic> w;
+	auto r = MapUblOrderResponse(doc, w);
+	REQUIRE(r.lines.size() == 1);
+	CHECK(r.lines[0].status_code == "9");
+	CHECK(r.lines[0].line_status.empty());
+	CHECK(Find(w, "map.value", "LineStatusCode '9'") != nullptr);
+}
