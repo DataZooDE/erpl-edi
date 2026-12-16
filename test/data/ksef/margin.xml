@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written (ADR 0009 "Tests"): second-hand goods under the margin scheme (P_13_11,
+     PMarzy/P_PMarzy_3_1), no rate on the line. Not produced by erpl_edi. -->
+<Faktura xmlns="http://crd.gov.pl/wzor/2025/06/25/13775/">
+	<Naglowek>
+		<KodFormularza kodSystemowy="FA (3)" wersjaSchemy="1-0E">FA</KodFormularza>
+		<WariantFormularza>3</WariantFormularza>
+		<DataWytworzeniaFa>2026-10-02T08:30:00Z</DataWytworzeniaFa>
+		<SystemInfo>handwritten</SystemInfo>
+	</Naglowek>
+	<Podmiot1>
+		<DaneIdentyfikacyjne>
+			<NIP>1111111111</NIP>
+			<Nazwa>Tekstylia Domowe Sp. z o.o.</Nazwa>
+		</DaneIdentyfikacyjne>
+		<Adres>
+			<KodKraju>PL</KodKraju>
+			<AdresL1>ul. Lniana 4</AdresL1>
+			<AdresL2>90-001 Łódź</AdresL2>
+		</Adres>
+	</Podmiot1>
+	<Podmiot2>
+		<DaneIdentyfikacyjne>
+			<NIP>2222222222</NIP>
+			<Nazwa>Hotel Pod Lipami</Nazwa>
+		</DaneIdentyfikacyjne>
+		<Adres>
+			<KodKraju>PL</KodKraju>
+			<AdresL1>ul. Lipowa 7</AdresL1>
+			<AdresL2>30-002 Kraków</AdresL2>
+		</Adres>
+		<JST>2</JST>
+		<GV>2</GV>
+	</Podmiot2>
+	<Fa>
+		<KodWaluty>PLN</KodWaluty>
+		<P_1>2026-10-11</P_1>
+		<P_2>FV/2026/10/048</P_2>
+		<P_13_11>1500.00</P_13_11>
+		<P_15>1500.00</P_15>
+		<Adnotacje>
+			<P_16>2</P_16>
+			<P_17>2</P_17>
+			<P_18>2</P_18>
+			<P_18A>2</P_18A>
+			<Zwolnienie>
+				<P_19N>1</P_19N>
+			</Zwolnienie>
+			<NoweSrodkiTransportu>
+				<P_22N>1</P_22N>
+			</NoweSrodkiTransportu>
+			<P_23>2</P_23>
+			<PMarzy>
+				<P_PMarzy>1</P_PMarzy>
+				<P_PMarzy_3_1>1</P_PMarzy_3_1>
+			</PMarzy>
+		</Adnotacje>
+		<RodzajFaktury>VAT</RodzajFaktury>
+		<FaWiersz>
+			<NrWierszaFa>1</NrWierszaFa>
+			<P_7>Fotel używany, dąb</P_7>
+			<P_8A>szt.</P_8A>
+			<P_8B>1</P_8B>
+			<P_9B>1500</P_9B>
+			<P_11A>1500.00</P_11A>
+		</FaWiersz>
+	</Fa>
+</Faktura>

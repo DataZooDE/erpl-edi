@@ -95,6 +95,10 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 //! A CreditNote's lines are cac:CreditNoteLine with cbc:CreditedQuantity.
 Invoice MapUblInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings, const ParseContext *cancel = nullptr);
 
+//! KSeF FA(3) (Faktura, namespace http://crd.gov.pl/wzor/2025/06/25/13775/) -> Invoice (ADR 0009 decisions 1-4, 7-9).
+//! FA(3) data without an EN 16931 term goes to Invoice::ksef and the nested ksef fields. Another root is map.root.
+Invoice MapKsefInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings, const ParseContext *cancel = nullptr);
+
 //! EDIFACT INVOIC (any directory D93A..D20B, EANCOM) and X12 810 (ADR 0006, decision 8). Values by segment group and
 //! qualifier; segments present and not read are reported once per tag and qualifier (map.not_carried).
 Invoice MapEdifactInvoic(const EdiInterchange &interchange, const EdiMessage &message, std::vector<Diagnostic> &warnings);

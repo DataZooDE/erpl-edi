@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written (ADR 0009 "Tests"): a ZAL (advance of 1 230.00 on an order of 6 150.00), no lines,
+     the rate only in Zamowienie/P_12Z. Not produced by erpl_edi. -->
+<Faktura xmlns="http://crd.gov.pl/wzor/2025/06/25/13775/">
+	<Naglowek>
+		<KodFormularza kodSystemowy="FA (3)" wersjaSchemy="1-0E">FA</KodFormularza>
+		<WariantFormularza>3</WariantFormularza>
+		<DataWytworzeniaFa>2026-10-02T08:30:00Z</DataWytworzeniaFa>
+		<SystemInfo>handwritten</SystemInfo>
+	</Naglowek>
+	<Podmiot1>
+		<DaneIdentyfikacyjne>
+			<NIP>1111111111</NIP>
+			<Nazwa>Tekstylia Domowe Sp. z o.o.</Nazwa>
+		</DaneIdentyfikacyjne>
+		<Adres>
+			<KodKraju>PL</KodKraju>
+			<AdresL1>ul. Lniana 4</AdresL1>
+			<AdresL2>90-001 Łódź</AdresL2>
+		</Adres>
+	</Podmiot1>
+	<Podmiot2>
+		<DaneIdentyfikacyjne>
+			<NIP>2222222222</NIP>
+			<Nazwa>Hotel Pod Lipami</Nazwa>
+		</DaneIdentyfikacyjne>
+		<Adres>
+			<KodKraju>PL</KodKraju>
+			<AdresL1>ul. Lipowa 7</AdresL1>
+			<AdresL2>30-002 Kraków</AdresL2>
+		</Adres>
+		<JST>2</JST>
+		<GV>2</GV>
+	</Podmiot2>
+	<Fa>
+		<KodWaluty>PLN</KodWaluty>
+		<P_1>2026-08-10</P_1>
+		<P_2>FZ/2026/08/004</P_2>
+		<P_6>2026-08-08</P_6>
+		<P_13_1>1000.00</P_13_1>
+		<P_14_1>230.00</P_14_1>
+		<P_15>1230.00</P_15>
+		<Adnotacje>
+			<P_16>2</P_16>
+			<P_17>2</P_17>
+			<P_18>2</P_18>
+			<P_18A>2</P_18A>
+			<Zwolnienie>
+				<P_19N>1</P_19N>
+			</Zwolnienie>
+			<NoweSrodkiTransportu>
+				<P_22N>1</P_22N>
+			</NoweSrodkiTransportu>
+			<P_23>2</P_23>
+			<PMarzy>
+				<P_PMarzyN>1</P_PMarzyN>
+			</PMarzy>
+		</Adnotacje>
+		<RodzajFaktury>ZAL</RodzajFaktury>
+		<Platnosc>
+			<Zaplacono>1</Zaplacono>
+			<DataZaplaty>2026-08-08</DataZaplaty>
+			<FormaPlatnosci>6</FormaPlatnosci>
+		</Platnosc>
+		<Zamowienie>
+			<WartoscZamowienia>6150.00</WartoscZamowienia>
+			<ZamowienieWiersz>
+				<NrWierszaZam>1</NrWierszaZam>
+				<P_7Z>Zasłony na wymiar, 40 okien</P_7Z>
+				<P_8AZ>kpl.</P_8AZ>
+				<P_8BZ>1</P_8BZ>
+				<P_9AZ>5000</P_9AZ>
+				<P_11NettoZ>5000.00</P_11NettoZ>
+				<P_11VatZ>1150.00</P_11VatZ>
+				<P_12Z>23</P_12Z>
+			</ZamowienieWiersz>
+		</Zamowienie>
+	</Fa>
+</Faktura>

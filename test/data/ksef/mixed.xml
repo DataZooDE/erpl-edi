@@ -1,0 +1,241 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written (ADR 0009 "Tests"): a domestic invoice over four buckets (23, 8, 5, zw), an annex-15 line over
+     15 000 PLN gross (split payment), Podmiot3 in four roles, a tax representative, a prepayment deducted in
+     Rozliczenie, notes, references and a factor account. Not produced by erpl_edi. -->
+<Faktura xmlns="http://crd.gov.pl/wzor/2025/06/25/13775/">
+	<Naglowek>
+		<KodFormularza kodSystemowy="FA (3)" wersjaSchemy="1-0E">FA</KodFormularza>
+		<WariantFormularza>3</WariantFormularza>
+		<DataWytworzeniaFa>2026-10-12T14:05:09Z</DataWytworzeniaFa>
+		<SystemInfo>handwritten</SystemInfo>
+	</Naglowek>
+	<Podmiot1>
+		<PrefiksPodatnika>PL</PrefiksPodatnika>
+		<NrEORI>PL111111111100000</NrEORI>
+		<DaneIdentyfikacyjne>
+			<NIP>1111111111</NIP>
+			<Nazwa>Tekstylia Domowe Sp. z o.o.</Nazwa>
+		</DaneIdentyfikacyjne>
+		<Adres>
+			<KodKraju>PL</KodKraju>
+			<AdresL1>ul. Marszałkowska 10/12</AdresL1>
+			<AdresL2>00-590 Warszawa</AdresL2>
+		</Adres>
+		<DaneKontaktowe>
+			<Email>faktury@tekstylia.example</Email>
+			<Telefon>+48221234567</Telefon>
+		</DaneKontaktowe>
+	</Podmiot1>
+	<Podmiot2>
+		<NrEORI>PL222222222200000</NrEORI>
+		<DaneIdentyfikacyjne>
+			<NIP>2222222222</NIP>
+			<Nazwa>Hotel Pod Lipami</Nazwa>
+		</DaneIdentyfikacyjne>
+		<Adres>
+			<KodKraju>PL</KodKraju>
+			<AdresL1>ul. Lipowa 7</AdresL1>
+			<AdresL2>skr. poczt. 12, 31-001 Kraków</AdresL2>
+		</Adres>
+		<DaneKontaktowe>
+			<Email>ksiegowosc@podlipami.example</Email>
+		</DaneKontaktowe>
+		<NrKlienta>K-0042</NrKlienta>
+		<IDNabywcy>HPL-1</IDNabywcy>
+		<JST>2</JST>
+		<GV>2</GV>
+	</Podmiot2>
+	<Podmiot3>
+		<DaneIdentyfikacyjne>
+			<NIP>4444444444</NIP>
+			<Nazwa>Faktoring Polska S.A.</Nazwa>
+		</DaneIdentyfikacyjne>
+		<Adres>
+			<KodKraju>PL</KodKraju>
+			<AdresL1>al. Jerozolimskie 100</AdresL1>
+			<AdresL2>00-807 Warszawa</AdresL2>
+		</Adres>
+		<Rola>1</Rola>
+	</Podmiot3>
+	<Podmiot3>
+		<DaneIdentyfikacyjne>
+			<KodUE>CZ</KodUE>
+			<NrVatUE>12345678</NrVatUE>
+			<Nazwa>Hotely Praha s.r.o.</Nazwa>
+		</DaneIdentyfikacyjne>
+		<Adres>
+			<KodKraju>CZ</KodKraju>
+			<AdresL1>Václavské náměstí 1</AdresL1>
+			<AdresL2>11-000 Praha 1</AdresL2>
+		</Adres>
+		<Rola>6</Rola>
+	</Podmiot3>
+	<Podmiot3>
+		<IDNabywcy>HPL-2</IDNabywcy>
+		<DaneIdentyfikacyjne>
+			<NIP>3333333333</NIP>
+			<Nazwa>Pensjonat Pod Lipami</Nazwa>
+		</DaneIdentyfikacyjne>
+		<Rola>4</Rola>
+		<Udzial>50</Udzial>
+		<NrKlienta>K-0043</NrKlienta>
+	</Podmiot3>
+	<Podmiot3>
+		<DaneIdentyfikacyjne>
+			<BrakID>1</BrakID>
+			<Nazwa>Biuro Rachunkowe Lipa</Nazwa>
+		</DaneIdentyfikacyjne>
+		<RolaInna>1</RolaInna>
+		<OpisRoli>Biuro rachunkowe nabywcy</OpisRoli>
+	</Podmiot3>
+	<PodmiotUpowazniony>
+		<DaneIdentyfikacyjne>
+			<NIP>5555555555</NIP>
+			<Nazwa>Przedstawiciel Podatkowy Sp. z o.o.</Nazwa>
+		</DaneIdentyfikacyjne>
+		<Adres>
+			<KodKraju>PL</KodKraju>
+			<AdresL1>ul. Podatkowa 5</AdresL1>
+			<AdresL2>02-001 Warszawa</AdresL2>
+		</Adres>
+		<RolaPU>3</RolaPU>
+	</PodmiotUpowazniony>
+	<Fa>
+		<KodWaluty>PLN</KodWaluty>
+		<P_1>2026-10-12</P_1>
+		<P_1M>Warszawa</P_1M>
+		<P_2>FV/2026/10/050</P_2>
+		<WZ>WZ/2026/10/77</WZ>
+		<OkresFa>
+			<P_6_Od>2026-10-01</P_6_Od>
+			<P_6_Do>2026-10-10</P_6_Do>
+		</OkresFa>
+		<P_13_1>12000.00</P_13_1>
+		<P_14_1>2760.00</P_14_1>
+		<P_13_2>800.00</P_13_2>
+		<P_14_2>64.00</P_14_2>
+		<P_13_3>200.00</P_13_3>
+		<P_14_3>10.00</P_14_3>
+		<P_13_7>500.00</P_13_7>
+		<P_15>16334.00</P_15>
+		<Adnotacje>
+			<P_16>2</P_16>
+			<P_17>2</P_17>
+			<P_18>2</P_18>
+			<P_18A>1</P_18A>
+			<Zwolnienie>
+				<P_19>1</P_19>
+				<P_19A>art. 43 ust. 1 pkt 29 lit. c ustawy</P_19A>
+			</Zwolnienie>
+			<NoweSrodkiTransportu>
+				<P_22N>1</P_22N>
+			</NoweSrodkiTransportu>
+			<P_23>2</P_23>
+			<PMarzy>
+				<P_PMarzyN>1</P_PMarzyN>
+			</PMarzy>
+		</Adnotacje>
+		<RodzajFaktury>VAT</RodzajFaktury>
+		<FP>1</FP>
+		<DodatkowyOpis>
+			<Klucz>Uwagi</Klucz>
+			<Wartosc>Dostawa w dwóch partiach</Wartosc>
+		</DodatkowyOpis>
+		<DodatkowyOpis>
+			<NrWiersza>2</NrWiersza>
+			<Klucz>Kolor nici</Klucz>
+			<Wartosc>granatowy</Wartosc>
+		</DodatkowyOpis>
+		<FaWiersz>
+			<NrWierszaFa>1</NrWierszaFa>
+			<UU_ID>A-1</UU_ID>
+			<P_6A>2026-10-03</P_6A>
+			<P_7>Tkanina obiciowa</P_7>
+			<Indeks>TK-OB-140</Indeks>
+			<PKWiU>13.20.4</PKWiU>
+			<P_8A>m</P_8A>
+			<P_8B>100</P_8B>
+			<P_9A>120</P_9A>
+			<P_11>12000.00</P_11>
+			<P_12>23</P_12>
+			<P_12_Zal_15>1</P_12_Zal_15>
+			<GTU>GTU_06</GTU>
+		</FaWiersz>
+		<FaWiersz>
+			<NrWierszaFa>2</NrWierszaFa>
+			<P_7>Szycie zasłon</P_7>
+			<P_8A>h</P_8A>
+			<P_8B>10</P_8B>
+			<P_9A>85</P_9A>
+			<P_10>50</P_10>
+			<P_11>800.00</P_11>
+			<P_12>8</P_12>
+		</FaWiersz>
+		<FaWiersz>
+			<NrWierszaFa>3</NrWierszaFa>
+			<P_7>Katalog wzorów (książka)</P_7>
+			<CN>4901 99 00</CN>
+			<P_8A>szt.</P_8A>
+			<P_8B>4</P_8B>
+			<P_9A>50</P_9A>
+			<P_11>200.00</P_11>
+			<P_12>5</P_12>
+		</FaWiersz>
+		<FaWiersz>
+			<NrWierszaFa>4</NrWierszaFa>
+			<P_7>Szkolenie z konserwacji tkanin</P_7>
+			<P_8A>usł.</P_8A>
+			<P_8B>1</P_8B>
+			<P_9A>500</P_9A>
+			<P_11>500.00</P_11>
+			<P_12>zw</P_12>
+		</FaWiersz>
+		<Rozliczenie>
+			<Obciazenia>
+				<Kwota>25.00</Kwota>
+				<Powod>Opłata za transport</Powod>
+			</Obciazenia>
+			<SumaObciazen>25.00</SumaObciazen>
+			<Odliczenia>
+				<Kwota>1000.00</Kwota>
+				<Powod>Zapłacono wcześniej (BT-113)</Powod>
+			</Odliczenia>
+			<SumaOdliczen>1000.00</SumaOdliczen>
+			<DoZaplaty>15359.00</DoZaplaty>
+		</Rozliczenie>
+		<Platnosc>
+			<TerminPlatnosci>
+				<Termin>2026-11-12</Termin>
+			</TerminPlatnosci>
+			<FormaPlatnosci>6</FormaPlatnosci>
+			<RachunekBankowy>
+				<NrRB>61109010140000071219812874</NrRB>
+				<SWIFT>WBKPPLPP</SWIFT>
+				<NazwaBanku>Bank Testowy S.A.</NazwaBanku>
+			</RachunekBankowy>
+			<RachunekBankowyFaktora>
+				<NrRB>27114020040000300201355387</NrRB>
+				<NazwaBanku>Bank Faktora S.A.</NazwaBanku>
+			</RachunekBankowyFaktora>
+			<Skonto>
+				<WarunkiSkonta>zapłata w 7 dni</WarunkiSkonta>
+				<WysokoscSkonta>2%</WysokoscSkonta>
+			</Skonto>
+		</Platnosc>
+		<WarunkiTransakcji>
+			<Umowy>
+				<DataUmowy>2026-01-05</DataUmowy>
+				<NrUmowy>UM/2026/7</NrUmowy>
+			</Umowy>
+			<Zamowienia>
+				<DataZamowienia>2026-09-28</DataZamowienia>
+				<NrZamowienia>ZAM/2026/118</NrZamowienia>
+			</Zamowienia>
+		</WarunkiTransakcji>
+	</Fa>
+	<Stopka>
+		<Informacje>
+			<StopkaFaktury>Sąd Rejonowy dla m.st. Warszawy, KRS 0000099999, kapitał zakładowy 50 000 zł</StopkaFaktury>
+		</Informacje>
+	</Stopka>
+</Faktura>
