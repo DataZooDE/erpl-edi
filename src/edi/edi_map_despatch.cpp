@@ -2,6 +2,7 @@
 // found by segment group and qualifier, as for INVOIC and 810 (ADR 0006, decision 8). A quantity is never split by the
 // reader (decision 8): a line whose packages cannot be told keeps its full quantity once, with the candidates.
 #include "edi_map_despatch.hpp"
+#include "edi_decimal.hpp"
 
 #include "edi_groups.hpp"
 #include "edi_map_common.hpp"
@@ -176,9 +177,11 @@ std::string Listed(const std::vector<std::string> &ids) {
 	return ids.size() > 5 ? out + ", ... (" + std::to_string(ids.size()) + " in all)" : out;
 }
 
-std::string SplitText(const DespatchLine &l, const std::string &what) {
-	return "the quantity " + l.quantity + " of line " + l.id + " cannot be split over " + what + " " +
-	       Listed(l.package_ids) + ": package_id is empty and package_ids lists them, the quantity is kept once";
+std::string SplitText(const DespatchLine &l, const std::string &what, const std::string &source = std::string()) {
+	auto qty = l.quantity.empty() ? std::string("line ") + l.id + " has no quantity and"
+	                              : "the quantity " + l.quantity + source + " of line " + l.id;
+	return qty + " cannot be split over " + what + " " + Listed(l.package_ids) +
+	       ": package_id is empty and package_ids lists them" + (l.quantity.empty() ? "" : ", the quantity is kept once");
 }
 
 //! A mark of a package: an SSCC (when the qualifier says so and the value is one) or another mark. `warn(severity,
@@ -501,12 +504,13 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 				}
 			}
 		}
-		auto add_line = [&](DespatchLine l, const std::vector<std::string> &candidates, size_t at) {
+		auto add_line = [&](DespatchLine l, const std::vector<std::string> &candidates, size_t at,
+		                    const std::string &source = std::string()) {
 			if (l.id.empty()) {
 				l.id = std::to_string(d.lines.size() + 1);
 			}
 			if (packages.Assign(l, candidates)) {
-				ctx.Warn(at, SplitText(l, "the packages"), "map.value");
+				ctx.Warn(at, SplitText(l, "the packages", source), "map.value");
 			}
 			d.lines.push_back(std::move(l));
 		};
@@ -514,6 +518,34 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 		for (auto k : below) {
 			auto pack_sn1 = ptree.nodes[k].group->Segments(m, "SN1");
 			split_known = split_known && !pack_sn1.empty() && ctx.msg.Seg(pack_sn1[0]).Has(1);
+		}
+		// decision 8: the packs' SN1 must add up to the item's SN1 (same unit); otherwise the item's quantity is kept
+		// once with the split unknown, and map.totals names both numbers (user decision 2026-12-16)
+		if (split_known && !base.quantity.empty()) {
+			Decimal item, sum;
+			bool comparable = Decimal::Parse(base.quantity, item);
+			for (auto k : below) {
+				auto ps = ctx.msg.Seg(ptree.nodes[k].group->Segments(m, "SN1")[0]);
+				Decimal q;
+				auto unit = std::string(ps.Get(2));
+				comparable = comparable && Decimal::Parse(ctx.Number(kNone, ps.Get(1)), q) &&
+				             (unit.empty() || unit == base.unit_source);
+				sum = sum + q;
+			}
+			if (!comparable || item != sum) {
+				std::vector<std::string> candidates;
+				for (auto k : below) {
+					ctx.Use(ptree.nodes[k].group->Segments(m, "SN1")[0]);
+					candidates.push_back(package_id[k]);
+				}
+				ctx.Warn(qty_at,
+				         "the item's SN1 says " + base.quantity + " " + base.unit_source + " but the SN1 of its packs " +
+				             Listed(candidates) + " add up to " + (comparable ? sum.ToString() : "a different quantity") +
+				             ": the item's quantity is kept once and the split is unknown",
+				         "map.totals");
+				add_line(base, candidates, qty_at);
+				continue;
+			}
 		}
 		if (split_known) {
 			for (auto k : below) {
@@ -531,10 +563,27 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 			}
 		} else if (!below.empty()) {
 			std::vector<std::string> candidates;
+			std::string source;
+			Decimal sum;
+			bool summed = base.quantity.empty();
 			for (auto k : below) {
 				candidates.push_back(package_id[k]);
+				auto pack_sn1 = ptree.nodes[k].group->Segments(m, "SN1");
+				if (base.quantity.empty() && !pack_sn1.empty()) { // no item SN1: the packs that have one count
+					auto ps = ctx.Use(pack_sn1[0]);
+					Decimal q;
+					summed = summed && Decimal::Parse(ctx.Number(pack_sn1[0], ps.Get(1)), q);
+					sum = sum + q;
+					if (base.unit_source.empty()) {
+						X12MappedUnit(ctx, pack_sn1[0], std::string(ps.Get(2)), base.unit, base.unit_source, warned_units);
+					}
+					source = " (the sum of the packs' SN1; the item has no SN1)";
+				}
 			}
-			add_line(base, candidates, qty_at);
+			if (!source.empty() && summed) {
+				base.quantity = sum.ToString();
+			}
+			add_line(base, candidates, qty_at, source);
 		} else {
 			std::vector<std::string> candidates;
 			if (pack_above[i] != kNone) {

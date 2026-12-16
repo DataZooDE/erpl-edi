@@ -118,7 +118,9 @@ Each line points at its innermost package (`package_id`), lists the path to the 
 (`package_path`) and carries the SSCCs of the nearest package on that path that has any (`ssccs`): a carton
 without an SSCC shows its pallet's. When a quantity is spread over several packages in an unknown split, the
 reader never splits it: `package_id` is NULL, `package_ids` lists the candidates and a `map.value` warning
-names them.
+names them. In an X12 856 whose item has its own SN1 above packs with theirs, the packs' quantities
+must add up to the item's: otherwise the item's quantity is kept once, the split is unknown and `map.totals`
+names both numbers. An item without SN1 takes the sum of its packs' SN1.
 
 The ASN inbox, one row per line with its SSCCs:
 
