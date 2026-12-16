@@ -108,6 +108,17 @@ ORDER BY ALL;
 
 `IS DISTINCT FROM` keeps the lines without a status; `<> 'accepted'` would drop them.
 
+`unnest(lines)` drops a confirmation without lines, and a rejection often has none (stupidedi's rejected X358:
+`BAK*11*RJ*XX-1234`, no PO1). Ask at the header first:
+
+```sql
+SELECT filename, order_reference, response, response_code_source
+FROM read_order_response(['test/data/committed/stupidedi/004010__X358__basic-po-ack-rejected.edi',
+                          'test/data/committed/stupidedi/004010__X358__basic-po-ack-accepted.edi'])
+WHERE response IS DISTINCT FROM 'accepted'
+ORDER BY ALL;
+```
+
 ## Despatch advices: packages and lines
 
 `packages` is a flat list. Each package has `id`, `parent_id` and `depth` (1 is outermost). `level` is a
@@ -171,18 +182,30 @@ WHERE sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexib
 GROUP BY ALL ORDER BY ALL;
 ```
 
-What the recipe left out: the same FROM, `NOT` the WHERE. Here: the seven flexible periods of the
-stupidedi 830.
+What the recipe left out: compute its condition once as `eligible`; the demand is `eligible IS TRUE`, the
+rest `eligible IS NOT TRUE`. `NOT (...)` would lose the lines whose condition is NULL (an unknown BFR05
+gives `quantity_basis` NULL, an FST without end date a NULL `end_date`), so included + left out would no
+longer be every line. Here: the seven flexible periods of the stupidedi 830, and the two lines of a
+hand-written 830 with BFR05 `Z`, one of them without end date.
 
 ```sql
 WITH l AS (SELECT unnest(it.schedule) AS sl
            FROM (SELECT unnest(items) AS it
                  FROM read_delivery_schedule(['test/data/committed/pyedi830/test_edi_830_forecast.edi',
-                                              'test/data/committed/stupidedi/004010__PS830__pass__1.edi'])))
-SELECT sl.period_type, sl.quantity_basis, sl.unit, count(*) AS lines, sum(sl.quantity) AS quantity
-FROM l
-WHERE NOT (sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
-           AND sl.period.end_date >= sl.period.start_date AND sl.period.end_date - sl.period.start_date <= 7)
+                                              'test/data/committed/stupidedi/004010__PS830__pass__1.edi',
+                                              'test/data/edi_edge/830_unknown_basis.x12']))),
+     e AS (SELECT sl, sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
+                      AND sl.period.end_date >= sl.period.start_date
+                      AND sl.period.end_date - sl.period.start_date <= 7 AS eligible
+           FROM l)
+SELECT CASE WHEN sl.period.start_date IS NULL OR sl.period.end_date IS NULL THEN 'no period dates'
+            WHEN sl.quantity_basis IS NULL THEN 'no quantity_basis'
+            WHEN sl.quantity_basis <> 'discrete' THEN sl.quantity_basis
+            WHEN sl.period_type IN ('month', 'flexible') THEN sl.period_type
+            ELSE 'not a period of at most seven days' END AS reason,
+       sl.unit, count(*) AS lines, sum(sl.quantity) AS quantity
+FROM e
+WHERE eligible IS NOT TRUE
 GROUP BY ALL ORDER BY ALL;
 ```
 

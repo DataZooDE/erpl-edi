@@ -38,14 +38,22 @@ SELECT sl FROM (SELECT unnest(it.schedule) AS sl
                                                    'test/data/committed/stupidedi/004010__PS830__pass__1.edi',
                                                    'test/data/edi_edge/830_unknown_basis.x12'])));
 
-SELECT CASE WHEN (SELECT count(*) FROM forecast_lines
-                  WHERE sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
-                    AND sl.period.end_date >= sl.period.start_date AND sl.period.end_date - sl.period.start_date <= 7)
-                 + (SELECT count(*) FROM forecast_lines
-                    WHERE NOT (sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
-                               AND sl.period.end_date >= sl.period.start_date
-                               AND sl.period.end_date - sl.period.start_date <= 7))
-                 = (SELECT count(*) FROM forecast_lines)
+-- the week recipe's predicate, computed once: IS TRUE is the demand, IS NOT TRUE what it left out (a NULL
+-- predicate is left out, never lost), with the reason
+CREATE TABLE eligible AS
+SELECT sl, sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
+           AND sl.period.end_date >= sl.period.start_date AND sl.period.end_date - sl.period.start_date <= 7 AS eligible,
+       CASE WHEN sl.period.start_date IS NULL OR sl.period.end_date IS NULL THEN 'no period dates'
+            WHEN sl.quantity_basis IS NULL THEN 'no quantity_basis'
+            WHEN sl.quantity_basis <> 'discrete' THEN sl.quantity_basis
+            WHEN sl.period_type IN ('month', 'flexible') THEN sl.period_type
+            ELSE 'not a period of at most seven days' END AS reason
+FROM forecast_lines;
+
+SELECT CASE WHEN (SELECT count(*) FROM eligible WHERE eligible IS TRUE)
+                 + (SELECT count(*) FROM eligible WHERE eligible IS NOT TRUE) = (SELECT count(*) FROM forecast_lines)
+             AND (SELECT list(reason ORDER BY reason) FROM eligible WHERE eligible IS NOT TRUE AND reason LIKE 'no %')
+                 = ['no period dates', 'no quantity_basis']
             THEN 'PASS 830 included + left out = every line' ELSE error('FAIL 830 left out is no complement') END;
 
 -- stupidedi X358 rejected: BAK*11*RJ*XX-1234 has no PO1 line, so only a header-level query finds it

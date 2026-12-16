@@ -127,8 +127,11 @@ read_invoice(getvariable('new_files'), ignore_errors := true, allow_empty := tru
 Each class has its own reader with the arguments and fixed columns of `read_invoice`. Units are UN/ECE Rec 20,
 with the code as written in `unit_source` (X12 EA becomes C62, CA becomes XCS). Order confirmations: `response`
 is accepted, rejected or conditionally_accepted; an X12 855 line without ACK has `line_status` NULL (silence is
-not acceptance), so filter with `IS DISTINCT FROM 'accepted'`. Forecasts keep quantities as written: never sum
-`period_total`, and use guide 08's week recipe, which leaves monthly, flexible and cumulative periods out.
+not acceptance), so filter with `IS DISTINCT FROM 'accepted'`. `unnest(lines)` drops a confirmation without lines,
+and a rejection often has none: ask `WHERE response IS DISTINCT FROM 'accepted'` at the header first. Forecasts keep
+quantities as written: never sum `period_total`, and use guide 08's week recipe, which leaves monthly, flexible and
+cumulative periods out; for what it left out use `eligible IS NOT TRUE`, never `NOT (...)`, which loses the lines
+whose condition is NULL.
 
 ```sql
 SELECT order_reference, response, l.order_line_id, l.line_status, l.status_detail

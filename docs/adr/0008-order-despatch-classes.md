@@ -81,11 +81,14 @@ FROM l
 WHERE sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
   AND sl.period.end_date >= sl.period.start_date AND sl.period.end_date - sl.period.start_date <= 7
 GROUP BY ALL ORDER BY ALL;
--- and what that recipe left out (guide 08): the same FROM, NOT (the WHERE), grouped by period_type, quantity_basis, unit
+-- and what that recipe left out (guide 08): its condition once as `eligible`, then WHERE eligible IS NOT TRUE (NOT (...)
+-- would lose the lines whose condition is NULL), with a reason per line; included + left out = every line
 
 -- order confirmations: which lines did the supplier not simply accept?
 SELECT number, order_reference, response, l.order_line_id, l.line_status, l.status_detail, l.quantity
 FROM read_order_response('inbox/**'), unnest(lines) AS u(l) WHERE l.line_status IS DISTINCT FROM 'accepted';
+-- unnest drops a confirmation without lines (a rejection often has none): ask at the header first
+SELECT filename, order_reference, response FROM read_order_response('inbox/**') WHERE response IS DISTINCT FROM 'accepted';
 
 -- every class through one door, as for invoices
 SELECT filename, class, format, status FROM read_document('inbox/**');
