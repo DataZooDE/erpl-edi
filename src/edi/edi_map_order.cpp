@@ -189,7 +189,7 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 				auto ds = ctx.Use(t);
 				ref.date = EdiDate(ds.Get(0, 1), ds.Get(0, 2));
 			}
-			o.references.push_back(std::move(ref));
+			o.document_references.push_back(std::move(ref));
 		}
 	}
 	for (auto *c : tree.Children("CUX")) {
@@ -272,7 +272,7 @@ void ReadX12OrderHeader(const EdiGroup &tree, EdiCtx &ctx, Header &h, std::strin
 		if (s.Get(0) == "CT") {
 			Take(contract, std::string(s.Get(1)), ctx, i, "the contract reference");
 		} else {
-			h.references.push_back({std::string(s.Get(0)), std::string(s.Get(1)), std::string()});
+			h.document_references.push_back({std::string(s.Get(0)), std::string(s.Get(1)), std::string()});
 		}
 	}
 	for (auto i : tree.Segments(m, "FOB")) {
@@ -286,7 +286,7 @@ void ReadX12OrderHeader(const EdiGroup &tree, EdiCtx &ctx, Header &h, std::strin
 			requested = OneDay(X12Date(s.Get(1)));
 		} else {
 			ctx.Use(i);
-			h.references.push_back({std::string(s.Get(0)), std::string(), X12Date(s.Get(1))});
+			h.document_references.push_back({std::string(s.Get(0)), std::string(), X12Date(s.Get(1))});
 		}
 	}
 	for (auto i : tree.Segments(m, "NTE")) {
@@ -314,7 +314,7 @@ Order MapX12Order850(const EdiInterchange &ic, const EdiMessage &m, std::vector<
 		Take(o.number, std::string(s.Get(2)), ctx, i, "the order number");
 		Take(o.issue_date, X12Date(s.Get(4)), ctx, i, "the order date");
 		if (s.Has(3)) {
-			o.references.push_back({"RL", std::string(s.Get(3)), std::string()}); // the release number
+			o.document_references.push_back({"RL", std::string(s.Get(3)), std::string()}); // the release number
 		}
 	}
 	PartyList parties;
@@ -543,12 +543,12 @@ protected:
 		    {"ProjectReference", "project"}};
 		for (auto &r : refs) {
 			for (auto *n : CacAll(&root_, r.first)) {
-				h.references.push_back({r.second, Cbc(n, "ID"), std::string()});
+				h.document_references.push_back({r.second, Cbc(n, "ID"), std::string()});
 			}
 		}
 		for (auto *n : CacAll(&root_, "AdditionalDocumentReference")) {
 			auto code = Cbc(n, "DocumentTypeCode");
-			h.references.push_back({code.empty() ? "additional" : code, Cbc(n, "ID"), std::string()});
+			h.document_references.push_back({code.empty() ? "additional" : code, Cbc(n, "ID"), std::string()});
 		}
 	}
 	static Party PartyIn(const XmlNode *parent, const char *role) {

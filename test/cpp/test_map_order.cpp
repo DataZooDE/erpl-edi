@@ -159,7 +159,7 @@ TEST_CASE("850 in staedi's dual file: S115921858 with four PO1 lines in C62 [EA]
 	CHECK(o.issue_date == "040317"); // six digits: kept as written
 	// REF*PD*040209, REF*MU*0.3492, REF*WH*24 and BEG04 (the release)
 	bool pd = false;
-	for (auto &ref : o.references) {
+	for (auto &ref : o.document_references) {
 		pd = pd || (ref.type_code == "PD" && ref.id == "040209");
 	}
 	CHECK(pd);
@@ -406,7 +406,7 @@ TEST_CASE("UBL OrderChange: Change-1 and sc2 carry the change codes 3, 4 and 2",
 	CHECK(c1.totals.tax_inclusive == "600");
 	// QuotationDocumentReference/ID QuoteID123
 	bool quote = false;
-	for (auto &ref : c1.references) {
+	for (auto &ref : c1.document_references) {
 		quote = quote || ref.id == "QuoteID123";
 	}
 	CHECK(quote);

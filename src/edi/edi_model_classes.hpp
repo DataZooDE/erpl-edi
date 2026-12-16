@@ -35,7 +35,7 @@ struct Header {
 	Envelope envelope;
 	std::string specification_id, business_process, type_code, number, issue_date, issue_time, currency;
 	std::vector<Note> notes;
-	std::vector<Reference> references;
+	std::vector<Reference> document_references; // not "references": a reserved word in SQL
 	std::vector<OtherParty> other_parties;
 };
 

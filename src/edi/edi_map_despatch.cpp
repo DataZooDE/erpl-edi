@@ -285,7 +285,7 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 				// an expiry date belongs to the item level
 				ctx.Use(i);
 			} else {
-				d.references.push_back({std::string(q), std::string(), X12Date(s.Get(1))});
+				d.document_references.push_back({std::string(q), std::string(), X12Date(s.Get(1))});
 			}
 		}
 	};
@@ -578,7 +578,7 @@ DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, s
 		} else if (q == "132") {
 			Take(d.shipment.estimated_delivery.end_date, date, ctx, i, "the estimated arrival date");
 		} else {
-			d.references.push_back({std::string(q), std::string(), date});
+			d.document_references.push_back({std::string(q), std::string(), date});
 		}
 	}
 	if (d.shipment.estimated_delivery.end_date.empty()) {
@@ -625,7 +625,7 @@ DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, s
 				auto ds = ctx.Use(t);
 				ref.date = EdiDate(ds.Get(0, 1), ds.Get(0, 2));
 			}
-			d.references.push_back(std::move(ref));
+			d.document_references.push_back(std::move(ref));
 		}
 	}
 	Roles roles;
@@ -811,7 +811,7 @@ public:
 		}
 		d.order_reference = Cbc(Cac(&root_, "OrderReference"), "ID");
 		for (auto *r : CacAll(&root_, "AdditionalDocumentReference")) {
-			d.references.push_back({Cbc(r, "DocumentTypeCode"), Cbc(r, "ID"), std::string()});
+			d.document_references.push_back({Cbc(r, "DocumentTypeCode"), Cbc(r, "ID"), std::string()});
 		}
 		d.supplier = PartyOf(Cac(Cac(&root_, "DespatchSupplierParty"), "Party"));
 		auto *customer = Cac(&root_, "DeliveryCustomerParty");
@@ -838,7 +838,7 @@ public:
 			d.shipment.handling_unit_count = Cbc(sh, "TotalTransportHandlingUnitQuantity");
 			auto *cons = Cac(sh, "Consignment");
 			if (cons != nullptr && !Cbc(cons, "ID").empty()) {
-				d.references.push_back({"CN", Cbc(cons, "ID"), std::string()});
+				d.document_references.push_back({"CN", Cbc(cons, "ID"), std::string()});
 			}
 			auto *carrier = Cac(cons, "CarrierParty");
 			d.shipment.carrier_name = Cbc(Cac(carrier, "PartyName"), "Name");

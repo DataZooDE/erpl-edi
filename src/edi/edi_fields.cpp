@@ -122,11 +122,11 @@ const FieldTable &ItemInstanceFields() {
 	return t;
 }
 
-//! The fields every class begins with (decision 4).
+//! The fields every class begins with (decision 4), without the envelope, which every class has last (as
+//! read_invoice): HeaderEnvelopeFields.
 const FieldTable &HeaderFields() {
 	static const FieldTable t =
 	    FieldsOf<Header>()
-	        .Obj("envelope", &Header::envelope, EnvelopeFields(), "Sender and receiver of the transmission (EDIFACT UNB, X12 ISA). NULL for XML documents, which have no envelope")
 	        .Str("specification_id", &Header::specification_id, "Rules the document says it follows, e.g. the Peppol customization id")
 	        .Str("business_process", &Header::business_process, "Business process the document belongs to, e.g. the Peppol profile")
 	        .Str("type_code", &Header::type_code, "Document type or purpose as written: UBL type code, EDIFACT BGM 1001, X12 purpose code")
@@ -135,8 +135,16 @@ const FieldTable &HeaderFields() {
 	        .Str("issue_time", &Header::issue_time, "Time of the document as HH:MM or HH:MM:SS, as written")
 	        .Str("currency", &Header::currency, "Currency of the amounts, ISO 4217")
 	        .List("notes", &Header::notes, NoteFields(), "Free text of the document")
-	        .List("references", &Header::references, ReferenceFields(), "Other documents the document refers to")
+	        .List("document_references", &Header::document_references, ReferenceFields(), "Other documents the document refers to")
 	        .List("other_parties", &Header::other_parties, OtherPartyFields(), "Parties in a role the class has no column for")
+	        .Build();
+	return t;
+}
+
+const FieldTable &HeaderEnvelopeFields() {
+	static const FieldTable t =
+	    FieldsOf<Header>()
+	        .Obj("envelope", &Header::envelope, EnvelopeFields(), "Sender and receiver of the transmission (EDIFACT UNB, X12 ISA). NULL for XML documents, which have no envelope")
 	        .Build();
 	return t;
 }
@@ -277,6 +285,7 @@ const FieldTable &DespatchAdviceFields() {
 	        .Obj("shipment", &DespatchAdvice::shipment, ShipmentFields(), "Carrier, transport and dates of the shipment")
 	        .List("packages", &DespatchAdvice::packages, PackageFields(), "Packages (pallets, cartons) as a flat list; parent_id links them into a tree")
 	        .List("lines", &DespatchAdvice::lines, DespatchLineFields(), "Despatched articles, one row per article and package where the split is known", "1..n")
+	        .Base<Header>(HeaderEnvelopeFields())
 	        .Build();
 	return t;
 }

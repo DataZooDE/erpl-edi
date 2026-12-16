@@ -180,12 +180,17 @@ descriptor table.
    (decision 18), a rename is one line instead of four or five copies, and the VARIANT cast and its two conventions
    are gone.
 
-4. **The shared header.** Every class begins with the fields that are the same in every document:
+4. **The shared header.** Every class has the fields that are the same in every document:
    - `envelope` (from UNB/ISA, as ADR 0006 decision 10);
    - `specification_id`, `business_process`, `type_code`, `number`, `issue_date`, `issue_time`, `currency`;
    - `notes`;
-   - `references` (type code, id, date);
+   - `document_references` (type code, id, date);
    - `other_parties`.
+
+   This list names the fields, not their column order. The columns begin with the header fields except
+   `envelope`, which is the last class column in every class, as in `read_invoice` (coordinator decision of
+   2026-12-16). The list of references is `document_references`, not `references`: REFERENCES is a reserved word
+   in SQL and would have to be quoted.
 
 5. **Reuse before new types, and units with their source.**
    - Reused from the invoice model, with the same SQL text: `Party`, `Address`, `Contact`, `SchemeId`, `Note`,
@@ -439,7 +444,7 @@ Precedence and `map.repeated` as in ADR 0006 decision 8. Anything present but no
 | type_code, number | OrderTypeCode, ID | BGM 1001, 1004 | BEG02, BEG03 |
 | issue_date | IssueDate | DTM 137 | BEG05 |
 | requested_delivery | Delivery/RequestedDeliveryPeriod | DTM 2, else 64/63; 718 range | DTM 002 (010 = ship → `references`) |
-| references | Contract, QuotationDocumentReference, … | RFF CT, VN, AAK, … | REF, BEG04 (release) |
+| document_references | Contract, QuotationDocumentReference, … | RFF CT, VN, AAK, … | REF, BEG04 (release) |
 | buyer / seller / invoicee / delivery_party | BuyerCustomerParty, SellerSupplierParty, AccountingCustomerParty, Delivery/DeliveryParty | NAD BY / SU (SE) / IV / DP (ST) | N1 BY / SE (VN) / BT / ST |
 | currency, delivery_terms | DocumentCurrencyCode, DeliveryTerms | CUX, TOD | CUR, FOB |
 | lines: id, quantity, unit | LineItem/ID, Quantity@unitCode | LIN 1082, QTY 21 (else 1) | PO101, PO102, PO103 (Rec 20 map) |
