@@ -147,6 +147,19 @@ TEST_CASE("ORDERS staedi C1441747: buyer, seller, line and quantity", "[order][e
 	CHECK(l.price.net == "12.8"); // EdiNumber writes the canonical decimal: 12.80 becomes 12.8
 }
 
+TEST_CASE("ORDERS DTM 2 with format 718 is a date range, in the header and on the line (crew F3)", "[order][edifact]") {
+	// orders_718_range.edi (hand-edited from staedi): DTM+2:20010510-20010515:718; on the line DTM+2:20010511-20010512:718
+	auto r = MapType<Order>(Slurp("test/data/committed/staedi/orders_718_range.edi"), false, "ORDERS", MapEdifactOrders);
+	REQUIRE(r.docs.size() == 1);
+	auto &o = r.docs[0];
+	CHECK(o.requested_delivery.start_date == "2001-05-10");
+	CHECK(o.requested_delivery.end_date == "2001-05-15");
+	REQUIRE(o.lines.size() == 1);
+	CHECK(o.lines[0].requested_delivery.start_date == "2001-05-11");
+	CHECK(o.lines[0].requested_delivery.end_date == "2001-05-12");
+	CHECK(Find(r.warnings[0], "map.value") == nullptr);
+}
+
 // ---- X12 850 --------------------------------------------------------------------------------------------------------
 
 TEST_CASE("850 in staedi's dual file: S115921858 with four PO1 lines in C62 [EA]", "[order][x12]") {
@@ -205,6 +218,17 @@ TEST_CASE("850 stupidedi X357 basic-po: price, manufacturer part number and the 
 	CHECK(o.lines[0].price.net == "3");
 	CHECK(o.lines[0].item.seller_item_id == "R5656-2"); // MG: the manufacturer's part number
 	CHECK(o.totals.payable == "144");
+}
+
+TEST_CASE("850 seller: N1 SU is the seller, like 855 and 856 (crew F9)", "[order][x12]") {
+	std::string x850 = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00401*000000001*0*P*>~"
+	                   "GS*PO*S*R*20260101*0000*1*X*004010~ST*850*0001~BEG*00*NE*PO-1**20260101~N1*BY*BUYER CO~"
+	                   "N1*SU*SUPPLIER CO~PO1*1*5*EA*1.00**BP*A~CTT*1~SE*8*0001~GE*1*1~IEA*1*000000001~";
+	auto r = MapType<Order>(x850, true, "850", MapX12Order850);
+	REQUIRE(r.docs.size() == 1);
+	CHECK(r.docs[0].seller.name == "SUPPLIER CO");
+	CHECK(r.docs[0].buyer.name == "BUYER CO");
+	CHECK(r.docs[0].other_parties.empty());
 }
 
 // ---- X12 855 --------------------------------------------------------------------------------------------------------
@@ -274,6 +298,26 @@ TEST_CASE("855 stupidedi X358 ship details and the basic acknowledgements: BAK02
 	REQUIRE(acc.docs.size() == 1);
 	CHECK(acc.docs[0].response_code == "AP");
 	CHECK(acc.docs[0].response_code_source == "AT");
+}
+
+TEST_CASE("855 promised delivery: DTM 067/068 and line SCH, never the buyer's requested DTM 002 (crew F8)", "[order][x12]") {
+	auto r = Ack855(X855({"BAK*00*AC*PO1*20260101*****20260102", "DTM*002*20260301", "DTM*068*20260305",
+	                      "PO1*1*5*EA*1.00**BP*A", "ACK*IA", "SCH*2*EA***068*20260310", "SCH*3*EA***068*20260320"}));
+	REQUIRE(r.docs.size() == 1);
+	CHECK(r.docs[0].promised_delivery.start_date == "2026-03-05");
+	CHECK(r.docs[0].promised_delivery.end_date == "2026-03-05");
+	REQUIRE(r.docs[0].lines.size() == 1);
+	CHECK(r.docs[0].lines[0].promised_delivery.start_date == "2026-03-10"); // the first and the last SCH date
+	CHECK(r.docs[0].lines[0].promised_delivery.end_date == "2026-03-20");
+	CHECK(Find(r.warnings[0], "map.not_carried", "SCH") == nullptr);
+	// stupidedi X358 ship details: PO1*1 with SCH*12*EA***068*20170501 and SCH*13*EA***068*20170515
+	auto ship = Ack855File("stupidedi/004010__X358__po-ack-ship-details.edi");
+	REQUIRE(ship.docs.size() == 1);
+	REQUIRE(ship.docs[0].lines.size() == 3);
+	CHECK(ship.docs[0].lines[0].promised_delivery.start_date == "2017-05-01");
+	CHECK(ship.docs[0].lines[0].promised_delivery.end_date == "2017-05-15");
+	CHECK(ship.docs[0].lines[1].promised_delivery.end_date == "2017-07-15"); // SCH*25*EA***068*20170715
+	CHECK(Find(ship.warnings[0], "map.not_carried", "SCH") == nullptr);
 }
 
 TEST_CASE("855 stupidedi PR855: seller order number, date and the seller", "[order][x12]") {

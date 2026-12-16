@@ -192,3 +192,33 @@ TEST_CASE("830 stupidedi PS830: FST lines, flexible periods, firm and planning, 
 	// flexible periods stay out of the weekly demand
 	CHECK(Demand(d).empty());
 }
+
+TEST_CASE("830 roles and ids as described: LIN01 or nothing, other in-LIN roles kept, BFR04 BB is other (crew F9, F14)",
+          "[schedule]") {
+	// pyedi830: LIN**UK*10060383117488 has no LIN01; BFR04 BB (customer production based) is a known X12 code
+	auto r = MapFile("pyedi830/test_edi_830_forecast.edi");
+	REQUIRE(r.docs.size() == 1);
+	REQUIRE(r.docs[0].items.size() == 2);
+	CHECK(r.docs[0].items[0].id.empty());
+	CHECK(r.docs[0].items[0].schedule[0].date_kind == "other");
+	CHECK(Find(r.warnings[0], "map.value", "BB") == nullptr);
+	// an in-LIN N1 BT is neither ship_to nor ship_from: it is kept in other_parties; an unknown BFR04 still warns
+	std::string x830 = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00401*000000001*0*P*>~"
+	                   "GS*PS*S*R*20260101*0000*1*X*004010~ST*830*0001~BFR*00*F-1**ZZ*A*20260101*20260131*20260101~"
+	                   "LIN*7*BP*A-1~N1*BT*BILL TO CO~FST*5*C*W*20260105*20260111~CTT*1~SE*7*0001~GE*1*1~IEA*1*000000001~";
+	ParseContext ctx;
+	std::vector<Diagnostic> w;
+	DeliverySchedule d;
+	for (auto &ic : ParseX12(ByteView(x830), ctx)) {
+		for (auto &m : ic.messages) {
+			d = MapX12Schedule830(ic, m, w);
+		}
+	}
+	REQUIRE(d.items.size() == 1);
+	CHECK(d.items[0].id == "7");
+	REQUIRE(d.other_parties.size() == 1);
+	CHECK(d.other_parties[0].role == "BT");
+	CHECK(d.other_parties[0].party.name == "BILL TO CO");
+	CHECK(d.items[0].schedule[0].date_kind.empty());
+	CHECK(Find(w, "map.value", "ZZ") != nullptr);
+}

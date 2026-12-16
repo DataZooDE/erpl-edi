@@ -915,6 +915,45 @@ TEST_CASE("UBL DespatchAdvice: a line with two THUs keeps its quantity once", "[
 	CHECK(d.packages[1].other_marks[0].id == "PALLET-2");
 }
 
+TEST_CASE("UBL ActualPackage ids that repeat in another THU are qualified, never merged (crew F11)", "[despatch][ubl]") {
+	auto thu = [](const std::string &id) {
+		return "<cac:TransportHandlingUnit><cbc:ID>" + id +
+		       "</cbc:ID><cac:ActualPackage><cbc:ID>1</cbc:ID><cac:ContainedPackage><cbc:ID>9</cbc:ID>"
+		       "</cac:ContainedPackage></cac:ActualPackage></cac:TransportHandlingUnit>";
+	};
+	auto line = [&](const std::string &n, const std::string &t) {
+		return "<cac:DespatchLine><cbc:ID>" + n + "</cbc:ID><cbc:DeliveredQuantity unitCode=\"C62\">1</cbc:DeliveredQuantity>"
+		       "<cac:Item><cbc:Name>N</cbc:Name></cac:Item><cac:Shipment><cbc:ID>NA</cbc:ID>" + thu(t) +
+		       "</cac:Shipment></cac:DespatchLine>";
+	};
+	const std::string xml =
+	    "<?xml version=\"1.0\"?><DespatchAdvice xmlns=\"urn:oasis:names:specification:ubl:schema:xsd:DespatchAdvice-2\" "
+	    "xmlns:cac=\"urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2\" "
+	    "xmlns:cbc=\"urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2\">"
+	    "<cbc:ID>X2</cbc:ID><cbc:IssueDate>2026-01-02</cbc:IssueDate>" + line("1", "T1") + line("2", "T2") + "</DespatchAdvice>";
+	ParseContext ctx;
+	auto doc = ParseXml(ByteView(xml), ctx);
+	std::vector<Diagnostic> w;
+	auto d = MapUblDespatchAdvice(doc, w);
+	std::vector<std::string> ids, parents;
+	for (auto &p : d.packages) {
+		ids.push_back(p.id);
+		parents.push_back(p.parent_id);
+	}
+	CHECK(ids == Strs {"T1", "1", "9", "T2", "T2/1", "T2/1/9"});
+	CHECK(parents == Strs {"", "T1", "1", "", "T2", "T2/1"});
+	CHECK(Find(w, "map.value", "T2/1") != nullptr);
+	CheckPackageTree(d);
+}
+
+TEST_CASE("DESADV DTM 137 with format 102 has a date and no time (crew F4)", "[despatch][edifact]") {
+	// ediflow: DTM+137:20260503:102
+	auto r = MapFile("ediflow/desadv.edi", false);
+	REQUIRE(r.advices.size() == 1);
+	CHECK(r.advices[0].issue_date == "2026-05-03");
+	CHECK(r.advices[0].issue_time.empty());
+}
+
 TEST_CASE("Every EDI and UBL ASN keeps the sum of its quantities", "[despatch]") {
 	auto sum = [](const DespatchAdvice &d) {
 		double s = 0;
