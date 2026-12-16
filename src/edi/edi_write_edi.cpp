@@ -449,7 +449,7 @@ public:
 			return;
 		}
 		EdiOut::Element id;
-		if (!p.ids.empty()) {
+		if (!p.ids.empty() && !p.ids[0].id.empty()) { // a scheme without its id: the sweep names it
 			auto agency = p.ids[0].scheme.empty() ? std::string() : EdifactAgencyFor(p.ids[0].scheme);
 			if (p.ids[0].scheme.empty() || !agency.empty()) { // another scheme: the sweep names it
 				id = {l_.Code(Idx(at + ".ids", 0) + ".id", p.ids[0].id, 35), "", agency};
@@ -471,8 +471,19 @@ public:
 			auto &acc = v_.payment.accounts;
 			for (size_t i = 0; i < acc.size(); i++) {
 				auto a = Idx("payment.accounts", i);
-				auto number = !acc[i].iban.empty() ? l_.Code(a + ".iban", acc[i].iban, 35)
-				                                   : l_.Code(a + ".account_number", acc[i].account_number, 35);
+				// one component for both: a reader tells them apart by their shape, as erpl_edi's does
+				std::string number;
+				if (!acc[i].iban.empty() && !LooksLikeIban(acc[i].iban)) {
+					l_.Value(a + ".iban", a + ".iban '" + acc[i].iban + "' is not an IBAN; another account number goes "
+					                      "in account_number");
+				} else if (!acc[i].iban.empty()) {
+					number = l_.Code(a + ".iban", acc[i].iban, 35);
+				} else if (LooksLikeIban(acc[i].account_number)) {
+					l_.Value(a + ".account_number", a + ".account_number '" + acc[i].account_number +
+					                                    "' is an IBAN; it goes in iban");
+				} else {
+					number = l_.Code(a + ".account_number", acc[i].account_number, 35);
+				}
 				o_.Seg("FII", {{"BF"}, {number, l_.Text1(a + ".name", acc[i].name, 35)}, {l_.Code(a + ".bic", acc[i].bic, 11)}});
 			}
 		}
@@ -713,7 +724,7 @@ public:
 		auto name = l_.Text(at + ".name", p.name, 60, 3);
 		name.resize(3);
 		std::string qualifier, id;
-		if (!p.ids.empty()) {
+		if (!p.ids.empty() && !p.ids[0].id.empty()) { // a scheme without its id: the sweep names it
 			qualifier = X12IdQualifierFor(p.ids[0].scheme);
 			if (!qualifier.empty()) {
 				id = l_.Code(Idx(at + ".ids", 0) + ".id", p.ids[0].id, 80);

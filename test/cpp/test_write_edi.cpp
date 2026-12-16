@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <random>
 #include <sstream>
 
 using namespace edi;
@@ -494,4 +495,96 @@ TEST_CASE("X12: a credit memo with allowances, a price per hundred and a remit-t
 	CHECK(p.find("DTM*011*20261210~") != std::string::npos);
 	Keep("credit_memo.x12", o);
 	CHECK(p.find("TDS*272260~") != std::string::npos); // 2465.10 + 212.50 + 45.00 = 2722.60, N2
+}
+
+TEST_CASE("EDI: an account number goes where the reader will find it; an id needs its value (found by the property "
+          "test)", "[write_edi]") {
+	// FII C078 3194 holds an IBAN or another account number; the reader tells them apart by their shape
+	auto v = Billing();
+	v.payment.accounts[0].iban = "12.345";
+	auto o = WriteEdiInvoice(v, Edifact(), EdifactEnvelope());
+	INFO(Problems(o, Severity::Info));
+	CHECK(Has(o, "write.value", "payment.accounts[1].iban"));
+	CHECK_FALSE(Has(o, "write.internal", "payment.accounts[1].iban"));
+	auto w = Billing();
+	w.payment.accounts[0].iban.clear();
+	w.payment.accounts[0].account_number = "DE02120300000000202051";
+	auto wo = WriteEdiInvoice(w, Edifact(), EdifactEnvelope());
+	INFO(Problems(wo, Severity::Info));
+	CHECK(Has(wo, "write.value", "payment.accounts[1].account_number"));
+	auto plain = Billing();
+	plain.payment.accounts[0].iban.clear();
+	plain.payment.accounts[0].account_number = "0123456789";
+	CHECK(WriteEdiInvoice(plain, Edifact(), EdifactEnvelope()).ok());
+
+	// a scheme without its id has nothing to qualify: it is named, not written as an empty C082 / N103
+	for (bool x12 : {false, true}) {
+		auto p = x12 ? UsBilling() : Billing();
+		SchemeId gln;
+		gln.scheme = "0088";
+		p.seller.ids = {gln};
+		auto po = WriteEdiInvoice(p, x12 ? X12(true) : Edifact(true), x12 ? X12Envelope() : EdifactEnvelope());
+		INFO(Problems(po, Severity::Info));
+		CHECK(po.ok());
+		CHECK(Has(po, "write.not_carried", "seller.ids[1].scheme", Severity::Warning));
+	}
+}
+
+// Hostile values in random fields of real invoices (ADR 0006, proof: boundaries and hostile input). Every outcome
+// is a written interchange or a failed row with named problems; never an exception, never write.internal (the
+// self-check disagreeing with the writer, which is our bug). Seed: ERPL_EDI_PROPERTY_SEED; rounds:
+// ERPL_EDI_PROPERTY_ROUNDS (default 1500). Some written ones are kept for make oracle.
+TEST_CASE("EDI: hostile values in random fields fail their row or are written, never write.internal", "[write_edi]") {
+	const char *seed_env = std::getenv("ERPL_EDI_PROPERTY_SEED");
+	const char *rounds_env = std::getenv("ERPL_EDI_PROPERTY_ROUNDS");
+	std::mt19937_64 rng(seed_env ? std::strtoull(seed_env, nullptr, 10) : 20261216ull);
+	const int rounds = rounds_env ? std::atoi(rounds_env) : 1500;
+	const std::vector<std::string> hostile = {
+	    "", "a", "0", "-1", "1.5", "12.345", "0.001", "-0", "1e5", "99999999999999999999", "123456789012345678",
+	    "1234567890123456789", "+:'?", "?", "a?b", "'", "*~>^", "a*b", "€", "MÃ¼ller", "Müller", "\n", "a\tb", " a  b ",
+	    "a  b", std::string(36, 'x'), std::string(71, 'y'), std::string(81, 'z'), std::string(10000, 'w'),
+	    "word " + std::string(40, 'v'), "2026-12-15", "2026-02-30", "20261215", "EUR", "USD", "XXX", "DE", "ZZ",
+	    "0088", "0060", "ZZZ", "C62", "H87", "HUR", "XCS", "S", "AE", "380", "381", "58", "95", "ZZZZ", "A1B2", "1 2",
+	    std::string("\x01", 1), std::string("\xC3", 1), "\xEF\xBF\xBD"};
+	int written = 0, failed = 0, kept = 0;
+	for (int round = 0; round < rounds; round++) {
+		const bool x12 = round % 2 == 1;
+		auto v = x12 ? UsBilling() : Billing();
+		std::vector<std::string *> fields;
+		std::vector<std::string> paths;
+		VisitInvoiceStrings(v, [&](const std::string &path, std::string &value) {
+			fields.push_back(&value);
+			paths.push_back(path);
+		});
+		const int changes = 1 + static_cast<int>(rng() % 3);
+		std::string what;
+		for (int c = 0; c < changes; c++) {
+			auto f = rng() % fields.size();
+			auto &h = hostile[rng() % hostile.size()];
+			*fields[f] = h;
+			what += paths[f] + "='" + (h.size() > 40 ? h.substr(0, 40) + "…" : h) + "' ";
+		}
+		const bool lossy = rng() % 2 == 0;
+		INFO("round " << round << ": " << what << (lossy ? "(lossy)" : ""));
+		WriteOutcome o;
+		REQUIRE_NOTHROW(o = WriteEdiInvoice(v, x12 ? X12(lossy) : Edifact(lossy), x12 ? X12Envelope() : EdifactEnvelope()));
+		INFO(Problems(o, Severity::Info));
+		for (auto &d : o.problems) {
+			CHECK(d.rule != "write.internal");
+		}
+		if (o.ok()) {
+			written++;
+			CHECK_FALSE(o.payload.empty());
+			if (kept < 30 && round % 7 == 0) {
+				Keep("property_" + std::to_string(round) + (x12 ? ".x12" : ".edi"), o);
+				kept++;
+			}
+		} else {
+			failed++;
+			CHECK_FALSE(Problems(o, Severity::Error).empty());
+		}
+	}
+	// both outcomes happen often enough for the test to mean something
+	CHECK(written > rounds / 10);
+	CHECK(failed > rounds / 10);
 }
