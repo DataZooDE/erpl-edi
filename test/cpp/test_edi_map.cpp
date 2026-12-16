@@ -436,12 +436,35 @@ TEST_CASE("follow-up F2: the amount due is checked without lines or allowances",
 	}
 }
 
+TEST_CASE("FTX+AAB is the payment terms, other FTX are notes (ADR 0006, E1b)", "[edi_map]") {
+	auto r = MapText(Invoic({"BGM+380+1+9", "FTX+AAI+++Danke", "FTX+AAB+++Zahlbar in 30 Tagen:netto", "CUX+2:EUR:4",
+	                         "LIN+1", "QTY+47:1", "MOA+203:100", "UNS+S", "MOA+79:100", "MOA+77:100"}),
+	                 false);
+	auto &v = r.invoices[0];
+	CHECK(v.payment.terms == "Zahlbar in 30 Tagen netto");
+	REQUIRE(v.notes.size() == 1);
+	CHECK(v.notes[0].subject_code == "AAI");
+}
+
+TEST_CASE("X12 units are read as UN/ECE Rec 20 through the closed map; SAC02 ZZZZ is no reason code", "[edi_map]") {
+	auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*2*EA*10", "IT1*2*1*XX*5", "TDS*2400",
+	                      "SAC*A*ZZZZ***100**********Promo"}),
+	                 true);
+	auto &v = r.invoices[0];
+	CHECK(v.lines[0].unit == "C62");
+	CHECK(v.lines[1].unit.empty()); // XX is in no map: never passed on as if it were Rec 20
+	CHECK(Find(r.warnings[0], "map.code", "XX") != nullptr);
+	REQUIRE(v.allowances_charges.size() == 1);
+	CHECK(v.allowances_charges[0].reason_code.empty());
+	CHECK(v.allowances_charges[0].reason == "Promo");
+}
+
 TEST_CASE("follow-up F3: IT105 per hundred is the price's base quantity", "[edi_map]") {
 	auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*250*EA*4*HP", "TDS*1000"}), true);
 	auto &l = r.invoices[0].lines[0];
 	CHECK(l.price.net == "4");
 	CHECK(l.price.base_quantity == "100");
-	CHECK(l.price.base_unit == "EA");
+	CHECK(l.price.base_unit == "C62"); // X12 EA is Rec 20 C62 (the closed unit map, ADR 0006 decision 16)
 	CHECK(l.net_amount == "10.00");
 }
 

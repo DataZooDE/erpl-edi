@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Fetch the official validators, pinned by SHA-256, into build/oracle (make oracle_tools). Needs curl, unzip, Java 17+.
+# Fetch the official validators, pinned by SHA-256, into build/oracle (make oracle_tools). Needs curl, unzip, Java 17+;
+# for the EDI oracles also Maven and Ruby (pinned versions, from Maven Central and rubygems.org).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build/oracle
@@ -40,4 +41,11 @@ XML
 fi
 [ -d build/oracle/xrechnung ] || unzip -q build/oracle/xrechnung.zip -d build/oracle/xrechnung
 [ -d build/oracle/peppol ] || unzip -q build/oracle/peppol.zip -d build/oracle/peppol
+# EDI (ADR 0006 decision 17): Smooks 2.1.0 with the D96A/D01B schemas (EDIFACT), stupidedi 1.5.2 (X12). Needs Maven, Ruby.
+if [ ! -f build/oracle/smooks-edi/classes/oracle/Check.class ]; then
+	mvn -q -f scripts/oracle_edi/smooks/pom.xml -Doracle.dir="$PWD/build/oracle/smooks-edi" package \
+		dependency:copy-dependencies -DoutputDirectory="$PWD/build/oracle/smooks-edi/lib"
+fi
+[ -d build/oracle/gems/gems/stupidedi-1.5.2 ] ||
+	gem install --no-document --install-dir build/oracle/gems stupidedi -v 1.5.2 >/dev/null
 echo "validators ready in build/oracle"

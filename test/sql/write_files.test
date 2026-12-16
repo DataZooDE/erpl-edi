@@ -197,7 +197,7 @@ SELECT to_peppol(inv('R1'), syntax := 'cii');
 statement error
 SELECT check_invoice(inv('R1'), 'facturx');
 ----
-<REGEX>:[\s\S]*the formats are xrechnung, peppol, ubl, cii and zugferd[\s\S]*
+<REGEX>:[\s\S]*the formats are xrechnung, peppol, ubl, cii, zugferd, edifact and x12[\s\S]*
 
 query I
 SELECT len(check_invoice(inv('R1'), 'xrechnung', syntax := 'cii'));
