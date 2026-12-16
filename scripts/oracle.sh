@@ -135,6 +135,8 @@ uv run --quiet --script scripts/golden_write.py "$RUN/lossless/manifest.csv" || 
 # ---- EDI ----
 "$DUCKDB" -unsigned -no-agent -c "
 LOAD '$EXT';
+-- prepared_at is local time in the session zone; stupidedi refuses an ISA time ahead of its UTC clock
+SET TimeZone = 'UTC';
 CREATE MACRO target(f, i) AS regexp_replace(replace(f, 'test/data/committed/', ''), '[^A-Za-z0-9._-]', '_', 'g') || '_' || i;
 CREATE MACRO writable(s, f) AS len(list_filter(check_invoice(s, f, allow_lossy := true), lambda p: p.severity = 'error')) = 0;
 CREATE TABLE xml AS SELECT * FROM read_invoice('test/data/committed/**/*.xml', ignore_errors := true) WHERE status IN ('ok', 'warning');

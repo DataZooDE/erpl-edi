@@ -166,8 +166,14 @@ public:
 		dropped.push_back(path);
 		return CutText(enc, max, n);
 	}
-	std::string Text1(const std::string &path, const std::string &value, size_t max) {
+	std::string Text1(const std::string &path, const std::string &value, size_t max, size_t min = 1) {
 		auto pieces = Text(path, value, max, 1);
+		if (!pieces.empty() && pieces[0].size() < min) {
+			Value(path, path + " '" + value + "' has " + std::to_string(pieces[0].size()) + " characters; " + name_ +
+			                " needs at least " + std::to_string(min) + " here");
+			carried.erase(path);
+			return std::string();
+		}
 		return pieces.empty() ? std::string() : pieces[0];
 	}
 
@@ -862,7 +868,7 @@ public:
 		auto &a = p.address;
 		if (!a.city.empty() || !a.subdivision.empty() || !a.postcode.empty() || !a.country.empty()) {
 			// N402 ID 2/2, N403 ID 3/15, N404 ID 2/3
-			o_.Flat("N4", {l_.Text1(at + ".address.city", a.city, 30), l_.Code(at + ".address.subdivision", a.subdivision, 2, 2),
+			o_.Flat("N4", {l_.Text1(at + ".address.city", a.city, 30, 2), l_.Code(at + ".address.subdivision", a.subdivision, 2, 2),
 			               l_.Code(at + ".address.postcode", a.postcode, 15, 3),
 			               l_.Code(at + ".address.country", a.country, 3, 2)});
 		}
