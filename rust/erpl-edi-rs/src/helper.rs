@@ -115,6 +115,9 @@ static VERIFIED: Mutex<Vec<Stamp>> = Mutex::new(Vec::new());
 /// The verified helper: its path and the open file that was hashed (Linux executes this very file).
 pub struct Exe {
     pub path: PathBuf,
+    /// Whether this call wrote the helper (tests).
+    #[doc(hidden)]
+    pub written: bool,
     file: std::fs::File,
 }
 
@@ -139,10 +142,12 @@ pub fn install(dir: &Path) -> Result<Exe, Failure> {
         return Err(Failure::usage(format!("helper_dir {} is not an absolute path; {SET_HELPER_DIR}", dir.display())));
     }
     private_dir(dir)?;
+    // One install at a time per process: concurrent first uses do not each write 27 MB (N8).
+    let _installing = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
     let io = |what: &str, e: std::io::Error| template_failure(format!("helper_dir {}: {what}: {e}", dir.display()));
     let path = dir.join(helper_name());
     if let Some(file) = open_verified(&path).map_err(|e| io("cannot read the render helper", e))? {
-        return Ok(Exe { path, file });
+        return Ok(Exe { path, file, written: false });
     }
     let mut bytes = Vec::new();
     ruzstd::decoding::StreamingDecoder::new(HELPER_ZST)
@@ -153,7 +158,8 @@ pub fn install(dir: &Path) -> Result<Exe, Failure> {
         return Err(Failure::internal("embedded helper does not match its recorded SHA-256"));
     }
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    let tmp = dir.join(format!(".erpl-edi-render-{}-{nanos}.tmp", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
+    let tmp = dir.join(format!(".erpl-edi-render-{}-{nanos}-{seq}.tmp", std::process::id()));
     let write = || -> std::io::Result<()> {
         let mut f = open_private(&tmp)?;
         f.write_all(&bytes)?;
@@ -166,13 +172,17 @@ pub fn install(dir: &Path) -> Result<Exe, Failure> {
         return Err(io("cannot write the render helper", e));
     }
     remove_stale(dir);
-    match open_verified(&path).map_err(|e| io("cannot read the render helper", e))? {
-        Some(file) => Ok(Exe { path, file }),
-        None => Err(template_failure(format!(
-            "render helper {} does not match its SHA-256 right after it was written; is helper_dir shared?",
-            path.display()
-        ))),
+    // Another process may rename its (identical) copy over ours while we verify: the replaced inode's ctime changes
+    // when it is unlinked, so verification fails once. Re-open the path a few times before giving up.
+    for _ in 0..3 {
+        if let Some(file) = open_verified(&path).map_err(|e| io("cannot read the render helper", e))? {
+            return Ok(Exe { path, file, written: true });
+        }
     }
+    Err(template_failure(format!(
+        "render helper {} does not match its SHA-256 right after it was written; is helper_dir shared?",
+        path.display()
+    )))
 }
 
 /// Opens the helper and checks its SHA-256 from the open file (not the path again), unless this very file
@@ -223,14 +233,29 @@ fn open_verified(path: &Path) -> std::io::Result<Option<std::fs::File>> {
     Ok(Some(file))
 }
 
-/// Best effort: helpers of other erpl_edi versions in `dir` (27 MB each) are deleted when a new one is written.
+static INSTALL: Mutex<()> = Mutex::new(());
+static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+/// Helpers of other versions (and temporary files) unused for this long are deleted.
+const STALE_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// Best effort, only after a new helper was written: helpers of other erpl_edi versions (27 MB each) and leftover
+/// temporary files in `dir` that were not modified for 7 days. Younger ones may belong to another erpl_edi version
+/// or process that runs right now (N2).
 fn remove_stale(dir: &Path) {
     let ours = helper_name();
     let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let now = std::time::SystemTime::now();
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let hash = name.strip_prefix("erpl-edi-render-").map(|r| r.strip_suffix(std::env::consts::EXE_SUFFIX).unwrap_or(r));
-        if name != ours && hash.is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())) {
+        let helper = name != ours && hash.is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+        let tmp = name.starts_with(".erpl-edi-render-") && name.ends_with(".tmp");
+        if !(helper || tmp) {
+            continue;
+        }
+        let Ok(md) = e.path().symlink_metadata() else { continue };
+        let old = md.modified().ok().and_then(|m| now.duration_since(m).ok()).is_some_and(|age| age > STALE_AGE);
+        if md.is_file() && old {
             let _ = std::fs::remove_file(e.path());
         }
     }

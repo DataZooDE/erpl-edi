@@ -269,7 +269,7 @@ fn an_unsafe_helper_dir_is_refused() {
 }
 
 #[test]
-fn stale_helpers_of_other_versions_are_removed_on_install() {
+fn stale_helpers_older_than_7_days_are_removed_when_a_helper_is_written() {
     let dir = helper_dir("stale");
     std::fs::create_dir_all(&dir).unwrap();
     #[cfg(unix)]
@@ -277,13 +277,39 @@ fn stale_helpers_of_other_versions_are_removed_on_install() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let old = dir.join(format!("erpl-edi-render-{}", "0".repeat(64)));
-    std::fs::write(&old, b"an old helper").unwrap();
-    let unrelated = dir.join("notes.txt");
-    std::fs::write(&unrelated, b"keep").unwrap();
+    let aged = |name: String, days: u64| {
+        let p = dir.join(name);
+        let f = std::fs::File::create(&p).unwrap();
+        std::io::Write::write_all(&mut &f, b"an old helper").unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86400)).unwrap();
+        p
+    };
+    let old = aged(format!("erpl-edi-render-{}", "0".repeat(64)), 8);
+    let live = aged(format!("erpl-edi-render-{}", "1".repeat(64)), 1); // another version in use: kept
+    let old_tmp = aged(".erpl-edi-render-4242-7.tmp".into(), 8);
+    let new_tmp = aged(".erpl-edi-render-4243-7.tmp".into(), 0); // another process writing right now: kept
+    let unrelated = aged("notes.txt".into(), 30);
     own(OWN, &dir).unwrap();
-    assert!(!old.exists(), "the stale helper is removed");
-    assert!(unrelated.exists(), "other files are kept");
+    assert!(!old.exists() && !old_tmp.exists(), "files older than 7 days are removed");
+    assert!(live.exists() && new_tmp.exists() && unrelated.exists(), "recent and unrelated files are kept");
+
+    // Nothing is swept when no helper is written (ours is already there).
+    let old2 = aged(format!("erpl-edi-render-{}", "2".repeat(64)), 8);
+    own(OWN, &dir).unwrap();
+    assert!(old2.exists(), "no sweep without a write");
+}
+
+/// N8: the first use from many threads writes the 27 MB helper once (install is serialised per process).
+#[test]
+fn parallel_first_installs_write_the_helper_once() {
+    let dir = helper_dir("first-install");
+    let written: Vec<bool> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..8).map(|_| s.spawn(|| erpl_edi_rs::helper::install(&dir).map(|e| e.written))).collect();
+        hs.into_iter().map(|h| h.join().unwrap().unwrap_or_else(|e| panic!("{e:?}"))).collect()
+    });
+    assert_eq!(written.iter().filter(|w| **w).count(), 1, "{written:?}");
+    let names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(names.len(), 1, "no leftover temporary files: {names:?}");
 }
 
 /// The verified helper is cached per process by (path, device, inode, size, mtime, ctime): an in-place rewrite
