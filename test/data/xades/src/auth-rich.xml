@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?erpl-test before-root?>
+<!-- a comment before the root -->
+<AuthTokenRequest xmlns="http://ksef.mf.gov.pl/auth/token/2.0" xmlns:unused="urn:unused" xml:lang="pl">
+  <Challenge>20250604-CR-461EA5B000-537A6BA15D-D7</Challenge>
+  <!-- signed text keeps no comments -->
+  <ContextIdentifier>
+    <Nip>11111<!--split-->11111</Nip>
+  </ContextIdentifier>
+  <?erpl-test inside?>
+  <SubjectIdentifierType><![CDATA[certificateSubject]]></SubjectIdentifierType>
+</AuthTokenRequest>
+<!-- a comment after the root -->

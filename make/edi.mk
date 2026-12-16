@@ -22,7 +22,7 @@ CORE_TESTS := $(wildcard test/cpp/*.cpp)
 core_tests:
 	@mkdir -p build/core
 	$(CORE_CXX) $(CORE_FLAGS) $(CORE_EXTRA) -Isrc/edi -I$(VCPKG_PREFIX)/include -I$(CATCH_DIR) \
-	    $(CORE_TESTS) $(CORE_SRCS) -L$(VCPKG_PREFIX)/lib -lpugixml -lz -o build/core/core_tests
+	    $(CORE_TESTS) $(CORE_SRCS) -L$(VCPKG_PREFIX)/lib -lpugixml -lcrypto -lz -lpthread -ldl -o build/core/core_tests
 	cd $(PROJ_DIR) && build/core/core_tests $(CORE_TEST_ARGS)
 
 # Same with ASan/UBSan (local only, never in CI).
