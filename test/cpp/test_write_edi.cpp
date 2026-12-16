@@ -791,8 +791,9 @@ TEST_CASE("EDI: an embedded file has no place either; its bytes are named like a
 	}
 }
 
-TEST_CASE("X12: elements with a minimum length refuse shorter values (N104, N402, N403)", "[write_edi]") {
+TEST_CASE("X12: elements with a minimum length refuse shorter values (N104, N401, N402, N403)", "[write_edi]") {
 	auto v = UsBilling();
+	v.seller.address.city = "X";       // N401 is 2 to 30 (found by the property test and stupidedi)
 	v.buyer.address.postcode = "12";   // N403 is 3 to 15
 	v.buyer.address.subdivision = "C"; // N402 is 2
 	v.seller.ids[0].id = "7";          // N104 is 2 to 80
@@ -801,6 +802,7 @@ TEST_CASE("X12: elements with a minimum length refuse shorter values (N104, N402
 	CHECK(Has(o, "write.value", "buyer.address.postcode"));
 	CHECK(Has(o, "write.value", "buyer.address.subdivision"));
 	CHECK(Has(o, "write.value", "seller.ids[1].id"));
+	CHECK(Has(o, "write.value", "seller.address.city"));
 	auto ok = UsBilling();
 	ok.buyer.address.postcode = "925";
 	CHECK(WriteEdiInvoice(ok, X12(), X12Envelope()).ok());
