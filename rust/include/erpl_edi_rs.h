@@ -35,12 +35,15 @@ enum {
 //! Renders one ZUGFeRD / Factur-X PDF/A-3b around `xml` (the CII the W1 writer produced for the profile).
 //!
 //! - xml: UTF-8 CII bytes, embedded unchanged as the profile's attachment (factur-x.xml / xrechnung.xml).
-//! - invoice_json: the completed invoice as edi::InvoiceToJson writes it, with the values the XML dropped removed.
-//!   The page shows this and nothing else.
+//! - invoice_json: the completed invoice as edi::InvoiceToJson writes it. The page shows this, less the paths in
+//!   options "dropped", and nothing else.
 //! - options_json: {"profile": "en16931" | "xrechnung" | "extended",
 //!                  "language": "de" | "en" | "fr",
 //!                  "accent": "#RRGGBB" or null, "footer": text or null,
 //!                  "logo_type": "png" | "jpeg" | "svg" or null (required when logo is not empty),
+//!                  "dropped": ["lines[3].despatch_advice_reference", "buyer.address.lines[4]", ...]: model paths
+//!                             the XML could not hold (allow_lossy), 1-based list positions; removed from the page,
+//!                             list entries removed from the highest position down,
 //!                  "helper_dir": directory for the guarded helper (only used with a template),
 //!                  "test_panic": true (tests only: panics inside the call)}
 //!   Unknown keys are a usage error.
