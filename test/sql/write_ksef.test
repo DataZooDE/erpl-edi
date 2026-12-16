@@ -289,3 +289,33 @@ query I
 SELECT count(*) FROM glob('{TEST_DIR}/bad*');
 ----
 0
+
+# ---- crew review of 03cc60c --------------------------------------------------------------------------------------------
+
+# F6: a row's ksef.generated_at as TIMESTAMPTZ is written in UTC (10:00+01 = 09:00Z); a TIMESTAMP is UTC as the
+# column says; neither is '+00Z'
+query T
+SELECT regexp_extract(to_ksef(b, drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address']),
+                      '<DataWytworzeniaFa>([^<]*)</DataWytworzeniaFa>', 1)
+FROM (SELECT *, {'generated_at': TIMESTAMPTZ '2026-12-16 10:00:00+01'} AS ksef FROM billing_pl WHERE number = 'FV/2026/12/001') b;
+----
+2026-12-16T09:00:00Z
+
+query T
+SELECT regexp_extract(to_ksef(b, drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address']),
+                      '<DataWytworzeniaFa>([^<]*)</DataWytworzeniaFa>', 1)
+FROM (SELECT *, {'generated_at': TIMESTAMP '2026-12-16 09:00:00.5'} AS ksef FROM billing_pl WHERE number = 'FV/2026/12/001') b;
+----
+2026-12-16T09:00:00.5Z
+
+# F4: a NIP whose check digit fits but which TNrNIP refuses, and a date before 2006, are the row's problems
+query TT
+SELECT p.rule, p.location FROM (SELECT * REPLACE ('PL1001234568' AS buyer_reference, DATE '2000-01-01' AS issue_date,
+                                                   {'name': 'Hotel Pod Lipami', 'vat_id': 'PL1001234568',
+                                                    'address': {'lines': ['ul. Lipowa 7'], 'postcode': '31-001', 'city': 'Kraków', 'country': 'PL'}} AS buyer)
+                                FROM billing_pl WHERE number = 'FV/2026/12/001') b,
+     unnest(check_invoice(b, 'ksef', drop := ['buyer_reference', 'seller.electronic_address'])) u(p)
+WHERE p.severity = 'error' ORDER BY 2;
+----
+write.value	buyer.vat_id
+write.value	issue_date

@@ -325,12 +325,13 @@ TEST_CASE("KSeF ours: KOR reduction with StanPrzed is a 381 with positive amount
 	CHECK(inv.buyer.address.city == "Kraków");
 }
 
-TEST_CASE("KSeF: a KOR with P_15 exactly 0 is a 381 too", "[ksef][map][kor]") {
+// the user's decision on the crew's F1: below zero is a 381, a zero sum (a data-only or balanced correction) a 384
+TEST_CASE("KSeF: a KOR with P_15 exactly 0 is a 384, as written", "[ksef][map][kor]") {
 	auto xml = Slurp(OURS + "kor_reduction.xml");
 	ReplaceOnce(xml, "<P_15>-405.90</P_15>", "<P_15>0.00</P_15>");
 	std::vector<Diagnostic> w;
 	auto inv = MapString(xml, w);
-	CHECK(inv.type_code == "381");
+	CHECK(inv.type_code == "384");
 	CHECK(inv.totals.tax_inclusive == "0.00");
 }
 

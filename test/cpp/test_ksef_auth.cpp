@@ -71,3 +71,20 @@ TEST_CASE("ksef_auth_request: signs and verifies with the committed test key", "
 	CHECK(v.intact);
 	CHECK(v.shape.value_or("") == "erpl");
 }
+
+// crew F4 and F15: TNrNIP is [1-9]((\d[1-9])|([1-9]\d))\d{7}, so 0000000000 and 1001234568 (both with a right check
+// digit) are no NIP; an InternalId or NipVatUe counts characters, not bytes, and has no surrounding whitespace.
+TEST_CASE("ksef_auth_request: the NIP pattern, characters not bytes, no surrounding whitespace", "[ksef][auth]") {
+	CHECK(Code(CHALLENGE, "nip", "0000000000").rfind("bad_option: context_value", 0) == 0);
+	CHECK(Code(CHALLENGE, "nip", "1001234568").rfind("bad_option: context_value", 0) == 0);
+	std::string l64, l65;
+	for (int i = 0; i < 64; i++) {
+		l64 += "\xC5\x82"; // ł: 64 characters, 128 bytes
+	}
+	l65 = l64 + "\xC5\x82";
+	CHECK(Code(CHALLENGE, "internal_id", l64) == "ok");
+	CHECK(Code(CHALLENGE, "internal_id", l65).rfind("bad_option: context_value", 0) == 0);
+	CHECK(Code(CHALLENGE, "internal_id", " 1111111111-12345").rfind("bad_option: context_value", 0) == 0);
+	CHECK(Code(CHALLENGE, "nip_vat_ue", "1111111111-DE123456789 ").rfind("bad_option: context_value", 0) == 0);
+	CHECK(Code(CHALLENGE, "internal_id", std::string("1\xC5")).rfind("bad_option: context_value", 0) == 0); // not UTF-8
+}

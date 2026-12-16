@@ -655,3 +655,171 @@ TEST_CASE("KSeF write: the read-back compares every bucket, so swapped buckets f
 	CHECK(d->message.find("P_13_1") != std::string::npos);
 	CHECK(d->message.find("1100.00") != std::string::npos);
 }
+
+// ---- crew review of 03cc60c (F1, F4, F5, F10, F13) ------------------------------------------------------------------
+
+namespace {
+//! A correction of FV/2026/09/017 with the given type code and lines.
+Invoice Correction(const std::string &type_code, std::vector<InvoiceLine> lines) {
+	auto v = Billing();
+	v.type_code = type_code;
+	v.number = "FK/2026/12/002";
+	v.lines = std::move(lines);
+	v.preceding_invoices.push_back({"FV/2026/09/017", "2026-09-15", ""});
+	v.ksef.correction.reason = "Korekta ceny";
+	return v;
+}
+} // namespace
+
+// F1 (decided by the user): a 384 is written as given, whatever its sign; a 381 states positive amounts and is
+// negated on write. The reader types a KOR by P_15: below zero 381 (amounts made positive), else 384, a zero sum
+// included. The read-back compares that normalised form, so a negative 384 that reads back as a positive 381 is equal.
+TEST_CASE("KSeF write: 384 and 381 normalise by the sign of the total; a 381 with negative amounts is refused",
+          "[ksef][write][kor]") {
+	std::vector<Diagnostic> w;
+	// a 384 lowering the price: -1 x 90.00 at 23 % = P_11 -90.00, P_15 -110.70, read back as a 381 of 110.70
+	auto neg = Kept(Correction("384", {Line("1", "Zasłony, rabat", "-1", "90.00", "S", "23")}), Ksef(), Options());
+	INFO(Errors(neg));
+	REQUIRE(neg.ok());
+	CHECK(Has(neg.payload, "<RodzajFaktury>KOR</RodzajFaktury>"));
+	CHECK(Has(neg.payload, "<P_8B>-1</P_8B>"));
+	CHECK(Has(neg.payload, "<P_15>-110.70</P_15>"));
+	auto back = ReadBack(neg.payload, w);
+	CHECK(back.type_code == "381");
+	CHECK(back.totals.payable == "110.70");
+	CHECK(back.lines[0].quantity == "1");
+
+	// a zero-sum 384 (one line out, one line in at the same amount): P_15 0.00, read back as 384
+	auto zero = Kept(Correction("384", {Line("1", "Zasłony", "-1", "90.00", "S", "23"),
+	                                    Line("2", "Zasłony lniane", "1", "90.00", "S", "23")}),
+	                 Ksef(), Options());
+	INFO(Errors(zero));
+	REQUIRE(zero.ok());
+	CHECK(Has(zero.payload, "<P_15>0.00</P_15>"));
+	CHECK(ReadBack(zero.payload, w).type_code == "384");
+
+	// a 381 with positive amounts: negated, read back as 381 (the case above this section)
+	auto pos = Kept(Correction("381", {Line("1", "Zasłony, zwrot", "1", "90.00", "S", "23")}), Ksef(), Options());
+	INFO(Errors(pos));
+	REQUIRE(pos.ok());
+	CHECK(Has(pos.payload, "<P_15>-110.70</P_15>"));
+	CHECK(ReadBack(pos.payload, w).type_code == "381");
+
+	// a 381 with negative amounts would be written as an increase: write.value on type_code naming 384
+	auto bad = Kept(Correction("381", {Line("1", "Zasłony, zwrot", "-1", "90.00", "S", "23")}), Ksef(), Options());
+	CHECK_FALSE(bad.ok());
+	auto *d = Find(bad.problems, "write.value", "type_code");
+	REQUIRE(d != nullptr);
+	CHECK(d->message.find("384") != std::string::npos);
+	CHECK_FALSE(Find(bad.problems, "write.internal"));
+}
+
+// F5: StanPrzed and the other FA(3) "1 or absent" flags have no "no"; an explicit false reads back as absent.
+TEST_CASE("KSeF write: false and NULL flags are the same; before_correction true, false and NULL all write",
+          "[ksef][write][kor]") {
+	for (auto *after : {"false", ""}) {
+		INFO(after);
+		auto v = Correction("381", {Line("1", "Zasłony", "3", "90.00", "S", "23"), Line("1", "Zasłony", "-2", "90.00", "S", "23")});
+		v.lines[0].ksef.before_correction = "true";
+		v.lines[1].ksef.before_correction = after;
+		v.lines[1].ksef.annex15 = after;
+		auto o = Kept(v, Ksef(), Options());
+		INFO(Errors(o));
+		REQUIRE(o.ok());
+		CHECK(Has(o.payload, "<StanPrzed>1</StanPrzed>"));
+	}
+	auto v = Billing();
+	v.ksef.fiscal_receipt = "false";
+	v.ksef.related_parties = "false";
+	v.lines[0].ksef.oss = "false";
+	auto o = Kept(v, Ksef(), Options());
+	INFO(Errors(o));
+	REQUIRE(o.ok());
+}
+
+// F13: on a correction the split-payment duty follows the corrected invoice, which the correction's own P_15 does
+// not show (ADR 0009, a question for the tax adviser): with annex-15 lines the row or the option must say it.
+TEST_CASE("KSeF write: a KOR with annex-15 lines needs split_payment from the row or the option", "[ksef][write][kor]") {
+	auto v = Correction("381", {Line("1", "Stal zbrojeniowa, zwrot", "1", "200.00", "S", "23")});
+	v.lines[0].ksef.annex15 = "true";
+	auto o = Kept(v, Ksef(), Options());
+	CHECK_FALSE(o.ok());
+	CHECK(Find(o.problems, "write.missing", "ksef.annotations.split_payment"));
+	auto opt = Options();
+	opt.split_payment = "true";
+	auto yes = Kept(v, Ksef(), opt);
+	INFO(Errors(yes));
+	REQUIRE(yes.ok());
+	CHECK(Has(yes.payload, "<P_18A>1</P_18A>"));
+	v.ksef.annotations.split_payment = "false";
+	auto no = Kept(v, Ksef(), Options());
+	INFO(Errors(no));
+	REQUIRE(no.ok());
+	CHECK(Has(no.payload, "<P_18A>2</P_18A>"));
+}
+
+// F4: what only the FA(3) schema would catch is the row's problem: write.value on the model path, never write.schema.
+// TNrNIP is [1-9]((\d[1-9])|([1-9]\d))\d{7}; TDataT 2006-01-01..2050-01-01 (P_1, P_6, DataWystFaKorygowanej, P_6Z,
+// P_6A); TData 2016-07-01..2050-01-01 (DataZaplaty, DataZaplatyCzesciowej, Termin); TAdresEmail (.)+@(.)+, 3 to 255.
+TEST_CASE("KSeF write: NIP pattern, date ranges, the generated_at format and e-mail are write.value",
+          "[ksef][write][hostile]") {
+	CHECK(ValidNip("1111111111"));
+	CHECK_FALSE(ValidNip("1001234568")); // check digit right, digits 2-3 are 00
+	CHECK_FALSE(ValidNip("0000000000")); // check digit right, starts with 0
+	auto at = [](void (*edit)(Invoice &), const char *path) {
+		auto v = Billing();
+		edit(v);
+		auto o = Kept(v, Ksef(), Options());
+		INFO(path << "\n" << Errors(o));
+		CHECK(Find(o.problems, "write.value", path));
+		CHECK_FALSE(Find(o.problems, "write.schema"));
+	};
+	at([](Invoice &v) { v.seller.vat_id = "PL1001234568"; }, "seller.vat_id");
+	at([](Invoice &v) { v.buyer.vat_id = "PL1001234568"; }, "buyer.vat_id");
+	at([](Invoice &v) { v.issue_date = "2000-01-01"; }, "issue_date");
+	at([](Invoice &v) { v.delivery.date = "2051-01-01"; }, "delivery.date");
+	at([](Invoice &v) { v.due_date = "2010-01-01"; }, "due_date");
+	at([](Invoice &v) {
+		v.ksef.payment.paid = "true";
+		v.ksef.payment.paid_date = "2015-01-01";
+	}, "ksef.payment.paid_date");
+	at([](Invoice &v) { v.ksef.generated_at = "2026-99-99 00:00:00"; }, "ksef.generated_at");
+	at([](Invoice &v) { v.ksef.generated_at = "2026-02-30 10:00:00"; }, "ksef.generated_at");
+	at([](Invoice &v) { v.ksef.generated_at = "2026-12-16 25:00:00"; }, "ksef.generated_at");
+	at([](Invoice &v) { v.ksef.generated_at = "2026-12-16 10:00:00+00"; }, "ksef.generated_at");
+	at([](Invoice &v) { v.seller.contact.email = "faktury"; }, "seller.contact.email");
+	// a fraction of a second is a dateTime FA(3) takes
+	auto v = Billing();
+	v.ksef.generated_at = "2026-12-16 09:00:00.123456";
+	auto o = Kept(v, Ksef(), Options());
+	INFO(Errors(o));
+	REQUIRE(o.ok());
+	CHECK(Has(o.payload, "<DataWytworzeniaFa>2026-12-16T09:00:00.123456Z</DataWytworzeniaFa>"));
+}
+
+// F10: payment.terms that does not read "<number> <unit> <event>" is kept as a note (Klucz erpl-edi:v1:BT-20) and
+// reads back as payment.terms, not as a note.
+TEST_CASE("KSeF write: free-form payment terms are a marked note and read back as payment.terms",
+          "[ksef][write][payment]") {
+	auto v = Billing();
+	v.payment.terms = "Pay within thirty days; 2 % discount within 10 days";
+	auto o = Kept(v, Ksef(), Options());
+	INFO(Errors(o));
+	REQUIRE(o.ok());
+	CHECK(Has(o.payload, "<Klucz>erpl-edi:v1:BT-20</Klucz>"));
+	CHECK(Has(o.payload, "<Wartosc>Pay within thirty days; 2 % discount within 10 days</Wartosc>"));
+	CHECK_FALSE(Has(o.payload, "<TerminOpis>"));
+	std::vector<Diagnostic> w;
+	auto back = ReadBack(o.payload, w);
+	CHECK(back.payment.terms == v.payment.terms);
+	CHECK(back.notes.empty());
+	// the structured form stays TerminOpis
+	v.payment.terms = "30 dni od daty wystawienia";
+	auto s = Kept(v, Ksef(), Options());
+	REQUIRE(s.ok());
+	CHECK(Has(s.payload, "<Ilosc>30</Ilosc>"));
+	CHECK_FALSE(Has(s.payload, "erpl-edi:v1:BT-20"));
+	// a note holds 256 characters
+	v.payment.terms = std::string(300, 'x');
+	CHECK(Find(Kept(v, Ksef(), Options()).problems, "write.value", "payment.terms"));
+}

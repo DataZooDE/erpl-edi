@@ -236,6 +236,31 @@ TEST_CASE("XAdES: certificate := requires that exact signer", "[xades]") {
 	CHECK_FALSE(r.signer.has_value());
 }
 
+// crew F14: a certificate := that does not parse is the caller's mistake (bad_option), not another signer.
+TEST_CASE("XAdES: an unparsable certificate := is bad_option, not signer_mismatch", "[xades]") {
+	auto bytes = Slurp(X + "positive/dotnet-rsa.xml");
+	for (auto *bad : {"-----BEGIN CERTIFICATE-----\nnot base64\n-----END CERTIFICATE-----\n", "not a certificate", ""}) {
+		INFO(bad);
+		xa::VerifyOptions o;
+		o.certificate = std::string(bad);
+		try {
+			xa::Verify(ByteView(bytes), o);
+			FAIL("no error");
+		} catch (xa::XadesError &e) {
+			CHECK(e.code == "bad_option");
+			CHECK(std::string(e.what()).rfind("certificate", 0) == 0);
+		}
+	}
+	// DER works as PEM does
+	xa::VerifyOptions o;
+	auto pem = Slurp(X + "keys/rsa.crt");
+	o.certificate = pem;
+	auto r = xa::Verify(ByteView(bytes), o);
+	REQUIRE(r.signer.has_value());
+	o.certificate = r.signer->der;
+	CHECK(xa::Verify(ByteView(bytes), o).reason == xa::Reason::ok);
+}
+
 TEST_CASE("XAdES: reason codes round-trip", "[xades]") {
 	const char *codes[] = {"ok", "malformed", "limit", "no_signature", "multiple_signatures", "not_enveloped",
 	                       "duplicate_id", "unresolved_reference", "external_reference", "reference_not_allowed",
