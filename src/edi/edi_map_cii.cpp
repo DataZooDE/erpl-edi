@@ -131,13 +131,39 @@ std::string V::text() const {
 	return n ? Trim(n->text) : std::string();
 }
 
+//! A location written with the D16B names ("/rsm:X/ram:Y[2]/ram:Z") in the names the document has: each step is
+//! renamed by the dialect under the (already renamed) step before it, positions are kept.
+std::string LocationIn(const Dialect &d, const std::string &location) {
+	if (!d.zf1)
+		return location;
+	std::string out, parent;
+	size_t at = 0;
+	while (at < location.size()) {
+		size_t end = location.find('/', at + 1);
+		std::string step = location.substr(at + 1, end == std::string::npos ? std::string::npos : end - at - 1);
+		at = end == std::string::npos ? location.size() : end;
+		size_t colon = step.find(':'), pos = step.find('[');
+		std::string prefix = colon == std::string::npos ? "" : step.substr(0, colon + 1);
+		std::string name = step.substr(prefix.size(), pos == std::string::npos ? std::string::npos : pos - prefix.size());
+		std::string rest = pos == std::string::npos ? "" : step.substr(pos);
+		if (prefix == "ram:")
+			name = d.Ram(parent, name.c_str());
+		else if (prefix == "rsm:")
+			name = d.Rsm(name.c_str());
+		parent = name;
+		out += "/" + prefix + name + rest;
+	}
+	return out.empty() ? location : out;
+}
+
 struct Ctx {
 	std::vector<Diagnostic> &warnings;
+	const Dialect *dialect = &D16B;
 	void Warn(const std::string &location, const char *rule, const std::string &message) {
 		Diagnostic d;
 		d.kind = DiagKind::Mapping;
 		d.severity = Severity::Warning;
-		d.location = location;
+		d.location = LocationIn(*dialect, location);
 		d.rule = rule;
 		d.message = message;
 		warnings.push_back(std::move(d));
@@ -419,7 +445,7 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 		throw EdiError(d);
 	}
 	const Dialect &DL = is_zf1 ? ZUGFERD1 : D16B;
-	Ctx ctx {warnings};
+	Ctx ctx {warnings, &DL};
 	const std::string R = is_zf1 ? "/rsm:CrossIndustryDocument" : "/rsm:CrossIndustryInvoice";
 	V rv(&root, &DL);
 	Invoice inv;
