@@ -335,3 +335,21 @@ SELECT p.rule, p.location FROM (SELECT *, '381' AS type_code, [{'number': 'FV/20
 WHERE p.severity = 'error' ORDER BY 2;
 ----
 write.usage	preceding_invoices[1]
+
+# F3: DataWytworzeniaFa defaults to the start of the transaction that runs the statement, also a prepared one
+statement ok
+CREATE TABLE times (t TIMESTAMPTZ);
+
+statement ok
+PREPARE ksef_now AS
+SELECT regexp_extract(to_ksef(b, drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address']),
+                      '<DataWytworzeniaFa>([^<]*)</DataWytworzeniaFa>', 1)::TIMESTAMPTZ >= (SELECT max(t) FROM times)
+FROM billing_pl b WHERE number = 'FV/2026/12/001';
+
+statement ok
+INSERT INTO times VALUES (get_current_timestamp());
+
+query I
+EXECUTE ksef_now;
+----
+true

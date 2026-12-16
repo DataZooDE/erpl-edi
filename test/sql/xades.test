@@ -264,3 +264,70 @@ query I
 SELECT ksef_auth_request(NULL, 'nip', '1111111111') IS NULL;
 ----
 true
+
+# ---- crew review of 03cc60c ------------------------------------------------------------------------------------------
+
+# F3: the secret, its key and the default SigningTime belong to each execution, not to the PREPARE: a dropped secret
+# no longer signs, and a stored statement signs with the time of the transaction that runs it
+statement ok
+CREATE TEMPORARY SECRET ksef_once (TYPE ksef, pkcs12_path 'test/data/xades/keys/rsa.p12', password 'test');
+
+statement ok
+PREPARE sign_once AS SELECT xades_verify(xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111'),
+                                                    secret := 'ksef_once')).intact;
+
+query I
+EXECUTE sign_once;
+----
+true
+
+statement ok
+DROP SECRET ksef_once;
+
+statement error
+EXECUTE sign_once;
+----
+<REGEX>:.*no ksef secret named 'ksef_once'.*
+
+statement ok
+CREATE TABLE times (t TIMESTAMPTZ);
+
+statement ok
+PREPARE sign_now AS SELECT xades_verify(xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111'),
+                                                   secret := 'ksef_p12')).signing_time::TIMESTAMPTZ >= (SELECT max(t) FROM times);
+
+statement ok
+INSERT INTO times VALUES (get_current_timestamp());
+
+query I
+EXECUTE sign_now;
+----
+true
+
+# F3: a pkcs12_path secret keeps the file's bytes from CREATE: a file replaced later does not change the key
+statement ok
+COPY (SELECT content FROM read_blob('test/data/xades/keys/rsa.p12')) TO '{TEST_DIR}/login.p12' (FORMAT blob);
+
+statement ok
+CREATE TEMPORARY SECRET ksef_file (TYPE ksef, pkcs12_path '{TEST_DIR}/login.p12', password 'test');
+
+statement ok
+COPY (SELECT content FROM read_blob('test/data/xades/keys/ec.p12')) TO '{TEST_DIR}/login.p12' (FORMAT blob);
+
+query II
+SELECT v.algorithm, v.signer.sha256 FROM (SELECT xades_verify(xades_sign(
+    ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111'), secret := 'ksef_file')) AS v);
+----
+RSA-SHA256	8914e6126e9163adbaeda70aa52ba62cf42efefc5737260c6e9f2749b3f7ae45
+
+# the bytes kept are key material: redacted like pkcs12_base64
+query I
+SELECT secret_string LIKE '%pkcs12_base64=redacted%' FROM duckdb_secrets() WHERE name = 'ksef_file';
+----
+true
+
+# F14: a certificate := that is not a certificate is the caller's mistake
+statement error
+SELECT xades_verify(signed, certificate := 'not a certificate') FROM requests;
+----
+<REGEX>:.*xades_verify: certificate is not an X\.509 certificate.*\[xades\.bad_option\].*
