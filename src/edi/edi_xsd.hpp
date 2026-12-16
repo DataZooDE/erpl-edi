@@ -6,13 +6,29 @@
 // The table format is the seam between the generator (codegen/) and the validator (edi_xsd.cpp):
 // change it only together with both, and regenerate (`make xsd_tables`).
 //
-// Supported XSD subset, exactly what the CII (Factur-X/ZUGFeRD 2.x profiles) and UBL 2.1 schemas
-// use; the generator fails on anything else:
+// Supported XSD subset, exactly what the CII (Factur-X/ZUGFeRD 2.x profiles), UBL 2.1 and KSeF FA(3)
+// schemas use; the generator fails on anything else:
 //   sequence, choice (with min/maxOccurs), element by name+type or ref, xs:any (namespace ##any or
 //   ##other, processContents lax/skip), complexType with element content, simpleContent
 //   (extension/restriction of a simple base, plus attributes), complexContent extension, mixed,
-//   attribute (use required/optional), anyAttribute, simpleType restriction of a built-in with
-//   minLength / maxLength / length / enumeration facets.
+//   attribute (use required/optional), anyAttribute, fixed values on elements and attributes,
+//   simpleType restriction of a built-in, union of simple types, xs:import / xs:include of local files.
+//   Facets: minLength / maxLength / length / enumeration (in SimpleType), and in a Facets row
+//   (ADR 0009 decision 10): whiteSpace, pattern, minInclusive / maxInclusive / minExclusive /
+//   maxExclusive, totalDigits / fractionDigits.
+//
+// Patterns are compiled by the generator into NFA programs (Regex, RegexInst, RegexRange) from a
+// subset of XSD regex: classes and negated classes with ranges, `.`, `\d`, `\s`, single-character
+// escapes, groups, alternation, `?`, `*`, `+`, `{n}`, `{n,}`, `{n,m}`; at most 4 096 states. They match
+// whole values, code point by code point (UTF-8 decoded), in O(text x states) without recursion.
+// `\d` is ASCII [0-9] (XSD says \p{Nd}; libxml2 2.15 rejects other digits too). Patterns of one
+// derivation step are alternatives; the steps must all match.
+//
+// Facet order: whiteSpace normalisation; the built-in's lexical check; length; pattern; enumeration
+// (numeric built-ins compare values: "03" equals "3"); min/max (exact: decimal values, or dates and
+// times, where a value without timezone compared with one with a timezone is undecided when they are
+// equal, as in libxml2, which fails the facet); totalDigits / fractionDigits (of the value: leading and
+// trailing zeros do not count); fixed (an empty element takes the fixed value).
 //
 // Wildcards: under processContents="skip" nothing is checked. Under "lax" (UBL extensions, xmldsig),
 // as in libxml2: an element with a global declaration is validated strictly; an unknown one is not,
@@ -48,6 +64,53 @@ enum class Builtin : uint8_t {
 	ID,               // NCName
 	Language,         // [a-zA-Z]{1,8}(-[a-zA-Z0-9]{1,8})*
 	Base64Binary,     // base64 alphabet, whitespace allowed, length multiple of 4 after removing whitespace
+	Byte,             // xs:integer in -128..127
+	Int,              // xs:integer in -2147483648..2147483647
+	NonNegativeInteger, // xs:integer >= 0 ("-0" is 0)
+	GYear,            // [-]YYYY(Y*) with optional timezone, no year 0000
+};
+
+//! whiteSpace facet; Builtin: the built-in's own (preserve for string, replace for normalizedString,
+//! collapse for everything else).
+enum class WhiteSpace : uint8_t { Builtin, Preserve, Replace, Collapse };
+
+//! Facets beyond length and enumeration, referenced from SimpleType::facets. Values are string indices,
+//! kNone when absent.
+struct Facets {
+	WhiteSpace white_space;
+	uint32_t pattern_first; // Schema::facet_lists[pattern_first .. +pattern_count): Schema::regexes indices,
+	uint32_t pattern_count; // one per derivation step; every one must match
+	uint32_t min_inclusive; // lexical values (decimal, date, dateTime or gYear, as the base)
+	uint32_t max_inclusive;
+	uint32_t min_exclusive;
+	uint32_t max_exclusive;
+	int32_t total_digits;    // -1: none
+	int32_t fraction_digits; // -1: none
+	uint32_t member_first;   // union: Schema::facet_lists[member_first .. +member_count) are simple type indices;
+	uint32_t member_count;   // the value must be valid for one of them. 0: not a union
+	uint32_t fixed;          // the fixed value of the element or attribute, kNone: none
+};
+
+//! An NFA program: Schema::regex_insts[first_inst .. +inst_count); targets are relative to first_inst.
+struct Regex {
+	uint32_t source; // string index of the XSD pattern(s), for messages
+	uint32_t first_inst;
+	uint32_t inst_count;
+};
+enum class RegexOp : uint8_t {
+	Class, // one code point in Schema::regex_ranges[x .. x + y), then the next instruction
+	Split, // continue at x and at y
+	Jump,  // continue at x
+	Match, // the whole value matched (when the input is consumed)
+};
+struct RegexInst {
+	RegexOp op;
+	uint32_t x;
+	uint32_t y;
+};
+struct RegexRange {
+	uint32_t lo; // code points, inclusive
+	uint32_t hi;
 };
 
 //! A simple type: a built-in base plus facets. Enumeration values index `Schema::strings`.
@@ -57,6 +120,7 @@ struct SimpleType {
 	int32_t max_length; // -1: none
 	uint32_t enum_first; // index into Schema::enum_values, kNone: no enumeration
 	uint32_t enum_count;
+	uint32_t facets = kNone; // index into Schema::facets, kNone: none (the CII/UBL tables have none)
 };
 
 //! Reference to an element's type: complex (index into Schema::complex_types) or simple
@@ -140,6 +204,17 @@ struct Schema {
 	uint32_t root_count;
 	const GlobalDecl *globals; // sorted by (namespace, name); empty without a lax wildcard
 	uint32_t global_count;
+	// facets beyond length/enumeration (FA(3)); absent in schemas that use none
+	const Facets *facets = nullptr;
+	uint32_t facet_count = 0;
+	const uint32_t *facet_lists = nullptr; // regex and simple type indices, see Facets
+	uint32_t facet_list_count = 0;
+	const Regex *regexes = nullptr;
+	uint32_t regex_count = 0;
+	const RegexInst *regex_insts = nullptr;
+	uint32_t regex_inst_count = 0;
+	const RegexRange *regex_ranges = nullptr;
+	uint32_t regex_range_count = 0;
 };
 
 //! All generated schemas (edi_xsd_gen_*.cpp), and lookup by id; nullptr if unknown.
@@ -158,6 +233,11 @@ const Schema *FindSchema(const std::string &id);
 //!   xsd.datatype           text/attribute value is not a valid lexical value of the built-in
 //!   xsd.length             minLength/maxLength/length violated
 //!   xsd.enumeration        value not in the enumeration
+//!   xsd.pattern            value does not match a pattern facet
+//!   xsd.range              minInclusive / maxInclusive / minExclusive / maxExclusive violated
+//!   xsd.digits             totalDigits / fractionDigits violated
+//!   xsd.union              value is valid for none of the union's member types
+//!   xsd.fixed              value differs from the fixed value
 //!   xsd.attribute_missing  a required attribute is missing
 //!   xsd.attribute_unexpected an undeclared attribute (no anyAttribute)
 //!   xsd.too_many_violations the cap (max_violations) was reached; the rest is not reported
@@ -170,6 +250,9 @@ struct Violation {
 struct ValidateOptions {
 	size_t max_violations = 1000;
 };
+
+//! Whether the whole of `utf8` matches regex `index` of `schema` (false for invalid UTF-8).
+bool RegexMatches(const Schema &schema, uint32_t index, const std::string &utf8);
 
 //! Validate `doc` against `schema`. Never throws for invalid documents (violations are returned);
 //! throws EdiError only for limits/cancellation (ctx.CheckCancel is polled).

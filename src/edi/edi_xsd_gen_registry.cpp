@@ -11,6 +11,7 @@ extern const Schema kGen_cii_en16931;
 extern const Schema kGen_cii_extended;
 extern const Schema kGen_ubl_invoice;
 extern const Schema kGen_ubl_creditnote;
+extern const Schema kGen_ksef_fa3;
 
 const std::vector<const Schema *> &AllSchemas() {
 	static const std::vector<const Schema *> all = {
@@ -21,6 +22,7 @@ const std::vector<const Schema *> &AllSchemas() {
 	    &kGen_cii_extended,
 	    &kGen_ubl_invoice,
 	    &kGen_ubl_creditnote,
+	    &kGen_ksef_fa3,
 	};
 	return all;
 }

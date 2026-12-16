@@ -1,5 +1,7 @@
 #include "edi_xsd.hpp"
 
+#include "edi_decimal.hpp"
+
 #include <algorithm>
 #include <cstring>
 #include <unordered_map>
@@ -234,6 +236,192 @@ bool CheckTime(const std::string &s) {
 	return TimePart(s, i) && Timezone(s, i);
 }
 
+//! [-]YYYY(Y*) with optional timezone; no year 0000 (as DatePart).
+bool CheckGYear(const std::string &s) {
+	size_t i = 0;
+	if (i < s.size() && s[i] == '-') {
+		i++;
+	}
+	size_t j = i;
+	bool nonzero = false;
+	while (j < s.size() && IsDigit(s[j])) {
+		nonzero |= s[j] != '0';
+		j++;
+	}
+	if (j - i < 4 || j - i > 9 || (j - i > 4 && s[i] == '0') || !nonzero) {
+		return false;
+	}
+	return Timezone(s, j);
+}
+
+//! A decimal or integer lexical value without sign, leading zeros of the integer part and trailing zeros of
+//! the fraction: the value's digits (XSD totalDigits/fractionDigits count these). Zero is never negative.
+struct Canonical {
+	bool negative = false;
+	std::string integer;  // no leading zeros ("" for 0)
+	std::string fraction; // no trailing zeros
+};
+
+Canonical Canonicalize(const std::string &s) {
+	Canonical c;
+	size_t i = 0;
+	if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
+		c.negative = s[i] == '-';
+		i++;
+	}
+	size_t dot = s.find('.', i);
+	size_t int_end = dot == std::string::npos ? s.size() : dot;
+	while (i < int_end && s[i] == '0') {
+		i++;
+	}
+	c.integer = s.substr(i, int_end - i);
+	if (dot != std::string::npos) {
+		size_t end = s.size();
+		while (end > dot + 1 && s[end - 1] == '0') {
+			end--;
+		}
+		c.fraction = s.substr(dot + 1, end - dot - 1);
+	}
+	if (c.integer.empty() && c.fraction.empty()) {
+		c.negative = false;
+	}
+	return c;
+}
+
+//! Exact comparison of two canonical decimals (edi_decimal; the canonical form keeps it linear).
+int CompareCanonical(const Canonical &a, const Canonical &b) {
+	auto text = [](const Canonical &c) {
+		return std::string(c.negative ? "-" : "") + (c.integer.empty() ? "0" : c.integer) +
+		       (c.fraction.empty() ? "" : "." + c.fraction);
+	};
+	Decimal x, y;
+	Decimal::Parse(text(a), x);
+	Decimal::Parse(text(b), y);
+	return Decimal::Compare(x, y);
+}
+
+//! A date, dateTime or gYear (already lexically valid) as seconds since 0001-01-01 (proleptic Gregorian),
+//! in UTC when it has a timezone. The fraction of a second is kept as digits, so comparison stays exact.
+struct Instant {
+	bool timezone = false;
+	Canonical seconds; // integer seconds and fraction
+};
+
+int64_t DaysFromCivil(int64_t y, int64_t m, int64_t d) {
+	y -= m <= 2;
+	const int64_t era = (y >= 0 ? y : y - 399) / 400;
+	const int64_t yoe = y - era * 400;
+	const int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	const int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return era * 146097 + doe;
+}
+
+Instant ToInstant(const std::string &s, Builtin kind) {
+	Instant out;
+	size_t i = 0;
+	bool negative = false;
+	if (i < s.size() && s[i] == '-') {
+		negative = true;
+		i++;
+	}
+	int64_t year = 0;
+	while (i < s.size() && IsDigit(s[i])) {
+		year = year * 10 + (s[i] - '0');
+		i++;
+	}
+	if (negative) {
+		year = 1 - year; // XSD 1.0 has no year 0: -0001 is astronomical year 0
+	}
+	int64_t month = 1, day = 1, h = 0, mi = 0, sec = 0;
+	std::string frac;
+	auto two = [&](size_t at) { return int64_t((s[at] - '0') * 10 + (s[at + 1] - '0')); };
+	if (kind != Builtin::GYear) {
+		month = two(i + 1);
+		day = two(i + 4);
+		i += 6;
+		if (kind == Builtin::DateTime) {
+			h = two(i + 1);
+			mi = two(i + 4);
+			sec = two(i + 7);
+			i += 9;
+			if (i < s.size() && s[i] == '.') {
+				size_t j = ++i;
+				while (i < s.size() && IsDigit(s[i])) {
+					i++;
+				}
+				frac = s.substr(j, i - j);
+			}
+		}
+	}
+	int64_t tz_minutes = 0;
+	if (i < s.size()) {
+		out.timezone = true;
+		if (s[i] != 'Z') {
+			tz_minutes = two(i + 1) * 60 + two(i + 4);
+			if (s[i] == '-') {
+				tz_minutes = -tz_minutes;
+			}
+		}
+	}
+	int64_t total = (DaysFromCivil(year, month, day) * 86400) + h * 3600 + mi * 60 + sec - tz_minutes * 60;
+	out.seconds = Canonicalize(std::to_string(total) + (frac.empty() ? "" : "." + frac));
+	return out;
+}
+
+bool IsNumeric(Builtin b) {
+	return b == Builtin::Decimal || b == Builtin::Integer || b == Builtin::Byte || b == Builtin::Int ||
+	       b == Builtin::NonNegativeInteger;
+}
+
+//! -1, 0, 1, or 2 when undecided: a value with a timezone and one without that are equal as written
+//! (libxml2 2.15 xmlSchemaCompareDates; the facet then fails).
+int CompareValues(Builtin base, const std::string &a, const std::string &b) {
+	if (IsNumeric(base)) {
+		return CompareCanonical(Canonicalize(a), Canonicalize(b));
+	}
+	Instant x = ToInstant(a, base), y = ToInstant(b, base);
+	int c = CompareCanonical(x.seconds, y.seconds);
+	return (c == 0 && x.timezone != y.timezone) ? 2 : c;
+}
+
+//! Decodes the code point at s[i] and advances i; false on invalid UTF-8.
+bool NextCodePoint(const std::string &s, size_t &i, uint32_t &cp) {
+	unsigned char c = static_cast<unsigned char>(s[i]);
+	size_t n;
+	if (c < 0x80) {
+		cp = c;
+		i++;
+		return true;
+	} else if ((c >> 5) == 6) {
+		n = 1;
+		cp = c & 0x1F;
+	} else if ((c >> 4) == 14) {
+		n = 2;
+		cp = c & 0x0F;
+	} else if ((c >> 3) == 30) {
+		n = 3;
+		cp = c & 0x07;
+	} else {
+		return false;
+	}
+	if (s.size() - i <= n) {
+		return false;
+	}
+	for (size_t k = 1; k <= n; k++) {
+		unsigned char d = static_cast<unsigned char>(s[i + k]);
+		if ((d & 0xC0) != 0x80) {
+			return false;
+		}
+		cp = (cp << 6) | (d & 0x3F);
+	}
+	static const uint32_t min_cp[] = {0, 0x80, 0x800, 0x10000};
+	if (cp < min_cp[n] || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+		return false;
+	}
+	i += n + 1;
+	return true;
+}
+
 bool CheckNCName(const std::string &s) {
 	if (s.empty()) {
 		return false;
@@ -340,8 +528,36 @@ const char *BuiltinName(Builtin b) {
 		return "xs:language";
 	case Builtin::Base64Binary:
 		return "xs:base64Binary";
+	case Builtin::Byte:
+		return "xs:byte";
+	case Builtin::Int:
+		return "xs:int";
+	case Builtin::NonNegativeInteger:
+		return "xs:nonNegativeInteger";
+	case Builtin::GYear:
+		return "xs:gYear";
 	}
 	return "xs:string";
+}
+
+//! An xs:integer-derived built-in's value range (the lexical form is already an integer).
+bool InIntegerRange(Builtin b, const std::string &v) {
+	Canonical c = Canonicalize(v);
+	switch (b) {
+	case Builtin::Byte:
+		return CompareCanonical(c, Canonicalize("-128")) >= 0 && CompareCanonical(c, Canonicalize("127")) <= 0;
+	case Builtin::Int:
+		return CompareCanonical(c, Canonicalize("-2147483648")) >= 0 &&
+		       CompareCanonical(c, Canonicalize("2147483647")) <= 0;
+	case Builtin::NonNegativeInteger:
+		return !c.negative;
+	default:
+		return true;
+	}
+}
+
+std::string Snip(const std::string &v) {
+	return "'" + BoundedSnippet(v) + "'";
 }
 
 size_t CodePoints(const std::string &s) {
@@ -518,15 +734,63 @@ private:
 	}
 
 	// ----- simple types -----
+	struct Finding {
+		const char *rule = nullptr;
+		std::string message;
+	};
+
+	const Facets *FacetsOf(const SimpleType &st) const {
+		return st.facets == kNone ? nullptr : &sch_.facets[st.facets];
+	}
+
+	//! The fixed value of a simple type, or nullptr.
+	const char *FixedOf(const SimpleType &st) const {
+		const Facets *fx = FacetsOf(st);
+		return fx && fx->fixed != kNone ? Str(fx->fixed) : nullptr;
+	}
+
 	//! Returns true if valid. On failure reports at the current location (+suffix).
 	bool CheckSimple(const SimpleType &st, const std::string &raw, const std::string &suffix) {
 		if (stop_) {
 			return true;
 		}
+		Finding f;
+		if (Verdict(st, raw, f)) {
+			return true;
+		}
+		Report(f.rule, f.message, suffix);
+		return false;
+	}
+
+	//! The facets in the documented order (edi_xsd.hpp); true if valid, else the first finding.
+	bool Verdict(const SimpleType &st, const std::string &raw, Finding &f) {
+		const Facets *fx = FacetsOf(st);
+		if (fx && fx->member_count > 0) {
+			bool any = false;
+			for (uint32_t k = 0; k < fx->member_count && !any; k++) {
+				Finding ignored;
+				any = Verdict(sch_.simple_types[sch_.facet_lists[fx->member_first + k]], raw, ignored);
+			}
+			if (!any) {
+				f = {"xsd.union", Snip(raw) + " is valid for none of the union's member types"};
+				return false;
+			}
+			if (fx->fixed != kNone && raw != Str(fx->fixed)) {
+				f = {"xsd.fixed", Snip(raw) + " differs from the fixed value '" + Str(fx->fixed) + "'"};
+				return false;
+			}
+			return true;
+		}
+		WhiteSpace ws = fx ? fx->white_space : WhiteSpace::Builtin;
+		if (ws == WhiteSpace::Builtin) {
+			ws = st.base == Builtin::String             ? WhiteSpace::Preserve
+			     : st.base == Builtin::NormalizedString ? WhiteSpace::Replace
+			                                            : WhiteSpace::Collapse;
+		}
 		const std::string *v = &raw;
 		std::string tmp;
-		if (st.base == Builtin::NormalizedString) {
-			// whiteSpace=replace: TAB/CR/LF are spaces before the facets apply
+		if (ws == WhiteSpace::Replace) {
+			// TAB/CR/LF are spaces before the facets apply
 			if (raw.find_first_of("\r\n\t") != std::string::npos) {
 				tmp = raw;
 				for (char &c : tmp) {
@@ -536,7 +800,7 @@ private:
 				}
 				v = &tmp;
 			}
-		} else if (st.base != Builtin::String && !IsCollapsed(raw)) {
+		} else if (ws == WhiteSpace::Collapse && !IsCollapsed(raw)) {
 			tmp = Collapse(raw);
 			v = &tmp;
 		}
@@ -553,6 +817,11 @@ private:
 		case Builtin::Integer:
 			ok = CheckInteger(*v);
 			break;
+		case Builtin::Byte:
+		case Builtin::Int:
+		case Builtin::NonNegativeInteger:
+			ok = CheckInteger(*v) && InIntegerRange(st.base, *v);
+			break;
 		case Builtin::Boolean:
 			ok = *v == "true" || *v == "false" || *v == "1" || *v == "0";
 			break;
@@ -564,6 +833,9 @@ private:
 			break;
 		case Builtin::Time:
 			ok = CheckTime(*v);
+			break;
+		case Builtin::GYear:
+			ok = CheckGYear(*v);
 			break;
 		case Builtin::AnyURI:
 			ok = CheckAnyUri(*v);
@@ -580,40 +852,98 @@ private:
 			break;
 		}
 		if (!ok) {
-			Report("xsd.datatype", "'" + BoundedSnippet(*v) + "' is not a valid " + BuiltinName(st.base), suffix);
+			f = {"xsd.datatype", Snip(*v) + " is not a valid " + BuiltinName(st.base)};
 			return false;
 		}
 		if (st.min_length >= 0 || st.max_length >= 0) {
 			long long len = st.base == Builtin::Base64Binary ? octets : static_cast<long long>(CodePoints(*v));
 			if (st.min_length >= 0 && len < st.min_length) {
-				Report("xsd.length", "'" + BoundedSnippet(*v) + "' has length " + std::to_string(len) + ", minimum is " +
-				                         std::to_string(st.min_length),
-				       suffix);
+				f = {"xsd.length", Snip(*v) + " has length " + std::to_string(len) + ", minimum is " +
+				                       std::to_string(st.min_length)};
 				return false;
 			}
 			if (st.max_length >= 0 && len > st.max_length) {
-				Report("xsd.length", "'" + BoundedSnippet(*v) + "' has length " + std::to_string(len) + ", maximum is " +
-				                         std::to_string(st.max_length),
-				       suffix);
+				f = {"xsd.length", Snip(*v) + " has length " + std::to_string(len) + ", maximum is " +
+				                       std::to_string(st.max_length)};
+				return false;
+			}
+		}
+		for (uint32_t k = 0; fx && k < fx->pattern_count; k++) {
+			uint32_t r = sch_.facet_lists[fx->pattern_first + k];
+			if (!RegexMatches(sch_, r, *v)) {
+				f = {"xsd.pattern", Snip(*v) + " does not match the pattern " + BoundedSnippet(Str(sch_.regexes[r].source))};
 				return false;
 			}
 		}
 		if (st.enum_first != kNone && st.enum_count > 0) {
+			bool numeric = IsNumeric(st.base);
+			Canonical cv = numeric ? Canonicalize(*v) : Canonical();
 			for (uint32_t i = 0; i < st.enum_count; i++) {
-				if (Str(sch_.enum_values[st.enum_first + i]) == *v) {
-					return true;
+				const char *e = Str(sch_.enum_values[st.enum_first + i]);
+				// numeric built-ins compare values ("03" is 3); the enumeration values are integers
+				if (numeric ? (CheckDecimal(e) && CompareCanonical(cv, Canonicalize(e)) == 0) : *v == e) {
+					goto enum_ok;
 				}
 			}
-			std::string list;
-			for (uint32_t i = 0; i < st.enum_count && i < 5; i++) {
-				list += (i ? ", " : "");
-				list += Str(sch_.enum_values[st.enum_first + i]);
+			{
+				std::string list;
+				for (uint32_t i = 0; i < st.enum_count && i < 5; i++) {
+					list += (i ? ", " : "");
+					list += Str(sch_.enum_values[st.enum_first + i]);
+				}
+				if (st.enum_count > 5) {
+					list += ", ...";
+				}
+				f = {"xsd.enumeration", Snip(*v) + " is not one of " + list};
+				return false;
 			}
-			if (st.enum_count > 5) {
-				list += ", ...";
+		enum_ok:;
+		}
+		if (!fx) {
+			return true;
+		}
+		struct Bound {
+			uint32_t value;
+			bool ok_less, ok_equal, ok_greater;
+			const char *what;
+		};
+		const Bound bounds[] = {{fx->min_inclusive, false, true, true, "minimum"},
+		                        {fx->max_inclusive, true, true, false, "maximum"},
+		                        {fx->min_exclusive, false, false, true, "exclusive minimum"},
+		                        {fx->max_exclusive, true, false, false, "exclusive maximum"}};
+		for (const Bound &b : bounds) {
+			if (b.value == kNone) {
+				continue;
 			}
-			Report("xsd.enumeration", "'" + BoundedSnippet(*v) + "' is not one of " + list, suffix);
-			return false;
+			int c = CompareValues(st.base, *v, Str(b.value));
+			bool fine = (c == -1 && b.ok_less) || (c == 0 && b.ok_equal) || (c == 1 && b.ok_greater);
+			if (!fine) {
+				f = {"xsd.range", Snip(*v) + " is outside the " + b.what + " '" + Str(b.value) + "'"};
+				return false;
+			}
+		}
+		if (fx->total_digits >= 0 || fx->fraction_digits >= 0) {
+			Canonical c = Canonicalize(*v);
+			size_t total = std::max<size_t>(1, c.integer.size() + c.fraction.size());
+			if (fx->total_digits >= 0 && total > size_t(fx->total_digits)) {
+				f = {"xsd.digits", Snip(*v) + " has " + std::to_string(total) + " digits, at most " +
+				                       std::to_string(fx->total_digits) + " are allowed"};
+				return false;
+			}
+			if (fx->fraction_digits >= 0 && c.fraction.size() > size_t(fx->fraction_digits)) {
+				f = {"xsd.digits", Snip(*v) + " has " + std::to_string(c.fraction.size()) +
+				                       " fraction digits, at most " + std::to_string(fx->fraction_digits) +
+				                       " are allowed"};
+				return false;
+			}
+		}
+		if (fx->fixed != kNone) {
+			const char *fixed = Str(fx->fixed);
+			bool same = IsNumeric(st.base) ? CompareCanonical(Canonicalize(*v), Canonicalize(fixed)) == 0 : *v == fixed;
+			if (!same) {
+				f = {"xsd.fixed", Snip(*v) + " differs from the fixed value '" + std::string(fixed) + "'"};
+				return false;
+			}
 		}
 		return true;
 	}
@@ -924,7 +1254,10 @@ private:
 				            "unexpected " + QName(n.children[0].ns.str(), n.children[0].name) +
 				                "; this element has a simple type and no child elements");
 			}
-			CheckSimple(sch_.simple_types[type.index], n.text, "");
+			const SimpleType &st = sch_.simple_types[type.index];
+			const char *fixed = FixedOf(st);
+			// an empty element takes its fixed value (XSD 3.3.4); no text at all, not whitespace
+			CheckSimple(st, fixed && n.text.empty() ? std::string(fixed) : n.text, "");
 			frames_.pop_back();
 			return;
 		}
@@ -1042,6 +1375,68 @@ private:
 };
 
 } // namespace
+
+bool RegexMatches(const Schema &schema, uint32_t index, const std::string &utf8) {
+	const Regex &r = schema.regexes[index];
+	const RegexInst *prog = schema.regex_insts + r.first_inst;
+	const uint32_t n = r.inst_count;
+	// Thompson simulation: the set of live states per code point, epsilon closure with an explicit stack
+	std::vector<uint32_t> cur, next, stack;
+	std::vector<uint32_t> mark(n, 0);
+	uint32_t gen = 1;
+	cur.reserve(n);
+	next.reserve(n);
+	auto add = [&](std::vector<uint32_t> &list, uint32_t pc0) {
+		stack.push_back(pc0);
+		while (!stack.empty()) {
+			uint32_t pc = stack.back();
+			stack.pop_back();
+			if (pc >= n || mark[pc] == gen) {
+				continue;
+			}
+			mark[pc] = gen;
+			const RegexInst &in = prog[pc];
+			if (in.op == RegexOp::Split) {
+				stack.push_back(in.y);
+				stack.push_back(in.x);
+			} else if (in.op == RegexOp::Jump) {
+				stack.push_back(in.x);
+			} else {
+				list.push_back(pc);
+			}
+		}
+	};
+	add(cur, 0);
+	for (size_t i = 0; i < utf8.size();) {
+		uint32_t cp;
+		if (!NextCodePoint(utf8, i, cp)) {
+			return false;
+		}
+		gen++;
+		next.clear();
+		for (uint32_t pc : cur) {
+			const RegexInst &in = prog[pc];
+			if (in.op != RegexOp::Class) {
+				continue;
+			}
+			const RegexRange *lo = schema.regex_ranges + in.x, *hi = lo + in.y;
+			const RegexRange *it = std::upper_bound(lo, hi, cp, [](uint32_t c, const RegexRange &rr) { return c < rr.lo; });
+			if (it != lo && cp <= (it - 1)->hi) {
+				add(next, pc + 1);
+			}
+		}
+		cur.swap(next);
+		if (cur.empty()) {
+			return false;
+		}
+	}
+	for (uint32_t pc : cur) {
+		if (prog[pc].op == RegexOp::Match) {
+			return true;
+		}
+	}
+	return false;
+}
 
 std::vector<Violation> Validate(const XmlDocument &doc, const Schema &schema, ParseContext &ctx,
                                 const ValidateOptions &opts) {
