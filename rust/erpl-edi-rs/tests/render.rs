@@ -418,3 +418,35 @@ fn hostile_logos_are_refused() {
     let e = with_logo(&j, "png").unwrap_err();
     assert_eq!(e.location, "logo");
 }
+
+// ------------------------------------------------------------------------------------------------------ signs ----
+
+/// Allowances and prepaid amounts are subtracted, so the page shows them negated: a positive value with a minus, a
+/// negative value (allowed by EN 16931) without one. Expected text written by hand from the JSON below.
+#[test]
+fn subtracted_amounts_are_negated_not_forced_negative() {
+    let xml = xml_for("en16931");
+    let mut inv = json("full.json");
+    // Positive prepaid 10.00: 3268.49 - 10.00 = 3258.49 payable (rounding dropped).
+    inv["totals"]["prepaid"] = json!("10.00");
+    inv["totals"]["rounding"] = Value::Null;
+    inv["totals"]["payable"] = json!("3258.49");
+    let t = text(&render(&xml, &inv, "{}"), "sign-prepaid-pos.pdf", None);
+    assert_has(&t, "Bereits gezahlt -10,00 EUR", "prepaid 10.00");
+    assert_has(&t, "Zahlbetrag 3.258,49 EUR", "prepaid 10.00");
+
+    // Negative prepaid -10.00 (money returned): 3268.49 - (-10.00) = 3278.49; the page shows +10,00.
+    inv["totals"]["prepaid"] = json!("-10.00");
+    inv["totals"]["payable"] = json!("3278.49");
+    // A negative document allowance of -50.00 (a charge in disguise): allowances total -50.00, shown as 50,00.
+    inv["allowances_charges"][0]["amount"] = json!("-50.00");
+    inv["totals"]["allowances"] = json!("-50.00");
+    let t = text(&render(&xml, &inv, "{}"), "sign-prepaid-neg.pdf", None);
+    assert_has(&t, "Bereits gezahlt 10,00 EUR", "prepaid -10.00");
+    assert_has(&t, "Zahlbetrag 3.278,49 EUR", "prepaid -10.00");
+    assert_has(&t, "Summe Nachlässe 50,00 EUR", "allowances -50.00");
+    let s = squash(&t);
+    assert!(!s.contains("-10,00") && !s.contains("-50,00") && !s.contains("--"), "a minus too many:\n{t}");
+    // The line-level allowance (25.00) is unchanged: still shown subtracted.
+    assert_has(&t, "Nachlass: Mengenrabatt: -25,00", "line allowance");
+}
