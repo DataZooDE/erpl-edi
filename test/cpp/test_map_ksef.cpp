@@ -662,3 +662,54 @@ TEST_CASE("KSeF: every committed and hand-written sample maps without an error",
 		}
 	}
 }
+
+TEST_CASE("KSeF hostile: a Faktura without Fa or parties maps to an empty invoice, no crash", "[ksef][hostile]") {
+	std::vector<Diagnostic> w;
+	auto inv = MapString("<Faktura xmlns=\"http://crd.gov.pl/wzor/2025/06/25/13775/\"><Fa/></Faktura>", w);
+	CHECK(inv.number.empty());
+	CHECK(inv.lines.empty());
+	CHECK(inv.vat_breakdown.empty());
+	inv = MapString("<Faktura xmlns=\"http://crd.gov.pl/wzor/2025/06/25/13775/\"/>", w);
+	CHECK(inv.lines.empty());
+}
+
+TEST_CASE("KSeF hostile: values that are not numbers, dates or codes stay text, never crash", "[ksef][hostile]") {
+	auto xml = Slurp(OURS + "kor_reduction.xml");
+	ReplaceOnce(xml, "<P_15>-405.90</P_15>", "<P_15>minus sto</P_15>");
+	ReplaceOnce(xml, "<DataWytworzeniaFa>2026-10-02T08:30:00Z</DataWytworzeniaFa>",
+	            "<DataWytworzeniaFa>2026-13-45T99:99:99+99:99</DataWytworzeniaFa>");
+	ReplaceOnce(xml, "<P_12>23</P_12>", "<P_12>99</P_12>");
+	ReplaceOnce(xml, "<P_8B>3</P_8B>", "<P_8B>1e5</P_8B>");
+	std::vector<Diagnostic> w;
+	auto inv = MapString(xml, w);
+	CHECK(inv.ksef.generated_at == "2026-13-45T99:99:99+99:99"); // the SQL layer reports it (map.value)
+	CHECK(inv.type_code == "384"); // P_15 is no number, so it is not <= 0
+	auto *v = Find(w, "map.value");
+	REQUIRE(v);
+	CHECK(v->location == "/Faktura/Fa/FaWiersz[1]/P_12");
+}
+
+TEST_CASE("KSeF: a timestamp with an offset is converted to UTC, across midnight", "[ksef][map]") {
+	auto xml = Slurp(OURS + "kor_increase.xml");
+	ReplaceOnce(xml, "2026-10-02T08:30:00Z", "2026-01-01T00:30:00.5+02:00");
+	std::vector<Diagnostic> w;
+	CHECK(MapString(xml, w).ksef.generated_at == "2025-12-31 22:30:00.5");
+}
+
+TEST_CASE("KSeF hostile: 10 000 lines sharing a number and 10 000 line notes map in linear time", "[ksef][hostile]") {
+	std::string xml = "<Faktura xmlns=\"http://crd.gov.pl/wzor/2025/06/25/13775/\"><Fa><KodWaluty>PLN</KodWaluty>"
+	                  "<P_13_1>10000</P_13_1><P_14_1>2300</P_14_1><P_15>12300</P_15><RodzajFaktury>VAT</RodzajFaktury>";
+	for (int i = 0; i < 10000; i++) {
+		xml += "<DodatkowyOpis><NrWiersza>1</NrWiersza><Klucz>k</Klucz><Wartosc>v</Wartosc></DodatkowyOpis>";
+	}
+	for (int i = 0; i < 10000; i++) {
+		xml += "<FaWiersz><NrWierszaFa>1</NrWierszaFa><P_8B>1</P_8B><P_9A>1</P_9A><P_11>1</P_11><P_12>23</P_12></FaWiersz>";
+	}
+	xml += "</Fa></Faktura>";
+	std::vector<Diagnostic> w;
+	auto inv = MapString(xml, w);
+	REQUIRE(inv.lines.size() == 10000);
+	CHECK(inv.lines[0].notes.size() == 10000);
+	CHECK(inv.totals.line_net == "10000");
+	CHECK(inv.vat_breakdown[0].rate == "23");
+}
