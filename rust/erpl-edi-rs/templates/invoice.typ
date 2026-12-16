@@ -58,7 +58,7 @@
   {
     box(width: 85mm, height: 5mm, clip: true, align(bottom, text(size: 6.5pt, fill: grey, underline(inv.sender_line))))
     v(12.7mm, weak: false)
-    box(width: 85mm, height: 27.3mm, clip: true, {
+    box(width: 85mm, height: 27.3mm, clip: true, inset: (top: 2pt), {
       if inv.buyer.name != none { inv.buyer.name; linebreak() }
       lines-of(inv.buyer.lines)
     })

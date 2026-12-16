@@ -139,6 +139,11 @@ pub fn render(dir: &Path, req: &Request, output_cap: u64) -> Result<Outcome, Fai
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).env_clear().current_dir(dir);
     // Keep glibc from reserving 64 MiB of address space per thread arena under RLIMIT_AS.
     cmd.env("MALLOC_ARENA_MAX", "2");
+    // Windows system DLLs expect SystemRoot even in an otherwise empty environment.
+    #[cfg(windows)]
+    if let Some(v) = std::env::var_os("SystemRoot") {
+        cmd.env("SystemRoot", v);
+    }
     sys::limit(&mut cmd, output_cap);
     let started = Instant::now();
     let mut child = cmd.spawn().map_err(|e| spawn_failure(dir, e))?;
@@ -255,8 +260,16 @@ mod sys {
         unsafe {
             cmd.pre_exec(move || {
                 // Only async-signal-safe calls here (we are between fork and exec).
+                // Limits only ever go down: a host hard limit below ours (macOS caps RLIMIT_STACK at 64 MiB, a
+                // container may cap more) is kept instead of failing the start.
                 let set = |res, soft: u64, hard: u64| {
-                    let r = libc::rlimit { rlim_cur: soft as libc::rlim_t, rlim_max: hard as libc::rlim_t };
+                    let mut cur = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+                    let (mut soft, mut hard) = (soft as libc::rlim_t, hard as libc::rlim_t);
+                    if libc::getrlimit(res, &mut cur) == 0 && cur.rlim_max != libc::RLIM_INFINITY {
+                        hard = hard.min(cur.rlim_max);
+                        soft = soft.min(hard);
+                    }
+                    let r = libc::rlimit { rlim_cur: soft, rlim_max: hard };
                     if libc::setrlimit(res, &r) != 0 {
                         return Err(std::io::Error::last_os_error());
                     }
