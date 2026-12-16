@@ -463,6 +463,14 @@ std::vector<Diagnostic> SelfCheck(const Invoice &completed, const KsefProjection
 
 } // namespace
 
+std::string SerialiseKsef(const KsefProjection &projection) {
+	return Serialise(projection);
+}
+
+std::vector<Diagnostic> KsefReadBackCheck(const Invoice &completed, const KsefProjection &projection, const std::string &xml) {
+	return SelfCheck(completed, projection, xml);
+}
+
 const std::vector<std::string> &KsefDroppablePaths() {
 	static const std::vector<std::string> paths {
 	    "buyer_reference", "specification_id", "business_process", "tax_point_date", "tax_point_code",

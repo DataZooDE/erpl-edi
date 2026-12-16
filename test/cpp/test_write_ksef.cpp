@@ -6,6 +6,7 @@
 #include "edi_complete.hpp"
 #include "edi_document.hpp"
 #include "edi_map.hpp"
+#include "edi_project_ksef.hpp"
 #include "edi_write_ksef.hpp"
 #include "edi_xml.hpp"
 
@@ -592,4 +593,65 @@ TEST_CASE("KSeF write: ksef numbers come as DECIMAL columns give them; too many 
 	CHECK_FALSE(Find(bad.problems, "write.schema"));
 	v.lines[0].ksef.gross_price = "0.12345678";
 	CHECK(Kept(v, Ksef(), Options()).ok());
+}
+
+// FA(3) XSD, Platnosc/ZnacznikZaplatyCzesciowej (etd:TWybor1_2), annotation: "Znacznik informujący, że należność
+// wynikająca z faktury została zapłacona w części lub w całości: 1 - zapłacono w części; 2 - zapłacono w całości,
+// jeśli należność wynikająca z faktury została zapłacona w dwóch lub więcej częściach, a ostatnia płatność jest
+// płatnością końcową". The schema puts it in a sequence with ZaplataCzesciowa: it is there exactly when partial
+// payments are, 1 while something is still due, 2 when the parts paid the invoice in full (ksef.payment.paid).
+TEST_CASE("KSeF write: ZnacznikZaplatyCzesciowej is 1 for a part paid, 2 for paid in full in parts, absent otherwise",
+          "[ksef][write][payment]") {
+	auto none = Kept(Billing(), Ksef(), Options()); // 1200.00 + 276.00 + 200.00 + 16.00 = 1692.00
+	REQUIRE(none.ok());
+	CHECK_FALSE(Has(none.payload, "ZnacznikZaplatyCzesciowej"));
+
+	auto part = Billing();
+	part.ksef.payment.partial.push_back({"500.00", "2026-12-16", "58"});
+	auto o = Kept(part, Ksef(), Options());
+	INFO(Errors(o));
+	REQUIRE(o.ok());
+	CHECK(Has(o.payload, "<ZnacznikZaplatyCzesciowej>1</ZnacznikZaplatyCzesciowej>"));
+	std::vector<Diagnostic> w;
+	CHECK(ReadBack(o.payload, w).ksef.payment.paid.empty());
+
+	auto full = Billing();
+	full.ksef.payment.paid = "true";
+	full.ksef.payment.partial.push_back({"1000.00", "2026-12-16", "58"});
+	full.ksef.payment.partial.push_back({"692.00", "2027-01-10", "58"});
+	auto f = Kept(full, Ksef(), Options());
+	INFO(Errors(f));
+	REQUIRE(f.ok());
+	CHECK(Has(f.payload, "<ZnacznikZaplatyCzesciowej>2</ZnacznikZaplatyCzesciowej>"));
+	CHECK_FALSE(Has(f.payload, "<Zaplacono>"));
+	auto back = ReadBack(f.payload, w);
+	CHECK(back.ksef.payment.paid == "true");
+	CHECK(back.ksef.payment.partial.size() == 2);
+
+	// "in two or more parts": one part that pays all is Zaplacono with its date, not a partial payment
+	auto one = Billing();
+	one.ksef.payment.paid = "true";
+	one.ksef.payment.partial.push_back({"1692.00", "2026-12-16", "58"});
+	CHECK(Find(Kept(one, Ksef(), Options()).problems, "write.value", "ksef.payment.partial"));
+}
+
+TEST_CASE("KSeF write: the read-back compares every bucket, so swapped buckets fail though the totals match",
+          "[ksef][write]") {
+	auto inv = Billing(); // P_13_1 1200.00 / P_14_1 276.00, P_13_2 200.00 / P_14_2 16.00
+	auto problems = CompleteInvoice(inv, Ksef());
+	std::vector<Diagnostic> w;
+	auto projection = ProjectKsef(inv, Options(), false, w);
+	auto xml = SerialiseKsef(projection);
+	REQUIRE(Has(xml, "<P_13_1>1200.00</P_13_1>"));
+	REQUIRE(Has(xml, "<P_13_2>200.00</P_13_2>"));
+	CHECK(KsefReadBackCheck(inv, projection, xml).empty());
+	// 100.00 moved from the 23 % bucket to the 8 % one: P_13 and P_15 still add up, so do the lines' totals
+	auto moved = xml;
+	moved.replace(moved.find("<P_13_1>1200.00</P_13_1>"), 24, "<P_13_1>1100.00</P_13_1>");
+	moved.replace(moved.find("<P_13_2>200.00</P_13_2>"), 23, "<P_13_2>300.00</P_13_2>");
+	auto check = KsefReadBackCheck(inv, projection, moved);
+	auto *d = Find(check, "write.internal", "vat_breakdown");
+	REQUIRE(d != nullptr);
+	CHECK(d->message.find("P_13_1") != std::string::npos);
+	CHECK(d->message.find("1100.00") != std::string::npos);
 }

@@ -36,6 +36,14 @@ bool KsefDroppable(const std::string &path);
 //! The NIP check digit (weights 6 5 7 2 3 4 5 6 7, mod 11), as KSeF checks it.
 bool ValidNip(const std::string &nip);
 
+struct KsefProjection; // edi_project_ksef.hpp
+
+//! Step 3 alone: the FA(3) XML of a projection.
+std::string SerialiseKsef(const KsefProjection &projection);
+//! Step 5 alone: read `xml` back and compare it with the completed invoice and its projection; write.internal per
+//! difference (empty when it reads back as written).
+std::vector<Diagnostic> KsefReadBackCheck(const Invoice &completed, const KsefProjection &projection, const std::string &xml);
+
 //! The whole pipeline above. request.format must be WriteFormat::Ksef. Never throws for a problem of the invoice.
 WriteOutcome WriteKsefInvoice(Invoice inv, const WriteRequest &request, const KsefOptions &options);
 
