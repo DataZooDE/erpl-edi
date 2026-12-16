@@ -1,6 +1,7 @@
 // X12 830 planning schedules (ADR 0008, decisions 13 to 15). Every expected value is read by hand from the file; the
 // segment it comes from is quoted next to it.
 #include "catch.hpp"
+#include "edi_fields.hpp"
 #include "edi_map_schedule.hpp"
 
 #include <fstream>
@@ -71,7 +72,7 @@ TEST_CASE("830 pyedi830 forecast: SDQ lines carry the period total, the weekly d
 	CHECK(d.horizon_start == "2023-01-29");
 	CHECK(d.horizon_end == "2023-07-29");
 	CHECK(d.issue_date == "2023-01-30");
-	CHECK(Find(w, "map.value", "BB") != nullptr); // BFR04 is neither DL nor SH
+	CHECK(Find(w, "map.value", "BB") == nullptr); // BFR04 BB is a known X12 code: date_kind 'other' (user decision)
 	// N1*BY*LOBLAWS INC.*9*2471916380099; N1*TO*Heartland Sweeteners LLC
 	CHECK(d.buyer.name == "LOBLAWS INC.");
 	REQUIRE(d.other_parties.size() == 1);
@@ -201,6 +202,8 @@ TEST_CASE("830 roles and ids as described: LIN01 or nothing, other in-LIN roles 
 	REQUIRE(r.docs[0].items.size() == 2);
 	CHECK(r.docs[0].items[0].id.empty());
 	CHECK(r.docs[0].items[0].schedule[0].date_kind == "other");
+	// the code is kept: date_kind_code
+	CHECK(FieldsToJson(DeliveryScheduleFields(), &r.docs[0]).find("\"date_kind_code\":\"BB\"") != std::string::npos);
 	CHECK(Find(r.warnings[0], "map.value", "BB") == nullptr);
 	// an in-LIN N1 BT is neither ship_to nor ship_from: it is kept in other_parties; an unknown BFR04 still warns
 	std::string x830 = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00401*000000001*0*P*>~"

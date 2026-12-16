@@ -9,8 +9,7 @@ require erpl_edi
 require json
 
 # --- the header ----------------------------------------------------------------------------------------------------
-# pyedi830: BFR*00*107917420230130161236**BB*A*20230129*20230729*20230130 (BFR04 BB is neither DL nor SH:
-#   date_kind NULL with map.value); N1*BY*LOBLAWS INC.*9*2471916380099, N1*TO*Heartland Sweeteners LLC (no column
+# pyedi830: BFR*00*107917420230130161236**BB*A*20230129*20230729*20230130 (BFR04 BB: date_kind 'other'); N1*BY*LOBLAWS INC.*9*2471916380099, N1*TO*Heartland Sweeteners LLC (no column
 #   for TO: other_parties)
 # PS830: BFR*00*0259083902*0259083903*SH*A*20030401*20040331*20030728; N1*BT* NISSAN NORTH AMERICA, INC. (with the
 #   leading space as written, hence trim)
@@ -32,11 +31,12 @@ FROM read_delivery_schedule('test/data/committed/stupidedi/004010__PS830__pass__
 ----
 SDP (2×) has no place in the delivery schedule columns; it is in raw and in edi_segments()
 
-query T
-SELECT [w.rule FOR w IN warnings IF w.message LIKE '%BB%']
+# BFR04 BB (customer production based) is a known X12 code: date_kind 'other', no warning (user decision 2026-12-16)
+query TT
+SELECT len([w.rule FOR w IN warnings IF w.message LIKE '%BB%']), items[1].schedule[1].date_kind
 FROM read_delivery_schedule('test/data/committed/pyedi830/test_edi_830_forecast.edi');
 ----
-[map.value]
+0	other
 
 # --- Story 4: the done-when query, demand per article, ISO week and unit -------------------------------------------
 # pyedi830, LIN**UK*10060383117488: FST*144*D*X*20230129*20230204 (its middle 2023-02-01 is in 2023-W05) and
