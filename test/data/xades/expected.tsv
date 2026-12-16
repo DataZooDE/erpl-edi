@@ -21,6 +21,15 @@ attacks/xmlsec-rsa-tamper-signingtime.xml	false	false	digest_mismatch	d16 attack
 attacks/xmlsec-rsa-tamper-sigvalue.xml	false	false	signature_mismatch	d16 attack: tampered SignatureValue
 attacks/xmlsec-rsa-tamper-ws-in-text.xml	false	false	digest_mismatch	d16 attack: whitespace in Nip
 attacks/xmlsec-rsa-wrap-root.xml	false	false	not_enveloped	d14 Signature must be a child of the document element
+ours/erpl-ec-rich.xml	true	true	ok	d14 our signer: comments, PIs, CDATA, xml:lang, unused prefix in the input
+ours/erpl-ec.xml	true	true	ok	d14 our signer: P-256, RFC 6979
+ours/erpl-p384.xml	true	true	ok	d14 our signer: P-384, SHA-384
+ours/erpl-p521.xml	true	true	ok	d14 our signer: P-521, SHA-512
+ours/erpl-rsa-auth21.xml	true	true	ok	d14 our signer: AuthTokenRequest 2.1
+ours/erpl-rsa-empty-root.xml	true	true	ok	d14 our signer: empty-element root rewritten to start and end tag
+ours/erpl-rsa-pss.xml	true	true	ok	d14 our signer: RSA-PSS
+ours/erpl-rsa-rich-crlf.xml	true	true	ok	d14 our signer: the same with CRLF line ends
+ours/erpl-rsa.xml	true	true	ok	d14 our signer: RSA PKCS#1 v1.5
 policy/c14n-incl-comments.xml	true	false	c14n_not_allowed	d13 inclusive C14N only without comments
 policy/c14n11.xml	true	false	c14n_not_allowed	d13 C14N 1.1 rejected
 policy/cdata-in-content.xml	true	true	ok	d13 CDATA canonicalises to text

@@ -9,11 +9,12 @@ trusted for anything.** The PKCS#12 password is `test`. All certificates are sel
 | `p384`, `p521` | openssl | DSS and xmlsec1 vectors; our signer |
 | `rsa-b` | openssl | a certificate that does not match `CertDigest` |
 | `rsa1024`, `p192` | openssl | `key_too_small`, `algorithm_not_allowed` |
+| `rsa-legacy-rc2.p12` | `openssl pkcs12 -legacy` (RC2-40) | the key loader refuses legacy PKCS#12 encryption |
 
 ## Layout
 
 - `positive/` signatures the profile accepts:
-  - `dotnet-*.xml`: the KSeF C# client's `SignatureService` (copied unchanged into `dotnet-signer/`, MIT, CIRFMF
+  - `dotnet-*.xml`: the KSeF C# client's `SignatureService` (copied into `dotnet-signer/` with its `Guard` helper inlined, MIT, CIRFMF
     ksef-client-csharp @d4d9dc43) run in `mcr.microsoft.com/dotnet/sdk:10.0@sha256:8e275ae1…46da`:
 
     ```sh

@@ -85,3 +85,12 @@ positive/xmlsec-p521-sha512.xml	valid	Verification status: OK
 positive/xmlsec-rsa-pss.xml	valid	Verification status: OK
 positive/xmlsec-rsa-sha512.xml	valid	Verification status: OK
 positive/xmlsec-rsa.xml	valid	Verification status: OK
+ours/erpl-ec-rich.xml	valid	Verification status: OK
+ours/erpl-ec.xml	valid	Verification status: OK
+ours/erpl-p384.xml	valid	Verification status: OK
+ours/erpl-p521.xml	valid	Verification status: OK
+ours/erpl-rsa-auth21.xml	valid	Verification status: OK
+ours/erpl-rsa-empty-root.xml	valid	Verification status: OK
+ours/erpl-rsa-pss.xml	valid	Verification status: OK
+ours/erpl-rsa-rich-crlf.xml	valid	Verification status: OK
+ours/erpl-rsa.xml	valid	Verification status: OK

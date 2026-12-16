@@ -328,6 +328,15 @@ TEST_CASE("C14N parse: what XML 1.0 + Namespaces rejects is malformed", "[xades]
 	    "<r xmlns:xmlns=\"urn:x\"/>",
 	    "<r xmlns=\"relative\"/>",
 	    "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><r/>",
+	    // XMLDecl grammar (XML 1.0 [23]); found by mutation fuzzing, libxml2 refuses all of these
+	    "<?xml version=\"1.0\" encod7ng=\"UTF-8\"?><r/>",
+	    "<?xml version=\"1.0\" encoding=\"utf-8\" standane=\"no\"?><r/>",
+	    "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no>\"?><r/>",
+	    "<?xml version=\"1.0\" standalone=\"no\" encoding=\"utf-8\"?><r/>",
+	    "<?xml version=\"1.0\"encoding=\"utf-8\"?><r/>",
+	    "<?xml encoding=\"utf-8\" version=\"1.0\"?><r/>",
+	    "<?xml version=\"1.0\" standalone=\"maybe\"?><r/>",
+	    "<?xml version=\"1.0\" x?><r/>",
 	    "<r>\xC3\x28</r>",                                     // invalid UTF-8
 	    "\xFF\xFE<\0r\0/\0>\0",                                // UTF-16 LE BOM
 	    "<r>\x01</r>",
@@ -350,6 +359,7 @@ TEST_CASE("C14N parse: what XML 1.0 + Namespaces rejects is malformed", "[xades]
 	}
 	// and what it accepts
 	const char *good[] = {"\xEF\xBB\xBF<r/>", "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<r/>\n", "<r xmlns=\"\"/>",
+	                      "<?xml version='1.0' encoding = 'UTF-8' standalone='yes' ?><r/>",
 	                      "<r xmlns:xml=\"http://www.w3.org/XML/1998/namespace\"/>", "<r a='&apos;&#x10FFFF;'/>"};
 	for (auto s : good) {
 		INFO(s);
@@ -392,10 +402,18 @@ TEST_CASE("XAdES budgets: input size, nodes and depth are limits", "[xades][budg
 
 TEST_CASE("XAdES budgets: canonical output above 4 x input + 64 KiB is a limit", "[xades][budget]") {
 	auto bytes = Slurp(X + "positive/xmlsec-rsa.xml");
-	// a tab in an attribute value canonicalises to &#x9; (5 bytes): 2 MiB of them exceed the budget
-	auto pos = bytes.find("<Challenge");
+	// exclusive C14N renders a namespace on every element that uses it when no output ancestor did: a 1000-byte
+	// namespace URI declared on the root and used by 10 000 empty children (60 KB) canonicalises to ~10 MB
+	auto root = bytes.find("<AuthTokenRequest ");
+	REQUIRE(root != std::string::npos);
+	bytes.insert(root + 18, "xmlns:p=\"urn:" + std::string(1000, 'x') + "\" ");
+	std::string kids;
+	for (int i = 0; i < 10000; i++) {
+		kids += "<p:a/>";
+	}
+	auto pos = bytes.find("<Challenge>");
 	REQUIRE(pos != std::string::npos);
-	bytes.insert(pos + 10, " t=\"" + std::string(2u << 20, '\t') + "\"");
+	bytes.insert(pos, kids);
 	auto r = xa::Verify(ByteView(bytes));
 	CHECK(r.reason == xa::Reason::limit);
 	CHECK_FALSE(r.signed_xml.has_value());
@@ -536,6 +554,9 @@ TEST_CASE("XAdES keys: PEM and PKCS#12, sizes, curves and matching", "[xades][si
 		return "none";
 	};
 	CHECK(code([] { xa::SigningKey::FromPkcs12(ByteView(Slurp(X + "keys/rsa.p12")), "wrong"); }) == "key_invalid");
+	// RC2-40 (openssl pkcs12 -legacy) needs OpenSSL's legacy provider, which is not loaded
+	CHECK(code([] { xa::SigningKey::FromPkcs12(ByteView(Slurp(X + "keys/rsa-legacy-rc2.p12")), "test"); }) ==
+	      "key_invalid");
 	CHECK(code([] { Key("rsa1024"); }) == "key_too_small");
 	CHECK(code([] { Key("p192"); }) == "algorithm_not_allowed");
 	CHECK(code([] {
@@ -546,6 +567,19 @@ TEST_CASE("XAdES keys: PEM and PKCS#12, sizes, curves and matching", "[xades][si
 	auto k = xa::SigningKey::FromPkcs12(ByteView(Slurp(X + "keys/ec.p12")), "test");
 	CHECK(k.subject() == "C=PL,O=Test,organizationIdentifier=VATPL-1111111111,CN=Test EC");
 	CHECK(k.not_after() == "2027-12-16T14:56:18Z");
+}
+
+// The committed ours/*.xml were verified by EU DSS and xmlsec1 (oracle/*-RESULTS.tsv); signing is deterministic
+// (fixed SigningTime, PKCS#1 v1.5, RFC 6979), so the signer must reproduce them byte for byte.
+TEST_CASE("XAdES sign: reproduces the oracle-checked signatures", "[xades][sign]") {
+	auto auth = Slurp(X + "src/auth.xml");
+	for (auto k : {"rsa", "ec", "p384", "p521"}) {
+		INFO(k);
+		CHECK(xa::Sign(ByteView(auth), Key(k), Opts()) == Slurp(X + "ours/erpl-" + k + ".xml"));
+	}
+	CHECK(xa::Sign(ByteView(Slurp(X + "src/auth-rich.xml")), Key("ec"), Opts()) == Slurp(X + "ours/erpl-ec-rich.xml"));
+	CHECK(xa::Sign(ByteView(Slurp(X + "src/auth-rich-crlf.xml")), Key("rsa"), Opts()) ==
+	      Slurp(X + "ours/erpl-rsa-rich-crlf.xml"));
 }
 
 // Writes our own signatures for scripts/oracle_xades.sh (EU DSS and xmlsec1 check them). Hidden: run explicitly.
