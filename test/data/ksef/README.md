@@ -21,3 +21,6 @@ fill that gap. Each one validates against the FA(3) XSD with libxml2 before it i
 | `mixed.xml` | four buckets (23, 8, 5, zw), annex-15 goods (split payment), four Podmiot3 roles, a tax representative, a prepayment in `Rozliczenie`, notes and references |
 
 Amounts are invented. The NIPs (1111111111 ... 5555555555) pass the NIP checksum, as in the committed templates.
+
+`fa2/kor_increase_fa2.xml` is `kor_increase.xml` with the FA(2) namespace (`http://crd.gov.pl/wzor/2023/06/29/12648/`): a
+detection probe for "FA(2) is detected and not mapped", not a valid FA(2) file.
