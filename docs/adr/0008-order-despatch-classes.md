@@ -329,7 +329,8 @@ descriptor table.
     - `period` (`start_date`, `end_date`; equal for one day);
     - `period_type` (`day`, `week`, `month`, `flexible`, `other`, from FST03), with the code in `period_code`;
     - `quantity_basis` (`discrete` or `cumulative`, from BFR05);
-    - `date_kind` (`delivery` or `ship`, from BFR04 DL/SH).
+    - `date_kind` (`delivery` or `ship`, from BFR04 DL/SH; `other` for the other X12 codes BB, KB, PD, without a
+      warning, user decision 2026-12-16), with the code in `date_kind_code`.
 
     Weeks are an SQL recipe (Surface, guide 08): the ISO week of the period's middle, for discrete periods of at most
     7 days that are neither `month` nor `flexible` and not reversed, grouped by unit. Guide 08 shows a "what was left

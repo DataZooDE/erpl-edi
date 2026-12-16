@@ -986,6 +986,12 @@ private:
 		std::string id = Cbc(pkg, "ID");
 		if (id.empty()) {
 			id = parent + "." + std::to_string(++no_id_);
+		} else if (packages_.Has(id)) {
+			// package ids are unique within their THU only: a repeated one is qualified with its parent, never merged
+			auto qualified = parent + "/" + id;
+			Warn("/cac:TransportHandlingUnit/cac:ActualPackage/cbc:ID", Severity::Warning,
+			     "the package id '" + id + "' is used again under '" + parent + "': it is read as '" + qualified + "'");
+			id = qualified;
 		}
 		Package p;
 		p.id = id;

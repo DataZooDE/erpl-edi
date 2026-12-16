@@ -30,18 +30,21 @@ DeliverySchedule MapX12Schedule830(const EdiInterchange &ic, const EdiMessage &m
 	d.schedule_kind = "forecast";
 	auto tree = BuildGroups(m, X12ScheduleGroups());
 
-	std::string date_kind, basis;
+	std::string date_kind, date_kind_code, basis;
 	for (auto i : tree.Segments(m, "BFR")) {
 		auto s = ctx.Use(i);
 		Take(d.purpose_code, std::string(s.Get(0)), ctx, i, "the purpose code");
 		Take(d.number, std::string(s.Has(1) ? s.Get(1) : s.Get(2)), ctx, i, "the schedule number");
 		auto kind = s.Get(3), q = s.Get(4);
+		date_kind_code = std::string(kind);
 		if (kind == "DL") {
 			date_kind = "delivery";
 		} else if (kind == "SH") {
 			date_kind = "ship";
+		} else if (kind == "BB" || kind == "KB" || kind == "PD") {
+			date_kind = "other"; // known X12 675 codes (customer production, kanban, planned shipment based): no warning
 		} else if (!kind.empty()) {
-			ctx.Warn(i, "BFR04 '" + std::string(kind) + "' is neither DL (delivery based) nor SH (ship based): date_kind is empty");
+			ctx.Warn(i, "BFR04 '" + std::string(kind) + "' is not an X12 schedule type (DL, SH, BB, KB, PD): date_kind is empty");
 		}
 		if (q == "A") {
 			basis = "discrete";
@@ -84,10 +87,7 @@ DeliverySchedule MapX12Schedule830(const EdiInterchange &ic, const EdiMessage &m
 		ScheduleItem item;
 		auto s = ctx.Use(lin->trigger());
 		ReadX12ItemPairs(s, 1, item.item);
-		item.id = !s.Get(0).empty() ? std::string(s.Get(0))
-		          : !item.item.standard_id.id.empty() ? item.item.standard_id.id
-		          : !item.item.buyer_item_id.empty() ? item.item.buyer_item_id
-		                                             : item.item.seller_item_id;
+		item.id = std::string(s.Get(0)); // LIN01 only; the article is in item
 		std::string unit_source;
 		for (auto t : lin->Segments(m, "UIT")) {
 			auto u = ctx.Use(t);
@@ -115,6 +115,8 @@ DeliverySchedule MapX12Schedule830(const EdiInterchange &ic, const EdiMessage &m
 				item.ship_to = std::move(p);
 			} else if (role == "SF" && item.ship_from.empty()) {
 				item.ship_from = std::move(p);
+			} else if (!p.empty()) { // no column in the item: kept with the document's other parties
+				d.other_parties.push_back({std::string(role), std::move(p)});
 			}
 		}
 		for (auto *fst : lin->Children("FST")) {
@@ -128,6 +130,7 @@ DeliverySchedule MapX12Schedule830(const EdiInterchange &ic, const EdiMessage &m
 			base.period = {X12Date(f.Get(3)), X12Date(f.Get(4))};
 			base.quantity_basis = basis;
 			base.date_kind = date_kind;
+			base.date_kind_code = date_kind_code;
 			auto total = ctx.Number(at, f.Get(0));
 			auto sdqs = fst->Segments(m, "SDQ");
 			if (sdqs.empty()) {

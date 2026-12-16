@@ -149,7 +149,8 @@ the schedule as written:
   carries the FST01 total in `period_total`. The sum of `quantity` is the demand; never sum
   `period_total`. If the SDQ quantities do not add up to FST01, the lines count and `map.totals` says so;
 - `period_type` is `day`, `week`, `month`, `flexible` or `other` (FST03, with the code in `period_code`),
-  `quantity_basis` `discrete` or `cumulative` (BFR05), `commitment` `firm`, `planning`, `immediate` or
+  `quantity_basis` `discrete` or `cumulative` (BFR05), `date_kind` `delivery`, `ship` or `other` (BFR04 DL, SH,
+  or BB, KB, PD, with the code in `date_kind_code`), `commitment` `firm`, `planning`, `immediate` or
   `other` (FST02 C, D, A, Z, with the code in `commitment_code`).
 
 Monthly or flexible quantities are never spread over weeks, and cumulative quantities are never

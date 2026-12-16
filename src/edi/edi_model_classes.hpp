@@ -122,7 +122,7 @@ struct DespatchAdvice : Header {
 
 struct ScheduleLine {
 	std::string source /*fst|sdq*/, period_total, commitment, commitment_code, quantity, unit, unit_source,
-	    quantity_basis, date_kind, period_type, period_code;
+	    quantity_basis, date_kind, date_kind_code, period_type, period_code;
 	Period period;
 	Location location;
 };

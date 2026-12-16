@@ -201,7 +201,9 @@ std::string EdiTime(std::string_view value, std::string_view format) {
 		return std::string(t.substr(0, 2)) + ":" + std::string(t.substr(2, 2)) +
 		       (t.size() >= 6 ? ":" + std::string(t.substr(4, 2)) : std::string());
 	}
-	return std::string(value);
+	// a format without a time (102 and the other day formats) has no time; 203/204 text that is no time stays as
+	// written, so the SQL layer reports it
+	return (format == "203" || format == "204") ? std::string(value) : std::string();
 }
 
 std::string X12Time(std::string_view v) {

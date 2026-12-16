@@ -129,7 +129,9 @@ void ReadOrdersLine(const EdiGroup &lin, EdiCtx &ctx, OrderLine &l) {
 		auto d = ctx.msg.Seg(i);
 		if (d.Get(0, 0) == "2") {
 			ctx.Use(i);
-			l.requested_delivery = OneDay(EdiDate(d.Get(0, 1), d.Get(0, 2)));
+			if (d.Get(0, 2) != "718" || !DateRange(d.Get(0, 1), l.requested_delivery)) {
+				l.requested_delivery = OneDay(EdiDate(d.Get(0, 1), d.Get(0, 2)));
+			}
 		}
 	}
 	for (auto i : lin.Segments(ctx.msg, "FTX")) {
@@ -151,7 +153,7 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 		Take(o.type_code, std::string(s.Get(0, 0)), ctx, i, "the document type");
 		Take(o.number, std::string(s.Get(1, 0)), ctx, i, "the order number");
 	}
-	std::string d2, d64, d63;
+	Period d2, d64, d63;
 	for (auto i : tree.Segments(m, "DTM")) {
 		auto s = ctx.msg.Seg(i);
 		auto q = s.Get(0, 0), value = s.Get(0, 1), format = s.Get(0, 2);
@@ -160,17 +162,16 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 			Take(o.issue_date, EdiDate(value, format), ctx, i, "the order date");
 			Take(o.issue_time, EdiTime(value, format), ctx, i, "the order time");
 		} else if (q == "2" || q == "64" || q == "63") {
+			// DTM 2, else 64 (earliest), else 63 (latest); format 718 is a range CCYYMMDD-CCYYMMDD
 			ctx.Use(i);
-			(q == "2" ? d2 : q == "64" ? d64 : d63) = EdiDate(value, format);
-		} else if (q == "718" && o.requested_delivery.start_date.empty()) {
-			ctx.Use(i);
-			DateRange(value, o.requested_delivery);
+			Period p;
+			if (format != "718" || !DateRange(value, p)) {
+				p = OneDay(EdiDate(value, format));
+			}
+			(q == "2" ? d2 : q == "64" ? d64 : d63) = p;
 		}
 	}
-	if (o.requested_delivery.start_date.empty()) {
-		auto &date = !d2.empty() ? d2 : !d64.empty() ? d64 : d63;
-		o.requested_delivery = date.empty() ? Period() : OneDay(date);
-	}
+	o.requested_delivery = !d2.start_date.empty() ? d2 : !d64.start_date.empty() ? d64 : d63;
 	for (auto i : tree.Segments(m, "FTX")) {
 		auto f = ctx.Use(i);
 		o.notes.push_back({std::string(f.Get(0)), Join({f.Get(3, 0), f.Get(3, 1), f.Get(3, 2), f.Get(3, 3), f.Get(3, 4)})});
@@ -261,8 +262,10 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 namespace {
 
 //! The header segments both 850 and 855 share: CUR, REF, FOB, DTM; N1 loops into `parties`.
+//! DTM 002 (delivery requested) goes to `requested`, DTM 067/068 (promised) to `promised`; a null target keeps the
+//! date in document_references (an 855 echoes the buyer's requested date, which is not the seller's promise).
 void ReadX12OrderHeader(const EdiGroup &tree, EdiCtx &ctx, Header &h, std::string &contract, std::string &delivery_terms,
-                        Period &requested, PartyList &parties) {
+                        Period *requested, Period *promised, PartyList &parties) {
 	const EdiMessage &m = ctx.msg;
 	for (auto i : tree.Segments(m, "CUR")) {
 		Take(h.currency, std::string(ctx.Use(i).Get(1)), ctx, i, "the currency");
@@ -281,9 +284,13 @@ void ReadX12OrderHeader(const EdiGroup &tree, EdiCtx &ctx, Header &h, std::strin
 	}
 	for (auto i : tree.Segments(m, "DTM")) {
 		auto s = ctx.msg.Seg(i);
-		if (s.Get(0) == "002") {
+		auto q = s.Get(0);
+		if (q == "002" && requested) {
 			ctx.Use(i);
-			requested = OneDay(X12Date(s.Get(1)));
+			*requested = OneDay(X12Date(s.Get(1)));
+		} else if ((q == "067" || q == "068") && promised && promised->start_date.empty()) {
+			ctx.Use(i);
+			*promised = OneDay(X12Date(s.Get(1)));
 		} else {
 			ctx.Use(i);
 			h.document_references.push_back({std::string(s.Get(0)), std::string(), X12Date(s.Get(1))});
@@ -318,7 +325,7 @@ Order MapX12Order850(const EdiInterchange &ic, const EdiMessage &m, std::vector<
 		}
 	}
 	PartyList parties;
-	ReadX12OrderHeader(tree, ctx, o, o.contract_reference, o.delivery_terms, o.requested_delivery, parties);
+	ReadX12OrderHeader(tree, ctx, o, o.contract_reference, o.delivery_terms, &o.requested_delivery, nullptr, parties);
 	for (auto i : tree.Segments(m, "AMT")) {
 		auto s = ctx.msg.Seg(i);
 		if (s.Get(0) == "TT") {
@@ -356,7 +363,7 @@ Order MapX12Order850(const EdiInterchange &ic, const EdiMessage &m, std::vector<
 		o.lines.push_back(std::move(l));
 	}
 	parties.Take({"BY"}, o.buyer);
-	parties.Take({"SE", "VN"}, o.seller);
+	parties.Take({"SU", "SE", "VN"}, o.seller);
 	parties.Take({"BT"}, o.invoicee);
 	parties.Take({"ST"}, o.delivery_party);
 	parties.Rest(o.other_parties);
@@ -430,7 +437,7 @@ OrderResponse MapX12OrderResponse855(const EdiInterchange &ic, const EdiMessage 
 	}
 	std::string unused_contract, unused_terms;
 	PartyList parties;
-	ReadX12OrderHeader(tree, ctx, o, unused_contract, unused_terms, o.promised_delivery, parties);
+	ReadX12OrderHeader(tree, ctx, o, unused_contract, unused_terms, nullptr, &o.promised_delivery, parties);
 	for (auto *po1 : tree.Children("PO1")) {
 		auto at = po1->trigger();
 		auto s = ctx.Use(at);
@@ -480,6 +487,22 @@ OrderResponse MapX12OrderResponse855(const EdiInterchange &ic, const EdiMessage 
 			}
 			if (a.Has(7)) {
 				ReadX12ItemPairs(a, 6, l.substituted_item);
+			}
+		}
+		// SCH with 067/068 (SCH05, the date in SCH06): the promised delivery runs from the first to the last date
+		for (auto t : po1->Segments(m, "SCH")) {
+			auto sch = ctx.msg.Seg(t);
+			auto q = sch.Get(4);
+			if (q != "067" && q != "068") {
+				continue;
+			}
+			ctx.Use(t);
+			auto date = X12Date(sch.Get(5));
+			if (l.promised_delivery.start_date.empty() || date < l.promised_delivery.start_date) {
+				l.promised_delivery.start_date = date;
+			}
+			if (l.promised_delivery.end_date.empty() || date > l.promised_delivery.end_date) {
+				l.promised_delivery.end_date = date;
 			}
 		}
 		if (!any) {
