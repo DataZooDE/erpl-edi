@@ -1,0 +1,187 @@
+# name: test/sql/read_despatch_advice.test
+# description: E2 story (ADR 0008): the ASN inbox through read_despatch_advice, read_document and document_parse,
+#   on the committed EDIFACT DESADV and X12 856 files (synthetic and hand-edited, see their README). Every expected
+#   value is read by hand from the file; the segment is quoted next to it. Peppol: read_despatch_advice_peppol.test.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+# --- Story 1: the ASN inbox (the done-when query of ADR 0008) --------------------------------------------------------
+# apiome DESADV: BGM+351+DESADV-88120+9; CPS+1 PAC+3++201 GIN+BJ+00312345678900001234 (the AI 00 is dropped);
+#   LIN+1++WIDGET-001:BP QTY+12:100 RFF+ON:PO-0001:1 and LIN+2++GADGET-007:BP QTY+12:50 RFF+ON:PO-0001:2 (no unit)
+# lailarallc 856: BSN*00*SHP20260510001; PRF*4500012345 under HL*2*1*O; HL*3 P MAN*GM*000787420312340014 with
+#   SN1*1*48*CS LIN**...*UP*012345678901 and SN1*2*72*CS ...UP*012345678902; HL*6 P MAN*GM*000787420312340021 with
+#   SN1*3*36*CS ...UP*012345678903. LIN01 is empty: no order line. CS is kept as written (no Rec 20 code).
+# The article falls back to buyer_item_id: the DESADV gives only the buyer's number (LIN 7143 BP).
+query TTTTTTTTTT
+SELECT format, number, line.package_id, line.ssccs, line.order_reference, line.order_line_id,
+       coalesce(line.item.standard_id.id, line.item.seller_item_id, line.item.buyer_item_id) AS article,
+       line.quantity, line.unit, line.unit_source
+FROM (SELECT format, number, unnest(lines) AS line
+      FROM read_despatch_advice(['test/data/committed/apiome/03-typical-desadv-d01b.edi',
+                                 'test/data/committed/lailarallc/856_clean.edi']))
+ORDER BY ALL;
+----
+edifact	DESADV-88120	1	[312345678900001234]	PO-0001	1	WIDGET-001	100.000000	NULL	NULL
+edifact	DESADV-88120	1	[312345678900001234]	PO-0001	2	GADGET-007	50.000000	NULL	NULL
+x12	SHP20260510001	3	[000787420312340014]	4500012345	NULL	012345678901	48.000000	CS	CS
+x12	SHP20260510001	3	[000787420312340014]	4500012345	NULL	012345678902	72.000000	CS	CS
+x12	SHP20260510001	6	[000787420312340021]	4500012345	NULL	012345678903	36.000000	CS	CS
+
+# the reader says what it did: the AI 00 dropped (info) and the check digit (4, should be 2) of the DESADV SSCC; the
+# unit CS of the 856. Both are warnings, so status 'warning'.
+query TTT
+SELECT format, status, list_sort(list_distinct([w.rule || ':' || w.severity FOR w IN warnings IF w.rule = 'map.value']))
+FROM read_despatch_advice(['test/data/committed/apiome/03-typical-desadv-d01b.edi',
+                           'test/data/committed/lailarallc/856_clean.edi'])
+ORDER BY format;
+----
+edifact	warning	[map.value:info, map.value:warning]
+x12	warning	[map.value:warning]
+
+# header, parties, shipment and packages, typed. DTM+137:202608160700:203; DTM+11:202608170900:203;
+# NAD+ST+BUYER01WH1::9++Acme Retail Warehouse 1+Havenweg 12+Rotterdam++3011 XX+NL; TDT+20+TRK-4471+3++CARRIER01::172;
+# PAC+3++201 (count as written); MEA+PD+AAB+KGM:412.5; UNB+UNOC:3+SUPPLIER1:14
+query TTTTTTTTTTTT
+SELECT issue_date, issue_time, order_reference, customer.name, customer.address.city, shipment.despatch_date,
+       shipment.transport_id, shipment.carrier_id, packages[1].count, packages[1].depth, packages[1].level,
+       packages[1].gross_weight || ' ' || packages[1].gross_weight_unit
+FROM read_despatch_advice('test/data/committed/apiome/03-typical-desadv-d01b.edi');
+----
+2026-08-16	07:00	PO-0001	Acme Retail Warehouse 1	Rotterdam	2026-08-17	TRK-4471	CARRIER01	3	1	outer	412.500000 KGM
+
+query TT
+SELECT envelope.sender.id, typeof(issue_date)
+FROM read_despatch_advice('test/data/committed/apiome/03-typical-desadv-d01b.edi');
+----
+SUPPLIER1	DATE
+
+# 856: TD1*CTN*10; TD5*B*2*UPSN*M; REF*BM*BOL20260510001; DTM*017*20260514; N1*ST*WALMART DC 6025*92*0006025
+query TTTTTT
+SELECT shipment.handling_unit_count, shipment.carrier_id, shipment.bill_of_lading, shipment.estimated_delivery.start_date,
+       customer.name, customer.ids[1].id
+FROM read_despatch_advice('test/data/committed/lailarallc/856_clean.edi');
+----
+10	UPSN	BOL20260510001	2026-05-14	WALMART DC 6025	0006025
+
+# --- Story 2: pallet-only SSCC (hand-edited) -------------------------------------------------------------------------
+# CPS+1 PAC+1++201 GIN+BJ+340123456789012340 (the pallet); CPS+2+1 and CPS+3+1 PAC+++CT (cartons, no GIN) hold
+# LIN+1 QTY+12:60 (CPS 2), LIN+1 QTY+12:40 and LIN+2 QTY+12:50 (CPS 3): every carton line shows the pallet's SSCC
+query TTTT
+SELECT line.package_id, line.package_path, line.ssccs, line.quantity
+FROM (SELECT unnest(lines) AS line FROM read_despatch_advice('test/data/committed/apiome/desadv_pallet_carton.edi'))
+ORDER BY ALL;
+----
+2	[2, 1]	[340123456789012340]	60.000000
+3	[3, 1]	[340123456789012340]	40.000000
+3	[3, 1]	[340123456789012340]	50.000000
+
+query TTTT
+SELECT p.id, p.parent_id, p.depth, p.level
+FROM (SELECT unnest(packages) AS p FROM read_despatch_advice('test/data/committed/apiome/desadv_pallet_carton.edi'))
+ORDER BY ALL;
+----
+1	NULL	1	outer
+2	1	2	inner
+3	1	2	inner
+
+# --- Story 8: the wrong class --------------------------------------------------------------------------------------
+query TTTT
+SELECT status, number, [w.rule FOR w IN warnings], [w.message FOR w IN warnings IF w.rule = 'read.not_a_despatch_advice'][1]
+FROM read_despatch_advice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
+----
+not_a_despatch_advice	NULL	[read.not_a_despatch_advice]	an invoice (xrechnung), not a despatch advice; despatch advice columns are NULL (see read_document)
+
+# and read_invoice on an ASN
+query TT
+SELECT status, [w.message FOR w IN warnings IF w.rule = 'read.not_an_invoice'][1]
+FROM read_invoice('test/data/committed/lailarallc/856_clean.edi');
+----
+not_an_invoice	a despatch advice (x12), not an invoice; invoice columns are NULL (see read_document)
+
+# --- Story 9: parity of read_document, read_despatch_advice and document_parse -------------------------------------
+query TTT
+SELECT replace(filename, 'test/data/committed/', ''), class, status
+FROM read_document(['test/data/committed/apiome/03-typical-desadv-d01b.edi',
+                    'test/data/committed/lailarallc/856_clean.edi']) ORDER BY 1;
+----
+apiome/03-typical-desadv-d01b.edi	despatch_advice	warning
+lailarallc/856_clean.edi	despatch_advice	warning
+
+# SELECT status alone, SELECT * and the reader give the same status and warnings
+statement ok
+CREATE TABLE files AS SELECT unnest(['test/data/committed/apiome/03-typical-desadv-d01b.edi',
+    'test/data/committed/apiome/desadv_pallet_carton.edi', 'test/data/committed/lailarallc/856_clean.edi',
+    'test/data/committed/lailarallc/856_pallet_only_sscc.x12', 'test/data/committed/ediflow/desadv.edi']) AS f;
+
+query I
+SELECT count(*) FROM (
+  SELECT filename, document_index, status, warnings FROM read_document((SELECT list(f) FROM files))
+  EXCEPT
+  SELECT filename, document_index, status, warnings FROM read_despatch_advice((SELECT list(f) FROM files)));
+----
+0
+
+query I
+SELECT count(*) FROM (
+  SELECT filename, status FROM read_document((SELECT list(f) FROM files))
+  EXCEPT
+  SELECT filename, status FROM (SELECT * FROM read_despatch_advice((SELECT list(f) FROM files))));
+----
+0
+
+query I
+SELECT count(*) FROM read_document((SELECT list(f) FROM files)) WHERE class = 'despatch_advice' AND status IN ('ok', 'warning');
+----
+5
+
+# document_parse gives the same document as read_document.document
+query TTT
+SELECT p.doc.number::VARCHAR, p.doc.lines[1].quantity::VARCHAR, p.doc::VARCHAR = d.document::VARCHAR
+FROM (SELECT filename, document_parse(content) AS doc FROM read_blob('test/data/committed/apiome/03-typical-desadv-d01b.edi')) p
+JOIN read_document('test/data/committed/apiome/03-typical-desadv-d01b.edi') d USING (filename);
+----
+DESADV-88120	100	true
+
+# --- the model: erpl_edi_model() describes every field, and the reader's columns are its descriptor table --------
+query TTTT
+SELECT path, type, cardinality, description LIKE '%not multiplied by packages[].count%'
+FROM erpl_edi_model() WHERE "class" = 'despatch_advice' AND path IN ('lines[]', 'lines[].quantity', 'packages[].ssccs')
+ORDER BY path;
+----
+lines[]	STRUCT[]	1..n	false
+lines[].quantity	DECIMAL(19,6)	1..1	true
+packages[].ssccs	VARCHAR[]	0..n	false
+
+query II
+SELECT count(*) FILTER (description = '' OR description IS NULL), count(*) - count(DISTINCT path)
+FROM erpl_edi_model() WHERE "class" = 'despatch_advice';
+----
+0	0
+
+# the top-level fields of the model are the class columns, in order, between profile and warnings
+query I
+SELECT list(column_name)[9:-3] = (SELECT list(replace(path, '[]', '') ORDER BY rowid) FROM (SELECT path, row_number() OVER () AS rowid FROM erpl_edi_model() WHERE "class" = 'despatch_advice') WHERE path NOT LIKE '%.%')
+FROM (DESCRIBE SELECT * FROM read_despatch_advice([]::VARCHAR[], allow_empty := true));
+----
+true
+
+# shared types have the invoice's type (decision 5)
+query I
+SELECT count(*) FROM (
+  SELECT column_name, column_type FROM (DESCRIBE SELECT supplier AS party, envelope, notes, other_parties, lines[1].item AS item
+                                        FROM read_despatch_advice([]::VARCHAR[], allow_empty := true))
+  EXCEPT
+  SELECT column_name, column_type FROM (DESCRIBE SELECT seller AS party, envelope, notes, other_parties, lines[1].item AS item
+                                        FROM read_invoice([]::VARCHAR[], allow_empty := true)));
+----
+0
+
+# the function is found by the message types it reads
+query I
+SELECT count(*) FROM duckdb_functions()
+WHERE function_name = 'read_despatch_advice' AND description LIKE '%ASN%' AND description LIKE '%DESADV%' AND description LIKE '%856%';
+----
+1

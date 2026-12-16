@@ -147,3 +147,20 @@ statement error
 SELECT * FROM read_document('test/data/no_such_invoice.xml')
 ----
 <!REGEX>:.*Please report.*
+
+# --- ADR 0008 (F4): column names are unique in every registered reader ---------------------------------------------
+query T
+SELECT list(DISTINCT function_name ORDER BY function_name) FROM duckdb_functions()
+WHERE function_name LIKE 'read\_%' ESCAPE '\' AND 'edi' = ANY(categories);
+----
+[read_despatch_advice, read_document, read_invoice]
+
+query III
+SELECT (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_document([]::VARCHAR[], allow_empty := true))),
+       (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_invoice([]::VARCHAR[], allow_empty := true, include_raw := true))),
+       (SELECT count(*) - count(DISTINCT column_name)
+        FROM (DESCRIBE SELECT * FROM read_despatch_advice([]::VARCHAR[], allow_empty := true, include_raw := true)));
+----
+0	0	0
