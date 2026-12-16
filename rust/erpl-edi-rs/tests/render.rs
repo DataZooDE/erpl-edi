@@ -269,8 +269,14 @@ fn options_accent_footer_and_usage_errors() {
     assert!(e.message.contains("logo_type"));
     let e = call(b"", inv.to_string().as_bytes(), "{}", b"", b"").unwrap_err();
     assert_eq!(e.status, 2);
+    // An own template without a helper directory (the C++ side always passes one): write.template.
     let e = call(&xml, inv.to_string().as_bytes(), "{}", b"#[x]", b"").unwrap_err();
-    assert!(e.message.contains("helper_dir"), "{e:?}");
+    assert_eq!((e.status, e.rule.as_str(), e.location.as_str()), (1, "write.template", "template"), "{e:?}");
+    assert!(e.message.contains("no helper directory") && e.message.contains("SET erpl_edi_helper_dir"), "{e:?}");
+    // A relative helper_dir: write.usage naming the setting.
+    let e = call(&xml, inv.to_string().as_bytes(), r#"{"helper_dir":"rel/dir"}"#, b"#[x]", b"").unwrap_err();
+    assert_eq!((e.status, e.rule.as_str()), (2, "write.usage"), "{e:?}");
+    assert!(e.message.contains("absolute") && e.message.contains("SET erpl_edi_helper_dir"), "{e:?}");
 }
 
 #[test]
@@ -417,4 +423,191 @@ fn hostile_logos_are_refused() {
     assert_eq!((e.rule.as_str(), e.location.as_str()), ("write.value", "logo"), "{e:?}");
     let e = with_logo(&j, "png").unwrap_err();
     assert_eq!(e.location, "logo");
+}
+
+// ------------------------------------------------------------------------------------------------------ signs ----
+
+/// Allowances and prepaid amounts are subtracted, so the page shows them negated: a positive value with a minus, a
+/// negative value (allowed by EN 16931) without one. Expected text written by hand from the JSON below.
+#[test]
+fn subtracted_amounts_are_negated_not_forced_negative() {
+    let xml = xml_for("en16931");
+    let mut inv = json("full.json");
+    // Positive prepaid 10.00: 3268.49 - 10.00 = 3258.49 payable (rounding dropped).
+    inv["totals"]["prepaid"] = json!("10.00");
+    inv["totals"]["rounding"] = Value::Null;
+    inv["totals"]["payable"] = json!("3258.49");
+    let t = text(&render(&xml, &inv, "{}"), "sign-prepaid-pos.pdf", None);
+    assert_has(&t, "Bereits gezahlt -10,00 EUR", "prepaid 10.00");
+    assert_has(&t, "Zahlbetrag 3.258,49 EUR", "prepaid 10.00");
+
+    // Negative prepaid -10.00 (money returned): 3268.49 - (-10.00) = 3278.49; the page shows +10,00.
+    inv["totals"]["prepaid"] = json!("-10.00");
+    inv["totals"]["payable"] = json!("3278.49");
+    // A negative document allowance of -50.00 (a charge in disguise): allowances total -50.00, shown as 50,00.
+    inv["allowances_charges"][0]["amount"] = json!("-50.00");
+    inv["totals"]["allowances"] = json!("-50.00");
+    let t = text(&render(&xml, &inv, "{}"), "sign-prepaid-neg.pdf", None);
+    assert_has(&t, "Bereits gezahlt 10,00 EUR", "prepaid -10.00");
+    assert_has(&t, "Zahlbetrag 3.278,49 EUR", "prepaid -10.00");
+    assert_has(&t, "Summe Nachlässe 50,00 EUR", "allowances -50.00");
+    let s = squash(&t);
+    assert!(!s.contains("-10,00") && !s.contains("-50,00") && !s.contains("--"), "a minus too many:\n{t}");
+    // The line-level allowance (25.00) is unchanged: still shown subtracted.
+    assert_has(&t, "Nachlass: Mengenrabatt: -25,00", "line allowance");
+}
+
+/// The XML's BT-24 must belong to the profile (the C++ side guarantees it; this is the backstop): a mismatch is a
+/// bug, write.internal, on both paths.
+#[test]
+fn guideline_id_of_another_profile_is_internal() {
+    let inv = json("full.json").to_string();
+    for (xml, profile) in [("en16931", "xrechnung"), ("xrechnung", "en16931"), ("en16931", "extended"), ("extended", "en16931")] {
+        let e = call(&xml_for(xml), inv.as_bytes(), &format!(r#"{{"profile":"{profile}"}}"#), b"", b"").unwrap_err();
+        assert_eq!((e.status, e.rule.as_str()), (3, "write.internal"), "{xml} as {profile}: {e:?}");
+        assert!(e.message.contains("GuidelineID"), "{}", e.message);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ SVG bombs ----
+
+fn hostile_zugferd(name: &str) -> Vec<u8> {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/data/hostile/zugferd").join(name);
+    std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+/// A single-colour 1-bit PNG of w x h px, streamed row by row (40000 x 40000 is 281 KB compressed, 6.4 GB as RGBA).
+fn png_1bit(w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+    let mut enc = png::Encoder::new(&mut out, w, h);
+    enc.set_color(png::ColorType::Grayscale);
+    enc.set_depth(png::BitDepth::One);
+    enc.set_compression(png::Compression::High);
+    let mut wr = enc.write_header().unwrap();
+    let mut s = wr.stream_writer().unwrap();
+    let row = vec![0xFFu8; w.div_ceil(8) as usize];
+    for _ in 0..h {
+        std::io::Write::write_all(&mut s, &row).unwrap();
+    }
+    s.finish().unwrap();
+    }
+    out
+}
+
+fn b64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity(b.len() * 4 / 3 + 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            s.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    s
+}
+
+fn svg_with_image(mime: &str, data: &[u8]) -> Vec<u8> {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><image width="100" height="40" href="data:{mime};base64,{}"/></svg>"#,
+        b64(data)
+    )
+    .into_bytes()
+}
+
+/// Measured before the fix (rust/NOTES-w2.md, F3): the PNG bomb rendered in-process with 1.5 GB RSS, the marker
+/// fan-out aborted the process at 6 GB, the <use> fan-out was usvg's own node limit reported as write.internal.
+#[test]
+fn svg_logo_bombs_are_limits_and_the_process_carries_on() {
+    let bomb = png_1bit(40000, 40000);
+    let bomb_svg = svg_with_image("image/png", &bomb);
+    // A plain SVG of 100 000 rects (5 levels of 10 <use>) inside an <image>, used 20 times: 2 000 000 nodes.
+    let mut fan = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10"><defs><rect id="l0" width="0.01" height="0.01"/>"#);
+    for i in 1..=5 {
+        fan.push_str(&format!(r#"<g id="l{i}">{}</g>"#, (0..10).map(|_| format!(r##"<use xlink:href="#l{}"/>"##, i - 1)).collect::<String>()));
+    }
+    fan.push_str(r##"</defs><use xlink:href="#l5"/></svg>"##);
+    let nested_use = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="40"><defs><image id="im" width="100" height="40" href="data:image/svg+xml;base64,{}"/></defs>{}</svg>"##,
+        b64(fan.as_bytes()),
+        r##"<use xlink:href="#im"/>"##.repeat(20)
+    );
+    for (name, svg) in [
+        ("data: PNG 40000 x 40000", bomb_svg.clone()),
+        ("data: SVG holding the PNG bomb", svg_with_image("image/svg+xml", &bomb_svg)),
+        ("10 levels of 10 <use>", hostile_zugferd("svg_use_fanout_1e10.svg")),
+        ("marker on 2000 vertices x 10 000 nodes", hostile_zugferd("svg_marker_fanout_2e7.svg")),
+        ("nested SVG of 100 000 nodes used 20 times", nested_use.into_bytes()),
+    ] {
+        let t0 = std::time::Instant::now();
+        let e = with_logo(&svg, "svg").unwrap_err();
+        assert_eq!((e.status, e.rule.as_str(), e.location.as_str()), (1, "write.limit", "logo"), "{name}: {e:?}");
+        eprintln!("{name}: {:?} {}", t0.elapsed(), e.message);
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5), "{name}: took {:?}", t0.elapsed());
+    }
+    // A normal invoice with a normal SVG logo (embedded small PNG and a few <use>) renders afterwards.
+    let ok = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="80"><defs><rect id="r" width="20" height="20" fill="#1F4E79"/></defs><use xlink:href="#r"/><use xlink:href="#r" x="30"/><image x="60" width="40" height="20" href="data:image/png;base64,{}"/></svg>"##,
+        b64(&png(40, 20))
+    );
+    with_logo(ok.as_bytes(), "svg").unwrap_or_else(|e| panic!("{e:?}"));
+    render(&xml_for("en16931"), &json("full.json"), "{}");
+}
+
+// ------------------------------------------------------------------------------------------- invoice bounds ----
+
+/// The bundled template renders in-process, so the invoice is bounded before the view is built (crew finding F4):
+/// a field, all text, all list entries. Each case names the field or list.
+#[test]
+fn oversized_invoices_are_limits_naming_the_field_or_list() {
+    let xml = xml_for("en16931");
+    let base = json("full.json");
+    let limit = |inv: &Value, ctx: &str| {
+        let t0 = std::time::Instant::now();
+        let e = render_err(&xml, inv, "{}");
+        assert_eq!((e.status, e.rule.as_str()), (1, "write.limit"), "{ctx}: {e:?}");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5), "{ctx}: took {:?}", t0.elapsed());
+        e
+    };
+
+    let mut inv = base.clone();
+    inv["notes"] = json!(vec![json!({"text": "Bitte beachten Sie unsere AGB."}); 200_000]);
+    let e = limit(&inv, "200 000 notes");
+    assert_eq!(e.location, "notes", "{e:?}");
+    assert!(e.message.contains("20000") && e.message.contains("200000"), "{}", e.message);
+
+    let mut inv = base.clone();
+    inv["lines"][0]["item"]["description"] = json!("Wort ".repeat(10 * 1024 * 1024)); // 50 MB
+    let e = limit(&inv, "50 MB description");
+    assert_eq!(e.location, "lines[1].item.description", "{e:?}");
+    assert!(e.message.contains("64 KB"), "{}", e.message);
+
+    let mut inv = base.clone();
+    inv["allowances_charges"] = json!(vec![base["allowances_charges"][0].clone(); 20_001]);
+    let e = limit(&inv, "20 001 allowances");
+    assert_eq!(e.location, "allowances_charges", "{e:?}");
+
+    // 40 notes of 60 KB: each field is fine, all text together (2.4 MB) is not; named where it crosses 2 MB.
+    let mut inv = base.clone();
+    inv["notes"] = json!((0..40).map(|_| json!({"text": "Lorem ipsum ".repeat(5000)})).collect::<Vec<_>>());
+    let e = limit(&inv, "2.4 MB of notes");
+    assert!(e.location.starts_with("notes[") && e.location.ends_with("].text"), "{e:?}");
+    assert!(e.message.contains("2 MB"), "{}", e.message);
+
+    // A word of 32 768 characters without a space: krilla would refuse the PDF string (PDF/A limit 32 767) as an
+    // internal error; it is a limit of this field (measured, rust/NOTES-w2.md).
+    let mut inv = base.clone();
+    inv["notes"][0]["text"] = json!("X".repeat(40_000));
+    let e = limit(&inv, "unbreakable word");
+    assert_eq!(e.location, "notes[1].text", "{e:?}");
+    assert!(e.message.contains("without a space"), "{}", e.message);
+    // 64 KB in words of 1000 characters renders.
+    let mut inv = base.clone();
+    inv["notes"][0]["text"] = json!(format!("{} ", "Y".repeat(999)).repeat(65));
+    render(&xml, &inv, "{}");
+
+    // Attachment content never reaches the page and is not counted.
+    let mut inv = base.clone();
+    inv["attachments"][0]["content"] = json!("x".repeat(3 * 1024 * 1024));
+    render(&xml, &inv, "{}");
 }

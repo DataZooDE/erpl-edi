@@ -568,16 +568,19 @@ dependencies = [
 name = "erpl-edi-rs"
 version = "0.1.0"
 dependencies = [
+ "data-url",
  "erpl-edi-render",
  "image",
  "libc",
  "lopdf",
+ "png",
  "roxmltree",
  "ruzstd",
  "serde",
  "serde_json",
  "sha2",
  "typst",
+ "usvg",
  "windows-sys",
  "zstd",
 ]

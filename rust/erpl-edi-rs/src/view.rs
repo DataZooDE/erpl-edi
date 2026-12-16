@@ -118,17 +118,27 @@ impl B<'_> {
             (Some(c), Some(r)) => Some(format!("{c} {r}")),
             (c, r) => c.or(r),
         };
-        let amount = self.amount(&ac.get("amount")).map(|a| if is_charge { a } else { neg(&a) });
+        let amount = self.t(&ac.get("amount")).map(|a| fmt::amount(&if is_charge { a } else { neg(&a) }, self.lang));
         json!({"label": label, "vat": vat, "amount": amount})
     }
 }
 
-/// Allowances are subtracted: show them with a minus unless the value already carries a sign.
+/// Allowances and prepaid amounts are subtracted: the page shows the negated decimal (x -> -x, -x -> x), so the
+/// visible arithmetic matches the XML. Zero stays unsigned; a value that is not a plain decimal is left as it is.
 fn neg(a: &str) -> String {
-    if a.starts_with('-') {
-        a.to_string()
+    let s = a.trim();
+    let (minus, digits) = match s.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let plain = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit() || b == b'.') && digits.bytes().any(|b| b.is_ascii_digit());
+    if !plain || digits.bytes().all(|b| b == b'0' || b == b'.') {
+        return a.to_string();
+    }
+    if minus {
+        digits.to_string()
     } else {
-        format!("-{a}")
+        format!("-{digits}")
     }
 }
 
@@ -373,8 +383,8 @@ pub fn build(inv: &Value, o: &ViewOptions) -> View {
     let t = root.get("totals");
     let mut totals = Vec::new();
     let mut total = |b: &mut B, key: &str, label: String, strong: bool, rule: bool, negate: bool| {
-        if let Some(v) = b.money(&t.get(key)) {
-            let v = if negate { neg(&v) } else { v };
+        if let Some(v) = b.t(&t.get(key)) {
+            let v = fmt::money(&if negate { neg(&v) } else { v }, &b.currency, b.lang);
             totals.push(json!({"label": label, "value": v, "strong": strong, "rule": rule}));
         }
     };
@@ -391,8 +401,8 @@ pub fn build(inv: &Value, o: &ViewOptions) -> View {
         }
     }
     let mut total = |b: &mut B, key: &str, label: String, strong: bool, rule: bool, negate: bool| {
-        if let Some(v) = b.money(&t.get(key)) {
-            let v = if negate { neg(&v) } else { v };
+        if let Some(v) = b.t(&t.get(key)) {
+            let v = fmt::money(&if negate { neg(&v) } else { v }, &b.currency, b.lang);
             totals.push(json!({"label": label, "value": v, "strong": strong, "rule": rule}));
         }
     };
@@ -544,6 +554,13 @@ pub fn build(inv: &Value, o: &ViewOptions) -> View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neg_negates_the_decimal() {
+        for (a, want) in [("10.00", "-10.00"), ("-10.00", "10.00"), ("+3.5", "-3.5"), (" 7 ", "-7"), ("0.00", "0.00"), ("-0", "-0"), ("x", "x"), ("", "")] {
+            assert_eq!(neg(a), want, "{a:?}");
+        }
+    }
 
     fn opts(lang: Lang, profile: Profile) -> ViewOptions<'static> {
         ViewOptions { lang, profile, accent: None, footer: None, logo_path: None }

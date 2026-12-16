@@ -12,6 +12,8 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use erpl_edi_render::frame::{self, Request};
@@ -27,6 +29,8 @@ pub const CPU_SECONDS: u64 = 10;
 pub const STACK_LIMIT: u64 = 256 * 1024 * 1024;
 pub const WALL_LIMIT: Duration = Duration::from_secs(15);
 const STDERR_CAP: usize = 64 * 1024;
+/// How a user chooses the helper directory (the DuckDB setting of the C++ side).
+pub const SET_HELPER_DIR: &str = "SET erpl_edi_helper_dir = '<a directory only you can write>'";
 
 /// What the helper produced.
 pub enum Outcome {
@@ -48,20 +52,97 @@ pub fn sha256_hex(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// The helper's path in `dir`, written if missing or not matching the embedded hash.
-pub fn install(dir: &Path) -> Result<PathBuf, Failure> {
+/// Helpers running at once in this process (F9): each may use 1 GiB and 10 s of CPU.
+pub const MAX_HELPERS: usize = 4;
+static SLOTS: Mutex<usize> = Mutex::new(0);
+static FREED: Condvar = Condvar::new();
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+/// A running-helper slot of the counting semaphore; released on drop.
+struct Slot;
+
+fn acquire() -> Slot {
+    let mut n = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+    while *n >= MAX_HELPERS {
+        n = FREED.wait(n).unwrap_or_else(|e| e.into_inner());
+    }
+    *n += 1;
+    PEAK.fetch_max(*n, Ordering::SeqCst);
+    Slot
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut n = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
+        *n -= 1;
+        FREED.notify_one();
+    }
+}
+
+/// The most helpers that ran at once in this process (tests).
+#[doc(hidden)]
+pub fn peak_running() -> usize {
+    PEAK.load(Ordering::SeqCst)
+}
+
+/// Identity of a verified helper file: re-hashed when anything differs (a new inode, size, mtime or ctime: ctime
+/// cannot be set back by a user, so an in-place rewrite is noticed even with the old size and mtime).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stamp {
+    path: PathBuf,
+    id: (u64, u64, u64, i64, i64, i64, i64),
+}
+
+impl Stamp {
+    #[cfg(unix)]
+    fn of(path: &Path, md: &std::fs::Metadata) -> Stamp {
+        use std::os::unix::fs::MetadataExt;
+        Stamp { path: path.to_path_buf(), id: (md.dev(), md.ino(), md.size(), md.mtime(), md.mtime_nsec(), md.ctime(), md.ctime_nsec()) }
+    }
+    #[cfg(windows)]
+    fn of(path: &Path, md: &std::fs::Metadata) -> Stamp {
+        use std::os::windows::fs::MetadataExt;
+        Stamp {
+            path: path.to_path_buf(),
+            id: (0, 0, md.file_size(), md.last_write_time() as i64, 0, md.creation_time() as i64, md.file_attributes() as i64),
+        }
+    }
+}
+
+/// Helpers verified in this process, so a row does not re-hash 27 MB (F9).
+static VERIFIED: Mutex<Vec<Stamp>> = Mutex::new(Vec::new());
+
+/// The verified helper: its path and the open file that was hashed (Linux executes this very file).
+pub struct Exe {
+    pub path: PathBuf,
+    file: std::fs::File,
+}
+
+fn helper_name() -> String {
+    format!("erpl-edi-render-{HELPER_SHA256}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// The helper in `dir`: the directory checked (private to this user), the helper written if missing or not matching
+/// the embedded hash, then opened and verified.
+pub fn install(dir: &Path) -> Result<Exe, Failure> {
     if !available() {
         return Err(template_failure(
             "this build of erpl_edi has no render helper, so own templates cannot run; use the bundled template",
         ));
     }
+    if dir.as_os_str().is_empty() {
+        return Err(template_failure(format!(
+            "no helper directory: own templates run in a helper program written to a private directory; {SET_HELPER_DIR}"
+        )));
+    }
+    if !dir.is_absolute() {
+        return Err(Failure::usage(format!("helper_dir {} is not an absolute path; {SET_HELPER_DIR}", dir.display())));
+    }
+    private_dir(dir)?;
     let io = |what: &str, e: std::io::Error| template_failure(format!("helper_dir {}: {what}: {e}", dir.display()));
-    create_private_dir(dir).map_err(|e| io("cannot create the directory", e))?;
-    let path = dir.join(format!("erpl-edi-render-{HELPER_SHA256}{}", std::env::consts::EXE_SUFFIX));
-    if let Ok(existing) = std::fs::read(&path) {
-        if sha256_hex(&existing) == HELPER_SHA256 {
-            return Ok(path);
-        }
+    let path = dir.join(helper_name());
+    if let Some(file) = open_verified(&path).map_err(|e| io("cannot read the render helper", e))? {
+        return Ok(Exe { path, file });
     }
     let mut bytes = Vec::new();
     ruzstd::decoding::StreamingDecoder::new(HELPER_ZST)
@@ -84,21 +165,140 @@ pub fn install(dir: &Path) -> Result<PathBuf, Failure> {
         let _ = std::fs::remove_file(&tmp);
         return Err(io("cannot write the render helper", e));
     }
-    Ok(path)
-}
-
-#[cfg(unix)]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    if dir.is_dir() {
-        return Ok(());
+    remove_stale(dir);
+    match open_verified(&path).map_err(|e| io("cannot read the render helper", e))? {
+        Some(file) => Ok(Exe { path, file }),
+        None => Err(template_failure(format!(
+            "render helper {} does not match its SHA-256 right after it was written; is helper_dir shared?",
+            path.display()
+        ))),
     }
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }
 
-#[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)
+/// Opens the helper and checks its SHA-256 from the open file (not the path again), unless this very file
+/// (same stamp) was verified before. None when it is missing or does not match.
+fn open_verified(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW); // std opens with O_CLOEXEC
+    }
+    let mut file = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Ok(None), // a symlink: replaced by the rename
+        Err(e) => return Err(e),
+    };
+    let md = file.metadata()?;
+    if !md.is_file() {
+        return Ok(None);
+    }
+    let stamp = Stamp::of(path, &md);
+    if VERIFIED.lock().unwrap_or_else(|e| e.into_inner()).contains(&stamp) {
+        return Ok(Some(file));
+    }
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    let hex: String = h.finalize().iter().map(|x| format!("{x:02x}")).collect();
+    // Changed while it was read: not verified.
+    if hex != HELPER_SHA256 || Stamp::of(path, &file.metadata()?) != stamp {
+        return Ok(None);
+    }
+    let mut v = VERIFIED.lock().unwrap_or_else(|e| e.into_inner());
+    v.retain(|s| s.path != stamp.path);
+    if v.len() >= 16 {
+        v.remove(0);
+    }
+    v.push(stamp);
+    Ok(Some(file))
+}
+
+/// Best effort: helpers of other erpl_edi versions in `dir` (27 MB each) are deleted when a new one is written.
+fn remove_stale(dir: &Path) {
+    let ours = helper_name();
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let hash = name.strip_prefix("erpl-edi-render-").map(|r| r.strip_suffix(std::env::consts::EXE_SUFFIX).unwrap_or(r));
+        if name != ours && hash.is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+fn dir_failure(dir: &Path, why: impl std::fmt::Display) -> Failure {
+    template_failure(format!(
+        "helper_dir {} {why}; the render helper must live in a directory private to this user: {SET_HELPER_DIR}",
+        dir.display()
+    ))
+}
+
+/// The helper directory must be this user's own: not a symbolic link, owned by the effective user, not writable by
+/// group or others (otherwise another local user could swap the helper). Created 0700 if missing; its parents are
+/// created if needed but not checked.
+#[cfg(unix)]
+fn private_dir(dir: &Path) -> Result<(), Failure> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let md = match std::fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent).map_err(|e| dir_failure(dir, format_args!("cannot be created: {e}")))?;
+            }
+            match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(dir_failure(dir, format_args!("cannot be created: {e}"))),
+            }
+            std::fs::symlink_metadata(dir).map_err(|e| dir_failure(dir, format_args!("cannot be read: {e}")))?
+        }
+        Err(e) => return Err(dir_failure(dir, format_args!("cannot be read: {e}"))),
+    };
+    if md.file_type().is_symlink() {
+        return Err(dir_failure(dir, "is a symbolic link"));
+    }
+    if !md.is_dir() {
+        return Err(dir_failure(dir, "is not a directory"));
+    }
+    let euid = unsafe { libc::geteuid() };
+    if md.uid() != euid {
+        return Err(dir_failure(dir, format_args!("is owned by uid {}, not by this user (uid {euid})", md.uid())));
+    }
+    if md.mode() & 0o022 != 0 {
+        return Err(dir_failure(
+            dir,
+            format_args!("is writable by group or others (mode {:o}); chmod 700 it or choose another", md.mode() & 0o7777),
+        ));
+    }
+    Ok(())
+}
+
+/// Windows: the per-user %LOCALAPPDATA% directory is private by its ACL; refuse a symbolic link or junction.
+#[cfg(windows)]
+fn private_dir(dir: &Path) -> Result<(), Failure> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    if !dir.exists() && std::fs::symlink_metadata(dir).is_err() {
+        std::fs::create_dir_all(dir).map_err(|e| dir_failure(dir, format_args!("cannot be created: {e}")))?;
+    }
+    let md = std::fs::symlink_metadata(dir).map_err(|e| dir_failure(dir, format_args!("cannot be read: {e}")))?;
+    if md.file_type().is_symlink() || md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(dir_failure(dir, "is a symbolic link or junction"));
+    }
+    if !md.is_dir() {
+        return Err(dir_failure(dir, "is not a directory"));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -128,14 +328,9 @@ fn read_capped(mut r: impl Read, cap: usize) -> (Vec<u8>, bool) {
 /// Renders a request in the helper. `output_cap` bounds the PDF.
 pub fn render(dir: &Path, req: &Request, output_cap: u64) -> Result<Outcome, Failure> {
     let exe = install(dir)?;
-    // Check the hash right before the start (the file may have been replaced since it was written).
-    let on_disk = std::fs::read(&exe).map_err(|e| template_failure(format!("render helper {}: {e}", exe.display())))?;
-    if sha256_hex(&on_disk) != HELPER_SHA256 {
-        return Err(template_failure(format!("render helper {} was modified; it does not match its SHA-256", exe.display())));
-    }
-    drop(on_disk);
-
-    let mut cmd = Command::new(&exe);
+    // At most MAX_HELPERS at once; the wall-clock limit starts when this one runs.
+    let _slot = acquire();
+    let mut cmd = Command::new(sys::program(&exe));
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).env_clear().current_dir(dir);
     // Keep glibc from reserving 64 MiB of address space per thread arena under RLIMIT_AS.
     cmd.env("MALLOC_ARENA_MAX", "2");
@@ -169,7 +364,7 @@ pub fn render(dir: &Path, req: &Request, output_cap: u64) -> Result<Outcome, Fai
     let out_t = std::thread::spawn(move || read_capped(stdout, cap));
     let err_t = std::thread::spawn(move || read_capped(stderr, STDERR_CAP));
 
-    let (status, timed_out) = wait_with_deadline(&mut child, started + WALL_LIMIT);
+    let (status, timed_out, cpu) = sys::wait(&mut child, started + WALL_LIMIT);
     let _ = writer.join();
     let (pdf, too_big) = out_t.join().unwrap_or_default();
     let (err, _) = err_t.join().unwrap_or_default();
@@ -197,18 +392,26 @@ pub fn render(dir: &Path, req: &Request, output_cap: u64) -> Result<Outcome, Fai
         Some(frame::EXIT_REQUEST) => return Err(Failure::internal(format!("render helper rejected the request: {err}"))),
         _ => {}
     }
-    Err(template_failure(classify(&status, &err, secs)))
+    Err(template_failure(classify(&status, &err, secs, cpu)))
 }
 
-/// Names the limit a crashed helper hit: time, memory, stack or crash.
-fn classify(status: &std::process::ExitStatus, err: &str, secs: f32) -> String {
+/// Names the limit a crashed helper hit: time, memory, stack or crash. `cpu`: the child's CPU seconds (user +
+/// system, from wait4) where known.
+fn classify(status: &std::process::ExitStatus, err: &str, secs: f32, cpu: Option<f64>) -> String {
     let sig = sys::signal(status);
     let detail = match sig {
         Some(s) => format!("signal {s}"),
         None => format!("exit code {:?}", status.code()),
     };
-    if sys::is_cpu_signal(sig) || sys::is_cpu_exit(status) {
+    // SIGKILL is the hard CPU limit only when the CPU time is there; otherwise the OOM killer, a cgroup or a person.
+    let near_cpu_limit = cpu.is_some_and(|c| c >= CPU_SECONDS as f64 * 0.9);
+    if sys::is_cpu_signal(sig) || sys::is_cpu_exit(status) || (sys::is_kill(sig) && near_cpu_limit) {
         format!("the template exceeded the time limit (CPU {CPU_SECONDS} s; {detail} after {secs:.1} s)")
+    } else if sys::is_kill(sig) {
+        format!(
+            "the render helper was killed (memory or wall-clock limit, or by the system; {detail} after {secs:.1} s{})",
+            cpu.map(|c| format!(", {c:.1} s CPU")).unwrap_or_default()
+        )
     } else if err.contains("overflowed its stack") {
         format!("the template exceeded the stack limit (nesting too deep; {detail})")
     } else if err.contains("memory allocation of") || err.contains("out of memory") || sys::is_memory_exit(status) {
@@ -222,32 +425,12 @@ fn classify(status: &std::process::ExitStatus, err: &str, secs: f32) -> String {
 fn spawn_failure(dir: &Path, e: std::io::Error) -> Failure {
     if e.kind() == std::io::ErrorKind::PermissionDenied {
         template_failure(format!(
-            "helper_dir {} cannot run programs (permission denied; is it on a noexec file system?); choose another \
-             helper_dir or use the bundled template",
+            "helper_dir {} cannot run programs (permission denied; is it on a noexec file system?); {SET_HELPER_DIR}, \
+             or use the bundled template",
             dir.display()
         ))
     } else {
         template_failure(format!("the render helper in {} cannot be started: {e}", dir.display()))
-    }
-}
-
-fn wait_with_deadline(child: &mut Child, deadline: Instant) -> (std::process::ExitStatus, bool) {
-    loop {
-        match child.try_wait() {
-            Ok(Some(s)) => return (s, false),
-            Ok(None) => {}
-            Err(_) => break,
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let killed = Instant::now() >= deadline;
-    match child.wait() {
-        Ok(s) => (s, killed),
-        Err(_) => (sys::failed_status(), killed),
     }
 }
 
@@ -256,10 +439,51 @@ mod sys {
     use super::*;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
 
+    /// What to execute: on Linux the verified open file itself (/proc/self/fd/N; the kernel opens it before the
+    /// close-on-exec descriptor goes away), so the path cannot be swapped between the hash and the exec. Elsewhere
+    /// (or without /proc) the path in the private directory.
+    pub fn program(exe: &Exe) -> PathBuf {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            if Path::new("/proc/self/fd").is_dir() {
+                return PathBuf::from(format!("/proc/self/fd/{}", exe.file.as_raw_fd()));
+            }
+        }
+        let _ = &exe.file;
+        exe.path.clone()
+    }
+
+    /// Marks every inherited descriptor above stderr close-on-exec (F9): the helper starts with stdin, stdout and
+    /// stderr only. Marking instead of closing keeps std's exec-error pipe working until the exec. Linux: one
+    /// close_range(CLOSE_RANGE_CLOEXEC) call (5.11+); otherwise a loop up to the soft NOFILE limit (at most 2^20).
+    /// Async-signal-safe.
+    unsafe fn cloexec_all() {
+        #[cfg(target_os = "linux")]
+        if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) == 0 {
+            return;
+        }
+        let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        let max = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) == 0 && lim.rlim_cur != libc::RLIM_INFINITY {
+            #[allow(clippy::unnecessary_cast)] // rlim_t is u32 on 32-bit Linux
+            let cur = lim.rlim_cur as u64;
+            cur.min(1 << 20) as i32
+        } else {
+            1 << 20
+        };
+        for fd in 3..max {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
+        }
+    }
+
     pub fn limit(cmd: &mut Command, output_cap: u64) {
         unsafe {
             cmd.pre_exec(move || {
                 // Only async-signal-safe calls here (we are between fork and exec).
+                cloexec_all();
                 // Limits only ever go down: a host hard limit below ours (macOS caps RLIMIT_STACK at 64 MiB, a
                 // container may cap more) is kept instead of failing the start.
                 let set = |res, soft: u64, hard: u64| {
@@ -315,8 +539,39 @@ mod sys {
         s.signal()
     }
     pub fn is_cpu_signal(sig: Option<i32>) -> bool {
-        // SIGXCPU at the soft limit; SIGKILL at the hard limit (the wall-clock kill is reported separately).
-        matches!(sig, Some(libc::SIGXCPU) | Some(libc::SIGKILL))
+        // SIGXCPU at the soft limit (SIGKILL at the hard one: see classify).
+        sig == Some(libc::SIGXCPU)
+    }
+    pub fn is_kill(sig: Option<i32>) -> bool {
+        sig == Some(libc::SIGKILL)
+    }
+
+    /// Waits for the child with wait4 (for its CPU time), killing it at the deadline: (status, killed, CPU s).
+    pub fn wait(child: &mut Child, deadline: Instant) -> (std::process::ExitStatus, bool, Option<f64>) {
+        let pid = child.id() as libc::pid_t;
+        let mut killed = false;
+        loop {
+            let mut status = 0;
+            let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+            let flags = if killed { 0 } else { libc::WNOHANG };
+            let r = unsafe { libc::wait4(pid, &mut status, flags, &mut ru) };
+            if r == pid {
+                let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
+                return (std::process::ExitStatus::from_raw(status), killed, Some(t(ru.ru_utime) + t(ru.ru_stime)));
+            }
+            if r < 0 {
+                if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                return (failed_status(), killed, None);
+            }
+            if !killed && Instant::now() >= deadline {
+                let _ = child.kill(); // not reaped yet, so the pid is still the child's
+                killed = true;
+                continue;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
     pub fn is_cpu_exit(_s: &std::process::ExitStatus) -> bool {
         false
@@ -393,6 +648,34 @@ mod sys {
     pub fn is_cpu_signal(_sig: Option<i32>) -> bool {
         false
     }
+    pub fn is_kill(_sig: Option<i32>) -> bool {
+        false
+    }
+
+    pub fn program(exe: &Exe) -> PathBuf {
+        let _ = &exe.file;
+        exe.path.clone()
+    }
+
+    pub fn wait(child: &mut Child, deadline: Instant) -> (std::process::ExitStatus, bool, Option<f64>) {
+        loop {
+            match child.try_wait() {
+                Ok(Some(s)) => return (s, false, None),
+                Ok(None) => {}
+                Err(_) => break,
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let killed = Instant::now() >= deadline;
+        match child.wait() {
+            Ok(s) => (s, killed, None),
+            Err(_) => (failed_status(), killed, None),
+        }
+    }
     /// A job that hits its per-process time limit terminates the process with ERROR_NOT_ENOUGH_QUOTA (1816).
     pub fn is_cpu_exit(s: &std::process::ExitStatus) -> bool {
         s.code() == Some(1816)
@@ -403,5 +686,26 @@ mod sys {
     }
     pub fn failed_status() -> std::process::ExitStatus {
         std::process::ExitStatus::from_raw(1)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn sigkill_is_the_cpu_limit_only_near_ten_cpu_seconds() {
+        let kill = std::process::ExitStatus::from_raw(libc::SIGKILL);
+        let m = classify(&kill, "", 11.9, Some(11.8));
+        assert!(m.contains("time limit") && m.contains("CPU 10 s"), "{m}");
+        for cpu in [Some(0.4), Some(7.0), None] {
+            let m = classify(&kill, "", 3.0, cpu);
+            assert!(m.contains("killed (memory or wall-clock limit, or by the system") && !m.contains("time limit"), "{m}");
+        }
+        let xcpu = std::process::ExitStatus::from_raw(libc::SIGXCPU);
+        assert!(classify(&xcpu, "", 10.1, Some(10.0)).contains("time limit"));
+        let abrt = std::process::ExitStatus::from_raw(libc::SIGABRT);
+        assert!(classify(&abrt, "memory allocation of 40000000000 bytes failed", 0.2, Some(0.1)).contains("memory limit"));
     }
 }

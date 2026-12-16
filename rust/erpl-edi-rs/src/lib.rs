@@ -5,6 +5,7 @@
 //! model (labels and formatting in Rust) → glyph pre-check over every invoice string → render (bundled template
 //! in-process, own template in the guarded helper) → package (XML attachment + Factur-X XMP) → package check.
 
+pub mod bounds;
 pub mod fmt;
 pub mod fonts;
 pub mod helper;
@@ -82,11 +83,20 @@ pub fn render_pdf(xml: &[u8], invoice_json: &[u8], options_json: &[u8], template
     if std::str::from_utf8(xml).is_err() {
         return Err(Failure::usage("xml is not UTF-8"));
     }
+    // The C++ side writes the XML for the profile; a GuidelineID of another profile is a bug (backstop, decision 2).
+    package::guideline(xml, opts.profile).map_err(|e| Failure::internal(format!("package check: {e}")))?;
     if !logo.is_empty() && opts.logo_type.is_none() {
         return Err(Failure::usage("logo_type (png, jpeg or svg) is required when a logo is given"));
     }
     if !template.is_empty() && opts.helper_dir.as_deref().unwrap_or("").is_empty() {
-        return Err(Failure::usage("helper_dir is required with an own template"));
+        // The C++ side always passes one (erpl_edi_helper_dir or the per-user cache directory).
+        return Err(Failure::template(format!(
+            "no helper directory: own templates run in a helper program written to a private directory; {}",
+            helper::SET_HELPER_DIR
+        )));
+    }
+    if let Some(d) = opts.helper_dir.as_deref().filter(|d| !template.is_empty() && !Path::new(d).is_absolute()) {
+        return Err(Failure::usage(format!("helper_dir {d} is not an absolute path; {}", helper::SET_HELPER_DIR)));
     }
 
     let mut inv: Value =
@@ -114,6 +124,8 @@ pub fn render_pdf(xml: &[u8], invoice_json: &[u8], options_json: &[u8], template
             format!("the invoice has {lines} lines, more than the limit of {MAX_LINES} lines for one PDF"),
         ));
     }
+
+    bounds::check(&inv)?;
 
     let vo = view::ViewOptions {
         lang: opts.lang,
@@ -153,6 +165,7 @@ pub fn render_pdf(xml: &[u8], invoice_json: &[u8], options_json: &[u8], template
         m.insert("fonts".into(), json!(fonts::families(need.cjk)));
     }
     let view_json = view.json.to_string();
+    bounds::check_view(&view_json)?;
     let ident = helper::sha256_hex(xml)[..32].to_string();
 
     let page_pdf = match template_src {
