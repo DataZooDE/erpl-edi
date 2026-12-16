@@ -146,3 +146,12 @@
 - N9: the cloexec fallback loop goes up to the HARD NOFILE limit (capped at 2^20); unit test: an fd at 4000 with the
   soft limit lowered to 64 is marked. Note: on macOS the hard limit is often unlimited, so the fallback (no
   close_range there) makes up to 2^20 fcntl calls per helper start (not measured on a Mac).
+- N10: seeds under test/fuzz/corpus/svg (the two hostile fixtures, a 20000 x 20000 data: PNG bomb (100 KB),
+  nested <use> in a data: SVG used 10 times, nested markers, a recursive <use> pair, a legitimate SVG with
+  gradient/pattern/clipPath/marker/symbol/text/embedded PNG). tests/fuzz_svg.rs: deterministic mutations (bit
+  flips, SVG token splices, deletions, range duplication, truncation); logo::check must return Ok or write.value /
+  write.limit at "logo", never panic, each call < 2 s; a failure is saved to test/fuzz/crashes/svg/. Default 3000
+  mutations (0.5 s, in the gate); ran 200 000 here: 34 s, no failure (1036 ok, 16 672 limit, 182 301 value;
+  slowest 50 ms). ERPL_EDI_FUZZ_ITERS sets the count.
+- The SVG cost estimator mirrors what usvg 0.47 instantiates (<use>, markers per vertex and nested, patterns,
+  nested data: SVGs, its own 1M-node limit): it must be re-audited on every usvg (or typst/krilla-svg) bump.
