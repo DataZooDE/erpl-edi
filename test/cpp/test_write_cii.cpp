@@ -1593,7 +1593,8 @@ TEST_CASE("write cii: dropped lists exactly what did not come back (every field 
 	                                               "lines[2].despatch_advice_reference",
 	                                               "lines[2].notes[2]",
 	                                               "lines[3]",
-	                                               "preceding_invoices[2]"}; // one InvoiceReferencedDocument (D16B)
+	                                               "preceding_invoices[2]", // one InvoiceReferencedDocument (D16B)
+	                                               "buyer.ids[2]"}; // one buyer identifier, BT-46 (FX-SCH-A-000164)
 	for (bool nasty : {false, true}) {
 		auto inv = FullInvoice(nasty);
 		// the sentinel invoice is what the walk says: 3 lines, every list of two, nothing empty
@@ -1679,4 +1680,26 @@ TEST_CASE("write cii: a path that is reported is never also written", "[write][c
 		inv.due_date = "someday";
 		check(inv, false, "due_date", "someday");
 	}
+}
+
+TEST_CASE("write cii: the buyer has one identifier (BT-46) outside EXTENDED; Factur-X EN 16931 FX-SCH-A-000164",
+          "[write][cii]") {
+	auto inv = Base();
+	inv.buyer.ids = {{"0088", "4000001000005"}, {"0060", "792820524"}};
+	auto en = WriteCii(inv, false);
+	CHECK(en.dropped == std::vector<std::string> {"buyer.ids[2]"});
+	auto d = Parse(en.xml);
+	CHECK(At(d, AGR + "ram:BuyerTradeParty/ram:GlobalID") == "4000001000005");
+	CHECK(Children(d, AGR + "ram:BuyerTradeParty").find("GlobalID,GlobalID") == std::string::npos);
+	// an ID without a scheme and a GlobalID are still two identifiers
+	inv.buyer.ids = {{"", "K-1001"}, {"0088", "4000001000005"}};
+	CHECK(WriteCii(inv, false).dropped == std::vector<std::string> {"buyer.ids[2]"});
+	// EXTENDED holds every one
+	inv.buyer.ids = {{"0088", "4000001000005"}, {"0060", "792820524"}};
+	auto ext = WriteCii(inv, true);
+	CHECK(ext.dropped.empty());
+	CHECK(Children(Parse(ext.xml), AGR + "ram:BuyerTradeParty").find("GlobalID,GlobalID") != std::string::npos);
+	// the seller (BT-29) may have several
+	inv.seller.ids = {{"0088", "4000001000012"}, {"0060", "123456789"}};
+	CHECK(WriteCii(inv, false).dropped == std::vector<std::string> {"buyer.ids[2]"});
 }

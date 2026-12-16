@@ -222,17 +222,30 @@ private:
 			return;
 		}
 		x_.Open(q);
-		// ID before GlobalID, as the XSD has it: an identifier with a scheme is a GlobalID
+		// ID before GlobalID, as the XSD has it: an identifier with a scheme is a GlobalID. The buyer has one
+		// identifier (BT-46, 0..1) outside EXTENDED (Factur-X EN 16931 FX-SCH-A-000164); the first one filled is kept.
+		std::vector<bool> keep(p.ids.size(), false);
+		size_t kept = 0;
 		for (size_t i = 0; i < p.ids.size(); i++) {
-			if (p.ids[i].id.empty() && !p.ids[i].scheme.empty()) {
+			if (p.ids[i].id.empty()) {
+				if (!p.ids[i].scheme.empty()) {
+					Drop(Index(Sub(path, "ids"), i));
+				}
+			} else if (path == "buyer" && !ext_ && kept > 0) {
 				Drop(Index(Sub(path, "ids"), i));
-			} else if (p.ids[i].scheme.empty()) {
+			} else {
+				keep[i] = true;
+				kept++;
+			}
+		}
+		for (size_t i = 0; i < p.ids.size(); i++) {
+			if (keep[i] && p.ids[i].scheme.empty()) {
 				Leaf("ram:ID", p.ids[i].id);
 			}
 		}
-		for (auto &id : p.ids) {
-			if (!id.scheme.empty() && !id.id.empty()) {
-				Leaf("ram:GlobalID", id.id, {{"schemeID", id.scheme}});
+		for (size_t i = 0; i < p.ids.size(); i++) {
+			if (keep[i] && !p.ids[i].scheme.empty()) {
+				Leaf("ram:GlobalID", p.ids[i].id, {{"schemeID", p.ids[i].scheme}});
 			}
 		}
 		Leaf("ram:Name", p.name);

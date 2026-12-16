@@ -102,7 +102,13 @@ if [ ${#pdfs[@]} -gt 0 ]; then
 		grep -v '^PASS ' "$RUN/verapdf.txt" | head -20 | sed 's/^/  /'
 		failed=1
 	fi
-	for dir in zugferd zugferd-xrechnung; do
+	# Mustang has no scenario for the XRechnung extension: its code lists (XR01, XR03 ...) break Mustang's EN 16931
+	# BR-CL-10/21, on KoSIT's own extension samples as much as on ours. KoSIT, below, checks those files.
+	mkdir -p "$RUN/mustang-zugferd-xrechnung"
+	for f in "$RUN"/zugferd-xrechnung/*.pdf; do
+		case "$(basename "$f")" in kosit_extension_*) ;; *) ln -sf "$(realpath "$f")" "$RUN/mustang-zugferd-xrechnung/" ;; esac
+	done
+	for dir in zugferd mustang-zugferd-xrechnung; do
 		n=$(ls "$RUN/$dir"/*.pdf 2>/dev/null | wc -l)
 		[ "$n" -gt 0 ] || continue
 		if java -jar build/oracle/mustang.jar --action validateExpectValid --directory "$RUN/$dir" --no-notices >"$RUN/mustang-$dir.txt" 2>&1; then
@@ -114,7 +120,8 @@ if [ ${#pdfs[@]} -gt 0 ]; then
 	done
 	mkdir -p "$RUN/zugferd-xrechnung-xml"
 	for f in "$RUN"/zugferd-xrechnung/*.pdf; do
-		pdfdetach -save 1 -o "$RUN/zugferd-xrechnung-xml/$(basename "${f%.pdf}").xml" "$f"
+		b=$(basename "$f" .pdf) # the file_column target keeps its .xml: KoSIT names a report after the name without it
+		pdfdetach -save 1 -o "$RUN/zugferd-xrechnung-xml/${b%.xml}.xml" "$f"
 	done
 	kosit xrechnung "$RUN/report-zugferd-xrechnung" "$RUN"/zugferd-xrechnung-xml/*.xml
 fi
