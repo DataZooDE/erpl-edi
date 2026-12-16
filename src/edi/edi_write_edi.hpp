@@ -8,6 +8,7 @@
 // in EDI (specification_id, business_process, electronic addresses) is an Info note. No DuckDB.
 
 #include "edi_core.hpp"
+#include "edi_map_common.hpp"
 #include "edi_model.hpp"
 
 #include <set>
@@ -63,9 +64,8 @@ std::vector<Diagnostic> SelfCheckEdi(EdiTarget target, const Invoice &completed,
 
 // ---- closed maps, shared with the reader (edi_map_edi.cpp); "" when the table has no entry ------------------------
 
-//! UN/ECE Rec 20 unit → X12 355 (C62 → EA, HUR → HR, …), and back.
-std::string X12UnitFor(const std::string &rec20);
-std::string Rec20ForX12Unit(const std::string &x12);
+//! The Rec 20 ↔ X12 355 unit maps are in edi_map_common.hpp.
+
 //! ISO 6523 ICD scheme of a party id → EDIFACT C082 3055 (0088 → 9, 0060 → 16) / X12 N103 (0088 → UL, 0060 → 1).
 std::string EdifactAgencyFor(const std::string &icd);
 std::string X12IdQualifierFor(const std::string &icd);
