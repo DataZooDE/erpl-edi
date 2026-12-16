@@ -813,6 +813,83 @@ TEST_CASE("EDI: a sub-line is refused even with allow_lossy: readers add every l
 	}
 }
 
+TEST_CASE("EDI: repeat limits count the segments written, not the model's entries (crew round 2, F2 F4)",
+          "[write_edi]") {
+	OtherParty other;
+	other.role = "ZZZ";
+	other.party.name = "Other";
+	// X12: seller and buyer are two N1 loops, so 198 others make 200; 199 make 201
+	auto x = UsBilling();
+	x.other_parties.assign(198, other);
+	auto at_max = WriteEdiInvoice(x, X12(), X12Envelope());
+	INFO(Problems(at_max, Severity::Warning));
+	CHECK(at_max.ok());
+	x.other_parties.assign(199, other);
+	CHECK(Has(WriteEdiInvoice(x, X12(), X12Envelope()), "write.value", "other_parties"));
+	// EDIFACT: 99 NAD groups; the billing invoice has seller and buyer
+	auto e = Billing();
+	e.other_parties.assign(97, other);
+	CHECK(WriteEdiInvoice(e, Edifact(), EdifactEnvelope()).ok());
+	e.other_parties.assign(98, other);
+	CHECK(Has(WriteEdiInvoice(e, Edifact(), EdifactEnvelope()), "write.value", "other_parties"));
+	// header RFF: 99 groups, the preceding invoices among them
+	auto r = Billing();
+	r.purchase_order_reference.clear();
+	r.sales_order_reference.clear();
+	r.contract_reference.clear();
+	r.despatch_advice_reference.clear();
+	PrecedingInvoice pi;
+	for (int i = 1; i <= 99; i++) {
+		pi.number = "R-" + std::to_string(i);
+		r.preceding_invoices.push_back(pi);
+	}
+	CHECK(WriteEdiInvoice(r, Edifact(), EdifactEnvelope()).ok());
+	pi.number = "R-100";
+	r.preceding_invoices.push_back(pi);
+	CHECK(Has(WriteEdiInvoice(r, Edifact(), EdifactEnvelope()), "write.value", "preceding_invoices"));
+	// line FTX: 5 in D96A, 99 in D01B
+	auto l = Billing();
+	l.lines[0].notes.assign(5, Note {"AAI", "Hinweis"});
+	CHECK(WriteEdiInvoice(l, Edifact(), EdifactEnvelope()).ok());
+	l.lines[0].notes.assign(6, Note {"AAI", "Hinweis"});
+	CHECK(Has(WriteEdiInvoice(l, Edifact(), EdifactEnvelope()), "write.value", "lines[1].notes"));
+	auto d01b = EdifactEnvelope();
+	d01b.version = "D01B";
+	auto six = WriteEdiInvoice(l, Edifact(), d01b);
+	CHECK(six.ok());
+	Keep("line_notes_d01b.edi", six);
+}
+
+TEST_CASE("EDI: the self-check under allow_lossy: a dropped VAT rate or category does not make a derived total "
+          "disagree (crew round 2, F1)",
+          "[write_edi]") {
+	// A: X12 has no VAT on SAC; the allowance's rate is dropped, the line's is written
+	auto a = UsBilling();
+	a.lines[0].vat.rate = "19";
+	a.lines[0].net_amount.clear();
+	AllowanceCharge off;
+	off.amount = "10.00";
+	off.vat_rate = "19";
+	off.reason = "Rabatt";
+	a.allowances_charges = {off};
+	a.totals = Totals();
+	a.vat_breakdown.clear();
+	auto oa = WriteEdiInvoice(a, X12(true), X12Envelope());
+	INFO(Problems(oa, Severity::Info));
+	CHECK(oa.ok());
+	// B: two categories at rate 0; X12 drops the categories
+	auto b = UsBilling();
+	b.lines[0].vat.category = "Z";
+	b.lines[0].vat.rate = "0";
+	b.lines[1].vat.category = "E";
+	b.lines[1].vat.rate = "0";
+	b.totals = Totals();
+	b.vat_breakdown.clear();
+	auto ob = WriteEdiInvoice(b, X12(true), X12Envelope());
+	INFO(Problems(ob, Severity::Info));
+	CHECK(ob.ok());
+}
+
 // Hostile values in random fields of real invoices (ADR 0006, proof: boundaries and hostile input). Every outcome
 // is a written interchange or a failed row with named problems; never an exception, never write.internal (the
 // self-check disagreeing with the writer, which is our bug). Seed: ERPL_EDI_PROPERTY_SEED; rounds:
