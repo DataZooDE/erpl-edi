@@ -23,6 +23,12 @@ struct PdfOptions {
 	std::string template_src;    // empty: the bundled template, in-process; else rendered by the guarded helper
 	std::string helper_dir;      // where the guarded helper is written once (only with a template)
 	bool test_panic = false;     // tests only
+
+	//! What the bind data compares (helper_dir follows from the template).
+	bool operator==(const PdfOptions &o) const {
+		return language == o.language && accent == o.accent && footer == o.footer && logo == o.logo &&
+		       template_src == o.template_src && test_panic == o.test_panic;
+	}
 };
 
 //! Throws a usage message (without the caller) for an option that cannot work: an unknown language, an accent that is

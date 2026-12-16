@@ -172,7 +172,7 @@ tax advice.
 |---|---|
 | `drop` | a list of paths FA(3) leaves out, left out on purpose (`write.dropped`) |
 | `cash_accounting`, `self_billing`, `split_payment`, `triangular` | the issuer's annotations for every invoice of the COPY; the `ksef.annotations` column of a row wins |
-| `prepared_at` | `DataWytworzeniaFa`: a `TIMESTAMPTZ` as it is, a `TIMESTAMP` as local time of the session's `TimeZone`; written in UTC. Default: the transaction's start |
+| `prepared_at` | `DataWytworzeniaFa`: a `TIMESTAMPTZ` as it is, a `TIMESTAMP` as local time of the session's `TimeZone`; written in UTC. Default: the start of the transaction that runs the statement (also for a prepared one) |
 | `system_info` | `SystemInfo`; default `erpl_edi <version>` |
 | `allow_lossy`, `file_column` | as for every format ([05](05-writing-invoices.md)); the files are `<number>.xml` |
 
@@ -196,10 +196,15 @@ SELECT xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip
   `nip_vat_ue`; `subject_type` `certificateSubject` or `certificateFingerprint`.
 - `CREATE SECRET (TYPE ksef, …)`: `pkcs12_path` (a local file) or `pkcs12_base64`, with `password`; or
   `private_key` and `certificate` as PEM (`password` for an encrypted key). The key must match the certificate, RSA
-  with at least 2048 bits or ECDSA P-256/384/521; a key that cannot sign is refused at `CREATE`.
+  with at least 2048 bits or ECDSA P-256/384/521; a key that cannot sign is refused at `CREATE`. `pkcs12_path` is
+  read once, at `CREATE`: the secret keeps the file's bytes (as `pkcs12_base64`, redacted), so replacing or deleting
+  the file later changes nothing; create the secret again to take a new certificate.
 - `xades_sign(xml, secret := 'name', signing_time := …, rsa_padding := 'pss')`: with one `ksef` secret, `secret :=`
-  is not needed. `SigningTime` is the transaction start in UTC unless given. A secret signs KSeF login requests only
-  (its `sign_roots`); anything else is `xades.root_not_allowed`.
+  is not needed. The secret is looked up each time the query runs, so a prepared statement stops signing once its
+  secret is dropped. `SigningTime` is the start of the transaction that runs the query, in UTC, unless given. A
+  secret signs KSeF login requests only (its `sign_roots`); anything else is `xades.root_not_allowed`. KSeF's
+  documentation gives a challenge a lifetime of 10 minutes and says nothing about `SigningTime`: sign right after
+  asking for the challenge.
 
 Check a signature, yours or one you received:
 

@@ -3,7 +3,9 @@
 //
 // Key material never leaves the secret: it is redacted in duckdb_secrets(), every error is built from the core's
 // XadesError messages (which never contain key material) and fixed text, nothing is logged, and the bind data holds
-// the loaded key, not its text, so EXPLAIN shows the secret's name only.
+// the secret's name only, so EXPLAIN shows nothing else. The secret, its key and the default SigningTime are resolved
+// per execution (crew F3): a dropped secret stops signing, and a prepared statement signs with the time of the
+// transaction that runs it. Copies of key material are wiped with OPENSSL_cleanse when they go out of scope.
 
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
@@ -13,12 +15,16 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
+#include "edi_constant_args.hpp"
 #include "edi_ksef_auth.hpp"
 #include "edi_xades.hpp"
 #include "erpl_edi_functions.hpp"
+
+#include <openssl/crypto.h>
 
 #include <algorithm>
 #include <memory>
@@ -35,6 +41,28 @@ const char *const KSEF = "ksef";
 string Str(const Value &v) {
 	return v.IsNull() ? string() : v.ToString();
 }
+
+//! A copy of key material (a PEM key, a password, PKCS#12 bytes): wiped when it goes out of scope, also when an
+//! exception passes (crew F12).
+class Wiped {
+public:
+	Wiped() = default;
+	explicit Wiped(string s) : s_(std::move(s)) {
+	}
+	Wiped(const Wiped &) = delete;
+	Wiped &operator=(const Wiped &) = delete;
+	~Wiped() {
+		if (!s_.empty()) {
+			OPENSSL_cleanse(&s_[0], s_.size());
+		}
+	}
+	string &get() {
+		return s_;
+	}
+
+private:
+	string s_;
+};
 
 string Option(const KeyValueSecret &s, const char *key) {
 	Value v;
@@ -65,45 +93,38 @@ string ReadLocal(ClientContext &context, const string &path, const string &who) 
 	return bytes;
 }
 
-//! The key of a ksef secret, checked (decision 15). `who` prefixes every message.
-SigningKey LoadKey(ClientContext &context, const KeyValueSecret &s, const string &who) {
-	auto private_key = Option(s, "private_key"), certificate = Option(s, "certificate"),
-	     password = Option(s, "password"), path = Option(s, "pkcs12_path"), b64 = Option(s, "pkcs12_base64");
-	const bool pem = !private_key.empty() || !certificate.empty();
-	const bool p12 = !path.empty() || !b64.empty();
-	if (pem == p12 || (!path.empty() && !b64.empty())) {
+//! The key sources of a CREATE SECRET: either a PEM key with its certificate, or one PKCS#12 source.
+void CheckSources(const KeyValueSecret &s, const string &who) {
+	auto has = [&](const char *key) { return !Option(s, key).empty(); };
+	const bool pem = has("private_key") || has("certificate");
+	const bool path = has("pkcs12_path"), b64 = has("pkcs12_base64");
+	if (pem == (path || b64) || (path && b64)) {
 		throw InvalidInputException("%s: give either private_key and certificate (PEM), or pkcs12_path or "
 		                            "pkcs12_base64 with password [xades.bad_option]",
 		                            who);
 	}
-	if (pem && (private_key.empty() || certificate.empty())) {
+	if (pem && (!has("private_key") || !has("certificate"))) {
 		throw InvalidInputException("%s: a PEM key needs both private_key and certificate [xades.bad_option]", who);
 	}
-	string der;
+}
+
+//! The key of a ksef secret, checked (decision 15). A pkcs12_path secret holds the file's bytes from CREATE as
+//! pkcs12_base64, so the file is not read again. `who` prefixes every message.
+SigningKey LoadKey(const KeyValueSecret &s, const string &who) {
+	Wiped private_key(Option(s, "private_key")), password(Option(s, "password")), b64(Option(s, "pkcs12_base64"));
+	const bool pem = !private_key.get().empty();
 	try {
 		if (pem) {
-			auto key = SigningKey::FromPem(private_key, certificate, password);
-			std::fill(private_key.begin(), private_key.end(), '\0');
-			std::fill(password.begin(), password.end(), '\0');
-			return key;
+			return SigningKey::FromPem(private_key.get(), Option(s, "certificate"), password.get());
 		}
-		if (!path.empty()) {
-			der = ReadLocal(context, path, who);
-		} else {
-			try {
-				der = Blob::FromBase64(string_t(b64));
-			} catch (std::exception &) { // a base64 that does not decode: say so, never show it
-				throw XadesError("key_invalid", "pkcs12_base64 is not base64");
-			}
+		Wiped der;
+		try {
+			der.get() = Blob::FromBase64(string_t(b64.get()));
+		} catch (std::exception &) { // a base64 that does not decode: say so, never show it
+			throw XadesError("key_invalid", "pkcs12_base64 is not base64");
 		}
-		auto key = SigningKey::FromPkcs12(Bytes(der), password);
-		std::fill(der.begin(), der.end(), '\0');
-		std::fill(password.begin(), password.end(), '\0');
-		return key;
+		return SigningKey::FromPkcs12(Bytes(der.get()), password.get());
 	} catch (XadesError &e) {
-		std::fill(private_key.begin(), private_key.end(), '\0');
-		std::fill(password.begin(), password.end(), '\0');
-		std::fill(der.begin(), der.end(), '\0');
 		throw InvalidInputException("%s: %s%s [xades.%s]", who, pem ? "" : "PKCS#12 key: ", e.what(), e.code);
 	}
 }
@@ -119,7 +140,14 @@ unique_ptr<BaseSecret> CreateKsefSecret(ClientContext &context, CreateSecretInpu
 	}
 	secret->redact_keys = RedactedKeys();
 	auto who = "ksef secret " + input.name.GetIdentifierName();
-	LoadKey(context, *secret, who); // refuse a key that cannot sign at CREATE, not at the first login
+	CheckSources(*secret, who);
+	auto path = Option(*secret, "pkcs12_path");
+	if (!path.empty()) { // the bytes of now: a file replaced later does not change the key (crew F3)
+		Wiped der(ReadLocal(context, path, who));
+		Wiped b64(Blob::ToBase64(string_t(der.get())));
+		secret->secret_map["pkcs12_base64"] = Value(b64.get());
+	}
+	LoadKey(*secret, who); // refuse a key that cannot sign at CREATE, not at the first login
 	return std::move(secret);
 }
 
@@ -167,40 +195,57 @@ string XsdDateTime(timestamp_t t) {
 // ---- xades_sign(xml, secret := …, signing_time := …, rsa_padding := …) --------------------------------------------
 
 struct SignData : public FunctionData {
-	string secret_name; // the name only: never the key in a plan
-	std::shared_ptr<SigningKey> key;
-	edi::xades::SignOptions options;
+	string secret_name;  // the name only: never the key in a plan
+	string signing_time; // the caller's, as xsd:dateTime; "" = the start of the transaction that runs the query
+	bool rsa_pss = false;
 	unique_ptr<FunctionData> Copy() const override {
 		auto r = make_uniq<SignData>();
 		r->secret_name = secret_name;
-		r->key = key;
-		r->options = options;
+		r->signing_time = signing_time;
+		r->rsa_pss = rsa_pss;
 		return std::move(r);
 	}
 	bool Equals(const FunctionData &other) const override {
 		auto &o = other.Cast<SignData>();
-		return key == o.key && options.signing_time == o.options.signing_time && options.rsa_pss == o.options.rsa_pss;
+		return secret_name == o.secret_name && signing_time == o.signing_time && rsa_pss == o.rsa_pss;
 	}
 };
 
-Value Constant(BindScalarFunctionInput &input, idx_t i, const char *caller, const char *name) {
-	auto &args = input.GetArguments();
-	if (i >= args.size()) {
-		return Value();
+//! What one execution signs with: the secret looked up, its key loaded and the SigningTime fixed when the query
+//! starts running, never when it was bound or prepared (crew F3).
+struct SignState : public FunctionLocalState {
+	SigningKey key;
+	edi::xades::SignOptions options;
+	explicit SignState(SigningKey k) : key(std::move(k)) {
 	}
-	if (!args[i]->IsFoldable()) {
-		throw BinderException("%s: %s must be a constant", caller, name);
-	}
-	return input.GetConstant(i);
-}
+};
 
 unique_ptr<FunctionData> SignBind(BindScalarFunctionInput &input) {
-	auto &context = input.GetClientContext();
 	auto r = make_uniq<SignData>();
-	r->secret_name = Str(Constant(input, 1, "xades_sign", "secret"));
-	auto secret = FindSecret(context, r->secret_name, "xades_sign");
+	r->secret_name = Str(ConstantArgument(input, 1, "xades_sign", "secret"));
+	auto at = ConstantArgument(input, 2, "xades_sign", "signing_time");
+	if (!at.IsNull()) {
+		auto tz = at.DefaultCastAs(LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
+		if (!Value::IsFinite(timestamp_t(tz.value))) {
+			throw BinderException("xades_sign: signing_time must be a finite timestamp");
+		}
+		r->signing_time = XsdDateTime(timestamp_t(tz.value));
+	}
+	auto padding = StringUtil::Lower(Str(ConstantArgument(input, 3, "xades_sign", "rsa_padding")));
+	if (padding == "pss") {
+		r->rsa_pss = true;
+	} else if (!padding.empty() && padding != "pkcs1") {
+		throw BinderException("xades_sign: rsa_padding is 'pkcs1' (the default) or 'pss'");
+	}
+	return std::move(r);
+}
+
+unique_ptr<FunctionLocalState> SignInit(ExpressionState &state, const BoundFunctionExpression &, FunctionData *bind_data) {
+	auto &bind = bind_data->Cast<SignData>();
+	auto &context = state.GetContext();
+	auto secret = FindSecret(context, bind.secret_name, "xades_sign");
 	auto who = "xades_sign: ksef secret " + secret->GetName().GetIdentifierName();
-	r->key = std::make_shared<SigningKey>(LoadKey(context, *secret, who));
+	auto r = make_uniq<SignState>(LoadKey(*secret, who));
 	Value roots;
 	if (secret->TryGetValue("sign_roots", roots) && !roots.IsNull()) {
 		r->options.sign_roots.clear();
@@ -208,28 +253,24 @@ unique_ptr<FunctionData> SignBind(BindScalarFunctionInput &input) {
 			r->options.sign_roots.push_back(Str(v));
 		}
 	}
-	auto at = Constant(input, 2, "xades_sign", "signing_time");
-	if (at.IsNull()) {
-		r->options.signing_time =
-		    XsdDateTime(timestamp_t(MetaTransaction::Get(context).GetCurrentTransactionStartTimestamp().value));
-	} else {
-		auto tz = at.DefaultCastAs(LogicalType::TIMESTAMP_TZ).GetValue<timestamp_tz_t>();
-		if (!Value::IsFinite(timestamp_t(tz.value))) {
-			throw BinderException("xades_sign: signing_time must be a finite timestamp");
-		}
-		r->options.signing_time = XsdDateTime(timestamp_t(tz.value));
-	}
-	auto padding = StringUtil::Lower(Str(Constant(input, 3, "xades_sign", "rsa_padding")));
-	if (padding == "pss") {
-		r->options.rsa_pss = true;
-	} else if (!padding.empty() && padding != "pkcs1") {
-		throw BinderException("xades_sign: rsa_padding is 'pkcs1' (the default) or 'pss'");
-	}
+	r->options.signing_time =
+	    bind.signing_time.empty()
+	        ? XsdDateTime(timestamp_t(MetaTransaction::Get(context).GetCurrentTransactionStartTimestamp().value))
+	        : bind.signing_time;
+	r->options.rsa_pss = bind.rsa_pss;
 	return std::move(r);
 }
 
+//! The core's cancellation checks poll the query's interrupt (crew F8); a cancelled call stops the query.
+edi::ParseContext CancelContext(ClientContext &context) {
+	edi::ParseContext ctx;
+	ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
+	return ctx;
+}
+
 void SignFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	auto &bind = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<SignData>();
+	auto &local = ExecuteFunctionState::GetFunctionState(state)->Cast<SignState>();
+	auto ctx = CancelContext(state.GetContext());
 	for (idx_t i = 0; i < args.size(); i++) {
 		auto xml = args.data[0].GetValue(i);
 		if (xml.IsNull()) {
@@ -238,14 +279,19 @@ void SignFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		}
 		auto text = StringValue::Get(xml);
 		try {
-			result.SetValue(i, Value(edi::xades::Sign(Bytes(text), *bind.key, bind.options)));
+			result.SetValue(i, Value(edi::xades::Sign(Bytes(text), local.key, local.options, &ctx)));
 		} catch (XadesError &e) {
 			string roots;
 			if (e.code == "root_not_allowed") {
-				roots = "; it signs " + StringUtil::Join(vector<string>(bind.options.sign_roots.begin(), bind.options.sign_roots.end()), ", ") +
+				roots = "; it signs " + StringUtil::Join(vector<string>(local.options.sign_roots.begin(), local.options.sign_roots.end()), ", ") +
 				        " (widen the secret's sign_roots to sign more)";
 			}
 			throw InvalidInputException("xades_sign: %s%s [xades.%s]", e.what(), roots, e.code);
+		} catch (edi::EdiError &e) {
+			if (e.diag.rule == "limit.cancelled") {
+				throw InterruptException();
+			}
+			throw;
 		}
 	}
 	if (args.AllConstant()) {
@@ -325,6 +371,7 @@ unique_ptr<FunctionData> VerifyBind(BindScalarFunctionInput &input) {
 }
 
 void VerifyFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto ctx = CancelContext(state.GetContext());
 	for (idx_t i = 0; i < args.size(); i++) {
 		auto xml = args.data[0].GetValue(i);
 		if (xml.IsNull()) {
@@ -339,7 +386,16 @@ void VerifyFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 			}
 		}
 		auto text = StringValue::Get(xml);
-		result.SetValue(i, VerifyValue(edi::xades::Verify(Bytes(text), options)));
+		try {
+			result.SetValue(i, VerifyValue(edi::xades::Verify(Bytes(text), options, &ctx)));
+		} catch (XadesError &e) { // the caller's argument, never the document
+			throw InvalidInputException("xades_verify: %s [xades.%s]", e.what(), e.code);
+		} catch (edi::EdiError &e) {
+			if (e.diag.rule == "limit.cancelled") {
+				throw InterruptException();
+			}
+			throw;
+		}
 	}
 	if (args.AllConstant()) {
 		result.SetVectorType(VectorType::CONSTANT_VECTOR);
@@ -400,6 +456,7 @@ void RegisterXadesFunctions(ExtensionLoader &loader) {
 	                                       Value(LogicalType::TIMESTAMP_TZ)),
 	                     FunctionParameter(Identifier("rsa_padding"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR))},
 	                    LogicalType::VARCHAR, SignFunction, SignBind);
+	sign.SetInitStateCallback(SignInit);
 	sign.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	sign.SetFallible();
 	sign.SetStability(FunctionStability::VOLATILE); // reads a secret; a signature is not a constant to fold
@@ -410,6 +467,7 @@ void RegisterXadesFunctions(ExtensionLoader &loader) {
 	                       FunctionParameter(Identifier("certificate"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR))},
 	                      VerifyType(), VerifyFunction, VerifyBind);
 	verify.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	verify.SetFallible(); // a certificate := that is not a certificate is the caller's error (crew F14)
 	loader.RegisterFunction(verify);
 
 	ScalarFunction auth(Identifier("ksef_auth_request"),

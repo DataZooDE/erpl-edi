@@ -278,7 +278,7 @@ none contains key material:
 | `xades.key_too_small`, `xades.algorithm_not_allowed` | an RSA key below 2048 bits; a curve other than P-256/384/521 or another kind of key | a key KSeF accepts |
 | `xades.root_not_allowed` | the secret signs KSeF login requests only (its `sign_roots`) | sign `ksef_auth_request(…)`; widen `sign_roots` only on purpose |
 | `xades.multiple_signatures`, `xades.duplicate_id` | the document is already signed, or uses the Ids the signature needs | sign the unsigned request |
-| `xades.bad_option` | an argument KSeF would refuse: a challenge that is not 36 characters, a NIP with a wrong check digit, an unknown `context_type`, both or no key sources in the secret | the message names the argument |
+| `xades.bad_option` | an argument KSeF would refuse: a challenge that is not 36 characters, a NIP with a wrong check digit, an unknown `context_type`, both or no key sources in the secret, a `certificate :=` of `xades_verify` that is not an X.509 certificate | the message names the argument |
 
 ## `internal`
 

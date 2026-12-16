@@ -22,10 +22,17 @@ struct KsefOptions {
 	std::vector<std::string> drop;
 	//! Issuer-level Adnotacje (decision 6, step 3): "true", "false" or "" (not given).
 	std::string cash_accounting, self_billing, split_payment, triangular;
-	//! DataWytworzeniaFa when the row has no ksef.generated_at: UTC, "YYYY-MM-DD HH:MM:SS[.ffffff]".
+	//! DataWytworzeniaFa when the row has no ksef.generated_at: UTC, "YYYY-MM-DD HH:MM:SS[.ffffff]". The
+	//! SQL layer fills it per execution when prepared_at is not given.
 	std::string generated_at;
 	//! SystemInfo when the row has no ksef.system_info; "" = "erpl_edi".
 	std::string system_info;
+
+	bool operator==(const KsefOptions &o) const {
+		return drop == o.drop && cash_accounting == o.cash_accounting && self_billing == o.self_billing &&
+		       split_payment == o.split_payment && triangular == o.triangular && generated_at == o.generated_at &&
+		       system_info == o.system_info;
+	}
 };
 
 //! Decision 1's one table (crew F11): what FA(3) does with each model path. A rule covers its pattern and everything

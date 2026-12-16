@@ -63,6 +63,7 @@ Sources, pinned in `docs/dev/FIXTURE-SOURCES.md`:
 | KSeF-token authentication (RSA-OAEP)? | **No (PO).** XAdES login only. |
 | Can other SQL callers use the signing secret? | **Yes:** every query on the connection can. Decision 15 limits what the secret signs, and the guide says so. |
 | FA(2) after W3? | **Later, on request (PO).** |
+| Does KSeF check `SigningTime` against the challenge? | **Not documented.** ksef-api `uwierzytelnianie.md` gives the challenge a lifetime of 10 minutes ("Czas życia challenge'a wynosi 10 minut"); neither it, `auth/podpis-xades.md` nor the changelog (which only adds `timestampMs` to the challenge response) ties `SigningTime` to the challenge. We default `SigningTime` to the running transaction's start, and the guide says to sign right after asking for the challenge. |
 
 ## Scope
 - **FA(3):** read (`read_invoice`, `read_document`), validate (`validate_document`, generated XSD tables), write
@@ -432,8 +433,18 @@ Where the writer, as built in Phase 2, differs from or adds to the decisions abo
 - `xades_verify(xml)` takes VARCHAR or BLOB (`read_blob`), so a UTF-16 file reaches the verifier (`malformed`) instead
   of failing `read_text`. `signing_time` is VARCHAR, as signed (.NET writes seven fractional digits); the signer's
   `not_before`/`not_after` are TIMESTAMPTZ.
-- The key is loaded and checked at `CREATE SECRET`, and again when a query binds `xades_sign`; the bind data holds
-  the loaded key, the plan the secret's name. `xades_sign` is VOLATILE.
+- The key is loaded and checked at `CREATE SECRET`, and again each time a query runs `xades_sign` (crew F3): the
+  bind data holds only the secret's name, `signing_time` and the padding; the secret, its key and the default
+  `SigningTime` are resolved per execution (the function's local state), so `PREPARE`, `DROP SECRET`, `EXECUTE`
+  fails with "no ksef secret", and a prepared statement signs with the time of the transaction that runs it.
+  `xades_sign` is VOLATILE. The same holds for the default `prepared_at` of `to_ksef`, `check_invoice` and
+  `COPY (FORMAT ksef)`; `to_ksef` and `check_invoice` are CONSISTENT_WITHIN_QUERY, so no plan folds a time in.
+- `pkcs12_path` is read at `CREATE SECRET` only; the secret stores the bytes as `pkcs12_base64` (redacted in
+  `duckdb_secrets()`), so a file replaced later does not change the key (crew F3).
+- Copies of key material (the PEM key, the password, the PKCS#12 bytes and their base64) are wiped with
+  `OPENSSL_cleanse` by an RAII buffer, also when an exception passes (crew F12).
+- `xades_sign` and `xades_verify` pass a `ParseContext` whose cancel check polls the query's interrupt (crew F8);
+  a cancelled call stops the query. An unparsable `certificate :=` is `xades_verify: … [xades.bad_option]` (F14).
 - DuckDB's own query log keeps statement text, so a password written as a literal in `CREATE SECRET` is there while
   logging is on; the guide says so and shows `getvariable`. erpl_edi itself logs nothing.
 - `ksef_auth_request` checks a NIP's check digit; an `InternalId` or `NipVatUe` value only for 1 to 64 printable

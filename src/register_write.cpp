@@ -7,6 +7,7 @@
 #include "edi_types.hpp"
 
 #include "edi_complete.hpp"
+#include "edi_constant_args.hpp"
 #include "edi_write_ksef.hpp"
 #include "zugferd_pdf.hpp"
 
@@ -30,6 +31,7 @@
 #include <filesystem>
 #include <mutex>
 #include <stdexcept>
+#include <variant>
 
 #ifndef EXT_VERSION_ERPL_EDI
 #define ERPL_EDI_WRITE_VERSION "dev"
@@ -661,11 +663,20 @@ const edi::EdiWriteEnvelope &ContentOnlyEnvelope() {
 	return env;
 }
 
-//! `pdf`: render the zugferd PDF with these options (nullptr: the XML only, as check_invoice). `logo`: this row's
-//! logo (logo_column), overriding the options' logo. `envelope`: EDI only (nullptr: check_invoice).
-Outcome WriteRow(const Value &row, const WriteRequest &request, const PdfOptions *pdf = nullptr,
-                 const string &logo = string(), const edi::EdiWriteEnvelope *envelope = nullptr,
-                 const edi::KsefOptions *ksef = nullptr) {
+//! The zugferd PDF of a row: the options and this row's logo (logo_column), which overrides the options' logo.
+struct PdfRender {
+	const PdfOptions &options;
+	string logo;
+};
+//! What a format needs besides the row (crew F17): nothing (the XML only, as check_invoice; EDI then writes the
+//! content without an envelope), a PDF to render, an EDI envelope, or the KSeF options.
+using FormatOptions = std::variant<std::monostate, PdfRender, std::reference_wrapper<const edi::EdiWriteEnvelope>,
+                                   std::reference_wrapper<const edi::KsefOptions>>;
+
+Outcome WriteRow(const Value &row, const WriteRequest &request, const FormatOptions &options = {}) {
+	auto *pdf = std::get_if<PdfRender>(&options);
+	auto *envelope = std::get_if<std::reference_wrapper<const edi::EdiWriteEnvelope>>(&options);
+	auto *ksef = std::get_if<std::reference_wrapper<const edi::KsefOptions>>(&options);
 	Outcome out;
 	In in(&row);
 	out.number = in["number"].Str();
@@ -675,16 +686,16 @@ Outcome WriteRow(const Value &row, const WriteRequest &request, const PdfOptions
 	auto invoice = reader.Invoice(in);
 	if (request.format == WriteFormat::Ksef) {
 		static const edi::KsefOptions none;
-		out.write = edi::WriteKsefInvoice(std::move(invoice), request, ksef ? *ksef : none);
+		out.write = edi::WriteKsefInvoice(std::move(invoice), request, ksef ? ksef->get() : none);
 	} else if (edi::IsEdi(request.format)) {
-		out.write = edi::WriteEdiInvoice(std::move(invoice), request, envelope ? *envelope : ContentOnlyEnvelope());
+		out.write = edi::WriteEdiInvoice(std::move(invoice), request, envelope ? envelope->get() : ContentOnlyEnvelope());
 	} else {
 		out.write = edi::WriteInvoice(std::move(invoice), request);
 	}
 	before.insert(before.end(), out.write.problems.begin(), out.write.problems.end());
 	out.write.problems = std::move(before);
 	if (out.write.ok() && request.zugferd && pdf != nullptr &&
-	    !RenderZugferdPdf(out.write, request, *pdf, logo, out.pdf, out.write.problems)) {
+	    !RenderZugferdPdf(out.write, request, pdf->options, pdf->logo, out.pdf, out.write.problems)) {
 		out.pdf.clear();
 	}
 	if (!out.write.ok()) {
@@ -851,35 +862,17 @@ struct WriteFunctionData : public FunctionData {
 		auto &o = other.Cast<WriteFunctionData>();
 		return caller == o.caller && request.format == o.request.format && request.syntax == o.request.syntax &&
 		       request.allow_lossy == o.request.allow_lossy && request.zugferd == o.request.zugferd &&
-		       request.profile == o.request.profile && pdf.language == o.pdf.language && pdf.accent == o.pdf.accent &&
-		       pdf.footer == o.pdf.footer && pdf.template_src == o.pdf.template_src && ksef.drop == o.ksef.drop &&
-		       ksef.cash_accounting == o.ksef.cash_accounting && ksef.self_billing == o.ksef.self_billing &&
-		       ksef.split_payment == o.ksef.split_payment && ksef.triangular == o.ksef.triangular &&
-		       ksef.generated_at == o.ksef.generated_at && ksef.system_info == o.ksef.system_info;
+		       request.profile == o.request.profile && pdf == o.pdf && ksef == o.ksef;
 	}
 };
 
 string ConstantString(BindScalarFunctionInput &input, idx_t i, const string &caller, const char *name) {
-	auto &args = input.GetArguments();
-	if (i >= args.size()) {
-		return string();
-	}
-	if (!args[i]->IsFoldable()) {
-		throw BinderException("%s: %s must be a constant", caller, name);
-	}
-	auto v = input.GetConstant(i);
+	auto v = ConstantArgument(input, i, caller, name);
 	return v.IsNull() ? string() : StringUtil::Lower(v.ToString());
 }
 
 bool ConstantBool(BindScalarFunctionInput &input, idx_t i, const string &caller, const char *name) {
-	auto &args = input.GetArguments();
-	if (i >= args.size()) {
-		return false;
-	}
-	if (!args[i]->IsFoldable()) {
-		throw BinderException("%s: %s must be a constant", caller, name);
-	}
-	auto v = input.GetConstant(i);
+	auto v = ConstantArgument(input, i, caller, name);
 	return !v.IsNull() && v.GetValue<bool>();
 }
 
@@ -894,14 +887,7 @@ WriteRequest ParseRequest(const string &caller, const string &format, const stri
 
 //! A constant text argument as written (not lower-cased): footer, accent, paths.
 string ConstantText(BindScalarFunctionInput &input, idx_t i, const string &caller, const char *name) {
-	auto &args = input.GetArguments();
-	if (i >= args.size()) {
-		return string();
-	}
-	if (!args[i]->IsFoldable()) {
-		throw BinderException("%s: %s must be a constant", caller, name);
-	}
-	auto v = input.GetConstant(i);
+	auto v = ConstantArgument(input, i, caller, name);
 	return v.IsNull() ? string() : v.ToString();
 }
 
@@ -973,20 +959,23 @@ string KsefNow(ClientContext &context) {
 	return Timestamp::ToString(timestamp_t(MetaTransaction::Get(context).GetCurrentTransactionStartTimestamp().value));
 }
 
+//! The KSeF options of one execution: without prepared_at, DataWytworzeniaFa is the start of the transaction that runs
+//! the statement, not of the one that bound or prepared it (crew F3).
+edi::KsefOptions KsefAtRun(const edi::KsefOptions &bound, ClientContext &context) {
+	auto o = bound;
+	if (o.generated_at.empty()) {
+		o.generated_at = KsefNow(context);
+	}
+	return o;
+}
+
 string KsefSystemInfo() {
 	return string("erpl_edi ") + ERPL_EDI_WRITE_VERSION;
 }
 
 //! A tri-state constant: "" when NULL or not given.
 string ConstantFlag(BindScalarFunctionInput &input, idx_t i, const string &caller, const char *name) {
-	auto &args = input.GetArguments();
-	if (i >= args.size()) {
-		return string();
-	}
-	if (!args[i]->IsFoldable()) {
-		throw BinderException("%s: %s must be a constant", caller, name);
-	}
-	auto v = input.GetConstant(i);
+	auto v = ConstantArgument(input, i, caller, name);
 	if (v.IsNull()) {
 		return string();
 	}
@@ -994,14 +983,7 @@ string ConstantFlag(BindScalarFunctionInput &input, idx_t i, const string &calle
 }
 
 Value ConstantValue(BindScalarFunctionInput &input, idx_t i, const string &caller, const char *name) {
-	auto &args = input.GetArguments();
-	if (i >= args.size()) {
-		return Value();
-	}
-	if (!args[i]->IsFoldable()) {
-		throw BinderException("%s: %s must be a constant", caller, name);
-	}
-	return input.GetConstant(i);
+	return ConstantArgument(input, i, caller, name);
 }
 
 //! The KSeF arguments from index `first` on: drop, cash_accounting, self_billing, split_payment, triangular,
@@ -1025,7 +1007,7 @@ edi::KsefOptions KsefOptionsAt(BindScalarFunctionInput &input, idx_t first, cons
 	o.triangular = ConstantFlag(input, first + 4, caller, "triangular");
 	auto &context = input.GetClientContext();
 	auto at = ConstantValue(input, first + 5, caller, "prepared_at");
-	o.generated_at = at.IsNull() ? KsefNow(context) : KsefTime(context, at, caller);
+	o.generated_at = at.IsNull() ? string() : KsefTime(context, at, caller); // "": the start of each run (KsefAtRun)
 	auto info = ConstantValue(input, first + 6, caller, "system_info");
 	o.system_info = info.IsNull() ? KsefSystemInfo() : info.ToString();
 	return o;
@@ -1169,7 +1151,7 @@ void PdfFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 			continue;
 		}
 		auto logo = args.data[3].GetValue(i);
-		auto o = WriteRow(row, bind.request, &bind.pdf, logo.IsNull() ? string() : StringValue::Get(logo));
+		auto o = WriteRow(row, bind.request, PdfRender {bind.pdf, logo.IsNull() ? string() : StringValue::Get(logo)});
 		report.Add(o, i);
 		out[i] = o.ok() ? Value::BLOB_RAW(o.pdf) : Value(LogicalType::BLOB);
 	}
@@ -1213,6 +1195,7 @@ unique_ptr<FunctionData> CheckBind(BindScalarFunctionInput &input) {
 void ToFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &func = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind = func.BindInfo()->Cast<WriteFunctionData>();
+	auto ksef = KsefAtRun(bind.ksef, state.GetContext());
 	auto count = args.size();
 	Report report;
 	vector<Value> out(count);
@@ -1222,7 +1205,7 @@ void ToFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 			out[i] = Value(LogicalType::VARCHAR);
 			continue;
 		}
-		auto o = WriteRow(row, bind.request, nullptr, string(), nullptr, &bind.ksef);
+		auto o = WriteRow(row, bind.request, std::cref(ksef));
 		report.Add(o, i);
 		out[i] = o.ok() ? Value(o.write.payload) : Value(LogicalType::VARCHAR);
 	}
@@ -1241,6 +1224,7 @@ void ToFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 void CheckFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &func = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind = func.BindInfo()->Cast<WriteFunctionData>();
+	auto ksef = KsefAtRun(bind.ksef, state.GetContext());
 	for (idx_t i = 0; i < args.size(); i++) {
 		auto row = args.data[0].GetValue(i);
 		vector<Value> problems;
@@ -1251,7 +1235,7 @@ void CheckFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 			d.message = "the invoice is NULL";
 			problems.push_back(DiagnosticValue(d));
 		} else {
-			for (auto &d : WriteRow(row, bind.request, nullptr, string(), nullptr, &bind.ksef).write.problems) {
+			for (auto &d : WriteRow(row, bind.request, std::cref(ksef)).write.problems) {
 				problems.push_back(DiagnosticValue(d));
 			}
 		}
@@ -1581,7 +1565,7 @@ unique_ptr<FunctionData> CopyBindFor(ClientContext &context, CopyFunctionBindInp
 		k.split_payment = tri("split_payment");
 		k.triangular = tri("triangular");
 		auto prepared = given.find("prepared_at");
-		k.generated_at = prepared != given.end() ? KsefTime(context, prepared->second, result->caller) : KsefNow(context);
+		k.generated_at = prepared != given.end() ? KsefTime(context, prepared->second, result->caller) : string(); // "": the run's start
 		k.system_info = given.count("system_info") ? text("system_info") : KsefSystemInfo();
 	}
 	result->request = ParseRequest(result->caller, format, syntax, allow_lossy, profile);
@@ -1700,14 +1684,16 @@ struct CopyGlobalState : public GlobalFunctionData {
 	vector<Staged> staged;
 	string single_content;
 	std::unordered_map<string, string> taken; // lower-case name -> invoice number
+	edi::KsefOptions ksef;                    // ksef: the bind's, with the default prepared_at of this run
 	std::unordered_map<string, string> controls; // EDI control number -> invoice number (decision 11)
 };
 
 struct CopyLocalState : public LocalFunctionData {};
 
-unique_ptr<GlobalFunctionData> CopyInitGlobal(ClientContext &context, FunctionData &, const string &file_path) {
+unique_ptr<GlobalFunctionData> CopyInitGlobal(ClientContext &context, FunctionData &bind_data, const string &file_path) {
 	auto state = make_uniq<CopyGlobalState>(FileSystem::GetFileSystem(context));
 	state->given_path = file_path;
+	state->ksef = KsefAtRun(bind_data.Cast<CopyBindData>().ksef, context);
 	return std::move(state);
 }
 
@@ -1841,7 +1827,7 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 			// the content first: a row's own problems are named whatever its control number, and only a row that
 			// is written takes its number. A number that cannot be one fails the row; the writer gets a stand-in.
 			envelope.control = edi::IsControlNumber(target, given) ? given : string("1");
-			o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, nullptr, string(), &envelope);
+			o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, std::cref(envelope));
 			auto problem = ControlProblem(bind, state, given, control_null, number, o.ok());
 			if (!problem.empty()) {
 				if (o.number.empty()) {
@@ -1856,8 +1842,13 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 				o.write.payload.clear();
 			}
 		} else {
-			o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, bind.request.zugferd ? &bind.pdf : nullptr, logo,
-			             nullptr, &bind.ksef);
+			FormatOptions options;
+			if (bind.request.zugferd) {
+				options.emplace<PdfRender>(PdfRender {bind.pdf, logo});
+			} else if (bind.request.format == WriteFormat::Ksef) {
+				options = std::cref(state.ksef);
+			}
+			o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, options);
 		}
 
 		std::unique_lock<std::mutex> guard(state.lock);
@@ -2093,7 +2084,8 @@ void RegisterWriteFunctions(ExtensionLoader &loader) {
 	    LogicalType::VARCHAR, ToFunction, KsefToBind);
 	to_ksef.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	to_ksef.SetFallible();
-	to_ksef.SetStability(FunctionStability::CONSISTENT);
+	// the default prepared_at is the start of the running transaction: never folded into a prepared plan
+	to_ksef.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 	loader.RegisterFunction(to_ksef);
 
 	ScalarFunction check(
@@ -2112,6 +2104,7 @@ void RegisterWriteFunctions(ExtensionLoader &loader) {
 	     FunctionParameter(Identifier("system_info"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR))},
 	    LogicalType::LIST(DiagnosticType()), CheckFunction, CheckBind);
 	check.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	check.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY); // as to_ksef: the default prepared_at is per run
 	loader.RegisterFunction(check);
 }
 

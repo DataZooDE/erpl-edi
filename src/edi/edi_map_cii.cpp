@@ -26,11 +26,12 @@ struct Dialect {
 	const char *rsm, *ram, *udt;
 	bool zf1;
 
-	//! The name in this document of the D16B child `local` under an element called `parent`.
-	std::string Ram(const std::string &parent, const char *local) const {
-		const std::string L = local;
+	//! The name in this document of the D16B child `local` under an element called `parent`: `local` itself in
+	//! D16B (no allocation on the common path, crew F17), else the ZUGFeRD 1.0 name.
+	const char *Ram(const std::string &parent, const char *local) const {
 		if (!zf1)
-			return L;
+			return local;
+		const std::string L = local;
 		if (L == "IssuerAssignedID" && EndsWith(parent, "ReferencedDocument"))
 			return "ID";
 		if (L == "FormattedIssueDateTime" && parent == "InvoiceReferencedDocument")
@@ -38,10 +39,22 @@ struct Dialect {
 		if (L == "RateApplicablePercent" &&
 		    (parent == "ApplicableTradeTax" || parent == "CategoryTradeTax" || parent == "AppliedTradeTax"))
 			return "ApplicablePercent";
-		if (parent == "SpecifiedSupplyChainTradeTransaction" && StartsWith(L, "ApplicableHeaderTrade"))
-			return "ApplicableSupplyChainTrade" + L.substr(std::string("ApplicableHeaderTrade").size());
-		if (parent == "IncludedSupplyChainTradeLineItem" && StartsWith(L, "SpecifiedLineTrade"))
-			return "SpecifiedSupplyChainTrade" + L.substr(std::string("SpecifiedLineTrade").size());
+		if (parent == "SpecifiedSupplyChainTradeTransaction") {
+			if (L == "ApplicableHeaderTradeAgreement")
+				return "ApplicableSupplyChainTradeAgreement";
+			if (L == "ApplicableHeaderTradeDelivery")
+				return "ApplicableSupplyChainTradeDelivery";
+			if (L == "ApplicableHeaderTradeSettlement")
+				return "ApplicableSupplyChainTradeSettlement";
+		}
+		if (parent == "IncludedSupplyChainTradeLineItem") {
+			if (L == "SpecifiedLineTradeAgreement")
+				return "SpecifiedSupplyChainTradeAgreement";
+			if (L == "SpecifiedLineTradeDelivery")
+				return "SpecifiedSupplyChainTradeDelivery";
+			if (L == "SpecifiedLineTradeSettlement")
+				return "SpecifiedSupplyChainTradeSettlement";
+		}
 		if (parent == "ApplicableSupplyChainTradeSettlement" && L == "SpecifiedTradeSettlementHeaderMonetarySummation")
 			return "SpecifiedTradeSettlementMonetarySummation";
 		if (parent == "SpecifiedSupplyChainTradeSettlement") {
@@ -50,20 +63,20 @@ struct Dialect {
 			if (L == "ReceivableSpecifiedTradeAccountingAccount")
 				return "SpecifiedTradeAccountingAccount";
 		}
-		return L;
+		return local;
 	}
 	//! The root's children
-	std::string Rsm(const char *local) const {
-		const std::string L = local;
+	const char *Rsm(const char *local) const {
 		if (!zf1)
-			return L;
+			return local;
+		const std::string L = local;
 		if (L == "ExchangedDocumentContext")
 			return "SpecifiedExchangedDocumentContext";
 		if (L == "ExchangedDocument")
 			return "HeaderExchangedDocument";
 		if (L == "SupplyChainTradeTransaction")
 			return "SpecifiedSupplyChainTradeTransaction";
-		return L;
+		return local;
 	}
 };
 
@@ -85,9 +98,9 @@ struct V {
 
 	V in(const char *ns_uri, const char *local) const { return V(n ? n->child(ns_uri, local) : nullptr, d); }
 	V ram(const char *local) const {
-		return n ? in(d->ram, d->Ram(n->name, local).c_str()) : V(nullptr, d);
+		return n ? in(d->ram, d->Ram(n->name, local)) : V(nullptr, d);
 	}
-	V rsm(const char *local) const { return in(d->rsm, d->Rsm(local).c_str()); }
+	V rsm(const char *local) const { return in(d->rsm, d->Rsm(local)); }
 	V udt(const char *local) const { return in(d->udt, local); }
 	//! Child by local name in any namespace (udt:DateTimeString vs qdt:DateTimeString).
 	V any(const char *local) const {
@@ -100,7 +113,7 @@ struct V {
 	std::vector<V> all_ram(const char *local) const {
 		std::vector<V> out;
 		if (n)
-			for (auto *c : n->children_named(d->ram, d->Ram(n->name, local).c_str()))
+			for (auto *c : n->children_named(d->ram, d->Ram(n->name, local)))
 				out.push_back(V(c, d));
 		return out;
 	}
@@ -146,10 +159,11 @@ std::string LocationIn(const Dialect &d, const std::string &location) {
 		std::string prefix = colon == std::string::npos ? "" : step.substr(0, colon + 1);
 		std::string name = step.substr(prefix.size(), pos == std::string::npos ? std::string::npos : pos - prefix.size());
 		std::string rest = pos == std::string::npos ? "" : step.substr(pos);
-		if (prefix == "ram:")
-			name = d.Ram(parent, name.c_str());
-		else if (prefix == "rsm:")
-			name = d.Rsm(name.c_str());
+		const char *mapped = prefix == "ram:" ? d.Ram(parent, name.c_str())
+		                     : prefix == "rsm:" ? d.Rsm(name.c_str())
+		                                        : name.c_str();
+		if (mapped != name.c_str())
+			name = mapped;
 		parent = name;
 		out += "/" + prefix + name + rest;
 	}
