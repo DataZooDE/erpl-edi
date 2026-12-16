@@ -5,6 +5,7 @@
 #include "edi_complete.hpp"
 #include "edi_write_edi.hpp"
 #include "edi_codelists.hpp"
+#include "edi_decimal.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -290,8 +291,13 @@ TEST_CASE("EDIFACT: text is split over component repeats at a single space; what
 	CHECK(cut.payload.find("NAD+BY+++" + std::string(35, 'x') + "+") != std::string::npos);
 
 	auto doubled = Billing();
-	doubled.buyer.name = std::string(35, 'a') + "  b"; // two spaces at the cut would not come back
-	CHECK(Has(WriteEdiInvoice(doubled, Edifact(), EdifactEnvelope()), "write.not_carried", "buyer.name"));
+	doubled.buyer.name = std::string(35, 'a') + "  b"; // the second piece starts with the extra space: it comes back
+	auto d = WriteEdiInvoice(doubled, Edifact(), EdifactEnvelope());
+	CHECK(d.ok());
+	CHECK(d.payload.find("NAD+BY+++" + std::string(35, 'a') + ": b+") != std::string::npos);
+	auto trailing = Billing();
+	trailing.buyer.name = std::string(35, 'a') + " "; // an empty last piece would not come back
+	CHECK(Has(WriteEdiInvoice(trailing, Edifact(), EdifactEnvelope()), "write.not_carried", "buyer.name"));
 }
 
 TEST_CASE("X12: separators and non-ASCII fail the row; no escape character exists", "[write_edi]") {
@@ -314,16 +320,34 @@ TEST_CASE("X12: units go through the closed Rec 20 map; an unmapped unit is writ
 	CHECK(X12UnitFor("EA").empty()); // Rec 20 EA is not in the map: C62 or H87 say what is meant
 	// every X12 355 code of the map reads as a code of the EN 16931 unit list (BR-CL-23) and writes back as itself:
 	// package units are Rec 21 (X + code), not the bare X12 letters (BX box, CA case, CT carton, PK package, RL roll)
-	for (const char *x12 : {"EA", "PC", "HR", "MJ", "DA", "WK", "MO", "YR", "KG", "GR", "LT", "MR", "DZ", "PR", "SET",
+	for (const char *x12 : {"EA", "PC", "HR", "MJ", "DA", "WK", "MO", "YR", "KG", "GR", "LT", "MR", "DZ", "PR", "ST",
 	                        "BX", "CA", "CT", "PK", "RL", "LB", "FT", "IN", "GA", "KH"}) {
 		INFO(x12);
 		auto rec20 = Rec20ForX12Unit(x12);
+		CHECK(std::string(x12).size() == 2); // X12 355 is ID 2/2
 		CHECK(InCodeList(CodeList::Unit, rec20));
 		CHECK(X12UnitFor(rec20) == x12);
 	}
 	CHECK(Rec20ForX12Unit("BX") == "XBX");
 	CHECK(Rec20ForX12Unit("CA") == "XCS");
 	CHECK(Rec20ForX12Unit("CT") == "XCT");
+	CHECK(X12UnitFor("SET") == "ST"); // crew F3: 'SET' is three characters, X12 says ST
+	// one line per mapped unit, for stupidedi in make oracle (it checks IT103 against the 355 code list)
+	auto all = UsBilling();
+	auto line = all.lines[0];
+	all.lines.clear();
+	for (const char *x12 : {"EA", "PC", "HR", "MJ", "DA", "WK", "MO", "YR", "KG", "GR", "LT", "MR", "DZ", "PR", "ST",
+	                        "BX", "CA", "CT", "PK", "RL", "LB", "FT", "IN", "GA", "KH"}) {
+		line.id = std::to_string(all.lines.size() + 1);
+		line.unit = Rec20ForX12Unit(x12);
+		line.net_amount.clear();
+		all.lines.push_back(line);
+	}
+	all.totals = Totals();
+	auto every = WriteEdiInvoice(all, X12(), X12Envelope());
+	INFO(Problems(every, Severity::Info));
+	CHECK(every.ok());
+	Keep("all_units.x12", every);
 	auto v = UsBilling();
 	v.lines[1].unit = "MTQ"; // cubic metre: no X12 code in the map
 	auto o = WriteEdiInvoice(v, X12(), X12Envelope());
@@ -528,6 +552,213 @@ TEST_CASE("EDI: an account number goes where the reader will find it; an id need
 		CHECK(po.ok());
 		CHECK(Has(po, "write.not_carried", "seller.ids[1].scheme", Severity::Warning));
 	}
+}
+
+TEST_CASE("EDI: a line with a VAT rate but no category is taxed and grouped under its rate (crew F1)", "[write_edi]") {
+	for (bool x12 : {false, true}) {
+		auto v = x12 ? UsBilling() : Billing();
+		v.lines.resize(1);
+		v.lines[0].quantity = "1";
+		v.lines[0].price.net = "100";
+		v.lines[0].net_amount.clear();
+		v.lines[0].vat.category.clear();
+		v.lines[0].vat.rate = "19";
+		v.allowances_charges.clear();
+		v.totals = Totals();
+		v.vat_breakdown.clear();
+		auto o = WriteEdiInvoice(v, x12 ? X12(true) : Edifact(true), x12 ? X12Envelope() : EdifactEnvelope());
+		INFO((x12 ? "x12 " : "edifact ") << Problems(o, Severity::Info));
+		REQUIRE(o.ok());
+		// 100.00 at 19 %: 19.00 VAT, 119.00 due
+		CHECK(o.invoice.totals.tax == "19.00");
+		CHECK(o.invoice.totals.payable == "119.00");
+		REQUIRE(o.invoice.vat_breakdown.size() == 1);
+		CHECK(o.invoice.vat_breakdown[0].category.empty());
+		// the same breakdown, given, is accepted
+		v.vat_breakdown = {VatBreakdown{"", "19", "100.00", "19.00", "", ""}};
+		auto given = WriteEdiInvoice(v, x12 ? X12(true) : Edifact(true), x12 ? X12Envelope() : EdifactEnvelope());
+		INFO(Problems(given, Severity::Info));
+		CHECK(given.ok());
+	}
+}
+
+TEST_CASE("X12: a prepaid or rounding amount is refused even with allow_lossy; an IT1 needs its unit (crew F2, F6)",
+          "[write_edi]") {
+	// TDS01 is read as the amount due: dropping the prepaid 190 would ask the partner for the full 2702.50
+	auto v = UsBilling();
+	v.totals.prepaid = "190.00";
+	auto o = WriteEdiInvoice(v, X12(true), X12Envelope());
+	INFO(Problems(o, Severity::Info));
+	CHECK_FALSE(o.ok());
+	CHECK(Has(o, "write.value", "totals.prepaid"));
+	auto r = UsBilling();
+	r.totals.rounding = "0.01";
+	CHECK(Has(WriteEdiInvoice(r, X12(true), X12Envelope()), "write.value", "totals.rounding"));
+	// EDIFACT has MOA+113 and MOA+165 for them
+	auto e = Billing();
+	e.totals.prepaid = "100.00";
+	auto eo = WriteEdiInvoice(e, Edifact(), EdifactEnvelope());
+	INFO(Problems(eo, Severity::Info));
+	CHECK(eo.ok());
+
+	// IT102, IT103 and IT104 come together (X12 syntax note P020304)
+	auto u = UsBilling();
+	u.lines[0].unit.clear();
+	auto uo = WriteEdiInvoice(u, X12(true), X12Envelope());
+	CHECK(Has(uo, "write.value", "lines[1].unit"));
+}
+
+TEST_CASE("X12: a line's VAT rate goes in a TXI after its IT1, before its PID (crew F4)", "[write_edi]") {
+	auto v = UsBilling();
+	v.lines[0].vat.rate = "19";
+	auto o = WriteEdiInvoice(v, X12(true), X12Envelope());
+	INFO(Problems(o, Severity::Info));
+	REQUIRE(o.ok());
+	// 10 × 249.00 = 2490.00 at 19 %: 473.10
+	CHECK(o.payload.find("~TXI*VA*473.10*19~PID*F****Centrifugal pump CP-40~") != std::string::npos);
+	CHECK(std::find(o.dropped.begin(), o.dropped.end(), "lines[1].vat.rate") == o.dropped.end());
+	Keep("line_txi.x12", o);
+}
+
+namespace {
+OtherParty Other(const std::string &role, const std::string &name) {
+	OtherParty o;
+	o.role = role;
+	o.party.name = name;
+	return o;
+}
+} // namespace
+
+TEST_CASE("EDI: party role pairs are written as read; skipped list entries do not shift the self-check (crew F5, F7)",
+          "[write_edi]") {
+	// EDIFACT: a file with NAD+SU and NAD+SE reads as seller (SU) and other_parties SE; BY and IV likewise
+	auto v = Billing();
+	v.other_parties = {Other("XX", "Unknown role first"), Other("IV", "Invoicee GmbH"), Other("SE", "Sales office"),
+	                   Other("ZZZ", "Another")};
+	auto o = WriteEdiInvoice(v, Edifact(), EdifactEnvelope());
+	INFO(Problems(o, Severity::Info));
+	REQUIRE(o.ok());
+	CHECK(o.payload.find("NAD+SU+") != std::string::npos);
+	CHECK(o.payload.find("NAD+SE+++Sales office'") != std::string::npos);
+	CHECK(o.payload.find("NAD+IV+++Invoicee GmbH'") != std::string::npos);
+	Keep("role_pairs.edi", o);
+
+	// X12: N1*BY with N1*BT (bill to) and N1*SF (ship from) beside it
+	auto u = UsBilling();
+	u.other_parties = {Other("BT", "Riverside Accounts Payable"), Other("SF", "Springfield Warehouse")};
+	auto uo = WriteEdiInvoice(u, X12(), X12Envelope());
+	INFO(Problems(uo, Severity::Info));
+	REQUIRE(uo.ok());
+	CHECK(uo.payload.find("~N1*BT*Riverside Accounts Payable~") != std::string::npos);
+	CHECK(uo.payload.find("~N1*SF*Springfield Warehouse~") != std::string::npos);
+	Keep("role_pairs.x12", uo);
+
+	// a role the reader would take as the column itself cannot stay an extra: it is named
+	auto su = Billing();
+	su.other_parties = {Other("SU", "Second supplier")};
+	auto suo = WriteEdiInvoice(su, Edifact(true), EdifactEnvelope());
+	INFO(Problems(suo, Severity::Info));
+	CHECK(suo.ok());
+	CHECK(Has(suo, "write.not_carried", "other_parties[1].role", Severity::Warning));
+
+	// under allow_lossy an FTX+AAB note is left out; the note after it reads back at the earlier index
+	auto n = Billing();
+	n.notes = {Note{"AAB", "terms as a note"}, Note{"REG", "Amtsgericht Berlin HRB 12345"}};
+	auto no = WriteEdiInvoice(n, Edifact(true), EdifactEnvelope());
+	INFO(Problems(no, Severity::Info));
+	CHECK(no.ok());
+	CHECK_FALSE(Has(no, "write.internal", "notes[2].text"));
+}
+
+TEST_CASE("EDI: the self-check compares identifiers exactly and derived values too (crew F7)", "[write_edi]") {
+	auto v = Billing();
+	v.number = "00042";
+	auto o = WriteEdiInvoice(v, Edifact(), EdifactEnvelope());
+	REQUIRE(o.ok());
+	auto w = WriteEdifact(o.invoice, EdifactEnvelope(), false);
+	REQUIRE_FALSE(w.payload.empty());
+	CHECK(SelfCheckEdi(EdiTarget::Edifact, o.invoice, w).empty());
+	// a writer bug that drops the leading zeros: the decimals are equal, the invoice numbers are not
+	auto bad = w;
+	auto at = bad.payload.find("+00042+");
+	REQUIRE(at != std::string::npos);
+	bad.payload.replace(at, 7, "+42+");
+	auto found = SelfCheckEdi(EdiTarget::Edifact, o.invoice, bad);
+	REQUIRE(found.size() == 1);
+	CHECK(found[0].location == "number");
+
+	// a value the writer leaves to the reader (Derived) must come back when the read invoice is completed: the X12
+	// 810 has no line total, the lines say it. An invoice that claims another line total than its lines is named.
+	auto x = WriteEdiInvoice(UsBilling(), X12(), X12Envelope());
+	REQUIRE(x.ok());
+	auto w12 = WriteX12(x.invoice, X12Envelope(), false);
+	REQUIRE(w12.derived.count("totals.line_net"));
+	REQUIRE(SelfCheckEdi(EdiTarget::X12, x.invoice, w12).empty());
+	auto claimed = x.invoice;
+	claimed.totals.line_net = "1.00";
+	auto derived = SelfCheckEdi(EdiTarget::X12, claimed, w12);
+	REQUIRE(derived.size() == 1);
+	CHECK(derived[0].location == "totals.line_net");
+}
+
+TEST_CASE("EDI: text with two spaces in a row is split and reads back; cut under allow_lossy (crew F9)", "[write_edi]") {
+	for (bool x12 : {false, true}) {
+		auto v = x12 ? UsBilling() : Billing();
+		v.seller.name = "Acme  Widgets " + std::string(30, 'x') + " " + std::string(30, 'y') + " Ltd";
+		auto o = WriteEdiInvoice(v, x12 ? X12() : Edifact(), x12 ? X12Envelope() : EdifactEnvelope());
+		INFO((x12 ? "x12 " : "edifact ") << Problems(o, Severity::Info));
+		CHECK(o.ok()); // the self-check reads it back with both spaces
+		CHECK(o.payload.find("Acme  Widgets") != std::string::npos);
+	}
+	// a note too long even under allow_lossy keeps what fits, the double space included
+	auto n = Billing();
+	n.notes = {Note{"REG", "Acme  Widgets " + std::string(400, 'x')}};
+	auto no = WriteEdiInvoice(n, Edifact(true), EdifactEnvelope());
+	INFO(Problems(no, Severity::Info));
+	CHECK(no.ok());
+	CHECK(no.payload.find("FTX+REG+++Acme  Widgets:") != std::string::npos);
+}
+
+TEST_CASE("EDI: lists longer than the message's repeat limits fail the row (crew F8)", "[write_edi]") {
+	auto notes = [](size_t n) {
+		std::vector<Note> out;
+		for (size_t i = 0; i < n; i++) {
+			out.push_back(Note {"", "note " + std::to_string(i + 1)});
+		}
+		return out;
+	};
+	// X12 004010 810: NTE repeats 100 times
+	auto x = UsBilling();
+	x.notes = notes(100);
+	auto hundred = WriteEdiInvoice(x, X12(), X12Envelope());
+	INFO(Problems(hundred, Severity::Warning));
+	CHECK(hundred.ok());
+	x.notes = notes(101);
+	CHECK(Has(WriteEdiInvoice(x, X12(), X12Envelope()), "write.value", "notes"));
+	// D96A INVOIC: 10 header FTX, the payment terms (FTX+AAB) among them; D01B allows 99
+	auto e = Billing(); // has payment terms
+	e.notes = notes(9);
+	CHECK(WriteEdiInvoice(e, Edifact(), EdifactEnvelope()).ok());
+	e.notes = notes(10);
+	CHECK(Has(WriteEdiInvoice(e, Edifact(), EdifactEnvelope()), "write.value", "notes"));
+	auto d01b = EdifactEnvelope();
+	d01b.version = "D01B";
+	CHECK(WriteEdiInvoice(e, Edifact(), d01b).ok());
+	// a line's allowances: 15 ALC groups in D96A, 25 SAC loops in X12
+	AllowanceCharge off;
+	off.amount = "0.01";
+	off.reason_code = "95";
+	auto many = Billing();
+	many.lines[0].allowances_charges.assign(16, off);
+	many.lines[0].net_amount.clear();
+	many.totals = Totals();
+	many.vat_breakdown.clear();
+	CHECK(Has(WriteEdiInvoice(many, Edifact(), EdifactEnvelope()), "write.value", "lines[1].allowances_charges"));
+	auto sac = UsBilling();
+	sac.allowances_charges.assign(26, off);
+	sac.totals = Totals();
+	sac.vat_breakdown.clear();
+	CHECK(Has(WriteEdiInvoice(sac, X12(), X12Envelope()), "write.value", "allowances_charges"));
 }
 
 // Hostile values in random fields of real invoices (ADR 0006, proof: boundaries and hostile input). Every outcome

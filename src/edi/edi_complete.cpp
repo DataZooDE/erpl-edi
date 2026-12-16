@@ -1340,7 +1340,8 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 	};
 	std::map<std::string, Group> groups;
 	auto add = [&](const std::string &category, const std::string &rate, const Decimal &amount) {
-		if (category.empty()) {
+		// EN 16931 requires the category (checked above); EDI groups a rate without one under its rate (decision 16)
+		if (category.empty() && (en || rate.empty())) {
 			return;
 		}
 		auto &g = groups[RateKey(category, rate)];

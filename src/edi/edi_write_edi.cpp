@@ -64,27 +64,37 @@ bool DecodeUtf8(const std::string &s, std::vector<uint32_t> &out) {
 	return true;
 }
 
-//! Greedy split into at most `n` pieces of at most `max` characters, cut at single spaces, so that the reader's join
-//! with one space gives the value back. False when it does not fit.
-bool SplitText(const std::string &v, size_t max, size_t n, std::vector<std::string> &pieces) {
+//! Greedy split of `v` at single spaces into pieces of at most `max` characters. The reader joins the pieces with one
+//! space and does not trim them, so a run of spaces survives: the extra spaces stay at the end of a piece. False when a
+//! piece would be empty or a word is longer than `max`. With `stop_at_long_word`, such a word ends the pieces instead,
+//! cut to `max` (what allow_lossy keeps).
+bool Pieces(const std::string &v, size_t max, std::vector<std::string> &pieces, bool stop_at_long_word) {
 	pieces.clear();
-	if (v.size() <= max) {
-		pieces.push_back(v);
-		return true;
-	}
 	std::string cur;
+	bool open = false; // cur holds the start of a piece, possibly empty
 	size_t start = 0;
 	while (true) {
 		auto end = v.find(' ', start);
 		auto word = v.substr(start, end == std::string::npos ? std::string::npos : end - start);
-		if (word.empty() || word.size() > max) {
-			return false; // two spaces in a row, or at an end, would not come back; a word longer than a component
+		if (word.size() > max) {
+			if (!stop_at_long_word) {
+				return false;
+			}
+			if (open && !cur.empty()) {
+				pieces.push_back(cur);
+			}
+			pieces.push_back(word.substr(0, max));
+			return true;
 		}
-		if (cur.empty()) {
+		if (!open) {
 			cur = word;
+			open = true;
 		} else if (cur.size() + 1 + word.size() <= max) {
 			cur += ' ' + word;
 		} else {
+			if (cur.empty()) {
+				return false; // a piece of nothing would not come back
+			}
 			pieces.push_back(cur);
 			cur = word;
 		}
@@ -92,44 +102,32 @@ bool SplitText(const std::string &v, size_t max, size_t n, std::vector<std::stri
 			break;
 		}
 		start = end + 1;
+	}
+	if (cur.empty()) {
+		return false;
 	}
 	pieces.push_back(cur);
-	return pieces.size() <= n;
+	return true;
 }
 
-//! What allow_lossy keeps of a value that does not fit: the pieces that do, a too long word cut to `max`.
+//! The value in at most `n` pieces that join back to it. False when it does not fit.
+bool SplitText(const std::string &v, size_t max, size_t n, std::vector<std::string> &pieces) {
+	if (v.size() <= max) {
+		pieces = {v};
+		return true;
+	}
+	return Pieces(v, max, pieces, false) && pieces.size() <= n;
+}
+
+//! What allow_lossy keeps of a value that does not fit: the first `n` pieces, a too long word cut to `max`.
 std::vector<std::string> CutText(const std::string &v, size_t max, size_t n) {
 	std::vector<std::string> pieces;
-	std::string cur;
-	size_t start = 0;
-	while (pieces.size() < n) {
-		auto end = v.find(' ', start);
-		auto word = v.substr(start, end == std::string::npos ? std::string::npos : end - start);
-		if (word.size() > max || word.empty()) {
-			if (!cur.empty()) {
-				pieces.push_back(cur);
-				cur.clear();
-			}
-			if (!word.empty() && pieces.size() < n) {
-				pieces.push_back(word.substr(0, max));
-			}
-			break;
-		}
-		if (cur.empty()) {
-			cur = word;
-		} else if (cur.size() + 1 + word.size() <= max) {
-			cur += ' ' + word;
-		} else {
-			pieces.push_back(cur);
-			cur = word;
-		}
-		if (end == std::string::npos) {
-			break;
-		}
-		start = end + 1;
+	Pieces(v, max, pieces, true);
+	while (!pieces.empty() && pieces.back().empty()) {
+		pieces.pop_back();
 	}
-	if (!cur.empty() && pieces.size() < n) {
-		pieces.push_back(cur);
+	if (pieces.size() > n) {
+		pieces.resize(n);
 	}
 	return pieces;
 }
@@ -185,6 +183,7 @@ public:
 			return std::string();
 		}
 		carried.insert(path);
+		exact.insert(path);
 		return enc;
 	}
 
@@ -204,6 +203,14 @@ public:
 		}
 		carried.insert(path);
 		return value;
+	}
+
+	//! A list the message repeats at most `max` times (the directory's segment and group repeats).
+	void Repeats(const std::string &path, size_t count, size_t max, const char *what) {
+		if (count > max) {
+			Value(path, path + " makes " + std::to_string(count) + " " + what + "; " + name_ + " allows at most " +
+			                std::to_string(max) + ": split the invoice, or join entries");
+		}
 	}
 
 	void Derived(const std::string &path) {
@@ -258,6 +265,15 @@ public:
 	std::vector<Diagnostic> problems;
 	std::vector<std::string> dropped;
 	std::set<std::string> carried, derived, refused;
+	std::set<std::string> exact; // identifiers and codes: compared as text, never as numbers
+	//! A list entry that reads back at another index, because an entry before it is not written (or is read
+	//! elsewhere): its source path prefix and the prefix it reads back under.
+	std::vector<std::pair<std::string, std::string>> moved;
+	void Moved(const std::string &from, const std::string &to) {
+		if (from != to) {
+			moved.emplace_back(from, to);
+		}
+	}
 
 private:
 	static std::string Routing(const std::string &path) {
@@ -405,11 +421,54 @@ struct UnitPair {
 const UnitPair UNITS[] = {
     {"C62", "EA"}, {"H87", "PC"}, {"HUR", "HR"}, {"MIN", "MJ"}, {"DAY", "DA"}, {"WEE", "WK"}, {"MON", "MO"},
     {"ANN", "YR"}, {"KGM", "KG"}, {"GRM", "GR"}, {"LTR", "LT"}, {"MTR", "MR"}, {"DZN", "DZ"}, {"PR", "PR"},
-    {"SET", "SET"}, {"XBX", "BX"}, {"XCT", "CT"}, {"XCS", "CA"}, {"XPK", "PK"}, {"XRO", "RL"}, {"LBR", "LB"}, {"FOT", "FT"},
+    {"SET", "ST"}, {"XBX", "BX"}, {"XCT", "CT"}, {"XCS", "CA"}, {"XPK", "PK"}, {"XRO", "RL"}, {"LBR", "LB"}, {"FOT", "FT"},
     {"INH", "IN"}, {"GLL", "GA"}, {"KWH", "KH"},
 };
 
 // ---- EDIFACT INVOIC ---------------------------------------------------------------------------------------------
+
+// ---- other parties, as the reader sorts them ---------------------------------------------------------------------
+
+bool HasOtherParty(const Invoice &v, const std::string &role) {
+	for (auto &op : v.other_parties) {
+		if (op.role == role && !op.party.empty()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Writes other_parties so that they read back as given: first the roles the reader does not know, in order, then
+//! the first party of each role in `seconds` that may stand beside its main party, in the reader's order. Any other
+//! entry (a role the reader would take as a main party, a repeated role, a role without a party) is not written,
+//! and the sweep names it.
+template <class Write>
+void WriteOtherParties(const Invoice &v, Ledger &l, const std::set<std::string> &read_roles,
+                       const std::vector<std::pair<std::string, bool>> &seconds, Write write) {
+	size_t out = 0;
+	auto put = [&](size_t i) {
+		auto at = Idx("other_parties", i);
+		auto role = l.Code(at + ".role", v.other_parties[i].role, 3);
+		if (!role.empty()) {
+			write(role, v.other_parties[i].party, at + ".party");
+			l.Moved(at, Idx("other_parties", out++));
+		}
+	};
+	for (size_t i = 0; i < v.other_parties.size(); i++) {
+		auto &op = v.other_parties[i];
+		if (!op.role.empty() && !read_roles.count(op.role) && !op.party.empty()) {
+			put(i);
+		}
+	}
+	for (auto &second : seconds) {
+		for (size_t i = 0; second.second && i < v.other_parties.size(); i++) {
+			if (v.other_parties[i].role == second.first && !v.other_parties[i].party.empty()) {
+				put(i);
+				break;
+			}
+		}
+	}
+}
 
 class EdifactWriter {
 public:
@@ -508,6 +567,7 @@ public:
 	}
 
 	void Notes(const std::vector<Note> &notes, const std::string &at) {
+		size_t out = 0; // FTX notes read back in order, without the ones not written
 		for (size_t i = 0; i < notes.size(); i++) {
 			auto n = Idx(at, i);
 			if (notes[i].subject_code == "AAB") {
@@ -520,6 +580,7 @@ public:
 			// 4451 is mandatory: a note without a subject is general information (AAI)
 			auto subject = notes[i].subject_code.empty() ? std::string("AAI") : l_.Code(n + ".subject_code", notes[i].subject_code, 3);
 			o_.Seg("FTX", {{subject}, {}, {}, text});
+			l_.Moved(n, Idx(at, out++));
 		}
 	}
 
@@ -579,7 +640,28 @@ public:
 		}
 	}
 
+	//! Repeat limits of INVOIC D96A and D01B (UN/EDIFACT directories, as Smooks' DFDL schemas give them).
+	void Limits(bool d01b) {
+		size_t ftx = v_.payment.terms.empty() ? 0 : 1; // the payment terms are a header FTX too
+		for (auto &n : v_.notes) {
+			ftx += n.subject_code != "AAB";
+		}
+		l_.Repeats("notes", ftx, d01b ? 99 : 10, "header FTX segments with the payment terms");
+		l_.Repeats("other_parties", v_.other_parties.size() + 4, 99, "NAD groups with seller, buyer, delivery and payee");
+		l_.Repeats("payment.accounts", v_.payment.accounts.size(), 5, "FII segments");
+		l_.Repeats("preceding_invoices", v_.preceding_invoices.size() + 4, 99, "RFF groups with the order, contract and "
+		                                                                     "despatch references");
+		l_.Repeats("allowances_charges", v_.allowances_charges.size(), 9999, "ALC groups");
+		l_.Repeats("vat_breakdown", v_.vat_breakdown.size(), 10, "TAX groups in the summary");
+		l_.Repeats("lines", v_.lines.size(), 9999999, "LIN groups");
+		for (size_t i = 0; i < v_.lines.size(); i++) {
+			l_.Repeats(Idx("lines", i) + ".allowances_charges", v_.lines[i].allowances_charges.size(), d01b ? 30 : 15,
+			           "ALC groups in the line");
+		}
+	}
+
 	void Write(const std::string &version) {
+		Limits(version == "D01B");
 		o_.Seg("UNH", {{"1"}, {"INVOIC", "D", version.substr(1), "UN"}});
 		o_.Seg("BGM", {{l_.Code("type_code", v_.type_code, 3)}, {l_.Code("number", v_.number, 35)}, {"9"}});
 		auto dtm = [&](const char *q, const char *path, const std::string &date) {
@@ -626,22 +708,22 @@ public:
 				o_.Seg("DTM", {{"171", CompactDate(p.issue_date), "102"}});
 			}
 		}
-		Party("SE", v_.seller, "seller", true);
+		// Decision 15: the reader takes SU before SE, BY before IV and DP before ST, and keeps the second of a pair
+		// in other_parties. An SE, IV or ST there is written beside the main party, which then takes the first role.
+		auto pair_of = [&](const char *second, const edi::Party &main) {
+			return !main.empty() && HasOtherParty(v_, second);
+		};
+		Party(pair_of("SE", v_.seller) ? "SU" : "SE", v_.seller, "seller", true);
 		Party("BY", v_.buyer, "buyer", false);
 		Party("DP", v_.delivery.party, "delivery.party", false);
 		Party("PE", v_.payee, "payee", false);
-		static const std::set<std::string> read_roles {"SU", "SE", "BY", "IV", "DP", "ST", "PE"};
-		for (size_t i = 0; i < v_.other_parties.size(); i++) {
-			auto &op = v_.other_parties[i];
-			auto at = Idx("other_parties", i);
-			if (op.role.empty() || read_roles.count(op.role)) {
-				continue; // a role the reader takes as seller, buyer, delivery or payee: the sweep names it
-			}
-			auto role = l_.Code(at + ".role", op.role, 3);
-			if (!role.empty()) {
-				Party(role.c_str(), op.party, at + ".party", false);
-			}
-		}
+		// read back: the other roles in order, then the second of each pair (pick order SE, IV, ST)
+		WriteOtherParties(v_, l_, {"SU", "SE", "BY", "IV", "DP", "ST", "PE"},
+		             {{"SE", pair_of("SE", v_.seller)}, {"IV", pair_of("IV", v_.buyer)},
+		              {"ST", pair_of("ST", v_.delivery.party)}},
+		             [&](const std::string &role, const edi::Party &p, const std::string &at) {
+			             Party(role.c_str(), p, at, false);
+		             });
 		o_.Seg("CUX", {{"2", l_.Code("currency", v_.currency, 3), "4"}});
 		for (size_t i = 0; i < v_.allowances_charges.size(); i++) {
 			Allowance(v_.allowances_charges[i], Idx("allowances_charges", i));
@@ -792,6 +874,9 @@ public:
 			         "write.code");
 		} else if (!unit.empty()) {
 			l_.carried.insert(at + ".unit");
+		} else if (!line.quantity.empty() || !line.price.net.empty()) {
+			l_.Value(at + ".unit", "an X12 line has quantity, unit and price together (IT102-IT104); give the unit, e.g. "
+			                       "C62 for pieces");
 		}
 		std::string basis;
 		auto &base = line.price.base_quantity;
@@ -837,6 +922,12 @@ public:
 			}
 		}
 		o_.Flat("IT1", it1);
+		Decimal net, rate;
+		if (!line.vat.rate.empty() && Decimal::Parse(line.net_amount, net) && Decimal::Parse(line.vat.rate, rate)) {
+			// the line's VAT, for information: the totals come from the summary TXI, which readers prefer
+			auto tax = Decimal::Divide(net * rate, Decimal(100), 4).Round(2).ToString(2);
+			o_.Flat("TXI", {"VA", tax, l_.Number(at + ".vat.rate", line.vat.rate, 10)});
+		}
 		CheckAmount(line, at, basis);
 		auto name = l_.Text1(at + ".item.name", line.item.name, 80);
 		if (!name.empty()) {
@@ -877,7 +968,21 @@ public:
 		l_.carried.insert(at + ".net_amount");
 	}
 
+	//! Repeat limits of the 810 (004010 and 005010 alike), as the oracle's IN810 definition gives them.
+	void Limits() {
+		l_.Repeats("notes", v_.notes.size(), 100, "NTE segments");
+		l_.Repeats("other_parties", v_.other_parties.size() + 4, 200, "N1 loops with seller, buyer, ship-to and remit-to");
+		l_.Repeats("vat_breakdown", v_.vat_breakdown.size(), 10, "TXI segments in the summary");
+		l_.Repeats("allowances_charges", v_.allowances_charges.size(), 25, "SAC loops in the summary");
+		l_.Repeats("lines", v_.lines.size(), 200000, "IT1 loops");
+		for (size_t i = 0; i < v_.lines.size(); i++) {
+			l_.Repeats(Idx("lines", i) + ".allowances_charges", v_.lines[i].allowances_charges.size(), 25,
+			           "SAC loops in the line");
+		}
+	}
+
 	void Write() {
+		Limits();
 		o_.Flat("ST", {"810", "0001"});
 		std::string transaction;
 		if (v_.type_code == "381") {
@@ -894,10 +999,11 @@ public:
 		}
 		o_.Flat("BIG", {CompactDate(v_.issue_date), l_.Code("number", v_.number, 22), "",
 		                l_.Code("purchase_order_reference", v_.purchase_order_reference, 22), "", "", transaction});
-		for (size_t i = 0; i < v_.notes.size(); i++) {
+		for (size_t i = 0, out = 0; i < v_.notes.size(); i++) {
 			auto text = l_.Text1(Idx("notes", i) + ".text", v_.notes[i].text, 80);
 			if (!text.empty()) {
 				o_.Flat("NTE", {"", text});
+				l_.Moved(Idx("notes", i), Idx("notes", out++));
 			}
 		}
 		o_.Flat("CUR", {"SE", l_.Code("currency", v_.currency, 3)});
@@ -911,6 +1017,14 @@ public:
 		Party("BY", v_.buyer, "buyer");
 		Party("ST", v_.delivery.party, "delivery.party");
 		Party("RI", v_.payee, "payee");
+		// the reader takes the first of SE, SU; RI, RE; BY, SO, BT and keeps the others, in that order, after the
+		// roles it does not know (decision 15)
+		WriteOtherParties(v_, l_, {"SE", "SU", "RI", "RE", "BY", "SO", "BT", "ST"},
+		             {{"SU", !v_.seller.empty()}, {"RE", !v_.payee.empty()}, {"SO", !v_.buyer.empty()},
+		              {"BT", !v_.buyer.empty()}},
+		             [&](const std::string &role, const edi::Party &p, const std::string &at) {
+			             Party(role.c_str(), p, at);
+		             });
 		if (!v_.due_date.empty() || !v_.payment.terms.empty()) {
 			if (!v_.due_date.empty()) {
 				l_.carried.insert("due_date");
@@ -934,6 +1048,15 @@ public:
 			l_.carried.insert("totals.payable"); // the reader reads TDS01 as the amount due
 			l_.Derived("totals.prepaid");
 			l_.Derived("totals.rounding");
+		} else { // never lossy: the partner would read the whole total as due (user decision 2026-12-16)
+			for (auto path : {"totals.prepaid", "totals.rounding"}) {
+				auto &amount = std::string(path) == "totals.prepaid" ? t.prepaid : t.rounding;
+				if (!IsZeroOrEmpty(amount)) {
+					l_.Value(path, std::string(path) + " is " + amount + ", and the X12 810 has no place for it: TDS01 "
+					                                                    "is read as the amount due. Invoice the remaining "
+					                                                    "amount, or write EDIFACT (MOA+113, MOA+165)");
+				}
+			}
 		}
 		for (auto path : {"totals.line_net", "totals.tax_exclusive", "totals.allowances", "totals.charges"}) {
 			l_.Derived(path); // the lines and SAC say them
@@ -1076,6 +1199,9 @@ EdiWritten WriteEdifact(const Invoice &inv, const EdiWriteEnvelope &env, bool al
 	w.problems = std::move(ledger.problems);
 	w.dropped = std::move(ledger.dropped);
 	w.carried = std::move(ledger.carried);
+	w.moved = std::move(ledger.moved);
+	w.derived = std::move(ledger.derived);
+	w.exact = std::move(ledger.exact);
 	for (auto &d : w.problems) {
 		if (d.severity == Severity::Error) {
 			return w;
@@ -1108,6 +1234,9 @@ EdiWritten WriteX12(const Invoice &inv, const EdiWriteEnvelope &env, bool allow_
 	w.problems = std::move(ledger.problems);
 	w.dropped = std::move(ledger.dropped);
 	w.carried = std::move(ledger.carried);
+	w.moved = std::move(ledger.moved);
+	w.derived = std::move(ledger.derived);
+	w.exact = std::move(ledger.exact);
 	for (auto &d : w.problems) {
 		if (d.severity == Severity::Error) {
 			return w;
@@ -1169,17 +1298,43 @@ std::vector<Diagnostic> SelfCheckEdi(EdiTarget target, const Invoice &completed,
 			internal(d.location, d.message + " [" + d.rule + "]");
 		}
 	}
-	std::map<std::string, std::string> expected, got;
-	Invoice a = completed, b = read;
+	auto readback = [&](const std::string &path) { // the index an entry reads back under (EdiWritten::moved)
+		for (auto &m : written.moved) {
+			if (path.compare(0, m.first.size(), m.first) == 0 &&
+			    (path.size() == m.first.size() || path[m.first.size()] == '.')) {
+				return m.second + path.substr(m.first.size());
+			}
+		}
+		return path;
+	};
+	std::map<std::string, std::string> expected, got, recomputed;
+	Invoice a = completed, b = read, c = read;
+	// a derived value is one the reader's invoice, completed as the writer's was, has again (sums, the discount)
+	WriteRequest request;
+	request.format = x12 ? WriteFormat::X12 : WriteFormat::Edifact;
+	CompleteInvoice(c, request);
 	VisitInvoiceStrings(a, [&](const std::string &path, std::string &value) { expected[path] = value; });
 	VisitInvoiceStrings(b, [&](const std::string &path, std::string &value) { got[path] = value; });
-	for (auto &path : written.carried) {
+	VisitInvoiceStrings(c, [&](const std::string &path, std::string &value) { recomputed[path] = value; });
+	auto compare = [&](const std::string &path, bool derived) {
 		auto &want = expected[path];
-		auto &have = got[path];
+		auto &have = (derived ? recomputed : got)[readback(path)];
+		if (derived && have.empty()) {
+			return; // left empty after completion too (a price per 1, the type 380): nothing to compare
+		}
 		Decimal x, y;
-		bool same = want == have || (Decimal::Parse(want, x) && Decimal::Parse(have, y) && x == y);
+		bool same = want == have || (!written.exact.count(path) && Decimal::Parse(want, x) &&
+		                             Decimal::Parse(have, y) && x == y);
 		if (!same) {
 			internal(path, path + " is '" + want + "' but reads back as '" + have + "'");
+		}
+	};
+	for (auto &path : written.carried) {
+		compare(path, false);
+	}
+	for (auto &path : written.derived) {
+		if (!written.carried.count(path)) {
+			compare(path, true);
 		}
 	}
 	return problems;

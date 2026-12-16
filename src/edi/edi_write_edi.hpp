@@ -11,6 +11,7 @@
 #include "edi_model.hpp"
 
 #include <set>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,9 @@ struct EdiWritten {
 	std::vector<Diagnostic> problems; // Write diagnostics, in the order found
 	std::vector<std::string> dropped; // model paths left out or cut (only under allow_lossy)
 	std::set<std::string> carried;    // model paths the interchange carries as given: what the self-check compares
+	std::vector<std::pair<std::string, std::string>> moved; // list entries that read back at another index
+	std::set<std::string> derived; // paths the reader derives (sums, defaults): compared when it fills them
+	std::set<std::string> exact;   // carried identifiers and codes: compared as text, never as numbers
 };
 
 //! Serialises a completed invoice. `env` must have passed CheckEnvelope.

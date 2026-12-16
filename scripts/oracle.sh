@@ -157,7 +157,7 @@ mkdir -p "$RUN/core"
 ERPL_EDI_ORACLE_DIR="$RUN/core" build/core/core_tests "[write_edi]" >/dev/null
 core=("$RUN"/core/*)
 echo "core tests: ${#core[@]} interchanges kept"
-[ ${#core[@]} -ge 7 ] || { echo "  expected at least 7 (Keep() in test/cpp/test_write_edi.cpp)"; failed=1; }
+[ ${#core[@]} -ge 8 ] || { echo "  expected at least 8 (Keep() in test/cpp/test_write_edi.cpp)"; failed=1; }
 edi_check() { # label expect(OK|FAIL) command... files...; prints a summary, sets failed on any surprise
 	local label=$1 expect=$2
 	shift 2
