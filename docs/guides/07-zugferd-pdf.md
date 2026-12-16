@@ -76,7 +76,8 @@ with the messages of COPY.
 
 ## 4. Check first
 
-`check_invoice(b, 'zugferd')` is `check_invoice(b, 'cii')` for the profile: the PDF adds no rule of its own. What only
+`check_invoice(b, 'zugferd')` is the CII check of the profile plus one rule: a `specification_id` (BT-24) that names
+another profile or CIUS is `write.not_carried` (a smaller Factur-X profile such as BASIC only a warning). What only
 rendering finds (a character no font has, a logo, a template) is reported when the PDF is written.
 
 ```sql
@@ -134,6 +135,10 @@ Templates may have at most 256 KB.
   (or `$XDG_CACHE_HOME/erpl_edi`), `~/Library/Caches/erpl_edi` on macOS, `%LOCALAPPDATA%\erpl_edi` on Windows. Another
   place is `SET erpl_edi_helper_dir = '…'`; it must be a directory only you can write, and on a file system that
   allows running programs. The helper's hash is checked before every start; older helpers are removed.
+- **On Windows** the helper's hash is checked before every start; a directory you set must be private to you (its
+  access rights are not checked, only that it is no link).
+- **Many rows at once:** at most 4 helpers run at a time per process; other rows wait, so a template that hits the
+  15 s limit on every row makes a large COPY slow before it fails.
 - **DuckDB-Wasm** cannot start processes, so there `template` is refused.
 
 ## Rules

@@ -116,7 +116,8 @@ COPY (SELECT * FROM billing) TO 'out/zugferd' (FORMAT zugferd, language 'de');
 ```
 
 - **Profiles:** `profile 'en16931'` (default), `'xrechnung'` (XRechnung CII inside, Leitweg-ID required), `'extended'`.
-  Check with `check_invoice(b, 'zugferd', profile := 'xrechnung')`; the PDF adds no rule of its own.
+  Check with `check_invoice(b, 'zugferd', profile := 'xrechnung')`: the CII rules plus a `specification_id` (BT-24)
+  of another profile or CIUS, which is `write.not_carried` (leave it out, or pick the matching profile).
 - **Look:** `language` `de`/`en`/`fr`, `logo '<path>'` (PNG, JPEG, SVG) or `logo_column 'col'` (a BLOB per invoice),
   `accent '#1F4E79'`, `footer '…'` (company register, managing directors). These options exist only for `zugferd`.
 - **Errors only rendering finds**, reported when writing: a character no built-in font has (Hebrew, for example) is

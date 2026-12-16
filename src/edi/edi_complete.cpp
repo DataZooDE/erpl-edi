@@ -698,15 +698,24 @@ void SetSpecification(Invoice &v, const WriteRequest &r, Problems &pr) {
 	case WriteFormat::Ubl:
 	case WriteFormat::Cii:
 		if (r.zugferd) { // the profile decides (ADR 0007 decision 2): a row naming another is told, not overruled silently
-			const std::string with = r.profile == ZugferdProfile::Extended ? SPEC_FACTURX_EXTENDED : SPEC_EN16931;
-			// another revision's name for EXTENDED is the same profile
-			bool same = v.specification_id.empty() || v.specification_id == with ||
-			            (r.profile == ZugferdProfile::Extended && ContainsCI(v.specification_id, "extended"));
-			if (!same) {
+			const bool extended = r.profile == ZugferdProfile::Extended;
+			const std::string with = extended ? SPEC_FACTURX_EXTENDED : SPEC_EN16931;
+			const auto &spec = v.specification_id;
+			// the same profile: another revision's name for EXTENDED, or EN 16931, which EXTENDED holds entirely
+			bool same = spec.empty() || spec == with ||
+			            (extended && (ContainsCI(spec, "extended") || spec == SPEC_EN16931));
+			// a smaller Factur-X profile: its content fits, the PDF names the larger one
+			bool smaller = ContainsCI(spec, "factur-x.eu") &&
+			               (ContainsCI(spec, ":basic") || ContainsCI(spec, ":minimum"));
+			if (smaller) {
 				pr.Add("write.not_carried", "specification_id",
-				       "specification_id (BT-24) '" + v.specification_id + "' is not the ZUGFeRD profile " +
-				           ProfileName(r.profile) + " ('" + with + "'), which is written instead; leave it out, or " +
-				           "choose the profile it names",
+				       "specification_id (BT-24) '" + spec + "' is a smaller Factur-X profile; the invoice is written as " +
+				           ProfileName(r.profile) + " ('" + with + "')",
+				       Severity::Warning);
+			} else if (!same) {
+				pr.Add("write.not_carried", "specification_id",
+				       "specification_id (BT-24) '" + spec + "' is not the ZUGFeRD profile " + ProfileName(r.profile) +
+				           " ('" + with + "'), which is written instead; leave it out, or choose the profile it names",
 				       r.allow_lossy ? Severity::Warning : Severity::Error);
 			}
 			v.specification_id = with;

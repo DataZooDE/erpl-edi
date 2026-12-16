@@ -217,13 +217,14 @@ private:
 	// Parties
 	// ------------------------------------------------------------------------------------------------------
 	//! `always`: write the element also for an empty party (a role that is there, e.g. an other party).
-	void Party(const char *q, const edi::Party &p, const std::string &path, bool always = false) {
+	//! `max_ids`: how many identifiers EN 16931 allows the role outside EXTENDED (0: any number).
+	void Party(const char *q, const edi::Party &p, const std::string &path, bool always = false, size_t max_ids = 0) {
 		if (p.empty() && !always) {
 			return;
 		}
 		x_.Open(q);
-		// ID before GlobalID, as the XSD has it: an identifier with a scheme is a GlobalID. The buyer has one
-		// identifier (BT-46, 0..1) outside EXTENDED (Factur-X EN 16931 FX-SCH-A-000164); the first one filled is kept.
+		// ID before GlobalID, as the XSD has it: an identifier with a scheme is a GlobalID. Beyond `max_ids` outside
+		// EXTENDED, the first ones filled are kept and the rest reported as not carried.
 		std::vector<bool> keep(p.ids.size(), false);
 		size_t kept = 0;
 		for (size_t i = 0; i < p.ids.size(); i++) {
@@ -231,7 +232,7 @@ private:
 				if (!p.ids[i].scheme.empty()) {
 					Drop(Index(Sub(path, "ids"), i));
 				}
-			} else if (path == "buyer" && !ext_ && kept > 0) {
+			} else if (max_ids > 0 && !ext_ && kept >= max_ids) {
 				Drop(Index(Sub(path, "ids"), i));
 			} else {
 				keep[i] = true;
@@ -368,7 +369,7 @@ private:
 		x_.Open("ram:ApplicableHeaderTradeAgreement");
 		Leaf("ram:BuyerReference", inv_.buyer_reference);
 		Party("ram:SellerTradeParty", inv_.seller, "seller");
-		Party("ram:BuyerTradeParty", inv_.buyer, "buyer");
+		Party("ram:BuyerTradeParty", inv_.buyer, "buyer", false, 1); // BT-46 0..1 (Factur-X FX-SCH-A-000164)
 		Party("ram:SellerTaxRepresentativeTradeParty", inv_.tax_representative, "tax_representative");
 		RefDoc("ram:SellerOrderReferencedDocument", inv_.sales_order_reference);
 		RefDoc("ram:BuyerOrderReferencedDocument", inv_.purchase_order_reference);

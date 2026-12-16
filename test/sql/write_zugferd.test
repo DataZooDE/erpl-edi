@@ -219,6 +219,14 @@ SELECT count(*) FROM read_blob('{TEST_DIR}/t1/*.pdf') a JOIN read_blob('{TEST_DI
 ----
 2
 
+# the one rule the PDF adds to the CII check: a BT-24 of another CIUS (crew N4)
+query II
+SELECT len(check_invoice(b, 'cii')), [p.rule || ' ' || p.location FOR p IN check_invoice(b, 'zugferd')]
+FROM (SELECT *, 'urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0' AS specification_id FROM billing) b
+WHERE number = 'RE-2026-001';
+----
+0	[write.not_carried specification_id]
+
 # a BT-24 of another CIUS is named, not replaced silently (ADR 0007 decision 2); allow_lossy makes it a warning
 statement error
 SELECT to_zugferd_pdf(b) FROM (SELECT *, 'urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0' AS specification_id FROM billing) b;

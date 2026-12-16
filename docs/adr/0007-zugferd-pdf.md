@@ -150,5 +150,22 @@ SELECT check_invoice(b, 'zugferd') FROM billing b;                              
   writes nothing; a hostile template fails with `write.template` and writes nothing.
 - The binary size before and after is reported in the PR.
 
-## Open before the code
-- The helper on macOS and Windows (the limits are measured on Linux only).
+## Decided during the implementation (2026-12-16)
+- **Size** (user): ship all of it, CJK fonts and the helper: linux_amd64 grows from 70 to ~146 MiB on disk, from
+  25 to ~67 MB download. `make size` gates at 165 MiB.
+- **macOS** (user): own templates stay available with the CPU and wall-clock limits only; macOS does not enforce
+  RLIMIT_AS. Documented in guide 07.
+- **BT-24 under a profile**: another CIUS or profile is `write.not_carried` naming both (warning with `allow_lossy`);
+  EN 16931 under EXTENDED and the XRechnung extension under xrechnung are the same profile; a smaller Factur-X profile
+  (BASIC, BASIC WL, MINIMUM) is a warning, its content fits.
+- **The helper directory** is the setting `erpl_edi_helper_dir`, else the per-user cache directory; never a shared
+  temp directory. On Unix every ancestor must be root- or user-owned and not writable by others unless sticky; Linux
+  hashes and starts the helper through one file descriptor. On Windows the helper is hashed before every start and
+  only links are refused; a configured directory must be private.
+- **The GuidelineIDs** exist twice (C++ `SPEC_*`, Rust `package::guideline`); the SQL stories render every profile from
+  XML the C++ side writes, so a change on one side alone fails `write_zugferd.test`.
+- **The SVG cost estimator** (`logo.rs`) models how usvg resolves `<use>`, markers and patterns: re-audit it on every
+  usvg, typst or krilla bump (seeds in `test/fuzz/corpus/svg`).
+
+## Open
+- The helper's limits measured on real macOS and Windows (full-ci runs the SQL stories with an own template there).

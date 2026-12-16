@@ -972,3 +972,31 @@ TEST_CASE("zugferd: a BT-24 of another profile or CIUS is named, not replaced si
 	CHECK(Find(WriteInvoice(same, ParseWriteRequest("zugferd", "", false)).problems, "write.not_carried",
 	           "specification_id") == nullptr);
 }
+
+TEST_CASE("zugferd: a BT-24 that the profile contains is no error (crew N6)", "[complete][zugferd]") {
+	// EN 16931 under EXTENDED: EXTENDED holds all of EN 16931, nothing to say
+	auto v = Plain();
+	v.specification_id = "urn:cen.eu:en16931:2017";
+	auto ext = WriteInvoice(v, ParseWriteRequest("zugferd", "", false, "extended"));
+	INFO(Dump(ext.problems));
+	CHECK(ext.ok());
+	CHECK(Find(ext.problems, "write.not_carried", "specification_id") == nullptr);
+	CHECK(ext.invoice.specification_id == "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended");
+	// a smaller Factur-X profile (BASIC, BASIC WL, MINIMUM) under en16931 or extended: written, with a warning that
+	// does not send the user to a profile erpl_edi does not offer
+	for (auto spec : {"urn:cen.eu:en16931:2017#compliant#urn:factur-x.eu:1p0:basic", "urn:factur-x.eu:1p0:basicwl",
+	                  "urn:factur-x.eu:1p0:minimum"}) {
+		for (auto profile : {"en16931", "extended"}) {
+			INFO(spec << " under " << profile);
+			auto b = Plain();
+			b.specification_id = spec;
+			auto o = WriteInvoice(b, ParseWriteRequest("zugferd", "", false, profile));
+			INFO(Dump(o.problems));
+			CHECK(o.ok());
+			auto *d = Find(o.problems, "write.not_carried", "specification_id");
+			REQUIRE(d != nullptr);
+			CHECK(d->severity == Severity::Warning);
+			CHECK(d->message.find("choose the profile") == std::string::npos);
+		}
+	}
+}
