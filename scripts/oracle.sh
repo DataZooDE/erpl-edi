@@ -7,6 +7,8 @@
 #      Mustang 2.27.0 the plain CII files. Every file must be accepted; the script fails and lists the others.
 #   3. The lxml oracle reads every business term of each sample and of the lossless file written from it; they must be
 #      equal but for what ADR 0005 names (scripts/golden_write.py).
+#   4. ZUGFeRD (ADR 0007): the same samples as PDFs in the en16931 and xrechnung profiles; veraPDF 1.30.4 (PDF/A-3b)
+#      and Mustang check every PDF, KoSIT the xrechnung.xml extracted from each xrechnung PDF (pdfdetach, poppler).
 # Plain UBL has no official validator outside XRechnung and Peppol; it is checked against the XSD when written.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -34,6 +36,8 @@ CREATE TABLE peppol_samples AS SELECT * REPLACE (peppol_party(seller, '400000100
 COPY (SELECT *, target(filename) AS target FROM peppol_samples s WHERE writable(s, 'peppol', NULL)) TO '$RUN/peppol' (FORMAT peppol, file_column 'target', allow_lossy true);
 COPY (SELECT *, target(filename) AS target FROM samples s WHERE writable(s, 'ubl', NULL)) TO '$RUN/ubl' (FORMAT ubl, file_column 'target', allow_lossy true);
 COPY (SELECT *, target(filename) AS target FROM samples s WHERE writable(s, 'cii', NULL)) TO '$RUN/cii' (FORMAT cii, file_column 'target', allow_lossy true);
+COPY (SELECT *, target(filename) AS target FROM samples s WHERE writable(s, 'zugferd', NULL)) TO '$RUN/zugferd' (FORMAT zugferd, file_column 'target', allow_lossy true);
+COPY (SELECT *, target(filename) AS target FROM samples s WHERE writable(s, 'xrechnung', 'cii')) TO '$RUN/zugferd-xrechnung' (FORMAT zugferd, profile 'xrechnung', language 'en', file_column 'target', allow_lossy true);
 -- lossless writes (no allow_lossy) for the term comparison of scripts/golden_write.py
 CREATE MACRO lossless(s, f, syn) AS len(list_filter(check_invoice(s, f, syntax := syn),
     lambda p: p.severity = 'error' OR p.rule = 'write.not_carried')) = 0;
@@ -87,5 +91,32 @@ if [ ${#cii[@]} -gt 0 ]; then
 	fi
 fi
 echo "ubl: $(ls "$RUN"/ubl/*.xml 2>/dev/null | wc -l) files written (XSD-checked by the writer)"
+
+# ZUGFeRD PDFs: PDF/A-3b (veraPDF), the whole PDF (Mustang), the XRechnung inside (KoSIT)
+pdfs=("$RUN"/zugferd/*.pdf "$RUN"/zugferd-xrechnung/*.pdf)
+if [ ${#pdfs[@]} -gt 0 ]; then
+	build/oracle/verapdf/verapdf --flavour 3b --format text "${pdfs[@]}" >"$RUN/verapdf.txt" 2>&1 || true
+	pass=$(grep -c '^PASS ' "$RUN/verapdf.txt" || true)
+	echo "verapdf (3b): ${#pdfs[@]} PDFs, $pass pass"
+	if [ "$pass" -ne ${#pdfs[@]} ]; then
+		grep -v '^PASS ' "$RUN/verapdf.txt" | head -20 | sed 's/^/  /'
+		failed=1
+	fi
+	for dir in zugferd zugferd-xrechnung; do
+		n=$(ls "$RUN/$dir"/*.pdf 2>/dev/null | wc -l)
+		[ "$n" -gt 0 ] || continue
+		if java -jar build/oracle/mustang.jar --action validateExpectValid --directory "$RUN/$dir" --no-notices >"$RUN/mustang-$dir.txt" 2>&1; then
+			echo "mustang ($dir): $n PDFs, all valid"
+		else
+			echo "mustang ($dir): not all valid, see $RUN/mustang-$dir.txt"
+			failed=1
+		fi
+	done
+	mkdir -p "$RUN/zugferd-xrechnung-xml"
+	for f in "$RUN"/zugferd-xrechnung/*.pdf; do
+		pdfdetach -save 1 -o "$RUN/zugferd-xrechnung-xml/$(basename "${f%.pdf}").xml" "$f"
+	done
+	kosit xrechnung "$RUN/report-zugferd-xrechnung" "$RUN"/zugferd-xrechnung-xml/*.xml
+fi
 uv run --quiet --script scripts/golden_write.py "$RUN/lossless/manifest.csv" || failed=1
 exit $failed

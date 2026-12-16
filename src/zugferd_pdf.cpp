@@ -1,4 +1,4 @@
-#include "edi_pdf.hpp"
+#include "zugferd_pdf.hpp"
 
 #include "edi_document.hpp"
 #include "edi_raw.hpp"

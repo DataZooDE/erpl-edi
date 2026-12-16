@@ -75,20 +75,24 @@ with the messages of COPY.
 
 ## 4. Check first
 
-`check_invoice(b, 'zugferd')` is `check_invoice(b, 'cii')` for the profile: the PDF adds no rule of its own, only the
-render problems above (`write.value` for a character or a logo, `write.limit` for a cap, `write.template`).
+`check_invoice(b, 'zugferd')` is `check_invoice(b, 'cii')` for the profile: the PDF adds no rule of its own. What only
+rendering finds (a character no font has, a logo, a template) is reported when the PDF is written.
 
 ```sql
+-- without the Leitweg-ID, the XRechnung profile cannot be written; each invoice says so
 SELECT number, p.location, p.message
-FROM billing b, unnest(check_invoice(b, 'zugferd', profile := 'xrechnung')) AS u(p)
+FROM (SELECT * REPLACE (NULL AS buyer_reference) FROM billing) b,
+     unnest(check_invoice(b, 'zugferd', profile := 'xrechnung')) AS u(p)
 WHERE p.severity = 'error';
 ```
 
 ## 5. Your own template
 
 `template 'invoice.typ'` renders the page with your own [Typst](https://typst.app) template instead of the built-in
-one. The template reads the invoice as data (`json(bytes(sys.inputs.invoice))`), never as markup, so an item named
-`#import` prints as text. The XML attachment, the PDF/A settings and the Factur-X metadata are added by `erpl_edi`,
+one. The template reads the invoice as data, `json(bytes(sys.inputs.view))`, never as markup, so an item named
+`#import` prints as text. The view holds what the built-in template shows, with labels in the chosen language and
+dates and amounts already written out; start from the built-in template,
+[`rust/erpl-edi-rs/templates/invoice.typ`](../../rust/erpl-edi-rs/templates/invoice.typ). The XML attachment, the PDF/A settings and the Factur-X metadata are added by `erpl_edi`,
 not by the template.
 
 A template is treated as untrusted. It runs in a separate helper process, written once to `~/.cache/erpl_edi/`, with

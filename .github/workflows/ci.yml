@@ -73,7 +73,7 @@ jobs:
           if [ -z "$BASE_SHA" ] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
             echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           if git diff --name-only "$BASE_SHA" HEAD | grep -Eq \
-              '^(src/edi/edi_(write|complete|decimal|codelists|xml|model)|src/register_write|codegen/codelists|scripts/(oracle|golden_write)|examples/05_|\.github/workflows/ci\.yml)'; then
+              '^(src/edi/edi_(write|complete|decimal|codelists|xml|model)|src/register_write|src/zugferd|rust/|codegen/codelists|scripts/(oracle|golden_write)|examples/0[57]_|test/sql/write_zugferd|\.github/workflows/ci\.yml)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -113,9 +113,15 @@ jobs:
         with:
           path: build/oracle
           key: oracle-${{ hashFiles('scripts/oracle_tools.sh') }}
+      - name: PDF tools for the ZUGFeRD checks (pdftotext, pdfdetach)
+        if: steps.writer.outputs.run == 'true'
+        run: sudo apt-get install -y -qq poppler-utils
       - name: Official validators on every written invoice (make oracle)
         if: steps.writer.outputs.run == 'true'
         run: make -f make/edi.mk oracle
+      - name: The Rust PDF renderer's tests with veraPDF and Mustang (make rust_tests)
+        if: steps.writer.outputs.run == 'true'
+        run: make -f make/edi.mk rust_tests
 
   ci-gate:
     name: ci-gate

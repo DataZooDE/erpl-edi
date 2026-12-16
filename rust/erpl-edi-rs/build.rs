@@ -45,7 +45,9 @@ fn main() {
     let compressed = if helper.is_empty() {
         Vec::new()
     } else {
-        ruzstd::encoding::compress_to_vec(&helper[..], ruzstd::encoding::CompressionLevel::Fastest)
+        // Level 19 (the C zstd, a build dependency only; ruzstd decodes it at run time): 27 MB → ~9 MB, where ruzstd's
+        // own encoder (fastest level only) gave 14.7 MB.
+        zstd::bulk::compress(&helper[..], 19).expect("zstd compression of the render helper")
     };
     fs::write(out.join("helper.zst"), &compressed).unwrap();
     fs::write(out.join("helper.sha256"), sha.as_bytes()).unwrap();

@@ -7,7 +7,7 @@
 #include "edi_types.hpp"
 
 #include "edi_complete.hpp"
-#include "edi_pdf.hpp"
+#include "zugferd_pdf.hpp"
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/random_engine.hpp"
@@ -1385,14 +1385,12 @@ void CopyFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctio
 	state.Cleanup();
 }
 
+//! Every format declares the PDF options too: the bind then says "option language is for FORMAT zugferd" instead of
+//! DuckDB's bare "unrecognized option".
 void CopyOptions(ClientContext &, CopyOptionsInput &input) {
 	input.options[Identifier("syntax")] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
 	input.options[Identifier("allow_lossy")] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
 	input.options[Identifier("file_column")] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
-}
-
-void PdfCopyOptions(ClientContext &context, CopyOptionsInput &input) {
-	CopyOptions(context, input);
 	for (auto key : {"profile", "language", "logo", "logo_column", "accent", "footer", "template"}) {
 		input.options[Identifier(key)] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
 	}
@@ -1424,7 +1422,7 @@ CopyFunction MakeCopy(const string &format, copy_to_bind_t bind, copy_options_t 
 
 //! COPY (FORMAT zugferd) and to_zugferd_pdf: the CII of W1 in a PDF/A-3b (ADR 0007).
 void RegisterZugferd(ExtensionLoader &loader) {
-	loader.RegisterFunction(MakeCopy("zugferd", PdfCopyBind, PdfCopyOptions, "pdf"));
+	loader.RegisterFunction(MakeCopy("zugferd", PdfCopyBind, CopyOptions, "pdf"));
 	ScalarFunction pdf(Identifier("to_zugferd_pdf"),
 	                   {FunctionParameter(Identifier("invoice"), LogicalType::ANY),
 	                    FunctionParameter(Identifier("profile"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR)),

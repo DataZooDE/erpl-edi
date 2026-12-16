@@ -28,4 +28,4 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 [build-dependencies]
 sha2.workspace = true
-ruzstd = "0.9"
+zstd = { version = "0.13", default-features = false }
