@@ -312,10 +312,11 @@ void ModelFun(ClientContext &, TableFunctionInput &input, DataChunk &output) {
 		output.SetValue(3, n, Value::LIST(LogicalType::VARCHAR, std::move(terms)));
 		output.SetValue(4, n, Value(r.entry.cardinality));
 		output.SetValue(5, n, Value(r.entry.description));
-		// what KSeF FA(3) does with a field (ADR 0009 decision 1), and the drop entry that leaves it out
-		const bool group = r.type == "STRUCT" || r.type == "STRUCT[]";
-		auto *rule = group ? nullptr : edi::KsefRuleFor(r.path);
-		auto *drop = group ? nullptr : edi::KsefDropRuleFor(r.path);
+		// what KSeF FA(3) does with an invoice field (ADR 0009 decision 1), and the drop entry that leaves it out;
+		// NULL for groups and for the other classes, whose paths are not invoice paths
+		const bool skip = r.cls != "invoice" || r.type == "STRUCT" || r.type == "STRUCT[]";
+		auto *rule = skip ? nullptr : edi::KsefRuleFor(r.path);
+		auto *drop = skip ? nullptr : edi::KsefDropRuleFor(r.path);
 		output.SetValue(6, n, rule ? Value(edi::ToString(rule->cls)) : Value());
 		output.SetValue(7, n, drop ? Value(drop->pattern) : Value());
 	}
