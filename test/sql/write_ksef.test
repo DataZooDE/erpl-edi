@@ -353,3 +353,87 @@ query I
 EXECUTE ksef_now;
 ----
 true
+
+
+# ---- crew review: a KOR, a ZAL, a ROZ and a EUR KOR written to disk and read back (as example 09, section 7) --------
+# Every amount is worked out by hand in example 09; scripts/oracle_ksef.sh checks example 09's files with xmllint.
+
+statement ok
+CREATE TABLE parties AS SELECT
+  {'name': 'Tekstylia Domowe Sp. z o.o.', 'vat_id': 'PL1111111111',
+   'address': {'lines': ['ul. Marszałkowska 10/12'], 'postcode': '00-590', 'city': 'Warszawa', 'country': 'PL'}} AS seller,
+  {'name': 'Hotel Pod Lipami', 'vat_id': 'PL2222222222',
+   'address': {'lines': ['ul. Lipowa 7'], 'postcode': '31-001', 'city': 'Kraków', 'country': 'PL'}} AS buyer,
+  {'means_code': '58', 'accounts': [{'iban': 'PL61109010140000071219812874'}]} AS transfer;
+
+statement ok
+CREATE TABLE other_kinds AS
+SELECT 'KOR/2026/12/001' AS number, DATE '2026-12-20' AS issue_date, '381' AS type_code, 'PLN' AS currency,
+       seller, buyer, transfer AS payment,
+       [{'number': 'FV/2026/12/001', 'issue_date': DATE '2026-12-15',
+         'ksef_number': '1111111111-20261215-0A1B2C-3D4E5F-6A'}] AS preceding_invoices,
+       {'correction': {'reason': 'Zwrot towaru'}} AS ksef,
+       [{'id': '1', 'quantity': 2, 'unit': 'szt.', 'price': {'net': 120.00}, 'vat': {'category': 'S', 'rate': 23},
+         'item': {'name': 'Zasłony'}}] AS lines
+FROM parties
+UNION ALL BY NAME
+SELECT 'FZ/2026/12/004' AS number, DATE '2026-12-05' AS issue_date, '386' AS type_code, 'PLN' AS currency,
+       seller, buyer, {'means_code': '30'} AS payment, {'kind': 'ZAL'} AS ksef,
+       {'tax_exclusive': 1000.00, 'tax': 230.00, 'tax_inclusive': 1230.00, 'payable': 1230.00} AS totals,
+       [{'category': 'S', 'rate': 23, 'taxable': 1000.00, 'tax': 230.00}] AS vat_breakdown
+FROM parties
+UNION ALL BY NAME
+SELECT 'FV/2026/12/020' AS number, DATE '2026-12-28' AS issue_date, '380' AS type_code, 'PLN' AS currency,
+       seller, buyer, transfer AS payment,
+       {'kind': 'ROZ', 'advance': {'invoices': [{'ksef_number': '1111111111-20261205-1F2E3D-4C5B6A-7E'}]},
+        'remaining': [{'category': 'S', 'rate': 23, 'taxable': 4000.00, 'tax': 920.00}]} AS ksef,
+       [{'id': '1', 'quantity': 1, 'unit': 'kpl.', 'price': {'net': 5000.00}, 'vat': {'category': 'S', 'rate': 23},
+         'item': {'name': 'Wyposażenie pokoi'}}] AS lines,
+       {'prepaid': 1230.00} AS totals
+FROM parties
+UNION ALL BY NAME
+SELECT 'KOR/2026/12/002' AS number, DATE '2026-12-21' AS issue_date, '381' AS type_code, 'EUR' AS currency,
+       seller, buyer, transfer AS payment,
+       [{'number': 'FV/2026/12/010', 'issue_date': DATE '2026-12-10',
+         'ksef_number': '1111111111-20261210-0A1B2C-3D4E5F-6B'}] AS preceding_invoices,
+       {'correction': {'reason': 'Zwrot towaru'}, 'exchange_rate': 4.2500} AS ksef,
+       [{'id': '1', 'quantity': 1, 'unit': 'kpl.', 'price': {'net': 80.00}, 'vat': {'category': 'S', 'rate': 23},
+         'item': {'name': 'Ręczniki'}}] AS lines
+FROM parties;
+
+statement ok
+COPY (SELECT * FROM other_kinds) TO '{TEST_DIR}/kinds' (FORMAT ksef,
+      cash_accounting false, self_billing false, split_payment false, triangular false,
+      prepared_at TIMESTAMPTZ '2026-12-28 09:00:00+00');
+
+query IIIIIIII
+SELECT number, ksef.kind, type_code, currency, totals.tax_exclusive, totals.tax, totals.payable, status
+FROM read_invoice('{TEST_DIR}/kinds/*.xml') ORDER BY number;
+----
+FV/2026/12/020	ROZ	380	PLN	5000.0000	1150.0000	4920.0000	ok
+FZ/2026/12/004	ZAL	386	PLN	1000.0000	230.0000	1230.0000	ok
+KOR/2026/12/001	KOR	381	PLN	240.0000	55.2000	295.2000	ok
+KOR/2026/12/002	KOR	381	EUR	80.0000	18.4000	98.4000	ok
+
+query IIIII
+SELECT number, totals.prepaid, ksef.remaining[1].taxable, ksef.remaining[1].tax, ksef.advance.invoices[1].ksef_number
+FROM read_invoice('{TEST_DIR}/kinds/F*.xml') ORDER BY number;
+----
+FV/2026/12/020	1230.0000	4000.0000	920.0000	1111111111-20261205-1F2E3D-4C5B6A-7E
+FZ/2026/12/004	NULL	NULL	NULL	NULL
+
+query IIIIII
+SELECT number, preceding_invoices[1].number, preceding_invoices[1].ksef_number, ksef.correction.reason,
+       ksef.exchange_rate, totals.tax_in_tax_currency
+FROM read_invoice('{TEST_DIR}/kinds/KOR*.xml') ORDER BY number;
+----
+KOR/2026/12/001	FV/2026/12/001	1111111111-20261215-0A1B2C-3D4E5F-6A	Zwrot towaru	NULL	NULL
+KOR/2026/12/002	FV/2026/12/010	1111111111-20261210-0A1B2C-3D4E5F-6B	Zwrot towaru	4.250000	78.2000
+
+# on disk, a 381 is negated: the correction reduces
+query II
+SELECT regexp_extract(content, '<P_15>([^<]*)</P_15>', 1), regexp_extract(content, '<P_14_1W>([^<]*)</P_14_1W>', 1)
+FROM read_text('{TEST_DIR}/kinds/KOR_*.xml') ORDER BY filename;
+----
+-295.20	(empty)
+-98.40	-78.20

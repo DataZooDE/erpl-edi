@@ -99,3 +99,73 @@ SELECT CASE WHEN list(p.location ORDER BY p.location) = ['lines[1].vat', 'vat_br
 FROM (SELECT * REPLACE ([struct_update(lines[1], vat := {'category': 'S', 'rate': 19})] AS lines)
       FROM billing WHERE number = 'FV/2026/12/002') b, unnest(ksef_check(b)) AS u(p)
 WHERE p.severity = 'error';
+
+-- 7. the other kinds, as an ERP writes them: a correction (KOR), an advance invoice (ZAL), the final invoice that
+--    settles the advance (ROZ), and a correction of an invoice in EUR. A 381 is given with positive amounts; FA(3)
+--    gets them negated. ksef_number is the number KSeF gave the corrected or the advance invoice.
+CREATE TABLE parties AS SELECT
+  {'name': 'Tekstylia Domowe Sp. z o.o.', 'vat_id': 'PL1111111111',
+   'address': {'lines': ['ul. Marszałkowska 10/12'], 'postcode': '00-590', 'city': 'Warszawa', 'country': 'PL'}} AS seller,
+  {'name': 'Hotel Pod Lipami', 'vat_id': 'PL2222222222',
+   'address': {'lines': ['ul. Lipowa 7'], 'postcode': '31-001', 'city': 'Kraków', 'country': 'PL'}} AS buyer,
+  {'means_code': '58', 'accounts': [{'iban': 'PL61109010140000071219812874'}]} AS transfer;
+
+CREATE TABLE other_kinds AS
+-- KOR: two curtains of FV/2026/12/001 returned: 2 x 120.00 = 240.00 at 23 % (55.20), 295.20 back to the buyer
+SELECT 'KOR/2026/12/001' AS number, DATE '2026-12-20' AS issue_date, '381' AS type_code, 'PLN' AS currency,
+       seller, buyer, transfer AS payment,
+       [{'number': 'FV/2026/12/001', 'issue_date': DATE '2026-12-15',
+         'ksef_number': '1111111111-20261215-0A1B2C-3D4E5F-6A'}] AS preceding_invoices,
+       {'correction': {'reason': 'Zwrot towaru'}} AS ksef,
+       [{'id': '1', 'quantity': 2, 'unit': 'szt.', 'price': {'net': 120.00}, 'vat': {'category': 'S', 'rate': 23},
+         'item': {'name': 'Zasłony'}}] AS lines
+FROM parties
+UNION ALL BY NAME
+-- ZAL: an advance of 1230.00 gross (1000.00 at 23 %) received for an order; no lines, the amounts as received
+SELECT 'FZ/2026/12/004' AS number, DATE '2026-12-05' AS issue_date, '386' AS type_code, 'PLN' AS currency,
+       seller, buyer, {'means_code': '30'} AS payment, {'kind': 'ZAL'} AS ksef,
+       {'tax_exclusive': 1000.00, 'tax': 230.00, 'tax_inclusive': 1230.00, 'payable': 1230.00} AS totals,
+       [{'category': 'S', 'rate': 23, 'taxable': 1000.00, 'tax': 230.00}] AS vat_breakdown
+FROM parties
+UNION ALL BY NAME
+-- ROZ: the final invoice of that order, 5000.00 at 23 % (1150.00, 6150.00); the advance's 1230.00 is deducted
+--      (4920.00 to pay), and what is left to tax is 4000.00 (920.00)
+SELECT 'FV/2026/12/020' AS number, DATE '2026-12-28' AS issue_date, '380' AS type_code, 'PLN' AS currency,
+       seller, buyer, transfer AS payment,
+       {'kind': 'ROZ', 'advance': {'invoices': [{'ksef_number': '1111111111-20261205-1F2E3D-4C5B6A-7E'}]},
+        'remaining': [{'category': 'S', 'rate': 23, 'taxable': 4000.00, 'tax': 920.00}]} AS ksef,
+       [{'id': '1', 'quantity': 1, 'unit': 'kpl.', 'price': {'net': 5000.00}, 'vat': {'category': 'S', 'rate': 23},
+         'item': {'name': 'Wyposażenie pokoi'}}] AS lines,
+       {'prepaid': 1230.00} AS totals
+FROM parties
+UNION ALL BY NAME
+-- a EUR KOR: one towel set of FV/2026/12/010 (in EUR) returned: 80.00 EUR at 23 % (18.40 EUR, 98.40 EUR); the VAT
+--    in PLN at 4.2500 PLN/EUR is 78.20
+SELECT 'KOR/2026/12/002' AS number, DATE '2026-12-21' AS issue_date, '381' AS type_code, 'EUR' AS currency,
+       seller, buyer, transfer AS payment,
+       [{'number': 'FV/2026/12/010', 'issue_date': DATE '2026-12-10',
+         'ksef_number': '1111111111-20261210-0A1B2C-3D4E5F-6B'}] AS preceding_invoices,
+       {'correction': {'reason': 'Zwrot towaru'}, 'exchange_rate': 4.2500} AS ksef,
+       [{'id': '1', 'quantity': 1, 'unit': 'kpl.', 'price': {'net': 80.00}, 'vat': {'category': 'S', 'rate': 23},
+         'item': {'name': 'Ręczniki'}}] AS lines
+FROM parties;
+
+COPY (SELECT * FROM other_kinds) TO 'build/example-out/ksef-kinds' (FORMAT ksef,
+      cash_accounting false, self_billing false, split_payment false, triangular false,
+      prepared_at TIMESTAMPTZ '2026-12-28 09:00:00+00', OVERWRITE);
+
+SELECT CASE WHEN list(number || ' ' || ksef.kind || ' ' || type_code || ' ' || totals.payable::VARCHAR ORDER BY number)
+                 = ['FV/2026/12/020 ROZ 380 4920.0000', 'FZ/2026/12/004 ZAL 386 1230.0000',
+                    'KOR/2026/12/001 KOR 381 295.2000', 'KOR/2026/12/002 KOR 381 98.4000']
+             AND bool_and(status = 'ok')
+            THEN 'PASS a KOR, a ZAL, a ROZ and a EUR KOR read back' ELSE error('FAIL other kinds read back') END
+FROM read_invoice('build/example-out/ksef-kinds/*.xml');
+
+SELECT CASE WHEN totals.tax_in_tax_currency = 78.20 AND ksef.exchange_rate = 4.25
+             AND preceding_invoices[1].ksef_number = '1111111111-20261210-0A1B2C-3D4E5F-6B'
+            THEN 'PASS the EUR correction keeps its VAT in PLN' ELSE error('FAIL EUR KOR') END
+FROM read_invoice('build/example-out/ksef-kinds/KOR_2026_12_002.xml');
+
+SELECT CASE WHEN content LIKE '%<P_15>-295.20</P_15>%' AND content LIKE '%<RodzajFaktury>KOR</RodzajFaktury>%'
+            THEN 'PASS the 381 is negated in FA(3)' ELSE error('FAIL KOR sign') END
+FROM read_text('build/example-out/ksef-kinds/KOR_2026_12_001.xml');
