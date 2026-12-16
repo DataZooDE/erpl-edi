@@ -540,6 +540,38 @@ TEST_CASE("856 hostile: a broad shallow ASN and a deep HL chain", "[despatch][x1
 	CHECK(d.packages[99].depth == "2");
 }
 
+TEST_CASE("856 hostile: many orders with distinct PRF and distinct unknown units stay linear (crew F12)",
+          "[despatch][x12][hostile]") {
+	// S, then per order: HL O with its own PRF, HL I with SN1 in a unit no Rec 20 map knows (one per order)
+	auto asn = [](int orders) {
+		std::string s = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00501*000000001*0*P*>~"
+		                "GS*SH*S*R*20260101*0000*1*X*005010~ST*856*0001~BSN*00*N1*20260101*0000~HL*1**S~";
+		int hl = 1;
+		for (int i = 0; i < orders; i++) {
+			s += "HL*" + std::to_string(hl + 1) + "*1*O~PRF*PO" + std::to_string(i) + "~HL*" + std::to_string(hl + 2) +
+			     "*" + std::to_string(hl + 1) + "*I~LIN**BP*A~SN1**1*Q" + std::to_string(i) + "~";
+			hl += 2;
+		}
+		s += "SE*1*0001~GE*1*1~IEA*1*000000001~";
+		return s;
+	};
+	auto timed = [&](int orders, double &per_order) {
+		auto bytes = asn(orders);
+		auto t0 = std::chrono::steady_clock::now();
+		auto r = MapBytes(bytes, true);
+		per_order = edi_test::Seconds(t0) / orders;
+		REQUIRE(r.advices.size() == 1);
+		REQUIRE(r.advices[0].lines.size() == static_cast<size_t>(orders));
+		CHECK(r.advices[0].lines.back().order_reference == "PO" + std::to_string(orders - 1));
+		CHECK(r.warnings[0].size() <= kMaxEdiDiagnostics);
+	};
+	double small = 0, big = 0;
+	timed(1000, small);
+	timed(40000, big);
+	CHECK(big * 40000 < edi_test::Budget(10.0));
+	CHECK(big < std::max(small, 1e-5) * 3); // no growth with the number of distinct orders and units
+}
+
 // ---- EDIFACT DESADV ------------------------------------------------------------------------------------------------
 
 TEST_CASE("DESADV apiome (synthetic, one level, SSCC with the 00 prefix): the ASN inbox story", "[despatch][edifact]") {

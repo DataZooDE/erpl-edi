@@ -225,3 +225,25 @@ TEST_CASE("830 roles and ids as described: LIN01 or nothing, other in-LIN roles 
 	CHECK(d.items[0].schedule[0].date_kind.empty());
 	CHECK(Find(w, "map.value", "ZZ") != nullptr);
 }
+
+TEST_CASE("830 hostile: SDQ sums that disagree with every FST stay within the finding cap (crew F7)", "[schedule][hostile]") {
+	// one LIN, 20000 FSTs of 5 whose SDQ says 1: every FST disagrees with its SDQ
+	std::string x830 = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00401*000000001*0*P*>~"
+	                   "GS*PS*S*R*20260101*0000*1*X*004010~ST*830*0001~BFR*00*F-1**DL*A*20260101*20260131*20260101~"
+	                   "LIN*1*BP*A-1~UIT*EA~";
+	for (int i = 0; i < 20000; i++) {
+		x830 += "FST*5*C*D*20260105~SDQ*EA**L1*1~";
+	}
+	x830 += "CTT*1~SE*1*0001~GE*1*1~IEA*1*000000001~";
+	ParseContext ctx;
+	std::vector<Diagnostic> w;
+	DeliverySchedule d;
+	for (auto &ic : ParseX12(ByteView(x830), ctx)) {
+		for (auto &m : ic.messages) {
+			d = MapX12Schedule830(ic, m, w);
+		}
+	}
+	REQUIRE(d.items.size() == 1);
+	CHECK(Find(w, "map.totals", "add up to 1") != nullptr);
+	CHECK(w.size() <= kMaxEdiDiagnostics + 25); // the money exemption is bounded too
+}
