@@ -7,6 +7,7 @@
 #include "edi_types.hpp"
 
 #include "edi_complete.hpp"
+#include "edi_pdf.hpp"
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/random_engine.hpp"
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <mutex>
+#include <stdexcept>
 
 namespace duckdb {
 
@@ -139,8 +141,17 @@ const LogicalType &ListChild(const LogicalType &t) {
 }
 
 //! Compares a given type with the model type at `path`, collecting every mismatch.
+bool Skipped(const string &name, const vector<string> &skip) {
+	for (auto &s : skip) {
+		if (StringUtil::CIEquals(name, s)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void CheckShape(const LogicalType &given, const LogicalType &model, const string &path, vector<string> &errors,
-                const string &skip_column) {
+                const vector<string> &skip_columns) {
 	if (given.id() == LogicalTypeId::SQLNULL) {
 		return;
 	}
@@ -156,7 +167,7 @@ void CheckShape(const LogicalType &given, const LogicalType &model, const string
 		}
 		auto &known = StructType::GetChildTypes(model);
 		for (auto &c : StructType::GetChildTypes(given)) {
-			if (path.empty() && (IsReaderColumn(N(c.first)) || StringUtil::CIEquals(N(c.first), skip_column))) {
+			if (path.empty() && (IsReaderColumn(N(c.first)) || Skipped(N(c.first), skip_columns))) {
 				continue;
 			}
 			const LogicalType *match = nullptr;
@@ -175,7 +186,7 @@ void CheckShape(const LogicalType &given, const LogicalType &model, const string
 				errors.push_back(msg + " (erpl_edi_model() lists every field)");
 				continue;
 			}
-			CheckShape(c.second, *match, child_path, errors, skip_column);
+			CheckShape(c.second, *match, child_path, errors, skip_columns);
 		}
 		return;
 	}
@@ -184,7 +195,7 @@ void CheckShape(const LogicalType &given, const LogicalType &model, const string
 			errors.push_back(at + " is a list, got " + given.ToString() + ": write [x], or list(x) over the rows");
 			return;
 		}
-		CheckShape(ListChild(given), ListType::GetChildType(model), path + "[]", errors, skip_column);
+		CheckShape(ListChild(given), ListType::GetChildType(model), path + "[]", errors, skip_columns);
 		return;
 	default:
 		if (IsNested(given)) {
@@ -496,12 +507,20 @@ private:
 struct Outcome {
 	string number; // as given, for messages
 	edi::WriteOutcome write;
+	string pdf; // zugferd: the PDF around write.xml
 	bool ok() const {
 		return write.ok();
 	}
+	//! What goes into the file: the PDF for zugferd, else the XML.
+	const string &Content() const {
+		return pdf.empty() ? write.xml : pdf;
+	}
 };
 
-Outcome WriteRow(const Value &row, const WriteRequest &request) {
+//! `pdf`: render the zugferd PDF with these options (nullptr: the XML only, as check_invoice). `logo`: this row's
+//! logo (logo_column), overriding the options' logo.
+Outcome WriteRow(const Value &row, const WriteRequest &request, const PdfOptions *pdf = nullptr,
+                 const string &logo = string()) {
 	Outcome out;
 	In in(&row);
 	out.number = in["number"].Str();
@@ -512,6 +531,10 @@ Outcome WriteRow(const Value &row, const WriteRequest &request) {
 	out.write = edi::WriteInvoice(std::move(invoice), request);
 	before.insert(before.end(), out.write.problems.begin(), out.write.problems.end());
 	out.write.problems = std::move(before);
+	if (out.write.ok() && request.zugferd && pdf != nullptr &&
+	    !RenderZugferdPdf(out.write, request, *pdf, logo, out.pdf, out.write.problems)) {
+		out.pdf.clear();
+	}
 	if (!out.write.ok()) {
 		out.write.xml.clear();
 	}
@@ -615,8 +638,12 @@ private:
 };
 
 string CheckQuery(const WriteRequest &r, const string &from) {
-	string args = "'" + string(edi::FormatName(r.format)) + "'";
-	if (r.format == WriteFormat::XRechnung && r.syntax == edi::WriteSyntax::Cii) {
+	string args = "'" + edi::RequestName(r) + "'";
+	if (r.zugferd) {
+		if (r.profile != edi::ZugferdProfile::En16931) {
+			args += ", profile := '" + string(edi::ProfileName(r.profile)) + "'";
+		}
+	} else if (r.format == WriteFormat::XRechnung && r.syntax == edi::WriteSyntax::Cii) {
 		args += ", syntax := 'cii'";
 	}
 	return "Every problem: SELECT number, unnest(check_invoice(b, " + args + ")) AS problem FROM " + from +
@@ -630,16 +657,20 @@ string CheckQuery(const WriteRequest &r, const string &from) {
 struct WriteFunctionData : public FunctionData {
 	WriteRequest request;
 	string caller;
+	PdfOptions pdf; // to_zugferd_pdf
 	unique_ptr<FunctionData> Copy() const override {
 		auto r = make_uniq<WriteFunctionData>();
 		r->request = request;
 		r->caller = caller;
+		r->pdf = pdf;
 		return std::move(r);
 	}
 	bool Equals(const FunctionData &other) const override {
 		auto &o = other.Cast<WriteFunctionData>();
 		return caller == o.caller && request.format == o.request.format && request.syntax == o.request.syntax &&
-		       request.allow_lossy == o.request.allow_lossy;
+		       request.allow_lossy == o.request.allow_lossy && request.zugferd == o.request.zugferd &&
+		       request.profile == o.request.profile && pdf.language == o.pdf.language && pdf.accent == o.pdf.accent &&
+		       pdf.footer == o.pdf.footer && pdf.template_src == o.pdf.template_src;
 	}
 };
 
@@ -667,11 +698,72 @@ bool ConstantBool(BindScalarFunctionInput &input, idx_t i, const string &caller,
 	return !v.IsNull() && v.GetValue<bool>();
 }
 
-WriteRequest ParseRequest(const string &caller, const string &format, const string &syntax, bool allow_lossy) {
+WriteRequest ParseRequest(const string &caller, const string &format, const string &syntax, bool allow_lossy,
+                          const string &profile = string()) {
 	try {
-		return edi::ParseWriteRequest(format, syntax, allow_lossy);
+		return edi::ParseWriteRequest(format, syntax, allow_lossy, profile);
 	} catch (edi::EdiError &e) {
 		throw BinderException("%s: %s [%s]", caller, e.diag.message, e.diag.rule);
+	}
+}
+
+//! A constant text argument as written (not lower-cased): footer, accent, paths.
+string ConstantText(BindScalarFunctionInput &input, idx_t i, const string &caller, const char *name) {
+	auto &args = input.GetArguments();
+	if (i >= args.size()) {
+		return string();
+	}
+	if (!args[i]->IsFoldable()) {
+		throw BinderException("%s: %s must be a constant", caller, name);
+	}
+	auto v = input.GetConstant(i);
+	return v.IsNull() ? string() : v.ToString();
+}
+
+//! An asset (logo, template) through DuckDB's file system, so enable_external_access and remote paths behave as for
+//! any read; at most `cap` bytes.
+string ReadAsset(ClientContext &context, const string &path, idx_t cap, const string &caller, const char *what) {
+	auto &fs = FileSystem::GetFileSystem(context);
+	unique_ptr<FileHandle> handle;
+	try {
+		handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ);
+	} catch (std::exception &e) {
+		throw BinderException("%s: the %s '%s' cannot be read: %s [write.file]", caller, what, path, e.what());
+	}
+	auto size = handle->GetFileSize();
+	if (size > cap) {
+		throw BinderException("%s: the %s '%s' has %llu bytes; at most %llu are read [write.limit]", caller, what, path,
+		                      (unsigned long long)size, (unsigned long long)cap);
+	}
+	string content(size, '\0');
+	handle->Read(QueryContext(), (void *)content.data(), size, 0);
+	return content;
+}
+
+//! Where the guarded template helper is written once: ~/.cache/erpl_edi, else the temp directory.
+string HelperDir(ClientContext &context) {
+	auto home = FileSystem::GetFileSystem(context).GetHomeDirectory();
+	if (home.empty()) {
+		return (std::filesystem::temp_directory_path() / "erpl_edi").string();
+	}
+	return (std::filesystem::path(home) / ".cache" / "erpl_edi").string();
+}
+
+//! language, accent, footer, template: the same checks for to_zugferd_pdf and COPY (FORMAT zugferd).
+void FinishPdfOptions(ClientContext &context, PdfOptions &pdf, const string &template_path, const string &caller) {
+	if (!template_path.empty()) {
+#ifdef __EMSCRIPTEN__
+		throw BinderException("%s: an own template runs in a guarded helper process, which DuckDB-Wasm cannot start; "
+		                      "leave template out to use the bundled one [write.template]",
+		                      caller);
+#endif
+		pdf.template_src = ReadAsset(context, template_path, 256 * 1024, caller, "template");
+		pdf.helper_dir = HelperDir(context);
+	}
+	try {
+		CheckPdfOptions(pdf);
+	} catch (std::invalid_argument &e) {
+		throw BinderException("%s: %s [write.usage]", caller, e.what());
 	}
 }
 
@@ -683,9 +775,56 @@ unique_ptr<FunctionData> ToBind(BindScalarFunctionInput &input) {
 	result->request = ParseRequest(result->caller, format, ConstantString(input, 1, result->caller, "syntax"),
 	                               ConstantBool(input, 2, result->caller, "allow_lossy"));
 	vector<string> errors;
-	CheckShape(input.GetArguments()[0]->GetReturnType(), InvoiceType(), "", errors, "");
+	CheckShape(input.GetArguments()[0]->GetReturnType(), InvoiceType(), "", errors, {});
 	ThrowShape(result->caller, errors);
 	return std::move(result);
+}
+
+// to_zugferd_pdf(invoice, profile, language, logo, accent, footer, template, allow_lossy)
+unique_ptr<FunctionData> PdfBind(BindScalarFunctionInput &input) {
+	auto result = make_uniq<WriteFunctionData>();
+	result->caller = "to_zugferd_pdf";
+	auto &caller = result->caller;
+	result->request = ParseRequest(caller, "zugferd", "", ConstantBool(input, 7, caller, "allow_lossy"),
+	                               ConstantString(input, 1, caller, "profile"));
+	auto language = ConstantString(input, 2, caller, "language");
+	result->pdf.language = language.empty() ? "de" : language;
+	result->pdf.accent = ConstantText(input, 4, caller, "accent");
+	result->pdf.footer = ConstantText(input, 5, caller, "footer");
+	FinishPdfOptions(input.GetClientContext(), result->pdf, ConstantText(input, 6, caller, "template"), caller);
+	vector<string> errors;
+	CheckShape(input.GetArguments()[0]->GetReturnType(), InvoiceType(), "", errors, {});
+	ThrowShape(caller, errors);
+	return std::move(result);
+}
+
+void PdfFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &func = state.expr.Cast<BoundFunctionExpression>();
+	auto &bind = func.BindInfo()->Cast<WriteFunctionData>();
+	auto count = args.size();
+	Report report;
+	vector<Value> out(count);
+	for (idx_t i = 0; i < count; i++) {
+		auto row = args.data[0].GetValue(i);
+		if (row.IsNull()) {
+			out[i] = Value(LogicalType::BLOB);
+			continue;
+		}
+		auto logo = args.data[3].GetValue(i);
+		auto o = WriteRow(row, bind.request, &bind.pdf, logo.IsNull() ? string() : StringValue::Get(logo));
+		report.Add(o, i);
+		out[i] = o.ok() ? Value::BLOB_RAW(o.pdf) : Value(LogicalType::BLOB);
+	}
+	if (report.Failed()) {
+		throw InvalidInputException(
+		    report.Message(bind.caller, edi::RequestName(bind.request), CheckQuery(bind.request, "<your query>"), false));
+	}
+	for (idx_t i = 0; i < count; i++) {
+		result.SetValue(i, out[i]);
+	}
+	if (args.AllConstant()) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	}
 }
 
 unique_ptr<FunctionData> CheckBind(BindScalarFunctionInput &input) {
@@ -698,13 +837,15 @@ unique_ptr<FunctionData> CheckBind(BindScalarFunctionInput &input) {
 		                      "UNION ALL");
 	}
 	if (args.size() < 2 || input.GetConstant(1).IsNull()) {
-		throw BinderException("check_invoice(invoice, format): format is one of 'xrechnung', 'peppol', 'ubl', 'cii'");
+		throw BinderException(
+		    "check_invoice(invoice, format): format is one of 'xrechnung', 'peppol', 'ubl', 'cii', 'zugferd'");
 	}
 	result->request = ParseRequest(result->caller, ConstantString(input, 1, result->caller, "format"),
 	                               ConstantString(input, 2, result->caller, "syntax"),
-	                               ConstantBool(input, 3, result->caller, "allow_lossy"));
+	                               ConstantBool(input, 3, result->caller, "allow_lossy"),
+	                               ConstantString(input, 4, result->caller, "profile"));
 	vector<string> errors;
-	CheckShape(args[0]->GetReturnType(), InvoiceType(), "", errors, "");
+	CheckShape(args[0]->GetReturnType(), InvoiceType(), "", errors, {});
 	ThrowShape(result->caller, errors);
 	return std::move(result);
 }
@@ -727,7 +868,7 @@ void ToFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	}
 	if (report.Failed()) {
 		throw InvalidInputException(
-		    report.Message(bind.caller, edi::FormatName(bind.request.format), CheckQuery(bind.request, "<your query>"), false));
+		    report.Message(bind.caller, edi::RequestName(bind.request), CheckQuery(bind.request, "<your query>"), false));
 	}
 	for (idx_t i = 0; i < count; i++) {
 		result.SetValue(i, out[i]);
@@ -827,16 +968,19 @@ struct CopyBindData : public TableFunctionData {
 	WriteRequest request;
 	string caller;
 	string target;
-	bool single = false; // a .xml file for one invoice, else a directory
+	string ext = ".xml"; // of the files written: .xml, or .pdf for zugferd
+	bool single = false; // a file ending in ext for one invoice, else a directory
 	vector<string> names;
 	vector<LogicalType> types;
 	optional_idx file_col;
+	optional_idx logo_col; // zugferd: a BLOB column with each invoice's logo
+	PdfOptions pdf;        // zugferd
 	Existing existing = Existing::Refuse;
 	bool existing_known = false;
 };
 
-bool EndsWithXml(const string &path) {
-	return path.size() >= 4 && StringUtil::CIEquals(path.substr(path.size() - 4), ".xml");
+bool EndsWith(const string &path, const string &ext) {
+	return path.size() >= ext.size() && StringUtil::CIEquals(path.substr(path.size() - ext.size()), ext);
 }
 
 string ParentDir(const string &path) {
@@ -859,13 +1003,12 @@ void CreateDirectories(FileSystem &fs, const string &dir) {
 	fs.CreateDirectory(dir);
 }
 
-template <WriteFormat F>
-unique_ptr<FunctionData> CopyBind(ClientContext &context, CopyFunctionBindInput &input, const vector<Identifier> &names,
-                                  const vector<LogicalType> &sql_types) {
+unique_ptr<FunctionData> CopyBindFor(ClientContext &context, CopyFunctionBindInput &input, const vector<Identifier> &names,
+                                     const vector<LogicalType> &sql_types, const string &format) {
 	auto result = make_uniq<CopyBindData>();
-	string format = edi::FormatName(F);
 	result->caller = "COPY (FORMAT " + format + ")";
-	string syntax, file_column;
+	const bool zugferd = format == "zugferd";
+	string syntax, file_column, profile, logo_path, logo_column, template_path;
 	bool allow_lossy = false;
 	for (auto &opt : input.info.options) {
 		auto key = StringUtil::Lower(opt.first.GetIdentifierName());
@@ -881,17 +1024,57 @@ unique_ptr<FunctionData> CopyBind(ClientContext &context, CopyFunctionBindInput 
 			allow_lossy = opt.second.empty() || BooleanValue::Get(one().DefaultCastAs(LogicalType::BOOLEAN));
 		} else if (key == "file_column") {
 			file_column = one().ToString();
+		} else if (zugferd && key == "profile") {
+			profile = one().ToString();
+		} else if (zugferd && key == "language") {
+			result->pdf.language = StringUtil::Lower(one().ToString());
+		} else if (zugferd && key == "accent") {
+			result->pdf.accent = one().ToString();
+		} else if (zugferd && key == "footer") {
+			result->pdf.footer = one().ToString();
+		} else if (zugferd && key == "logo") {
+			logo_path = one().ToString();
+		} else if (zugferd && key == "logo_column") {
+			logo_column = one().ToString();
+		} else if (zugferd && key == "template") {
+			template_path = one().ToString();
+		} else if (key == "profile" || key == "language" || key == "accent" || key == "footer" || key == "logo" ||
+		           key == "logo_column" || key == "template") {
+			throw BinderException("%s: option %s is for FORMAT zugferd (the PDF), not for %s", result->caller, key,
+			                      format);
+		} else if (zugferd) {
+			throw BinderException("%s: unknown option %s; the options are profile, language, logo, logo_column, accent, "
+			                      "footer, template, allow_lossy, file_column and OVERWRITE",
+			                      result->caller, key);
 		} else {
 			throw BinderException("%s: unknown option %s; the options are syntax, allow_lossy, file_column and OVERWRITE",
 			                      result->caller, key);
 		}
 	}
-	result->request = ParseRequest(result->caller, format, syntax, allow_lossy);
+	result->request = ParseRequest(result->caller, format, syntax, allow_lossy, profile);
+	if (zugferd) {
+		result->ext = ".pdf";
+		if (!logo_path.empty() && !logo_column.empty()) {
+			throw BinderException("%s: logo and logo_column both name a logo; give one", result->caller);
+		}
+		if (!logo_path.empty()) {
+			result->pdf.logo = ReadAsset(context, logo_path, 5 * 1024 * 1024, result->caller, "logo");
+		}
+		FinishPdfOptions(context, result->pdf, template_path, result->caller);
+	}
 	child_list_t<LogicalType> row;
 	for (idx_t i = 0; i < names.size(); i++) {
 		auto name = names[i].GetIdentifierName();
 		if (!file_column.empty() && StringUtil::CIEquals(name, file_column)) {
 			result->file_col = i;
+		}
+		if (!logo_column.empty() && StringUtil::CIEquals(name, logo_column)) {
+			if (sql_types[i].id() != LogicalTypeId::BLOB && sql_types[i].id() != LogicalTypeId::SQLNULL) {
+				throw BinderException("%s: logo_column '%s' is %s; it holds the image bytes as BLOB, e.g. "
+				                      "read_blob(path).content",
+				                      result->caller, logo_column, sql_types[i].ToString());
+			}
+			result->logo_col = i;
 		}
 		result->names.push_back(name);
 		row.emplace_back(Identifier(name), sql_types[i]);
@@ -899,19 +1082,23 @@ unique_ptr<FunctionData> CopyBind(ClientContext &context, CopyFunctionBindInput 
 	if (!file_column.empty() && !result->file_col.IsValid()) {
 		throw BinderException("%s: file_column '%s' is not a column of the query", result->caller, file_column);
 	}
+	if (!logo_column.empty() && !result->logo_col.IsValid()) {
+		throw BinderException("%s: logo_column '%s' is not a column of the query", result->caller, logo_column);
+	}
 	result->types = sql_types;
 	vector<string> errors;
-	CheckShape(LogicalType::STRUCT(row), InvoiceType(), "", errors, file_column);
+	CheckShape(LogicalType::STRUCT(row), InvoiceType(), "", errors, {file_column, logo_column});
 	ThrowShape(result->caller, errors);
 
 	result->target = input.info.file_path;
 	auto &fs = FileSystem::GetFileSystem(context);
-	result->single = EndsWithXml(result->target);
+	const auto &ext = result->ext;
+	result->single = EndsWith(result->target, ext);
 	if (!result->single) {
 		if (!FileSystem::IsRemoteFile(result->target) && fs.FileExists(result->target)) {
-			throw BinderException("%s: '%s' is a file; the target is a directory, or a file ending in .xml for one "
+			throw BinderException("%s: '%s' is a file; the target is a directory, or a file ending in %s for one "
 			                      "invoice [write.file]",
-			                      result->caller, result->target);
+			                      result->caller, result->target, ext);
 		}
 		// 'out/2026.12' is a directory; 'out.json' is a file of another format, most likely a mistake
 		auto base = StringUtil::GetFileName(result->target);
@@ -919,12 +1106,12 @@ unique_ptr<FunctionData> CopyBind(ClientContext &context, CopyFunctionBindInput 
 		static const char *const FILE_EXTENSIONS[] = {"json", "jsonl", "ndjson", "csv", "tsv", "txt", "parquet", "pdf",
 		                                              "zip", "gz", "zst", "xlsx", "xls", "html", "edi", "idoc"};
 		if (dot != string::npos && dot > 0 && (FileSystem::IsRemoteFile(result->target) || !fs.DirectoryExists(result->target))) {
-			auto ext = StringUtil::Lower(base.substr(dot + 1));
+			auto given = StringUtil::Lower(base.substr(dot + 1));
 			for (auto e : FILE_EXTENSIONS) {
-				if (ext == e) {
-					throw BinderException("%s: '%s' is a .%s file; the target is a directory, or a file ending in .xml "
+				if (given == e || given == "xml") {
+					throw BinderException("%s: '%s' is a .%s file; the target is a directory, or a file ending in %s "
 					                      "for one invoice [write.file]",
-					                      result->caller, result->target, ext);
+					                      result->caller, result->target, given, ext);
 				}
 			}
 		}
@@ -969,7 +1156,7 @@ struct CopyGlobalState : public GlobalFunctionData {
 	idx_t rows = 0;
 	Report report;
 	vector<Staged> staged;
-	string single_xml;
+	string single_content;
 	std::unordered_map<string, string> taken; // lower-case name -> invoice number
 };
 
@@ -1049,16 +1236,21 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 			throw InterruptException();
 		}
 		child_list_t<Value> fields;
-		string file_name;
+		string file_name, logo;
 		for (idx_t c = 0; c < input.ColumnCount(); c++) {
 			auto v = input.data[c].GetValue(r);
 			if (bind.file_col.IsValid() && c == bind.file_col.GetIndex()) {
 				file_name = v.IsNull() ? string() : v.ToString();
 				continue;
 			}
+			if (bind.logo_col.IsValid() && c == bind.logo_col.GetIndex()) {
+				logo = v.IsNull() ? string() : StringValue::Get(v);
+				continue;
+			}
 			fields.emplace_back(Identifier(bind.names[c]), std::move(v));
 		}
-		auto o = WriteRow(Value::STRUCT(std::move(fields)), bind.request);
+		auto o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, bind.request.zugferd ? &bind.pdf : nullptr,
+		                  logo);
 
 		std::unique_lock<std::mutex> guard(state.lock);
 		auto row = state.rows++;
@@ -1074,8 +1266,8 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 				string name;
 				if (bind.file_col.IsValid()) {
 					name = file_name;
-					if (!EndsWithXml(name)) {
-						name += ".xml";
+					if (!EndsWith(name, bind.ext)) {
+						name += bind.ext;
 					}
 					if (file_name.empty() || SafeName(name) != name) {
 						FileProblem(o, "file_column gives '" + file_name +
@@ -1084,7 +1276,7 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 						name.clear();
 					}
 				} else {
-					name = SafeName(o.number) + ".xml";
+					name = SafeName(o.number) + bind.ext;
 				}
 				if (!name.empty()) {
 					auto key = StringUtil::Lower(name);
@@ -1111,18 +1303,18 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 						fs.CreateDirectory(dir);
 						state.stage_dir = dir;
 					}
-					stage_path = fs.JoinPath(state.stage_dir, std::to_string(state.staged.size()) + ".xml");
+					stage_path = fs.JoinPath(state.stage_dir, std::to_string(state.staged.size()) + bind.ext);
 					state.staged.push_back({name, stage_path});
 				}
 			}
 		}
 		state.report.Add(o, row);
 		if (o.ok() && bind.single) {
-			state.single_xml = std::move(o.write.xml);
+			state.single_content = o.Content();
 		}
 		guard.unlock();
 		if (!stage_path.empty()) {
-			WriteFile(fs, stage_path, o.write.xml);
+			WriteFile(fs, stage_path, o.Content());
 		}
 	}
 }
@@ -1137,7 +1329,7 @@ void CopyFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctio
 	std::lock_guard<std::mutex> guard(state.lock);
 	if (state.report.Failed()) {
 		state.Cleanup();
-		auto msg = state.report.Message(bind.caller, edi::FormatName(bind.request.format),
+		auto msg = state.report.Message(bind.caller, edi::RequestName(bind.request),
 		                                "Nothing was written. " + CheckQuery(bind.request, "(<your query>)"), true);
 		if (!bind.existing_known) {
 			msg += "\n(The statement's options could not be read, so existing files are refused; run the COPY as plain SQL "
@@ -1157,7 +1349,7 @@ void CopyFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctio
 		if (fs.FileExists(state.given_path)) {
 			fs.RemoveFile(state.given_path);
 		}
-		WriteFile(fs, state.given_path, state.single_xml);
+		WriteFile(fs, state.given_path, state.single_content);
 		return;
 	}
 	if (state.staged.empty()) {
@@ -1199,19 +1391,60 @@ void CopyOptions(ClientContext &, CopyOptionsInput &input) {
 	input.options[Identifier("file_column")] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
 }
 
+void PdfCopyOptions(ClientContext &context, CopyOptionsInput &input) {
+	CopyOptions(context, input);
+	for (auto key : {"profile", "language", "logo", "logo_column", "accent", "footer", "template"}) {
+		input.options[Identifier(key)] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+	}
+}
+
 template <WriteFormat F>
-void RegisterFormat(ExtensionLoader &loader) {
-	string format = edi::FormatName(F);
-	CopyFunction copy{Identifier(format)};
-	copy.copy_options = CopyOptions;
-	copy.copy_to_bind = CopyBind<F>;
+unique_ptr<FunctionData> CopyBind(ClientContext &context, CopyFunctionBindInput &input, const vector<Identifier> &names,
+                                  const vector<LogicalType> &sql_types) {
+	return CopyBindFor(context, input, names, sql_types, edi::FormatName(F));
+}
+
+unique_ptr<FunctionData> PdfCopyBind(ClientContext &context, CopyFunctionBindInput &input, const vector<Identifier> &names,
+                                     const vector<LogicalType> &sql_types) {
+	return CopyBindFor(context, input, names, sql_types, "zugferd");
+}
+
+CopyFunction MakeCopy(const string &format, copy_to_bind_t bind, copy_options_t options, const char *extension) {
+	CopyFunction copy {Identifier(format)};
+	copy.copy_options = options;
+	copy.copy_to_bind = bind;
 	copy.copy_to_initialize_global = CopyInitGlobal;
 	copy.copy_to_initialize_local = CopyInitLocal;
 	copy.copy_to_sink = CopySink;
 	copy.copy_to_combine = CopyCombine;
 	copy.copy_to_finalize = CopyFinalize;
-	copy.extension = "xml";
-	loader.RegisterFunction(copy);
+	copy.extension = extension;
+	return copy;
+}
+
+//! COPY (FORMAT zugferd) and to_zugferd_pdf: the CII of W1 in a PDF/A-3b (ADR 0007).
+void RegisterZugferd(ExtensionLoader &loader) {
+	loader.RegisterFunction(MakeCopy("zugferd", PdfCopyBind, PdfCopyOptions, "pdf"));
+	ScalarFunction pdf(Identifier("to_zugferd_pdf"),
+	                   {FunctionParameter(Identifier("invoice"), LogicalType::ANY),
+	                    FunctionParameter(Identifier("profile"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR)),
+	                    FunctionParameter(Identifier("language"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR)),
+	                    FunctionParameter(Identifier("logo"), LogicalType::BLOB, Value(LogicalType::BLOB)),
+	                    FunctionParameter(Identifier("accent"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR)),
+	                    FunctionParameter(Identifier("footer"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR)),
+	                    FunctionParameter(Identifier("template"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR)),
+	                    FunctionParameter(Identifier("allow_lossy"), LogicalType::BOOLEAN, Value::BOOLEAN(false))},
+	                   LogicalType::BLOB, PdfFunction, PdfBind);
+	pdf.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	pdf.SetFallible();
+	pdf.SetStability(FunctionStability::CONSISTENT);
+	loader.RegisterFunction(pdf);
+}
+
+template <WriteFormat F>
+void RegisterFormat(ExtensionLoader &loader) {
+	string format = edi::FormatName(F);
+	loader.RegisterFunction(MakeCopy(format, CopyBind<F>, CopyOptions, "xml"));
 
 	ScalarFunction to(Identifier("to_" + format),
 	                  {FunctionParameter(Identifier("invoice"), LogicalType::ANY),
@@ -1232,11 +1465,14 @@ void RegisterWriteFunctions(ExtensionLoader &loader) {
 	RegisterFormat<WriteFormat::Ubl>(loader);
 	RegisterFormat<WriteFormat::Cii>(loader);
 
+	RegisterZugferd(loader);
+
 	ScalarFunction check(Identifier("check_invoice"),
 	                     {FunctionParameter(Identifier("invoice"), LogicalType::ANY),
 	                      FunctionParameter(Identifier("format"), LogicalType::VARCHAR),
 	                      FunctionParameter(Identifier("syntax"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR)),
-	                      FunctionParameter(Identifier("allow_lossy"), LogicalType::BOOLEAN, Value::BOOLEAN(false))},
+	                      FunctionParameter(Identifier("allow_lossy"), LogicalType::BOOLEAN, Value::BOOLEAN(false)),
+	                      FunctionParameter(Identifier("profile"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR))},
 	                     LogicalType::LIST(DiagnosticType()), CheckFunction, CheckBind);
 	check.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	loader.RegisterFunction(check);

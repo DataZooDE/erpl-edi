@@ -853,3 +853,81 @@ TEST_CASE("complete: XRechnung contact phone and email (BR-DE-27, BR-DE-28, warn
 	CHECK(!Find(ds, "write.value", "seller.contact.phone"));
 	CHECK(!Find(ds, "write.value", "seller.contact.email"));
 }
+
+// ---- W2: zugferd is CII for a ZUGFeRD / Factur-X profile (ADR 0007 decision 1) --------------------------------------
+
+TEST_CASE("zugferd: the profile picks the CII flavour", "[complete][zugferd]") {
+	auto en = ParseWriteRequest("zugferd", "", false);
+	CHECK(en.syntax == WriteSyntax::Cii);
+	CHECK(en.format == WriteFormat::Cii);
+	CHECK(en.zugferd);
+	CHECK(en.profile == ZugferdProfile::En16931);
+	CHECK(RequestName(en) == "zugferd");
+	auto xr = ParseWriteRequest("zugferd", "", false, "xrechnung");
+	CHECK(xr.format == WriteFormat::XRechnung);
+	CHECK(xr.syntax == WriteSyntax::Cii);
+	CHECK(ParseWriteRequest("zugferd", "cii", false, "EXTENDED").profile == ZugferdProfile::Extended);
+	CHECK(ProfileName(ZugferdProfile::Extended) == std::string("extended"));
+	auto usage = [](auto f) {
+		try {
+			f();
+		} catch (EdiError &e) {
+			return e.diag.rule + ": " + e.diag.message;
+		}
+		return std::string("no error");
+	};
+	CHECK(usage([] { ParseWriteRequest("zugferd", "ubl", false); }).find("write.usage") == 0);
+	auto bad = usage([] { ParseWriteRequest("zugferd", "", false, "basic"); });
+	CHECK(bad.find("en16931, xrechnung, extended") != std::string::npos);
+	CHECK(usage([] { ParseWriteRequest("cii", "", false, "extended"); }).find("profile") != std::string::npos);
+}
+
+TEST_CASE("zugferd: BT-24 follows the profile, the outcome carries the completed invoice", "[complete][zugferd]") {
+	auto o = WriteInvoice(Plain(), ParseWriteRequest("zugferd", "", false));
+	INFO(Dump(o.problems));
+	REQUIRE(o.ok());
+	CHECK(o.invoice.specification_id == "urn:cen.eu:en16931:2017");
+	CHECK(o.invoice.totals.payable == "291.40"); // computed, see Plain()
+	CHECK(o.invoice.lines[1].net_amount == "180.00");
+	CHECK(o.xml.find("urn:cen.eu:en16931:2017<") != std::string::npos);
+	CHECK(o.dropped.empty());
+
+	auto ext = WriteInvoice(Plain(), ParseWriteRequest("zugferd", "", false, "extended"));
+	REQUIRE(ext.ok());
+	CHECK(ext.invoice.specification_id == "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended");
+	auto older = Plain(); // ZUGFeRD 2.0's name for the same profile is replaced without a word
+	older.specification_id = "urn:cen.eu:en16931:2017#conformant#urn:zugferd.de:2p0:extended";
+	auto o2 = WriteInvoice(older, ParseWriteRequest("zugferd", "", false, "extended"));
+	CHECK(o2.ok());
+	CHECK(o2.invoice.specification_id == "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended");
+
+	auto xr = WriteInvoice(ForXRechnung(), ParseWriteRequest("zugferd", "", false, "xrechnung"));
+	INFO(Dump(xr.problems));
+	REQUIRE(xr.ok());
+	CHECK(xr.invoice.specification_id == "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0");
+	CHECK(xr.xml.find("CrossIndustryInvoice") != std::string::npos);
+	CHECK(Find(WriteInvoice(Plain(), ParseWriteRequest("zugferd", "", false, "xrechnung")).problems, "write.missing",
+	           "buyer_reference"));
+}
+
+TEST_CASE("zugferd: an EXTENDED row under the en16931 profile is not carried; lossy names what is dropped",
+          "[complete][zugferd]") {
+	auto v = Plain();
+	v.specification_id = "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended";
+	auto strict = WriteInvoice(v, ParseWriteRequest("zugferd", "", false));
+	auto *d = Find(strict.problems, "write.not_carried", "specification_id");
+	REQUIRE(d != nullptr);
+	CHECK(d->severity == Severity::Error);
+	CHECK(d->message.find("zugferd") != std::string::npos);
+
+	auto w = Plain();
+	OtherParty payee_agent;
+	payee_agent.role = "PR";
+	payee_agent.party.name = "Abrechnungsstelle";
+	w.other_parties.push_back(payee_agent);
+	auto lossy = WriteInvoice(w, ParseWriteRequest("zugferd", "", true));
+	INFO(Dump(lossy.problems));
+	REQUIRE(lossy.ok());
+	CHECK(lossy.dropped == std::vector<std::string> {"other_parties"});
+	CHECK(lossy.invoice.other_parties.size() == 1); // the model keeps it; the page leaves it out (options "dropped")
+}

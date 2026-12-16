@@ -1,0 +1,159 @@
+# name: test/sql/write_zugferd.test
+# description: W2 (ADR 0007) — ZUGFeRD / Factur-X PDFs from SQL rows: COPY (FORMAT zugferd) and to_zugferd_pdf.
+#   The XML inside is W1's CII for the profile; the reader reads the PDFs back. Expected values are the input (1 × 100 at
+#   19 % = 119.00 to pay, worked out by hand), never the writer's own output.
+# group: [erpl_edi]
+
+require erpl_edi
+
+statement ok
+CREATE MACRO inv(n, buyer) AS {
+  'number': n, 'issue_date': DATE '2026-12-15', 'due_date': DATE '2027-01-14', 'currency': 'EUR',
+  'buyer_reference': '04011000-12345-34',
+  'seller': {'name': 'Muster GmbH', 'vat_id': 'DE123456789', 'address': {'city': 'Berlin', 'postcode': '10115', 'country': 'DE'},
+             'contact': {'name': 'Erika Muster', 'phone': '+49 30 123', 'email': 'rechnung@muster.example'},
+             'electronic_address': {'scheme': 'EM', 'id': 'rechnung@muster.example'}},
+  'buyer': {'name': buyer, 'address': {'city': 'Hamburg', 'postcode': '20095', 'country': 'DE'},
+            'electronic_address': {'scheme': 'EM', 'id': 'eingang@kunde.example'}},
+  'payment': {'means_code': '58', 'accounts': [{'iban': 'DE02120300000000202051'}]},
+  'lines': [{'quantity': 1, 'unit': 'H87', 'price': {'net': 100}, 'vat': {'category': 'S', 'rate': 19}, 'item': {'name': 'Pumpe'}}]};
+
+statement ok
+CREATE TABLE billing AS SELECT unnest(inv(n, 'Kunde AG')) FROM (VALUES ('RE-2026-001'), ('RE-2026-002')) t(n);
+
+# ---- Story 1: a billing table becomes PDFs that the reader reads back as the same invoices ---------------------------
+
+statement ok
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/pdf' (FORMAT zugferd);
+
+query I
+SELECT parse_filename(file) FROM glob('{TEST_DIR}/pdf/*') ORDER BY 1;
+----
+RE-2026-001.pdf
+RE-2026-002.pdf
+
+query IIIIIIII
+SELECT parse_filename(filename), status, format, container, profile, number, buyer.name, totals.payable
+FROM read_invoice('{TEST_DIR}/pdf/*.pdf') ORDER BY number;
+----
+RE-2026-001.pdf	ok	zugferd	pdf	EN16931	RE-2026-001	Kunde AG	119.00
+RE-2026-002.pdf	ok	zugferd	pdf	EN16931	RE-2026-002	Kunde AG	119.00
+
+# the PDF passes the structural validation of its XML
+query I
+SELECT count(*) FROM validate_document('{TEST_DIR}/pdf/*.pdf') WHERE severity = 'error';
+----
+0
+
+# ---- Story 2: one PDF as a BLOB, in another profile and language -----------------------------------------------------
+
+query II
+SELECT substr(to_zugferd_pdf(b)::VARCHAR, 1, 5), octet_length(to_zugferd_pdf(b)) > 1000 FROM billing b WHERE number = 'RE-2026-001';
+----
+%PDF-	true
+
+statement ok
+COPY (SELECT to_zugferd_pdf(b, profile := 'xrechnung', language := 'en') AS content FROM billing b WHERE number = 'RE-2026-001')
+TO '{TEST_DIR}/one_xrechnung.pdf' (FORMAT blob);
+
+query IIII
+SELECT status, profile, specification_id, totals.payable FROM read_invoice('{TEST_DIR}/one_xrechnung.pdf');
+----
+ok	XRECHNUNG	urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0	119.00
+
+# one invoice into one file: the target ends in .pdf
+statement ok
+COPY (SELECT * FROM billing WHERE number = 'RE-2026-002') TO '{TEST_DIR}/single.pdf' (FORMAT zugferd, profile 'extended', language 'fr');
+
+query II
+SELECT profile, number FROM read_invoice('{TEST_DIR}/single.pdf');
+----
+EXTENDED	RE-2026-002
+
+# the same row gives the same bytes (ADR 0007 decision 7)
+query I
+SELECT md5(to_zugferd_pdf(b)) = md5(to_zugferd_pdf(b)) FROM billing b WHERE number = 'RE-2026-001';
+----
+true
+
+# ---- Story 3: check before writing; the checks are the CII checks of the profile -------------------------------------
+
+query I
+SELECT check_invoice(b, 'zugferd') = check_invoice(b, 'cii') FROM billing b WHERE number = 'RE-2026-001';
+----
+true
+
+query I
+SELECT list_contains([p.rule || ' ' || p.location FOR p IN check_invoice(b, 'zugferd', profile := 'xrechnung')],
+                     'write.missing buyer_reference')
+FROM (SELECT * REPLACE (NULL AS buyer_reference) FROM billing) b WHERE number = 'RE-2026-001';
+----
+true
+
+# ---- Story 4: a problem in row 2 of 3 writes nothing ------------------------------------------------------------------
+
+statement error
+COPY (SELECT * FROM billing UNION ALL SELECT * REPLACE ('Stk' AS currency, 'RE-2026-003' AS number) FROM billing WHERE number = 'RE-2026-001')
+TO '{TEST_DIR}/never' (FORMAT zugferd);
+----
+COPY (FORMAT zugferd): 1 of 3 invoices cannot be written as zugferd
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/never*');
+----
+0
+
+# a character no bundled font has (Hebrew) names the field and the code point, and nothing is written
+statement ok
+CREATE TABLE hebrew AS SELECT unnest(inv('RE-2026-004', 'אבג בע"מ'));
+
+statement error
+SELECT to_zugferd_pdf(h) FROM hebrew h;
+----
+<REGEX>:[\s\S]*buyer\.name[\s\S]*U\+05D0[\s\S]*\[write\.value\][\s\S]*
+
+# Chinese, Arabic and an emoji are in the bundled fonts
+statement ok
+COPY (SELECT unnest(inv('RE-2026-005', '北京贸易有限公司 – شركة ☕'))) TO '{TEST_DIR}/cjk.pdf' (FORMAT zugferd);
+
+query I
+SELECT buyer.name FROM read_invoice('{TEST_DIR}/cjk.pdf');
+----
+北京贸易有限公司 – شركة ☕
+
+# ---- Story 5: options that cannot work fail before any row is read ---------------------------------------------------
+
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/x' (FORMAT zugferd, language 'es');
+----
+language 'es' has no labels; it is de, en or fr [write.usage]
+
+statement error
+SELECT to_zugferd_pdf(b, accent := 'red') FROM billing b;
+----
+accent 'red' is not a colour like '#1F4E79' [write.usage]
+
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/x' (FORMAT zugferd, profile 'basic');
+----
+the ZUGFeRD profiles are en16931, xrechnung, extended
+
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/x' (FORMAT cii, language 'de');
+----
+option language is for FORMAT zugferd (the PDF), not for cii
+
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/x.xml' (FORMAT zugferd);
+----
+the target is a directory, or a file ending in .pdf for one invoice [write.file]
+
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/x' (FORMAT zugferd, logo '{TEST_DIR}/no_such_logo.png');
+----
+the logo '{TEST_DIR}/no_such_logo.png' cannot be read
+
+statement error
+SELECT to_zugferd_pdf(b, logo := 'not an image'::BLOB) FROM billing b;
+----
+<REGEX>:[\s\S]*logo: the logo is not a PNG, JPEG or SVG image \[write\.value\][\s\S]*
