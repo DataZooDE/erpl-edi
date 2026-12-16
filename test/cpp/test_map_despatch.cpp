@@ -1,0 +1,850 @@
+// Despatch advice (ASN) from UBL, EDIFACT DESADV and X12 856 (ADR 0008). Every expected value is read by hand from
+// the file; the segment or element it comes from is quoted next to it. Synthetic and hand-edited fixtures are named
+// so in their README.
+#include "catch.hpp"
+#include "edi_map_despatch.hpp"
+#include "test_timing.hpp"
+
+#include <chrono>
+#include <fstream>
+#include <map>
+#include <sstream>
+
+using namespace edi;
+
+namespace {
+
+std::string Slurp(const std::string &path, bool *found = nullptr) {
+	std::ifstream f(path, std::ios::binary);
+	if (found) {
+		*found = f.good();
+	} else {
+		REQUIRE(f.good());
+	}
+	std::stringstream ss;
+	ss << f.rdbuf();
+	return ss.str();
+}
+
+struct Mapped {
+	std::vector<DespatchAdvice> advices;
+	std::vector<std::vector<Diagnostic>> warnings;
+};
+
+Mapped MapBytes(const std::string &bytes, bool x12) {
+	ParseContext ctx;
+	auto interchanges = x12 ? ParseX12(ByteView(bytes), ctx) : ParseEdifact(ByteView(bytes), ctx);
+	Mapped out;
+	for (auto &ic : interchanges) {
+		for (auto &m : ic.messages) {
+			REQUIRE_FALSE(m.failed);
+			out.warnings.emplace_back();
+			out.advices.push_back(x12 ? MapX12Ship856(ic, m, out.warnings.back())
+			                          : MapEdifactDesadv(ic, m, out.warnings.back()));
+		}
+	}
+	return out;
+}
+Mapped MapFile(const std::string &path, bool x12) {
+	return MapBytes(Slurp("test/data/committed/" + path), x12);
+}
+
+//! An EDIFACT DESADV from segments (without the service segments); the UNT count is right.
+std::string Desadv(const std::vector<std::string> &segments) {
+	std::string s = "UNB+UNOC:3+S:14+B:14+260101:0000+1'UNH+1+DESADV:D:01B:UN'";
+	for (auto &seg : segments) {
+		s += seg + "'";
+	}
+	s += "UNT+" + std::to_string(segments.size() + 2) + "+1'UNZ+1+1'";
+	return s;
+}
+
+const Diagnostic *Find(const std::vector<Diagnostic> &ws, const std::string &rule, const std::string &in_message = "",
+                       const Severity *severity = nullptr) {
+	for (auto &w : ws) {
+		if (w.rule == rule && w.message.find(in_message) != std::string::npos &&
+		    (severity == nullptr || w.severity == *severity)) {
+			return &w;
+		}
+	}
+	return nullptr;
+}
+size_t Count(const std::vector<Diagnostic> &ws, const std::string &rule) {
+	size_t n = 0;
+	for (auto &w : ws) {
+		n += w.rule == rule;
+	}
+	return n;
+}
+
+const Package *Pack(const DespatchAdvice &d, const std::string &id) {
+	for (auto &p : d.packages) {
+		if (p.id == id) {
+			return &p;
+		}
+	}
+	return nullptr;
+}
+using Strs = std::vector<std::string>;
+
+//! The sum of the quantities of the lines of an item, as decimal text without a fraction (the tests use integers).
+long Sum(const DespatchAdvice &d, const std::string &buyer_item) {
+	long total = 0;
+	for (auto &l : d.lines) {
+		if (l.item.buyer_item_id == buyer_item) {
+			total += std::stol(l.quantity);
+		}
+	}
+	return total;
+}
+
+//! Every package has a unique id, every parent_id and line package_id resolves, depth follows the parents.
+void CheckPackageTree(const DespatchAdvice &d) {
+	std::map<std::string, const Package *> by_id;
+	for (auto &p : d.packages) {
+		CHECK(by_id.emplace(p.id, &p).second);
+	}
+	for (auto &p : d.packages) {
+		if (p.parent_id.empty()) {
+			CHECK(p.depth == "1");
+		} else {
+			REQUIRE(by_id.count(p.parent_id) == 1);
+			CHECK(std::stoi(p.depth) == std::stoi(by_id[p.parent_id]->depth) + 1);
+		}
+	}
+	for (auto &l : d.lines) {
+		if (!l.package_id.empty()) {
+			CHECK(by_id.count(l.package_id) == 1);
+		}
+		for (auto &id : l.package_path) {
+			CHECK(by_id.count(id) == 1);
+		}
+		for (auto &id : l.package_ids) {
+			CHECK(by_id.count(id) == 1);
+		}
+	}
+}
+
+} // namespace
+
+// ---- the SSCC normaliser (decision 7) -------------------------------------------------------------------------------
+
+TEST_CASE("SSCC: 18 digits, 20 digits with the 00 application identifier, check digits, anything else is no SSCC",
+          "[despatch][sscc]") {
+	// GS1 mod 10 over the first 17 digits, weights 3,1,3,... from the right: 34012345678901234 -> check digit 0.
+	auto ok = NormaliseSscc("340123456789012340");
+	CHECK(ok.is_sscc);
+	CHECK(ok.sscc == "340123456789012340");
+	CHECK_FALSE(ok.stripped_ai);
+	CHECK(ok.check_ok);
+
+	auto ai = NormaliseSscc("00340123456789012340"); // 20 digits, 00 + the SSCC above
+	CHECK(ai.is_sscc);
+	CHECK(ai.sscc == "340123456789012340");
+	CHECK(ai.stripped_ai);
+	CHECK(ai.check_ok);
+
+	auto bad_ai = NormaliseSscc("00312345678900001234"); // apiome's GIN+BJ: the check digit should be 2, it is 4
+	CHECK(bad_ai.is_sscc);
+	CHECK(bad_ai.sscc == "312345678900001234");
+	CHECK(bad_ai.stripped_ai);
+	CHECK_FALSE(bad_ai.check_ok);
+
+	auto bad = NormaliseSscc("340123450000000014"); // Peppol UC3: should end in 7
+	CHECK(bad.is_sscc);
+	CHECK_FALSE(bad.check_ok);
+	CHECK(bad.sscc == "340123450000000014"); // kept as written
+
+	CHECK(NormaliseSscc("000787420312340014").check_ok); // lailarallc: starts with 00 but is 18 digits: nothing is dropped
+	CHECK(NormaliseSscc("000787420312340014").sscc == "000787420312340014");
+	CHECK_FALSE(NormaliseSscc("000787420312340014").stripped_ai);
+
+	CHECK_FALSE(NormaliseSscc("34012345678901234").is_sscc);     // 17 digits
+	CHECK_FALSE(NormaliseSscc("3401234567890123400").is_sscc);   // 19 digits
+	CHECK_FALSE(NormaliseSscc("12345678901234567890").is_sscc);  // 20 digits that do not start with 00
+	CHECK_FALSE(NormaliseSscc("34012345678901234X").is_sscc);    // a letter
+	CHECK_FALSE(NormaliseSscc("").is_sscc);
+	CHECK(NormaliseSscc(" 340123456789012340 ").is_sscc);        // blanks around the value are not part of it
+}
+
+// ---- X12 856 -------------------------------------------------------------------------------------------------------
+
+TEST_CASE("856 lailarallc (synthetic, MAN GM on the P HLs, no T): the ASN inbox story", "[despatch][x12]") {
+	auto r = MapFile("lailarallc/856_clean.edi", true);
+	REQUIRE(r.advices.size() == 1);
+	auto &d = r.advices[0];
+	auto &w = r.warnings[0];
+	// BSN*00*SHP20260510001*20260510*1430
+	CHECK(d.type_code == "00");
+	CHECK(d.number == "SHP20260510001");
+	CHECK(d.issue_date == "2026-05-10");
+	CHECK(d.issue_time == "14:30");
+	// ISA sender CINDERHAVEN, receiver WALMART
+	CHECK(d.envelope.sender.id == "CINDERHAVEN");
+	// the S HL: TD1*CTN*10, TD5*B*2*UPSN*M, TD3*TL*UPSN*53F-12345, REF*BM*BOL20260510001, DTM*011*20260510, DTM*017*20260514
+	CHECK(d.shipment.handling_unit_count == "10");
+	CHECK(d.shipment.carrier_id == "UPSN");
+	CHECK(d.shipment.transport_mode == "M");
+	CHECK(d.shipment.transport_id == "53F-12345");
+	CHECK(d.shipment.bill_of_lading == "BOL20260510001");
+	CHECK(d.shipment.despatch_date == "2026-05-10");
+	CHECK(d.shipment.estimated_delivery.start_date == "2026-05-14");
+	// N1*SF*CINDERHAVEN PROVISIONS*92*CIND001; N1*ST*WALMART DC 6025*92*0006025 with N3 and N4
+	CHECK(d.ship_from.name == "CINDERHAVEN PROVISIONS");
+	CHECK(d.supplier.name == "CINDERHAVEN PROVISIONS"); // there is no N1 SU: the ship-from party supplies
+	CHECK(d.customer.name == "WALMART DC 6025");
+	REQUIRE(d.customer.ids.size() == 1);
+	CHECK(d.customer.ids[0].scheme == "92");
+	CHECK(d.customer.ids[0].id == "0006025");
+	REQUIRE(d.customer.address.lines.size() == 1);
+	CHECK(d.customer.address.lines[0] == "2901 SE MOBERLY LANE");
+	CHECK(d.customer.address.city == "BENTONVILLE");
+	CHECK(d.customer.address.subdivision == "AR");
+	CHECK(d.customer.address.postcode == "72712");
+	CHECK(d.customer.address.country == "US");
+	CHECK(d.order_reference == "4500012345"); // PRF*4500012345 under HL*2*1*O
+
+	// HL*3*2*P with MAN*GM*000787420312340014 and HL*6*2*P with MAN*GM*000787420312340021
+	REQUIRE(d.packages.size() == 2);
+	CHECK(d.packages[0].id == "3");
+	CHECK(d.packages[0].parent_id.empty());
+	CHECK(d.packages[0].depth == "1");
+	CHECK(d.packages[0].level == "outer");
+	CHECK(d.packages[0].level_code == "P");
+	CHECK(d.packages[0].ssccs == Strs {"000787420312340014"});
+	CHECK(d.packages[1].id == "6");
+	CHECK(d.packages[1].ssccs == Strs {"000787420312340021"});
+
+	// SN1*1*48*CS, SN1*2*72*CS under HL 3; SN1*3*36*CS under HL 6
+	REQUIRE(d.lines.size() == 3);
+	CHECK(d.lines[0].id == "1");
+	CHECK(d.lines[0].quantity == "48");
+	CHECK(d.lines[1].quantity == "72");
+	CHECK(d.lines[2].quantity == "36");
+	for (auto &l : d.lines) {
+		CHECK(l.unit == "CS"); // not in the closed map and no Rec 20 code: kept as written
+		CHECK(l.unit_source == "CS");
+		CHECK(l.order_reference == "4500012345");
+	}
+	CHECK(d.lines[0].package_id == "3");
+	CHECK(d.lines[1].package_id == "3");
+	CHECK(d.lines[2].package_id == "6");
+	CHECK(d.lines[0].package_path == Strs {"3"});
+	CHECK(d.lines[0].ssccs == Strs {"000787420312340014"});
+	CHECK(d.lines[2].ssccs == Strs {"000787420312340021"});
+	CHECK(d.lines[0].package_ids.empty());
+	// LIN**IN*0078742031234*UP*012345678901*VN*CRK-SEA-12 and PID*F****Artisanal Sea Salt Crackers 12ct
+	CHECK(d.lines[0].item.buyer_item_id == "0078742031234");
+	CHECK(d.lines[0].item.standard_id.scheme == "0160");
+	CHECK(d.lines[0].item.standard_id.id == "012345678901");
+	CHECK(d.lines[0].item.seller_item_id == "CRK-SEA-12");
+	CHECK(d.lines[0].item.name == "Artisanal Sea Salt Crackers 12ct");
+	CHECK(d.lines[2].item.seller_item_id == "CRK-PPR-12");
+	CheckPackageTree(d);
+
+	CHECK(Find(w, "map.value", "CS") != nullptr); // the unit
+	CHECK(Find(w, "map.value", "split") == nullptr);
+	CHECK(Find(w, "map.value", "check digit") == nullptr); // both SSCCs are valid
+}
+
+TEST_CASE("856 pallet-only SSCC (hand-edited): carton lines show the pallet's SSCC", "[despatch][x12]") {
+	// HL*3*2*T with MAN*GM*340123456789012340; HL*4*3*P and HL*7*3*P below it, without MAN
+	auto r = MapFile("lailarallc/856_pallet_only_sscc.x12", true);
+	REQUIRE(r.advices.size() == 1);
+	auto &d = r.advices[0];
+	REQUIRE(d.packages.size() == 3);
+	CHECK(d.packages[0].id == "3");
+	CHECK(d.packages[0].level == "outer");
+	CHECK(d.packages[0].level_code == "T");
+	CHECK(d.packages[0].ssccs == Strs {"340123456789012340"});
+	CHECK(d.packages[1].id == "4");
+	CHECK(d.packages[1].parent_id == "3");
+	CHECK(d.packages[1].depth == "2");
+	CHECK(d.packages[1].level == "inner");
+	CHECK(d.packages[1].ssccs.empty());
+	CHECK(d.packages[2].id == "7");
+	CHECK(d.packages[2].parent_id == "3");
+	// SN1*1*48*CS and SN1*2*72*CS under HL 4, SN1*3*36*CS under HL 7
+	REQUIRE(d.lines.size() == 3);
+	CHECK(d.lines[0].package_id == "4");
+	CHECK(d.lines[1].package_id == "4");
+	CHECK(d.lines[2].package_id == "7");
+	for (auto &l : d.lines) {
+		CHECK(l.ssccs == Strs {"340123456789012340"});
+	}
+	CHECK(d.lines[0].package_path == Strs {"4", "3"});
+	CHECK(d.lines[2].package_path == Strs {"7", "3"});
+	CHECK(d.lines[0].quantity == "48");
+	CheckPackageTree(d);
+	CHECK(Find(r.warnings[0], "map.value", "check digit") == nullptr);
+}
+
+TEST_CASE("856 stupidedi 002001: item above its packs gives one line per pack", "[despatch][x12]") {
+	auto r = MapFile("stupidedi/002001__SH856__fail__1.edi", true);
+	REQUIRE(r.advices.size() == 2); // ST*856*0001 and ST*856*0002
+	auto &d = r.advices[0];
+	auto &w = r.warnings[0];
+	// BSN*00*35100*070101*1130; TD1*CNT79*3; TD3*TL*MOLU*5671238; REF*BM*BM3930; MEA*PD*G*1200*LB*0*0
+	CHECK(d.number == "35100");
+	CHECK(d.shipment.handling_unit_count == "3");
+	CHECK(d.shipment.transport_id == "5671238");
+	CHECK(d.shipment.bill_of_lading == "BM3930");
+	CHECK(d.shipment.gross_weight == "1200");
+	CHECK(d.shipment.gross_weight_unit == "LB");
+	CHECK(d.supplier.name == "SUPPLIER NAME"); // N1*SU*SUPPLIER NAME*92*1234567
+
+	// T HLs 2, 4, 8 and P HLs 6, 7 (below item HL 5, below T 4), 11, 12 (below item HL 10, below T 8)
+	REQUIRE(d.packages.size() == 7);
+	Strs ids;
+	for (auto &p : d.packages) {
+		ids.push_back(p.id);
+	}
+	CHECK(ids == Strs {"2", "4", "6", "7", "8", "11", "12"});
+	CHECK(Pack(d, "2")->parent_id.empty());
+	CHECK(Pack(d, "2")->level == "outer"); // a package alone is outer
+	CHECK(Pack(d, "4")->level == "outer");
+	CHECK(Pack(d, "6")->parent_id == "4"); // HL*6*5*P: HL 5 is an item, the pack above is T 4
+	CHECK(Pack(d, "6")->depth == "2");
+	CHECK(Pack(d, "6")->level == "inner");
+	CHECK(Pack(d, "6")->level_code == "P");
+	CHECK(Pack(d, "7")->parent_id == "4");
+	CHECK(Pack(d, "11")->parent_id == "8");
+	CHECK(Pack(d, "12")->parent_id == "8");
+
+	// SN1**1000*PC under HL 3 (T 2); SN1**176*PC under HL 5 with SN1**76*PC (HL 6) and SN1**100*PC (HL 7);
+	// SN1**100*PC under HL 9 (T 8); SN1**156*PC under HL 10 with SN1**100*PC (HL 11) and SN1**56*PC (HL 12)
+	REQUIRE(d.lines.size() == 6);
+	CHECK(d.lines[0].quantity == "1000");
+	CHECK(d.lines[0].unit == "H87"); // PC -> H87
+	CHECK(d.lines[0].unit_source == "PC");
+	CHECK(d.lines[0].package_id == "2");
+	CHECK(d.lines[0].item.buyer_item_id == "7389141G01"); // LIN**BP*7389141G01*ON*RG61372
+	CHECK(d.lines[0].order_reference == "RG61372");
+	CHECK(d.lines[1].item.buyer_item_id == "6500012G00");
+	CHECK(d.lines[1].quantity == "76");
+	CHECK(d.lines[1].package_id == "6");
+	CHECK(d.lines[1].package_path == Strs {"6", "4"});
+	CHECK(d.lines[1].unit == "H87");
+	CHECK(d.lines[2].item.buyer_item_id == "6500012G00");
+	CHECK(d.lines[2].quantity == "100");
+	CHECK(d.lines[2].package_id == "7");
+	CHECK(d.lines[3].quantity == "100"); // HL 9
+	CHECK(d.lines[3].package_id == "8");
+	CHECK(d.lines[4].quantity == "100");
+	CHECK(d.lines[4].package_id == "11");
+	CHECK(d.lines[5].quantity == "56");
+	CHECK(d.lines[5].package_id == "12");
+	CHECK(Sum(d, "6500012G00") == 176); // the item's own SN1: nothing lost, nothing added
+	CHECK(Sum(d, "7450013G00") == 156);
+	for (auto &l : d.lines) {
+		CHECK(l.package_ids.empty());
+	}
+	CHECK(Find(w, "map.value", "split") == nullptr);
+	CheckPackageTree(d);
+
+	// the second 856: S with two item HLs, no packs. SN1**234*PC and SN1**25*PC
+	auto &d2 = r.advices[1];
+	CHECK(d2.number == "02");
+	CHECK(d2.packages.empty());
+	REQUIRE(d2.lines.size() == 2);
+	CHECK(d2.lines[0].quantity == "234");
+	CHECK(d2.lines[0].package_id.empty());
+	CHECK(d2.lines[0].package_path.empty());
+	CHECK(d2.lines[0].ssccs.empty());
+	CHECK(d2.lines[1].quantity == "25");
+	CHECK(d2.lines[1].item.buyer_item_id == "8930212G01");
+}
+
+TEST_CASE("856 item above packs without their SN1 (hand-edited): the quantity is kept once, the packs are candidates",
+          "[despatch][x12]") {
+	// as above, but HL 6 and HL 7 have no SN1: the item's 176 cannot be split
+	auto r = MapFile("stupidedi/002001__SH856__fail__1_packs_without_sn1.edi", true);
+	REQUIRE(r.advices.size() == 2);
+	auto &d = r.advices[0];
+	auto &w = r.warnings[0];
+	REQUIRE(d.lines.size() == 5);
+	auto &l = d.lines[1];
+	CHECK(l.item.buyer_item_id == "6500012G00");
+	CHECK(l.quantity == "176");
+	CHECK(l.package_id.empty());
+	CHECK(l.package_ids == Strs {"6", "7"});
+	CHECK(l.package_path == Strs {"4"}); // the lowest common ancestor of the candidates: T 4
+	CHECK(l.ssccs.empty());
+	CHECK(Sum(d, "6500012G00") == 176);
+	auto *warning = Find(w, "map.value", "176");
+	REQUIRE(warning != nullptr);
+	CHECK(warning->message.find("6") != std::string::npos);
+	CHECK(warning->severity == Severity::Warning);
+	CHECK(Count(w, "map.value") >= 1);
+	CheckPackageTree(d);
+}
+
+TEST_CASE("856 stupidedi 004010 (S/O/I; its N1 swallows the O HL): the line is read, nothing crashes", "[despatch][x12]") {
+	// N1*SU*...~ ends with '~' not '$': N3, N4 and HL*2 are part of the N1 segment, HL*3*2*I has an unknown parent
+	auto r = MapFile("stupidedi/004010__SH856__fail__2.edi", true);
+	REQUIRE(r.advices.size() == 1);
+	auto &d = r.advices[0];
+	// BSN*00*861554*20180313*2130; DTM*011*20180620*2120; MEA*PD*G*3401*LB; TD3*TL**861554; TD5*B*2*MATL*SR
+	CHECK(d.number == "861554");
+	CHECK(d.issue_date == "2018-03-13");
+	CHECK(d.issue_time == "21:30");
+	CHECK(d.shipment.despatch_date == "2018-06-20");
+	CHECK(d.shipment.gross_weight == "3401");
+	CHECK(d.shipment.transport_id == "861554");
+	CHECK(d.shipment.carrier_id == "MATL");
+	CHECK(d.shipment.transport_mode == "SR");
+	// HL*3*2*I*0, LIN*1*BP*C0355UCAD8, SN1**40*PC, PID*F****GREY MET. PAINT
+	REQUIRE(d.lines.size() == 1);
+	CHECK(d.lines[0].quantity == "40");
+	CHECK(d.lines[0].unit == "H87");
+	CHECK(d.lines[0].unit_source == "PC");
+	CHECK(d.lines[0].order_line_id == "1");
+	CHECK(d.lines[0].item.buyer_item_id == "C0355UCAD8");
+	CHECK(d.lines[0].item.name == "GREY MET. PAINT");
+	CHECK(d.packages.empty());
+}
+
+TEST_CASE("856 hostile: a broad shallow ASN and a deep HL chain", "[despatch][x12][hostile]") {
+	auto asn = [](int packs) {
+		std::string s = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00501*000000001*0*P*>~"
+		                "GS*SH*S*R*20260101*0000*1*X*005010~ST*856*0001~BSN*00*N1*20260101*0000~HL*1**S~HL*2*1*O~PRF*PO1~";
+		int hl = 2;
+		for (int i = 0; i < packs; i++) {
+			s += "HL*" + std::to_string(hl + 1) + "*2*P~MAN*GM*340123456789012340~HL*" + std::to_string(hl + 2) + "*" +
+			     std::to_string(hl + 1) + "*I~SN1**1*EA~LIN**BP*A" + std::to_string(i) + "~";
+			hl += 2;
+		}
+		s += "CTT*" + std::to_string(hl) + "~SE*1*0001~GE*1*1~IEA*1*000000001~";
+		return s;
+	};
+	auto timed = [&](int packs, double &per_hl) {
+		auto bytes = asn(packs);
+		auto t0 = std::chrono::steady_clock::now();
+		auto r = MapBytes(bytes, true);
+		per_hl = edi_test::Seconds(t0) / packs;
+		REQUIRE(r.advices.size() == 1);
+		CHECK(r.advices[0].packages.size() == static_cast<size_t>(packs));
+		REQUIRE(r.advices[0].lines.size() == static_cast<size_t>(packs));
+		CHECK(r.advices[0].lines.back().package_id == std::to_string(2 * packs + 1));
+	};
+	double small = 0, mid = 0, big = 0;
+	timed(1000, small);
+	timed(10000, mid);
+	timed(100000, big);
+	CHECK(big * 100000 < edi_test::Budget(10.0));
+	CHECK(big < std::max(small, 1e-5) * 3); // no growth with the size: the time per HL stays within a factor of 3
+	(void)mid;
+
+	// a chain of 100 T HLs: the 99th is the deepest that is read, the 100th is refused and hangs from the root
+	std::string chain = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00501*000000001*0*P*>~"
+	                    "GS*SH*S*R*20260101*0000*1*X*005010~ST*856*0001~BSN*00*N2*20260101*0000~HL*1**S~";
+	for (int i = 2; i <= 101; i++) {
+		chain += "HL*" + std::to_string(i) + "*" + std::to_string(i - 1) + "*T~";
+	}
+	chain += "SE*1*0001~GE*1*1~IEA*1*000000001~";
+	auto r = MapBytes(chain, true);
+	REQUIRE(r.advices.size() == 1);
+	auto &d = r.advices[0];
+	REQUIRE(d.packages.size() == 100);
+	CHECK(d.packages[0].depth == "1"); // T 2 under the S HL is the outermost package
+	CHECK(d.packages[98].depth == "99");
+	CHECK(d.packages[99].depth == "1"); // HL 101 would be level 100 of the HL tree: refused, so it has no parent
+	CHECK(d.packages[99].parent_id.empty());
+}
+
+// ---- EDIFACT DESADV ------------------------------------------------------------------------------------------------
+
+TEST_CASE("DESADV apiome (synthetic, one level, SSCC with the 00 prefix): the ASN inbox story", "[despatch][edifact]") {
+	auto r = MapFile("apiome/03-typical-desadv-d01b.edi", false);
+	REQUIRE(r.advices.size() == 1);
+	auto &d = r.advices[0];
+	auto &w = r.warnings[0];
+	// BGM+351+DESADV-88120+9; DTM+137:202608160700:203; DTM+11:202608170900:203; RFF+ON:PO-0001
+	CHECK(d.type_code == "351");
+	CHECK(d.number == "DESADV-88120");
+	CHECK(d.issue_date == "2026-08-16");
+	CHECK(d.issue_time == "07:00");
+	CHECK(d.shipment.despatch_date == "2026-08-17");
+	CHECK(d.order_reference == "PO-0001");
+	// NAD+SU+SUPPLIER1::9 and NAD+ST+BUYER01WH1::9++Acme Retail Warehouse 1+Havenweg 12+Rotterdam++3011 XX+NL
+	REQUIRE(d.supplier.ids.size() == 1);
+	CHECK(d.supplier.ids[0].scheme == "0088"); // agency 9 is GS1
+	CHECK(d.supplier.ids[0].id == "SUPPLIER1");
+	CHECK(d.customer.name == "Acme Retail Warehouse 1");
+	REQUIRE(d.customer.address.lines.size() == 1);
+	CHECK(d.customer.address.lines[0] == "Havenweg 12");
+	CHECK(d.customer.address.city == "Rotterdam");
+	CHECK(d.customer.address.postcode == "3011 XX");
+	CHECK(d.customer.address.country == "NL");
+	// TDT+20+TRK-4471+3++CARRIER01::172
+	CHECK(d.shipment.transport_id == "TRK-4471");
+	CHECK(d.shipment.transport_mode == "3");
+	CHECK(d.shipment.carrier_id == "CARRIER01");
+	// CPS+1; PAC+3++201; MEA+PD+AAB+KGM:412.5; PCI+33E; GIN+BJ+00312345678900001234
+	REQUIRE(d.packages.size() == 1);
+	auto &p = d.packages[0];
+	CHECK(p.id == "1");
+	CHECK(p.parent_id.empty());
+	CHECK(p.depth == "1");
+	CHECK(p.level == "outer");
+	CHECK(p.level_code.empty());
+	CHECK(p.type_code == "201");
+	CHECK(p.count == "3"); // PAC 7224, as written
+	CHECK(p.gross_weight == "412.5");
+	CHECK(p.gross_weight_unit == "KGM");
+	CHECK(p.ssccs == Strs {"312345678900001234"});
+	const Severity info = Severity::Info, warning = Severity::Warning;
+	CHECK(Find(w, "map.value", "00", &info) != nullptr);          // the application identifier was dropped
+	CHECK(Find(w, "map.value", "check digit", &warning) != nullptr); // the check digit is 4, it should be 2
+	// LIN+1++WIDGET-001:BP; QTY+12:100; RFF+ON:PO-0001:1 and LIN+2++GADGET-007:BP; QTY+12:50; RFF+ON:PO-0001:2
+	REQUIRE(d.lines.size() == 2);
+	CHECK(d.lines[0].id == "1");
+	CHECK(d.lines[0].item.buyer_item_id == "WIDGET-001");
+	CHECK(d.lines[0].quantity == "100");
+	CHECK(d.lines[0].unit.empty()); // QTY without a unit
+	CHECK(d.lines[0].unit_source.empty());
+	CHECK(d.lines[0].order_reference == "PO-0001");
+	CHECK(d.lines[0].order_line_id == "1");
+	CHECK(d.lines[0].package_id == "1");
+	CHECK(d.lines[0].package_path == Strs {"1"});
+	CHECK(d.lines[0].ssccs == Strs {"312345678900001234"});
+	CHECK(d.lines[1].item.buyer_item_id == "GADGET-007");
+	CHECK(d.lines[1].quantity == "50");
+	CHECK(d.lines[1].order_line_id == "2");
+	CHECK(d.lines[1].ssccs == Strs {"312345678900001234"});
+	CheckPackageTree(d);
+}
+
+TEST_CASE("DESADV ediflow (synthetic, PAC+2 cartons, no SSCC)", "[despatch][edifact]") {
+	auto r = MapFile("ediflow/desadv.edi", false);
+	REQUIRE(r.advices.size() == 1);
+	auto &d = r.advices[0];
+	// BGM+351+ASN-2026-001+9; DTM+11:20260504:102; RFF+ON:PO-2026-001
+	CHECK(d.number == "ASN-2026-001");
+	CHECK(d.issue_date == "2026-05-03");
+	CHECK(d.shipment.despatch_date == "2026-05-04");
+	CHECK(d.order_reference == "PO-2026-001");
+	// NAD+BY+5412345000013::9++ACME Retail+...; NAD+SU+4012345000014::9++Best Supplier GmbH+...
+	CHECK(d.buyer.name == "ACME Retail");
+	REQUIRE(d.buyer.ids.size() == 1);
+	CHECK(d.buyer.ids[0].id == "5412345000013");
+	CHECK(d.supplier.name == "Best Supplier GmbH");
+	// TDT+20+TRUCK-001+30++DHL:160:ZZZ
+	CHECK(d.shipment.transport_id == "TRUCK-001");
+	CHECK(d.shipment.transport_mode == "30");
+	CHECK(d.shipment.carrier_id == "DHL");
+	// CPS+1; PAC+2++CT; MEA+AAE+AAB+KGM:25
+	REQUIRE(d.packages.size() == 1);
+	CHECK(d.packages[0].id == "1");
+	CHECK(d.packages[0].type_code == "CT");
+	CHECK(d.packages[0].count == "2");
+	CHECK(d.packages[0].gross_weight == "25");
+	CHECK(d.packages[0].gross_weight_unit == "KGM");
+	CHECK(d.packages[0].ssccs.empty());
+	// LIN+1++5412345111116:EN; PIA+5+WIDGET-A:SA; IMD+F++:::Premium Widget Type A; QTY+12:100:PCE
+	REQUIRE(d.lines.size() == 2);
+	CHECK(d.lines[0].item.standard_id.scheme == "0160");
+	CHECK(d.lines[0].item.standard_id.id == "5412345111116");
+	CHECK(d.lines[0].item.seller_item_id == "WIDGET-A");
+	CHECK(d.lines[0].item.name == "Premium Widget Type A");
+	CHECK(d.lines[0].quantity == "100");
+	CHECK(d.lines[0].unit == "PCE");
+	CHECK(d.lines[0].unit_source == "PCE");
+	CHECK(d.lines[0].package_id == "1");
+	CHECK(d.lines[0].ssccs.empty());
+	CHECK(d.lines[1].quantity == "50");
+	CHECK(d.lines[1].item.seller_item_id == "GADGET-B");
+	// QTY+12:2:PCE inside the PAC group and NAD+UC under the LINs have no column
+	CHECK(Find(r.warnings[0], "map.not_carried", "QTY") != nullptr);
+}
+
+TEST_CASE("DESADV pallet and cartons (hand-edited): the carton lines show the pallet's SSCC", "[despatch][edifact]") {
+	// CPS+1 PAC+1++201 GIN+BJ+340123456789012340 (a pallet); CPS+2+1 and CPS+3+1 PAC++CT (cartons) hold the LINs
+	auto r = MapFile("apiome/desadv_pallet_carton.edi", false);
+	REQUIRE(r.advices.size() == 1);
+	auto &d = r.advices[0];
+	REQUIRE(d.packages.size() == 3);
+	CHECK(d.packages[0].id == "1");
+	CHECK(d.packages[0].depth == "1");
+	CHECK(d.packages[0].level == "outer");
+	CHECK(d.packages[0].type_code == "201");
+	CHECK(d.packages[0].count == "1");
+	CHECK(d.packages[0].gross_weight == "230.5");
+	CHECK(d.packages[0].ssccs == Strs {"340123456789012340"});
+	CHECK(d.packages[1].id == "2");
+	CHECK(d.packages[1].parent_id == "1");
+	CHECK(d.packages[1].depth == "2");
+	CHECK(d.packages[1].level == "inner");
+	CHECK(d.packages[1].type_code == "CT");
+	CHECK(d.packages[1].count.empty()); // PAC++CT
+	CHECK(d.packages[1].ssccs.empty());
+	CHECK(d.packages[2].id == "3");
+	CHECK(d.packages[2].parent_id == "1");
+	// LIN+1 WIDGET-001 QTY+12:60 in CPS 2; LIN+1 WIDGET-001 QTY+12:40 and LIN+2 GADGET-007 QTY+12:50 in CPS 3
+	REQUIRE(d.lines.size() == 3);
+	CHECK(d.lines[0].quantity == "60");
+	CHECK(d.lines[0].package_id == "2");
+	CHECK(d.lines[0].package_path == Strs {"2", "1"});
+	CHECK(d.lines[1].quantity == "40");
+	CHECK(d.lines[1].package_id == "3");
+	CHECK(d.lines[2].quantity == "50");
+	CHECK(d.lines[2].package_id == "3");
+	CHECK(d.lines[2].item.buyer_item_id == "GADGET-007");
+	for (auto &l : d.lines) {
+		CHECK(l.ssccs == Strs {"340123456789012340"});
+		CHECK(l.package_ids.empty());
+	}
+	CHECK(Sum(d, "WIDGET-001") == 100);
+	CheckPackageTree(d);
+	CHECK(Find(r.warnings[0], "map.value", "check digit") == nullptr);
+}
+
+TEST_CASE("DESADV: a CPS with two PACs does not split the quantity", "[despatch][edifact]") {
+	auto r = MapBytes(Desadv({"BGM+351+D1+9", "CPS+1", "PAC+1++CT", "PAC+1++CT", "LIN+1++A:BP", "QTY+12:100:PCE", "CPS+2+1",
+	                          "PAC+1++CT", "LIN+2++B:BP", "QTY+12:7:PCE"}),
+	                  false);
+	REQUIRE(r.advices.size() == 1);
+	auto &d = r.advices[0];
+	auto &w = r.warnings[0];
+	REQUIRE(d.packages.size() == 3);
+	CHECK(d.packages[0].id == "1.1");
+	CHECK(d.packages[1].id == "1.2");
+	CHECK(d.packages[0].parent_id.empty());
+	CHECK(d.packages[1].parent_id.empty());
+	CHECK(d.packages[2].id == "2");
+	CHECK(d.packages[2].parent_id.empty()); // its parent CPS holds two packages: which one is not known
+	REQUIRE(d.lines.size() == 2);
+	CHECK(d.lines[0].quantity == "100"); // once, never multiplied or halved
+	CHECK(d.lines[0].package_id.empty());
+	CHECK(d.lines[0].package_ids == Strs {"1.1", "1.2"});
+	CHECK(d.lines[0].package_path.empty()); // the packages share no parent
+	CHECK(Sum(d, "A") == 100);
+	CHECK(d.lines[1].package_id == "2");
+	CHECK(d.lines[1].package_ids.empty());
+	CHECK(Find(w, "map.value", "100") != nullptr);
+	CHECK(Find(w, "map.value", "parent") != nullptr); // CPS 2's parent
+	CheckPackageTree(d);
+}
+
+TEST_CASE("DESADV: a CPS without PAC is structure only; lines under it use the package above", "[despatch][edifact]") {
+	auto r = MapBytes(Desadv({"BGM+351+D2+9", "CPS+1", "PAC+1++201", "PCI+33E", "GIN+BJ+340123456789012340", "CPS+2+1",
+	                          "LIN+1++A:BP", "QTY+12:5", "CPS+3+2", "PAC++CT", "LIN+2++B:BP", "QTY+12:6"}),
+	                  false);
+	REQUIRE(r.advices.size() == 1);
+	auto &d = r.advices[0];
+	REQUIRE(d.packages.size() == 2);
+	CHECK(d.packages[0].id == "1");
+	CHECK(d.packages[1].id == "3");
+	CHECK(d.packages[1].parent_id == "1"); // CPS 2 is not a package: the nearest one above is CPS 1
+	CHECK(d.packages[1].depth == "2");
+	REQUIRE(d.lines.size() == 2);
+	CHECK(d.lines[0].package_id == "1");
+	CHECK(d.lines[0].ssccs == Strs {"340123456789012340"});
+	CHECK(d.lines[1].package_id == "3");
+	CHECK(d.lines[1].package_path == Strs {"3", "1"});
+	CHECK(d.lines[1].ssccs == Strs {"340123456789012340"});
+	CheckPackageTree(d);
+}
+
+TEST_CASE("DESADV: GIN values and MAN marks: SSCCs, other marks, five identities per GIN", "[despatch][edifact]") {
+	auto r = MapBytes(Desadv({"BGM+351+D3+9", "CPS+1", "PAC+2++201", "PCI+33E",
+	                          "GIN+BJ+340123456789012340+00340123456789012340+34012345678901234+ABC", "GIN+AW+SERIAL-1",
+	                          "LIN+1++A:BP", "QTY+12:5"}),
+	                  false);
+	REQUIRE(r.advices.size() == 1);
+	auto &d = r.advices[0];
+	REQUIRE(d.packages.size() == 1);
+	// two SSCCs (the second after dropping 00), and the two values that are no SSCC with GIN AW
+	CHECK(d.packages[0].ssccs == Strs {"340123456789012340", "340123456789012340"});
+	REQUIRE(d.packages[0].other_marks.size() == 3);
+	CHECK(d.packages[0].other_marks[0].scheme == "BJ"); // 17 digits and letters: not SSCCs
+	CHECK(d.packages[0].other_marks[0].id == "34012345678901234");
+	CHECK(d.packages[0].other_marks[1].id == "ABC");
+	CHECK(d.packages[0].other_marks[2].scheme == "AW");
+	CHECK(d.packages[0].other_marks[2].id == "SERIAL-1");
+}
+
+// ---- UBL DespatchAdvice (Peppol BIS despatch advice 3; fetched, skipped when absent) ---------------------------------
+
+namespace {
+const std::string POACC = "test/data/external/peppol-poacc/Despatch Advice use cases/";
+
+bool MapPeppol(const std::string &name, DespatchAdvice &out, std::vector<Diagnostic> &warnings) {
+	bool found = false;
+	auto bytes = Slurp(POACC + name, &found);
+	if (!found) {
+		return false;
+	}
+	ParseContext ctx;
+	auto doc = ParseXml(ByteView(bytes), ctx);
+	out = MapUblDespatchAdvice(doc, warnings);
+	return true;
+}
+} // namespace
+
+TEST_CASE("UBL DespatchAdvice UC3: two lines share one THU (deduplicated), two more share another", "[despatch][ubl]") {
+	DespatchAdvice d;
+	std::vector<Diagnostic> w;
+	if (!MapPeppol("DespatchAdvice-BIS3_UseCase3.xml", d, w)) {
+		SUCCEED("external fixture missing");
+		return;
+	}
+	// cbc:CustomizationID, ProfileID, ID, IssueDate, IssueTime, Note
+	CHECK(d.specification_id == "urn:fdc:peppol.eu:poacc:trns:despatch_advice:3");
+	CHECK(d.business_process == "urn:fdc:peppol.eu:poacc:bis:despatch_advice:3");
+	CHECK(d.number == "1238");
+	CHECK(d.issue_date == "2019-03-15");
+	CHECK(d.issue_time == "08:00:00");
+	REQUIRE(d.notes.size() == 1);
+	CHECK(d.notes[0].text == "Goods are not to be left unattended");
+	CHECK(d.order_reference == "4321");
+	// DespatchSupplierParty: PartyLegalEntity Consortial (PartyName is commented out), EndpointID 0088 7385000000124
+	CHECK(d.supplier.name == "Consortial");
+	REQUIRE(d.supplier.ids.size() == 1);
+	CHECK(d.supplier.ids[0].scheme == "0088");
+	CHECK(d.supplier.ids[0].id == "7385000000124");
+	CHECK(d.supplier.address.lines == Strs {"Sellerstreet"});
+	CHECK(d.supplier.address.city == "Sstaden");
+	CHECK(d.supplier.address.postcode == "12355");
+	CHECK(d.supplier.address.country == "SE");
+	CHECK(d.supplier.contact.name == "John");
+	CHECK(d.supplier.contact.phone == "123456789");
+	CHECK(d.supplier.contact.email == "John@Sseler.se");
+	CHECK(d.customer.name == "IYT Corporation");
+	CHECK(d.buyer.name == "K\xC3\xB6paren"); // Köparen
+	// Shipment: ID, GrossWeightMeasure, CarrierParty, EstimatedDeliveryPeriod, ActualDespatchDate
+	CHECK(d.shipment.id == "57098761234567890");
+	CHECK(d.shipment.gross_weight == "23.00");
+	CHECK(d.shipment.gross_weight_unit == "KGM");
+	CHECK(d.shipment.carrier_name == "Swift and Sure Freight Co Ltd");
+	CHECK(d.shipment.estimated_delivery.start_date == "2019-03-15");
+	CHECK(d.shipment.estimated_delivery.end_date == "2019-03-16");
+	CHECK(d.shipment.despatch_date == "2019-03-13");
+
+	// THU 340123450000000014 (lines 1 and 2) and 354123450000000106 (lines 3 and 4), both type OE
+	REQUIRE(d.packages.size() == 2);
+	CHECK(d.packages[0].id == "340123450000000014");
+	CHECK(d.packages[0].type_code == "OE");
+	CHECK(d.packages[0].level_code == "THU");
+	CHECK(d.packages[0].depth == "1");
+	CHECK(d.packages[0].level == "outer");
+	CHECK(d.packages[0].ssccs == Strs {"340123450000000014"});
+	CHECK(d.packages[0].gross_weight == "10.00"); // MeasurementDimension AAB of the first THU element (the second says 7.00)
+	CHECK(d.packages[0].gross_weight_unit == "KGM");
+	CHECK(d.packages[1].id == "354123450000000106");
+	CHECK(d.packages[1].ssccs == Strs {"354123450000000106"});
+	// DeliveredQuantity unitCode="EA": 10, 23, 500, 12
+	REQUIRE(d.lines.size() == 4);
+	const char *quantities[] = {"10", "23", "500", "12"};
+	for (size_t i = 0; i < 4; i++) {
+		CHECK(d.lines[i].id == std::to_string(i + 1));
+		CHECK(d.lines[i].quantity == quantities[i]);
+		CHECK(d.lines[i].unit == "EA");
+		CHECK(d.lines[i].unit_source == "EA");
+		CHECK(d.lines[i].order_reference == "4321");
+		CHECK(d.lines[i].order_line_id == std::to_string(i + 1));
+		CHECK(d.lines[i].package_id == d.packages[i < 2 ? 0 : 1].id);
+		CHECK(d.lines[i].ssccs == d.packages[i < 2 ? 0 : 1].ssccs);
+		CHECK(d.lines[i].package_path == Strs {d.packages[i < 2 ? 0 : 1].id});
+	}
+	CHECK(d.lines[0].item.name == "Wondercure medicare kit");
+	CHECK(d.lines[0].item.standard_id.scheme == "0160");
+	CHECK(d.lines[0].item.standard_id.id == "05702938473625");
+	// ItemInstance: SerialID 1234567, LotNumberID 898A123, ExpiryDate 2021-07-01
+	REQUIRE(d.lines[0].instances.size() == 1);
+	CHECK(d.lines[0].instances[0].serial == "1234567");
+	CHECK(d.lines[0].instances[0].lot == "898A123");
+	CHECK(d.lines[0].instances[0].expiry_date == "2021-07-01");
+	CHECK(d.lines[3].instances.empty());
+	// 34012345000000001 + check digit 4: the digit should be 7
+	CHECK(Find(w, "map.value", "340123450000000014") != nullptr);
+	CHECK(Find(w, "map.value", "354123450000000106") == nullptr); // valid
+	CheckPackageTree(d);
+}
+
+TEST_CASE("UBL DespatchAdvice UC5: one THU id with two type codes is one package; tracking, mode and carrier", "[despatch][ubl]") {
+	DespatchAdvice d;
+	std::vector<Diagnostic> w;
+	if (!MapPeppol("DespatchAdvice-BIS3_UseCase5.xml", d, w)) {
+		SUCCEED("external fixture missing");
+		return;
+	}
+	// THU 173111000000000013 under lines 1 (BX) and 2 (PA); 3A: ...020; 3B: ...037; 4: ...044
+	Strs ids;
+	for (auto &p : d.packages) {
+		ids.push_back(p.id);
+	}
+	CHECK(ids == Strs {"173111000000000013", "173111000000000020", "173111000000000037", "173111000000000044"});
+	REQUIRE(d.packages.size() == 4);
+	CHECK(d.packages[0].type_code == "BX"); // the first element wins
+	REQUIRE(d.lines.size() == 5);
+	CHECK(d.lines[2].id == "3A");
+	CHECK(d.lines[2].quantity == "3.0");
+	CHECK(d.lines[2].unit == "KGM");
+	CHECK(d.lines[2].package_id == "173111000000000020");
+	CHECK(d.lines[3].id == "3B");
+	CHECK(d.lines[3].quantity == "0.975");
+	// Delivery/TrackingID, ShipmentStage/TransportModeCode, CarrierParty
+	CHECK(d.shipment.tracking_id == "1178298510DK");
+	CHECK(d.shipment.transport_mode == "2");
+	CHECK(d.shipment.carrier_name == "Danske post");
+	CHECK(d.shipment.carrier_id == "5541277710");
+	// the sum over the lines of the first article equals the source: 23 + 6
+	CheckPackageTree(d);
+}
+
+TEST_CASE("UBL DespatchAdvice: a line with two THUs keeps its quantity once", "[despatch][ubl]") {
+	const std::string xml =
+	    "<?xml version=\"1.0\"?><DespatchAdvice xmlns=\"urn:oasis:names:specification:ubl:schema:xsd:DespatchAdvice-2\" "
+	    "xmlns:cac=\"urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2\" "
+	    "xmlns:cbc=\"urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2\">"
+	    "<cbc:ID>X1</cbc:ID><cbc:IssueDate>2026-01-02</cbc:IssueDate>"
+	    "<cac:DespatchLine><cbc:ID>1</cbc:ID><cbc:DeliveredQuantity unitCode=\"C62\">10</cbc:DeliveredQuantity>"
+	    "<cac:Item><cbc:Name>N</cbc:Name><cac:BuyersItemIdentification><cbc:ID>ART</cbc:ID></cac:BuyersItemIdentification></cac:Item>"
+	    "<cac:Shipment><cbc:ID>NA</cbc:ID>"
+	    "<cac:TransportHandlingUnit><cbc:ID>340123456789012340</cbc:ID></cac:TransportHandlingUnit>"
+	    "<cac:TransportHandlingUnit><cbc:ID>PALLET-2</cbc:ID></cac:TransportHandlingUnit></cac:Shipment></cac:DespatchLine>"
+	    "<cac:DespatchLine><cbc:ID>2</cbc:ID><cbc:DeliveredQuantity unitCode=\"C62\">4</cbc:DeliveredQuantity>"
+	    "<cac:Item><cbc:Name>M</cbc:Name><cac:BuyersItemIdentification><cbc:ID>ART2</cbc:ID></cac:BuyersItemIdentification></cac:Item>"
+	    "<cac:Shipment><cbc:ID>NA</cbc:ID><cac:TransportHandlingUnit/></cac:Shipment></cac:DespatchLine>"
+	    "</DespatchAdvice>";
+	ParseContext ctx;
+	auto doc = ParseXml(ByteView(xml), ctx);
+	std::vector<Diagnostic> w;
+	auto d = MapUblDespatchAdvice(doc, w);
+	REQUIRE(d.lines.size() == 2);
+	CHECK(d.lines[0].quantity == "10"); // once
+	CHECK(d.lines[0].package_id.empty());
+	CHECK(d.lines[0].package_ids == Strs {"340123456789012340", "PALLET-2"});
+	CHECK(Sum(d, "ART") == 10);
+	CHECK(Find(w, "map.value", "10") != nullptr);
+	// a THU without an ID is THU1; PALLET-2 is no SSCC and stays a mark
+	REQUIRE(d.packages.size() == 3);
+	CHECK(d.packages[2].id == "THU1");
+	CHECK(d.lines[1].package_id == "THU1");
+	CHECK(d.packages[0].ssccs == Strs {"340123456789012340"});
+	REQUIRE(d.packages[1].other_marks.size() == 1);
+	CHECK(d.packages[1].other_marks[0].id == "PALLET-2");
+}
+
+TEST_CASE("Every EDI and UBL ASN keeps the sum of its quantities", "[despatch]") {
+	auto sum = [](const DespatchAdvice &d) {
+		double s = 0;
+		for (auto &l : d.lines) {
+			s += std::stod(l.quantity);
+		}
+		return s;
+	};
+	auto a = MapFile("lailarallc/856_clean.edi", true);
+	auto b = MapFile("lailarallc/856_pallet_only_sscc.x12", true);
+	auto c = MapFile("apiome/03-typical-desadv-d01b.edi", false);
+	auto e = MapFile("ediflow/desadv.edi", false);
+	REQUIRE(a.advices.size() == 1);
+	REQUIRE(b.advices.size() == 1);
+	REQUIRE(c.advices.size() == 1);
+	REQUIRE(e.advices.size() == 1);
+	CHECK(sum(a.advices[0]) == 156);
+	CHECK(sum(b.advices[0]) == 156);
+	CHECK(sum(c.advices[0]) == 150);
+	CHECK(sum(e.advices[0]) == 150);
+}

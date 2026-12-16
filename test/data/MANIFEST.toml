@@ -4262,6 +4262,20 @@ url = "https://raw.githubusercontent.com/kputnam/stupidedi/6ba837e6afabcb560885c
 sha256 = "917e38d21f570c5fdfb94b7b20632481b19863e26939c20abdf893e8d651c1cb"
 bytes = 564
 
+[[file]]
+source = "stupidedi"
+path = "002001__SH856__fail__1.edi"
+url = "https://raw.githubusercontent.com/kputnam/stupidedi/6ba837e6afabcb560885c14fc8307529985e337f/spec/fixtures/002001/SH856/fail/1.edi"
+sha256 = "60453a2619aed6ce96fcd4565722ca681e7664a25b45b9e2e55dede768f26052"
+bytes = 1233
+
+[[file]]
+source = "stupidedi"
+path = "004010__SH856__fail__2.edi"
+url = "https://raw.githubusercontent.com/kputnam/stupidedi/6ba837e6afabcb560885c14fc8307529985e337f/spec/fixtures/004010/SH856/fail/2.edi"
+sha256 = "b86c0f4f545971abafb4736f9211ff9ef9351f16b656b6adfd72353400713e38"
+bytes = 703
+
 [source.edinet]
 repo = "indice-co/EDI.Net"
 commit = "4c3bd14fd385a1ad8e8f650f09c0f39da7e3c5ab"
@@ -4295,3 +4309,68 @@ path = "x12.810a.edi"
 url = "https://raw.githubusercontent.com/indice-co/EDI.Net/4c3bd14fd385a1ad8e8f650f09c0f39da7e3c5ab/test/indice.Edi.Tests/Samples/x12.810a.edi"
 sha256 = "57c80833d26032d0284b26030706c084ed90c142a1f995926cbd64f6ebcc1f00"
 bytes = 2255
+
+# ADR 0008 (E2) fixtures. apiome: a synthetic DESADV D.01B sample from the project's UI examples.
+# Hand-edited derivatives (desadv_pallet_carton.edi, 856_pallet_only_sscc.x12, ...packs_without_sn1.edi) are not
+# upstream files: they are not listed here, see the README.md next to them.
+[source.apiome]
+repo = "apiome/apiome"
+commit = "5d81b464375bb41755787a107b189498e65b702e"
+licence = "Apache-2.0"
+mode = "commit"
+
+[[file]]
+source = "apiome"
+path = "LICENSE"
+url = "https://raw.githubusercontent.com/apiome/apiome/5d81b464375bb41755787a107b189498e65b702e/LICENSE"
+sha256 = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+bytes = 11357
+
+[[file]]
+source = "apiome"
+path = "03-typical-desadv-d01b.edi"
+url = "https://raw.githubusercontent.com/apiome/apiome/5d81b464375bb41755787a107b189498e65b702e/apiome-ui/examples/edifact/03-typical-desadv-d01b.edi"
+sha256 = "6ee0901edcd53682a21e19df4a3aefb353b56300d652cda61bc7580de93022bd"
+bytes = 527
+
+# ediflow: a synthetic EANCOM DESADV (PAC+2, no SSCC) from the CLI examples.
+[source.ediflow]
+repo = "ediflow-lib/core"
+commit = "bf59d5b697df3c043dc90affaf211745c4cd635f"
+licence = "MIT"
+mode = "commit"
+
+[[file]]
+source = "ediflow"
+path = "LICENSE"
+url = "https://raw.githubusercontent.com/ediflow-lib/core/bf59d5b697df3c043dc90affaf211745c4cd635f/LICENSE"
+sha256 = "551547830cd91c914b0e4c9dc21e49fcc46071def68cda5bfc2d8141cb1ee8d3"
+bytes = 1068
+
+[[file]]
+source = "ediflow"
+path = "desadv.edi"
+url = "https://raw.githubusercontent.com/ediflow-lib/core/bf59d5b697df3c043dc90affaf211745c4cd635f/examples/cli/eancom/parse/input/desadv.edi"
+sha256 = "9a28a287d865fefe6326bd10551bf3a0bf0004d3f72f9a9a70372cdd193d45d4"
+bytes = 640
+
+# lailarallc: a synthetic Walmart 856 (MAN GM on the P HLs, no T) from edi-preflight's samples.
+[source.lailarallc]
+repo = "lailarallc/edi-preflight"
+commit = "8f2dabccda29451d2ee566e685e344120f16dbc7"
+licence = "MIT"
+mode = "commit"
+
+[[file]]
+source = "lailarallc"
+path = "LICENSE"
+url = "https://raw.githubusercontent.com/lailarallc/edi-preflight/8f2dabccda29451d2ee566e685e344120f16dbc7/LICENSE"
+sha256 = "95b72a0262cb098de83d3986452cd6218eb5fba81326300eeed3ddc4dab9e0b9"
+bytes = 1065
+
+[[file]]
+source = "lailarallc"
+path = "856_clean.edi"
+url = "https://raw.githubusercontent.com/lailarallc/edi-preflight/8f2dabccda29451d2ee566e685e344120f16dbc7/samples/walmart/856_clean.edi"
+sha256 = "47ee8b791f0f335943c6abe80b4402a48ec067c0e9ab58b44f9ca0ddfa718adb"
+bytes = 1043
