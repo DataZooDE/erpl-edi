@@ -203,8 +203,15 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 		if (out.invoice && options.document_json) {
 			out.document_json = InvoiceToJson(*out.invoice);
 		}
+	} else if (auto mapper = FindMapper(d.document_class, d.syntax)) {
+		if (mapper->xml) { // the other classes, by (class, syntax) (ADR 0008, decision 2)
+			out.model = std::make_shared<const ClassModel>(mapper->xml(doc, out.warnings));
+			if (options.document_json) {
+				out.document_json = ClassToJson(d.document_class, *out.model);
+			}
+		}
 	}
-	if (!out.invoice && !d.document_class.empty()) {
+	if (!out.invoice && !out.model && !d.document_class.empty()) {
 		Diagnostic w;
 		w.kind = DiagKind::Mapping;
 		w.severity = Severity::Info;
@@ -216,21 +223,19 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 	return out;
 }
 
-//! The canonical class of an EDI message type (UNH 0065 / ST01); "" for types without one.
-std::string MessageClass(const std::string &type) {
-	static const std::pair<const char *, const char *> CLASSES[] = {
-	    {"INVOIC", "invoice"},          {"810", "invoice"},           {"ORDERS", "order"},
-	    {"850", "order"},               {"ORDRSP", "order_response"}, {"855", "order_response"},
-	    {"ORDCHG", "order_change"},     {"860", "order_change"},      {"DESADV", "despatch_advice"},
-	    {"856", "despatch_advice"},     {"RECADV", "receiving_advice"}, {"861", "receiving_advice"},
-	    {"DELFOR", "delivery_schedule"}, {"DELJIT", "delivery_schedule"}, {"830", "delivery_schedule"},
-	    {"862", "delivery_schedule"}};
-	for (auto &c : CLASSES) {
-		if (type == c.first) {
-			return c.second;
+//! A message type with a mapper for its class and syntax that is not parked by name (ADR 0008, Scope).
+bool Mapped(const std::string &cls, const std::string &type, bool x12) {
+	auto mapper = FindMapper(cls, x12 ? "x12" : "edifact");
+	if (!mapper || !mapper->edi) {
+		return false;
+	}
+	auto info = FindClass(cls);
+	for (auto t : info->parked_types) {
+		if (type == t) {
+			return false;
 		}
 	}
-	return std::string();
+	return true;
 }
 
 //! One row per message, across all interchanges (ADR 0006, decisions 6 and 8). Interchange warnings (UNZ count,
@@ -254,7 +259,7 @@ std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const Par
 			d.container = "edi";
 			d.version = m.version;
 			d.profile = m.association;
-			d.document_class = MessageClass(m.type);
+			d.document_class = EdiClass(m.type);
 			d.root = m.type; // the message type (INVOIC, 810): what the root element is for XML
 			doc.warnings = ic.warnings;
 			doc.warnings.insert(doc.warnings.end(), m.warnings.begin(), m.warnings.end());
@@ -283,6 +288,14 @@ std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const Par
 				doc.warnings.insert(doc.warnings.end(), mapped.begin(), mapped.end());
 				if (options.document_json) {
 					doc.document_json = InvoiceToJson(*doc.invoice);
+				}
+			} else if (options.map && Mapped(d.document_class, m.type, x12)) {
+				std::vector<Diagnostic> mapped; // as for the invoice: its own capped list
+				auto mapper = FindMapper(d.document_class, d.syntax);
+				doc.model = std::make_shared<const ClassModel>(mapper->edi(ic, m, mapped));
+				doc.warnings.insert(doc.warnings.end(), mapped.begin(), mapped.end());
+				if (options.document_json) {
+					doc.document_json = ClassToJson(d.document_class, *doc.model);
 				}
 			} else if (options.map) {
 				Diagnostic w;
