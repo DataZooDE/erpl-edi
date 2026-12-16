@@ -462,3 +462,88 @@ fn guideline_id_of_another_profile_is_internal() {
         assert!(e.message.contains("GuidelineID"), "{}", e.message);
     }
 }
+
+// ------------------------------------------------------------------------------------------------ SVG bombs ----
+
+fn hostile_zugferd(name: &str) -> Vec<u8> {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/data/hostile/zugferd").join(name);
+    std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+/// A single-colour 1-bit PNG of w x h px, streamed row by row (40000 x 40000 is 281 KB compressed, 6.4 GB as RGBA).
+fn png_1bit(w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+    let mut enc = png::Encoder::new(&mut out, w, h);
+    enc.set_color(png::ColorType::Grayscale);
+    enc.set_depth(png::BitDepth::One);
+    enc.set_compression(png::Compression::High);
+    let mut wr = enc.write_header().unwrap();
+    let mut s = wr.stream_writer().unwrap();
+    let row = vec![0xFFu8; w.div_ceil(8) as usize];
+    for _ in 0..h {
+        std::io::Write::write_all(&mut s, &row).unwrap();
+    }
+    s.finish().unwrap();
+    }
+    out
+}
+
+fn b64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity(b.len() * 4 / 3 + 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            s.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    s
+}
+
+fn svg_with_image(mime: &str, data: &[u8]) -> Vec<u8> {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40"><image width="100" height="40" href="data:{mime};base64,{}"/></svg>"#,
+        b64(data)
+    )
+    .into_bytes()
+}
+
+/// Measured before the fix (rust/NOTES-w2.md, F3): the PNG bomb rendered in-process with 1.5 GB RSS, the marker
+/// fan-out aborted the process at 6 GB, the <use> fan-out was usvg's own node limit reported as write.internal.
+#[test]
+fn svg_logo_bombs_are_limits_and_the_process_carries_on() {
+    let bomb = png_1bit(40000, 40000);
+    let bomb_svg = svg_with_image("image/png", &bomb);
+    // A plain SVG of 100 000 rects (5 levels of 10 <use>) inside an <image>, used 20 times: 2 000 000 nodes.
+    let mut fan = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10"><defs><rect id="l0" width="0.01" height="0.01"/>"#);
+    for i in 1..=5 {
+        fan.push_str(&format!(r#"<g id="l{i}">{}</g>"#, (0..10).map(|_| format!(r##"<use xlink:href="#l{}"/>"##, i - 1)).collect::<String>()));
+    }
+    fan.push_str(r##"</defs><use xlink:href="#l5"/></svg>"##);
+    let nested_use = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="40"><defs><image id="im" width="100" height="40" href="data:image/svg+xml;base64,{}"/></defs>{}</svg>"##,
+        b64(fan.as_bytes()),
+        r##"<use xlink:href="#im"/>"##.repeat(20)
+    );
+    for (name, svg) in [
+        ("data: PNG 40000 x 40000", bomb_svg.clone()),
+        ("data: SVG holding the PNG bomb", svg_with_image("image/svg+xml", &bomb_svg)),
+        ("10 levels of 10 <use>", hostile_zugferd("svg_use_fanout_1e10.svg")),
+        ("marker on 2000 vertices x 10 000 nodes", hostile_zugferd("svg_marker_fanout_2e7.svg")),
+        ("nested SVG of 100 000 nodes used 20 times", nested_use.into_bytes()),
+    ] {
+        let t0 = std::time::Instant::now();
+        let e = with_logo(&svg, "svg").unwrap_err();
+        assert_eq!((e.status, e.rule.as_str(), e.location.as_str()), (1, "write.limit", "logo"), "{name}: {e:?}");
+        eprintln!("{name}: {:?} {}", t0.elapsed(), e.message);
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5), "{name}: took {:?}", t0.elapsed());
+    }
+    // A normal invoice with a normal SVG logo (embedded small PNG and a few <use>) renders afterwards.
+    let ok = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="80"><defs><rect id="r" width="20" height="20" fill="#1F4E79"/></defs><use xlink:href="#r"/><use xlink:href="#r" x="30"/><image x="60" width="40" height="20" href="data:image/png;base64,{}"/></svg>"##,
+        b64(&png(40, 20))
+    );
+    with_logo(ok.as_bytes(), "svg").unwrap_or_else(|e| panic!("{e:?}"));
+    render(&xml_for("en16931"), &json("full.json"), "{}");
+}

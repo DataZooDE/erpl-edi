@@ -19,6 +19,10 @@ sha2.workspace = true
 ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 roxmltree = "0.21"
+# Both already in the tree through typst (usvg) and usvg (data-url): the SVG logo check parses exactly as the
+# renderer will, and decodes data: URLs with the same code.
+usvg = { version = "=0.47.0", default-features = false }
+data-url = "=0.3.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -29,3 +33,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 [build-dependencies]
 sha2.workspace = true
 zstd = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+# Streams the 40000 x 40000 1-bit PNG of the SVG bomb tests (already in the tree through image).
+png = "0.18"
