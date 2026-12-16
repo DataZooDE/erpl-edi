@@ -686,7 +686,7 @@ TEST_CASE("write cii: every sample file survives read -> write -> read", "[write
 			}
 			Invoice back;
 			try {
-				back = ReadBack(w.xml);
+				back = ReadBack(w.payload);
 			} catch (const std::exception &e) {
 				failures.push_back(label + ": the output does not parse or map: " + e.what());
 				continue;
@@ -731,7 +731,7 @@ TEST_CASE("write cii: every sample file survives read -> write -> read", "[write
 				                   FirstDiff(want, got));
 			}
 			if (check_xsd) {
-				auto v = Violations(w.xml);
+				auto v = Violations(w.payload);
 				if (!v.empty()) {
 					failures.push_back(label + ": schema violations:" + v);
 				}
@@ -806,8 +806,8 @@ TEST_CASE("write cii: header, context and a plain invoice", "[write][cii]") {
 	inv.buyer_reference = "04011000-12345-34";
 	auto w = WriteCii(inv, false);
 	CHECK(w.dropped.empty());
-	CHECK(w.xml.rfind("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n", 0) == 0);
-	auto d = Parse(w.xml);
+	CHECK(w.payload.rfind("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n", 0) == 0);
+	auto d = Parse(w.payload);
 	CHECK(d.root.name == "CrossIndustryInvoice");
 	CHECK(d.root.ns == ns::CII_RSM);
 	CHECK(At(d, "rsm:ExchangedDocumentContext/ram:GuidelineSpecifiedDocumentContextParameter/ram:ID") ==
@@ -845,7 +845,7 @@ TEST_CASE("write cii: header, context and a plain invoice", "[write][cii]") {
 	CHECK(Children(d, SET) == "InvoiceCurrencyCode,ApplicableTradeTax,SpecifiedTradeSettlementHeaderMonetarySummation");
 	CHECK(Children(d, LI1) == "AssociatedDocumentLineDocument,SpecifiedTradeProduct,SpecifiedLineTradeAgreement,"
 	                          "SpecifiedLineTradeDelivery,SpecifiedLineTradeSettlement");
-	CHECK(Violations(w.xml) == "");
+	CHECK(Violations(w.payload) == "");
 }
 
 TEST_CASE("write cii: a credit note is the same root with positive amounts", "[write][cii]") {
@@ -853,7 +853,7 @@ TEST_CASE("write cii: a credit note is the same root with positive amounts", "[w
 	inv.type_code = "381";
 	auto w = WriteCii(inv, false);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	CHECK(d.root.name == "CrossIndustryInvoice"); // CII has one root; the type code carries the credit note
 	CHECK(At(d, "rsm:ExchangedDocument/ram:TypeCode") == "381");
 	CHECK(At(d, SUM + "ram:LineTotalAmount") == "100.00");
@@ -867,7 +867,7 @@ TEST_CASE("write cii: a credit note is the same root with positive amounts", "[w
 	inv.type_code = "380";
 	inv.lines[0].quantity = "-2";
 	inv.lines[0].net_amount = "-100.00";
-	auto d2 = Parse(WriteCii(inv, false).xml);
+	auto d2 = Parse(WriteCii(inv, false).payload);
 	CHECK(At(d2, LI1 + "ram:SpecifiedLineTradeDelivery/ram:BilledQuantity") == "-2");
 	CHECK(At(d2, LI1 + "ram:SpecifiedLineTradeSettlement/ram:SpecifiedTradeSettlementLineMonetarySummation/"
 	                    "ram:LineTotalAmount") == "-100.00");
@@ -883,7 +883,7 @@ TEST_CASE("write cii: only the tax total carries a currency, a tax currency adds
 	inv.totals.charges = "2.00";
 	auto w = WriteCii(inv, false);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	CHECK(At(d, SET + "ram:TaxCurrencyCode") == "USD");
 	CHECK(At(d, SET + "ram:InvoiceCurrencyCode") == "EUR");
 	CHECK(Count(d, SUM + "ram:TaxTotalAmount") == 2);
@@ -906,12 +906,12 @@ TEST_CASE("write cii: only the tax total carries a currency, a tax currency adds
 	CHECK(Children(d, SUM) == "LineTotalAmount,ChargeTotalAmount,AllowanceTotalAmount,TaxBasisTotalAmount,"
 	                          "TaxTotalAmount,TaxTotalAmount,RoundingAmount,GrandTotalAmount,TotalPrepaidAmount,"
 	                          "DuePayableAmount");
-	CHECK(Violations(w.xml) == "");
+	CHECK(Violations(w.payload) == "");
 	// the second total cannot be told from the first without a tax currency of its own: reported, not written
 	inv.tax_currency.clear();
 	auto w2 = WriteCii(inv, false);
 	CHECK(Sorted(w2.dropped) == "totals.tax_in_tax_currency");
-	CHECK(Count(Parse(w2.xml), SUM + "ram:TaxTotalAmount") == 1);
+	CHECK(Count(Parse(w2.payload), SUM + "ram:TaxTotalAmount") == 1);
 	inv.tax_currency = "EUR"; // the same currency as the invoice: the reader would read it as the invoice's tax total
 	CHECK(Sorted(WriteCii(inv, false).dropped) == "totals.tax_in_tax_currency");
 }
@@ -927,7 +927,7 @@ TEST_CASE("write cii: payment means - credit transfer with two accounts", "[writ
 	inv.due_date = "2026-02-14";
 	auto w = WriteCii(inv, false);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	const std::string PM = SET + "ram:SpecifiedTradeSettlementPaymentMeans";
 	CHECK(At(d, SET + "ram:PaymentReference") == "RF18 5390 0754 7034");
 	CHECK(Count(d, PM) == 2);
@@ -951,7 +951,7 @@ TEST_CASE("write cii: payment means - credit transfer with two accounts", "[writ
 	CHECK(Children(d, SET) ==
 	      "PaymentReference,InvoiceCurrencyCode,SpecifiedTradeSettlementPaymentMeans,SpecifiedTradeSettlementPaymentMeans,"
 	      "ApplicableTradeTax,SpecifiedTradePaymentTerms,SpecifiedTradeSettlementHeaderMonetarySummation");
-	CHECK(Violations(w.xml) == "");
+	CHECK(Violations(w.payload) == "");
 }
 
 TEST_CASE("write cii: payment means - card and direct debit", "[write][cii]") {
@@ -959,7 +959,7 @@ TEST_CASE("write cii: payment means - card and direct debit", "[write][cii]") {
 	inv.payment.means_code = "48";
 	inv.payment.card_number = "1234";
 	inv.payment.card_holder = "Erika Mustermann";
-	auto d = Parse(WriteCii(inv, false).xml);
+	auto d = Parse(WriteCii(inv, false).payload);
 	const std::string PM = SET + "ram:SpecifiedTradeSettlementPaymentMeans[1]/";
 	CHECK(Count(d, SET + "ram:SpecifiedTradeSettlementPaymentMeans") == 1);
 	CHECK(At(d, PM + "ram:TypeCode") == "48");
@@ -974,14 +974,14 @@ TEST_CASE("write cii: payment means - card and direct debit", "[write][cii]") {
 	dd.payment.debtor_account = "DE89370400440532013000";
 	auto w = WriteCii(dd, false);
 	CHECK(w.dropped.empty());
-	auto d2 = Parse(w.xml);
+	auto d2 = Parse(w.payload);
 	CHECK(At(d2, SET + "ram:CreditorReferenceID") == "DE98ZZZ09999999999");
 	CHECK(At(d2, SET + "ram:SpecifiedTradePaymentTerms/ram:DirectDebitMandateID") == "MANDATE-77");
 	CHECK(At(d2, SET + "ram:SpecifiedTradeSettlementPaymentMeans/ram:TypeCode") == "59");
 	CHECK(At(d2, SET + "ram:SpecifiedTradeSettlementPaymentMeans/ram:PayerPartyDebtorFinancialAccount/ram:IBANID") ==
 	      "DE89370400440532013000");
 	CHECK(Children(d2, SET + "ram:SpecifiedTradeSettlementPaymentMeans") == "TypeCode,PayerPartyDebtorFinancialAccount");
-	CHECK(Violations(w.xml) == "");
+	CHECK(Violations(w.payload) == "");
 }
 
 TEST_CASE("write cii: allowances and charges, at header and line", "[write][cii]") {
@@ -1012,7 +1012,7 @@ TEST_CASE("write cii: allowances and charges, at header and line", "[write][cii]
 	inv.lines[0].allowances_charges = {la, lc};
 	auto w = WriteCii(inv, false);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	const std::string AC = SET + "ram:SpecifiedTradeAllowanceCharge";
 	CHECK(Count(d, AC) == 2);
 	CHECK(At(d, AC + "[1]/ram:ChargeIndicator/udt:Indicator") == "false");
@@ -1046,7 +1046,7 @@ TEST_CASE("write cii: allowances and charges, at header and line", "[write][cii]
 	CHECK(Children(d, LI1 + "ram:SpecifiedLineTradeSettlement") ==
 	      "ApplicableTradeTax,SpecifiedTradeAllowanceCharge,SpecifiedTradeAllowanceCharge,"
 	      "SpecifiedTradeSettlementLineMonetarySummation");
-	CHECK(Violations(w.xml) == "");
+	CHECK(Violations(w.payload) == "");
 }
 
 TEST_CASE("write cii: line price with gross, discount and base quantity", "[write][cii]") {
@@ -1059,7 +1059,7 @@ TEST_CASE("write cii: line price with gross, discount and base quantity", "[writ
 	p.base_unit = "KGM";
 	auto w = WriteCii(inv, false);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	const std::string AGRL = LI1 + "ram:SpecifiedLineTradeAgreement/";
 	CHECK(At(d, AGRL + "ram:GrossPriceProductTradePrice/ram:ChargeAmount") == "55.00");
 	CHECK(At(d, AGRL + "ram:GrossPriceProductTradePrice/ram:AppliedTradeAllowanceCharge/ram:ChargeIndicator/udt:Indicator") ==
@@ -1069,8 +1069,8 @@ TEST_CASE("write cii: line price with gross, discount and base quantity", "[writ
 	CHECK(At(d, AGRL + "ram:NetPriceProductTradePrice/ram:BasisQuantity") == "10");
 	CHECK(At(d, AGRL + "ram:NetPriceProductTradePrice/ram:BasisQuantity/@unitCode") == "KGM");
 	CHECK(Children(d, AGRL) == "GrossPriceProductTradePrice,NetPriceProductTradePrice");
-	CHECK(Violations(w.xml) == "");
-	auto back = ReadBack(w.xml);
+	CHECK(Violations(w.payload) == "");
+	auto back = ReadBack(w.payload);
 	CHECK(back.lines[0].price.gross == "55.00");
 	CHECK(back.lines[0].price.discount == "5.00");
 	CHECK(back.lines[0].price.base_quantity == "10");
@@ -1114,7 +1114,7 @@ TEST_CASE("write cii: an attachment with binary content", "[write][cii]") {
 	inv.invoiced_object = {"AAA", "OBJ-1"};
 	auto w = WriteCii(inv, false);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	const std::string R = AGR + "ram:AdditionalReferencedDocument";
 	CHECK(Count(d, R) == 7); // tender, invoiced object, five attachments
 	CHECK(At(d, R + "[1]/ram:IssuerAssignedID") == "TENDER-9");
@@ -1134,8 +1134,8 @@ TEST_CASE("write cii: an attachment with binary content", "[write][cii]") {
 	CHECK(At(d, R + "[4]/ram:AttachmentBinaryObject") == ABSENT);
 	CHECK(At(d, R + "[6]/ram:AttachmentBinaryObject") == "TQ=="); // base64("M")
 	CHECK(At(d, R + "[7]/ram:AttachmentBinaryObject") == "TWE="); // base64("Ma")
-	CHECK(Violations(w.xml) == "");
-	auto back = ReadBack(w.xml);
+	CHECK(Violations(w.payload) == "");
+	auto back = ReadBack(w.payload);
 	REQUIRE(back.attachments.size() == 5);
 	CHECK(back.attachments[0].content == "Hello, CII!");
 	CHECK(back.attachments[2].content == bin.content); // every byte value, twice
@@ -1155,7 +1155,7 @@ TEST_CASE("write cii: notes with a subject code", "[write][cii]") {
 	inv.lines[0].notes = {{"", "Zeilennotiz"}};
 	auto w = WriteCii(inv, false);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	const std::string N = "rsm:ExchangedDocument/ram:IncludedNote";
 	CHECK(Count(d, N) == 3);
 	CHECK(At(d, N + "[1]/ram:Content") == "Allgemeine Information");
@@ -1167,7 +1167,7 @@ TEST_CASE("write cii: notes with a subject code", "[write][cii]") {
 	CHECK(At(d, N + "[3]/ram:SubjectCode") == "REG");
 	CHECK(At(d, LI1 + "ram:AssociatedDocumentLineDocument/ram:IncludedNote/ram:Content") == "Zeilennotiz");
 	CHECK(Children(d, "rsm:ExchangedDocument") == "ID,TypeCode,IssueDateTime,IncludedNote,IncludedNote,IncludedNote");
-	CHECK(Violations(w.xml) == "");
+	CHECK(Violations(w.payload) == "");
 }
 
 TEST_CASE("write cii: sub-lines need EXTENDED and stay flat", "[write][cii]") {
@@ -1184,7 +1184,7 @@ TEST_CASE("write cii: sub-lines need EXTENDED and stay flat", "[write][cii]") {
 
 	auto w = WriteCii(inv, true);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	const std::string LI = TX + "ram:IncludedSupplyChainTradeLineItem";
 	CHECK(Count(d, LI) == 3);
 	CHECK(At(d, LI + "[2]/ram:AssociatedDocumentLineDocument/ram:LineID") == "1.1");
@@ -1192,18 +1192,18 @@ TEST_CASE("write cii: sub-lines need EXTENDED and stay flat", "[write][cii]") {
 	CHECK(Children(d, LI + "[2]/ram:AssociatedDocumentLineDocument") == "LineID,ParentLineID");
 	CHECK(At(d, LI + "[1]/ram:AssociatedDocumentLineDocument/ram:ParentLineID") == ABSENT);
 	CHECK(At(d, LI + "[3]/ram:AssociatedDocumentLineDocument/ram:LineID") == "2");
-	CHECK(Violations(w.xml) == "");
+	CHECK(Violations(w.payload) == "");
 
 	inv.specification_id = "urn:cen.eu:en16931:2017";
 	auto w2 = WriteCii(inv, false);
 	CHECK(Sorted(w2.dropped) == "lines[2]");
-	auto d2 = Parse(w2.xml);
+	auto d2 = Parse(w2.payload);
 	CHECK(Count(d2, LI) == 2);
 	CHECK(At(d2, LI + "[1]/ram:AssociatedDocumentLineDocument/ram:LineID") == "1");
 	CHECK(At(d2, LI + "[2]/ram:AssociatedDocumentLineDocument/ram:LineID") == "2");
 	CHECK(At(d2, LI + "[2]/ram:SpecifiedTradeProduct/ram:Name") == "Gadget");
-	CHECK(w2.xml.find("ParentLineID") == std::string::npos);
-	CHECK(Violations(w2.xml) == "");
+	CHECK(w2.payload.find("ParentLineID") == std::string::npos);
+	CHECK(Violations(w2.payload) == "");
 }
 
 TEST_CASE("write cii: EXTENDED-only elements are written or reported", "[write][cii]") {
@@ -1224,7 +1224,7 @@ TEST_CASE("write cii: EXTENDED-only elements are written or reported", "[write][
 
 	auto w = WriteCii(inv, true);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	CHECK(At(d, SET + "ram:InvoicerTradeParty/ram:Name") == "Issuer Ltd");
 	CHECK(At(d, SET + "ram:InvoicerTradeParty/ram:PostalTradeAddress/ram:CountryID") == "GB");
 	CHECK(At(d, SET + "ram:InvoiceeTradeParty/ram:Name") == "Recipient SA");
@@ -1237,8 +1237,8 @@ TEST_CASE("write cii: EXTENDED-only elements are written or reported", "[write][
 	CHECK(At(d, LI1 + "ram:SpecifiedLineTradeDelivery/ram:DespatchAdviceReferencedDocument/ram:IssuerAssignedID") ==
 	      "DN-5");
 	CHECK(Count(d, LI1 + "ram:AssociatedDocumentLineDocument/ram:IncludedNote") == 2);
-	CHECK(Violations(w.xml) == "");
-	auto back = ReadBack(w.xml);
+	CHECK(Violations(w.payload) == "");
+	auto back = ReadBack(w.payload);
 	REQUIRE(back.other_parties.size() == 3);
 	CHECK(back.other_parties[0].role == "II");
 	CHECK(back.other_parties[1].role == "IV");
@@ -1250,7 +1250,7 @@ TEST_CASE("write cii: EXTENDED-only elements are written or reported", "[write][
 	auto w2 = WriteCii(inv, false);
 	CHECK(Sorted(w2.dropped) == Sorted({"other_parties", "lines[1].purchase_order_reference",
 	                                    "lines[1].despatch_advice_reference", "lines[1].notes[2]"}));
-	auto d2 = Parse(w2.xml);
+	auto d2 = Parse(w2.payload);
 	CHECK(At(d2, SET + "ram:InvoicerTradeParty") == ABSENT);
 	CHECK(At(d2, SET + "ram:InvoiceeTradeParty") == ABSENT);
 	CHECK(At(d2, SET + "ram:PayerTradeParty") == ABSENT);
@@ -1270,7 +1270,7 @@ TEST_CASE("write cii: a party role CII has no element for is reported by index",
 	inv.other_parties = {{"II", x}, {"ZZ", y}, {"II", y}, {"", y}, {"PR", x}};
 	auto w = WriteCii(inv, true);
 	CHECK(Sorted(w.dropped) == Sorted({"other_parties[2]", "other_parties[3]", "other_parties[4]"}));
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	CHECK(Count(d, SET + "ram:InvoicerTradeParty") == 1);
 	CHECK(At(d, SET + "ram:InvoicerTradeParty/ram:Name") == "X");
 	CHECK(At(d, SET + "ram:PayerTradeParty/ram:Name") == "X");
@@ -1291,7 +1291,7 @@ TEST_CASE("write cii: tax point date and code go into every VAT row, as UNTDID 2
 		inv.tax_point_code = code.first;
 		auto w = WriteCii(inv, false);
 		CHECK(w.dropped.empty());
-		auto d = Parse(w.xml);
+		auto d = Parse(w.payload);
 		INFO(code.first);
 		// one TaxPointDate per invoice (CII-SR-461), in the first row; the code in every row
 		CHECK(At(d, T + "[1]/ram:TaxPointDate/udt:DateString") == "20260315");
@@ -1300,19 +1300,19 @@ TEST_CASE("write cii: tax point date and code go into every VAT row, as UNTDID 2
 		for (auto row : {"[1]", "[2]"}) {
 			CHECK(At(d, T + row + "/ram:DueDateTypeCode") == code.second);
 		}
-		CHECK(ReadBack(w.xml).tax_point_date == "2026-03-15");
+		CHECK(ReadBack(w.payload).tax_point_date == "2026-03-15");
 		CHECK(Children(d, T + "[1]") ==
 		      "CalculatedAmount,TypeCode,BasisAmount,CategoryCode,TaxPointDate,DueDateTypeCode,RateApplicablePercent");
-		CHECK(Violations(w.xml) == "");
-		CHECK(ReadBack(w.xml).tax_point_code == code.first);
+		CHECK(Violations(w.payload) == "");
+		CHECK(ReadBack(w.payload).tax_point_code == code.first);
 	}
 	// no breakdown row: nowhere to put them
 	inv.vat_breakdown.clear();
 	inv.tax_point_code = "35";
 	auto w = WriteCii(inv, false);
 	CHECK(Sorted(w.dropped) == Sorted({"tax_point_date", "tax_point_code"}));
-	CHECK(w.xml.find("TaxPointDate") == std::string::npos);
-	CHECK(w.xml.find("DueDateTypeCode") == std::string::npos);
+	CHECK(w.payload.find("TaxPointDate") == std::string::npos);
+	CHECK(w.payload.find("DueDateTypeCode") == std::string::npos);
 }
 
 TEST_CASE("write cii: dates are format 102, a date that is not YYYY-MM-DD is reported", "[write][cii]") {
@@ -1327,7 +1327,7 @@ TEST_CASE("write cii: dates are format 102, a date that is not YYYY-MM-DD is rep
 	// one InvoiceReferencedDocument in the header (D16B, which KoSIT validates XRechnung CII against); EXTENDED holds more
 	auto w = WriteCii(inv, true);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	CHECK(At(d, SET + "ram:SpecifiedTradePaymentTerms/ram:DueDateDateTime/udt:DateTimeString") == "20260228");
 	CHECK(At(d, SET + "ram:BillingSpecifiedPeriod/ram:StartDateTime/udt:DateTimeString") == "20260101");
 	CHECK(At(d, SET + "ram:BillingSpecifiedPeriod/ram:StartDateTime/udt:DateTimeString/@format") == "102");
@@ -1340,10 +1340,10 @@ TEST_CASE("write cii: dates are format 102, a date that is not YYYY-MM-DD is rep
 	CHECK(At(d, SET + "ram:InvoiceReferencedDocument[2]/ram:FormattedIssueDateTime") == ABSENT);
 	CHECK(At(d, LI1 + "ram:SpecifiedLineTradeSettlement/ram:BillingSpecifiedPeriod/ram:StartDateTime/udt:DateTimeString") ==
 	      "20260105");
-	CHECK(Violations(w.xml) == "");
+	CHECK(Violations(w.payload) == "");
 	auto w1 = WriteCii(inv, false);
 	CHECK(w1.dropped == std::vector<std::string> {"preceding_invoices[2]"});
-	CHECK(At(Parse(w1.xml), SET + "ram:InvoiceReferencedDocument[2]/ram:IssuerAssignedID") == ABSENT);
+	CHECK(At(Parse(w1.payload), SET + "ram:InvoiceReferencedDocument[2]/ram:IssuerAssignedID") == ABSENT);
 	inv.preceding_invoices.pop_back();
 
 	// the reader keeps a date it cannot convert as text; a document cannot hold it as format 102
@@ -1352,7 +1352,7 @@ TEST_CASE("write cii: dates are format 102, a date that is not YYYY-MM-DD is rep
 	inv.preceding_invoices[0].issue_date = "20251224";
 	auto w2 = WriteCii(inv, false);
 	CHECK(Sorted(w2.dropped) == Sorted({"due_date", "period_end", "preceding_invoices[1].issue_date"}));
-	auto d2 = Parse(w2.xml);
+	auto d2 = Parse(w2.payload);
 	CHECK(At(d2, SET + "ram:SpecifiedTradePaymentTerms") == ABSENT);
 	CHECK(At(d2, SET + "ram:BillingSpecifiedPeriod/ram:EndDateTime") == ABSENT);
 	CHECK(At(d2, SET + "ram:BillingSpecifiedPeriod/ram:StartDateTime/udt:DateTimeString") == "20260101");
@@ -1377,7 +1377,7 @@ TEST_CASE("write cii: parties, identifiers, address, contact", "[write][cii]") {
 	s.contact = {"Erika Mustermann", "+49 30 1234", "erika@example.com"};
 	auto w = WriteCii(inv, false);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	const std::string S = AGR + "ram:SellerTradeParty/";
 	CHECK(At(d, S + "ram:ID") == "SELLER-1");
 	CHECK(At(d, S + "ram:GlobalID[1]") == "4012345000009");
@@ -1409,7 +1409,7 @@ TEST_CASE("write cii: parties, identifiers, address, contact", "[write][cii]") {
 	                        "SpecifiedTaxRegistration");
 	CHECK(Children(d, S + "ram:PostalTradeAddress") ==
 	      "PostcodeCode,LineOne,LineTwo,LineThree,CityName,CountryID,CountrySubDivisionName");
-	CHECK(Violations(w.xml) == "");
+	CHECK(Violations(w.payload) == "");
 
 	// the other party roles of EN 16931
 	inv.payee.name = "Payee Bank";
@@ -1418,7 +1418,7 @@ TEST_CASE("write cii: parties, identifiers, address, contact", "[write][cii]") {
 	inv.delivery.party.name = "Warehouse 4";
 	inv.delivery.party.address.city = "Hamburg";
 	inv.delivery.party.address.country = "DE";
-	auto d2 = Parse(WriteCii(inv, false).xml);
+	auto d2 = Parse(WriteCii(inv, false).payload);
 	CHECK(At(d2, SET + "ram:PayeeTradeParty/ram:Name") == "Payee Bank");
 	CHECK(At(d2, AGR + "ram:SellerTaxRepresentativeTradeParty/ram:Name") == "Tax Rep");
 	CHECK(At(d2, AGR + "ram:SellerTaxRepresentativeTradeParty/ram:SpecifiedTaxRegistration/ram:ID/@schemeID") == "VA");
@@ -1453,7 +1453,7 @@ TEST_CASE("write cii: line items, products, identifiers and VAT", "[write][cii]"
 	l.purchase_order_line_reference = "20";
 	auto w = WriteCii(inv, false);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	const std::string P = LI1 + "ram:SpecifiedTradeProduct/";
 	CHECK(At(d, P + "ram:GlobalID") == "4012345000009");
 	CHECK(At(d, P + "ram:GlobalID/@schemeID") == "0160");
@@ -1480,7 +1480,7 @@ TEST_CASE("write cii: line items, products, identifiers and VAT", "[write][cii]"
 	CHECK(At(d, ST + "ram:ReceivableSpecifiedTradeAccountingAccount/ram:ID") == "ACC-4711");
 	CHECK(Children(d, ST) == "ApplicableTradeTax,BillingSpecifiedPeriod,SpecifiedTradeSettlementLineMonetarySummation,"
 	                         "AdditionalReferencedDocument,ReceivableSpecifiedTradeAccountingAccount");
-	CHECK(Violations(w.xml) == "");
+	CHECK(Violations(w.payload) == "");
 
 	// a classification without a code and a standard identifier scheme without an identifier cannot be written
 	l.item.classifications.push_back({"ZZZ", "9", ""});
@@ -1502,7 +1502,7 @@ TEST_CASE("write cii: header references, VAT breakdown rows, delivery", "[write]
 	inv.vat_breakdown[0].exemption_code = "vatex-eu-ae";
 	auto w = WriteCii(inv, false);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	CHECK(At(d, AGR + "ram:BuyerOrderReferencedDocument/ram:IssuerAssignedID") == "PO-1");
 	CHECK(At(d, AGR + "ram:SellerOrderReferencedDocument/ram:IssuerAssignedID") == "SO-2");
 	CHECK(At(d, AGR + "ram:ContractReferencedDocument/ram:IssuerAssignedID") == "CON-3");
@@ -1517,7 +1517,7 @@ TEST_CASE("write cii: header references, VAT breakdown rows, delivery", "[write]
 	CHECK(At(d, SET + "ram:ApplicableTradeTax/ram:ExemptionReasonCode") == "vatex-eu-ae");
 	CHECK(Children(d, SET + "ram:ApplicableTradeTax") ==
 	      "CalculatedAmount,TypeCode,ExemptionReason,BasisAmount,CategoryCode,ExemptionReasonCode,RateApplicablePercent");
-	CHECK(Violations(w.xml) == "");
+	CHECK(Violations(w.payload) == "");
 }
 
 TEST_CASE("write cii: what CII cannot hold is reported, the envelope above all", "[write][cii]") {
@@ -1530,19 +1530,19 @@ TEST_CASE("write cii: what CII cannot hold is reported, the envelope above all",
 	inv.envelope.control_reference = "0815";
 	auto w = WriteCii(inv, true);
 	CHECK(Sorted(w.dropped) == "envelope");
-	CHECK(w.xml.find("SENDER") == std::string::npos);
-	CHECK(w.xml.find("0815") == std::string::npos);
+	CHECK(w.payload.find("SENDER") == std::string::npos);
+	CHECK(w.payload.find("0815") == std::string::npos);
 }
 
 TEST_CASE("write cii: an empty invoice is a well-formed shell, nothing invented", "[write][cii]") {
 	auto w = WriteCii(Invoice(), false);
 	CHECK(w.dropped.empty());
-	auto d = Parse(w.xml);
+	auto d = Parse(w.payload);
 	CHECK(d.root.name == "CrossIndustryInvoice");
 	CHECK(At(d, "rsm:ExchangedDocument/ram:ID") == ABSENT);
 	CHECK(At(d, "rsm:ExchangedDocument/ram:TypeCode") == ABSENT);
-	CHECK(w.xml.find("VAT") == std::string::npos);
-	CHECK(InvoiceToJson(ReadBack(w.xml)) == InvoiceToJson(Invoice()));
+	CHECK(w.payload.find("VAT") == std::string::npos);
+	CHECK(InvoiceToJson(ReadBack(w.payload)) == InvoiceToJson(Invoice()));
 }
 
 TEST_CASE("write cii: text and attributes are escaped, newlines kept", "[write][cii]") {
@@ -1558,10 +1558,10 @@ TEST_CASE("write cii: text and attributes are escaped, newlines kept", "[write][
 	inv.lines[0].item.name = "]]> <![CDATA[ not & markup";
 	auto w = WriteCii(inv, false);
 	CHECK(w.dropped.empty());
-	CHECK(w.xml.find("M\xC3\xBCller &amp; &lt;S\xC3\xB6hne&gt; \"x\"\nline2") != std::string::npos);
-	CHECK(w.xml.find("filename=\"a&quot;b&amp;c&lt;d&gt;.txt\"") != std::string::npos);
-	CHECK(w.xml.find("]]&gt; &lt;![CDATA[ not &amp; markup") != std::string::npos);
-	auto d = Parse(w.xml);
+	CHECK(w.payload.find("M\xC3\xBCller &amp; &lt;S\xC3\xB6hne&gt; \"x\"\nline2") != std::string::npos);
+	CHECK(w.payload.find("filename=\"a&quot;b&amp;c&lt;d&gt;.txt\"") != std::string::npos);
+	CHECK(w.payload.find("]]&gt; &lt;![CDATA[ not &amp; markup") != std::string::npos);
+	auto d = Parse(w.payload);
 	CHECK(At(d, AGR + "ram:SellerTradeParty/ram:Name") == "M\xC3\xBCller & <S\xC3\xB6hne> \"x\"\nline2");
 	CHECK(At(d, "rsm:ExchangedDocument/ram:IncludedNote/ram:Content") == "a < b && c > d\r\nnext");
 	CHECK(At(d, AGR + "ram:AdditionalReferencedDocument/ram:IssuerAssignedID") == "id & <1>");
@@ -1574,8 +1574,8 @@ TEST_CASE("write cii: every text field survives & < > \" and a newline", "[write
 	for (bool extended : {true, false}) {
 		auto w = WriteCii(inv, extended);
 		INFO(std::string(extended ? "extended" : "en16931"));
-		ReadBack(w.xml); // well-formed
-		auto back = ReadBack(w.xml);
+		ReadBack(w.payload); // well-formed
+		auto back = ReadBack(w.payload);
 		CHECK(Prunable(inv, w.dropped) == InvoiceToJson(back));
 	}
 	CHECK(InvoiceToJson(inv).find("a&b <c> \\\"q\\\"\\nz") != std::string::npos); // the sentinel is what we think it is
@@ -1611,7 +1611,7 @@ TEST_CASE("write cii: dropped lists exactly what did not come back (every field 
 			}
 			CHECK(Sorted(w.dropped) == Sorted(want));
 
-			auto back = ReadBack(w.xml);
+			auto back = ReadBack(w.payload);
 			// 1. what was not reported came back, and nothing else did
 			auto left = Prunable(inv, w.dropped), got = InvoiceToJson(back);
 			CHECK(left == got);
@@ -1655,7 +1655,7 @@ TEST_CASE("write cii: a path that is reported is never also written", "[write][c
 		auto w = WriteCii(inv, extended);
 		INFO(dropped);
 		CHECK(Has(w.dropped, dropped));
-		CHECK(w.xml.find(value) == std::string::npos);
+		CHECK(w.payload.find(value) == std::string::npos);
 	};
 	{
 		auto inv = Base();
@@ -1688,7 +1688,7 @@ TEST_CASE("write cii: the buyer has one identifier (BT-46) outside EXTENDED; Fac
 	inv.buyer.ids = {{"0088", "4000001000005"}, {"0060", "792820524"}};
 	auto en = WriteCii(inv, false);
 	CHECK(en.dropped == std::vector<std::string> {"buyer.ids[2]"});
-	auto d = Parse(en.xml);
+	auto d = Parse(en.payload);
 	CHECK(At(d, AGR + "ram:BuyerTradeParty/ram:GlobalID") == "4000001000005");
 	CHECK(Children(d, AGR + "ram:BuyerTradeParty").find("GlobalID,GlobalID") == std::string::npos);
 	// an ID without a scheme and a GlobalID are still two identifiers
@@ -1698,7 +1698,7 @@ TEST_CASE("write cii: the buyer has one identifier (BT-46) outside EXTENDED; Fac
 	inv.buyer.ids = {{"0088", "4000001000005"}, {"0060", "792820524"}};
 	auto ext = WriteCii(inv, true);
 	CHECK(ext.dropped.empty());
-	CHECK(Children(Parse(ext.xml), AGR + "ram:BuyerTradeParty").find("GlobalID,GlobalID") != std::string::npos);
+	CHECK(Children(Parse(ext.payload), AGR + "ram:BuyerTradeParty").find("GlobalID,GlobalID") != std::string::npos);
 	// the seller (BT-29) may have several
 	inv.seller.ids = {{"0088", "4000001000012"}, {"0060", "123456789"}};
 	CHECK(WriteCii(inv, false).dropped == std::vector<std::string> {"buyer.ids[2]"});

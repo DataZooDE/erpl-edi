@@ -4,6 +4,7 @@
 #include "edi_decimal.hpp"
 #include "edi_groups.hpp"
 #include "edi_map.hpp"
+#include "edi_write_edi.hpp"
 
 #include <algorithm>
 #include <map>
@@ -645,7 +646,12 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 	}
 	for (auto i : tree.Segments(m, "FTX")) {
 		auto f = ctx.Use(i);
-		v.notes.push_back({std::string(f.Get(0)), Join({f.Get(3, 0), f.Get(3, 1), f.Get(3, 2), f.Get(3, 3), f.Get(3, 4)})});
+		auto text = Join({f.Get(3, 0), f.Get(3, 1), f.Get(3, 2), f.Get(3, 3), f.Get(3, 4)});
+		if (f.Get(0) == "AAB") { // terms of payments: free text has no place in PAT before D01B (4277 is a code list)
+			v.payment.terms = Join({v.payment.terms, text});
+			continue;
+		}
+		v.notes.push_back({std::string(f.Get(0)), text});
 	}
 	for (auto *r : tree.Children("RFF")) {
 		auto s = m.Seg(r->trigger());
@@ -876,7 +882,7 @@ AllowanceCharge ReadSac(size_t i, EdiCtx &ctx) {
 	auto s = ctx.Use(i);
 	AllowanceCharge a;
 	a.is_charge = s.Get(0) == "C";
-	a.reason_code = std::string(s.Get(1));
+	a.reason_code = s.Get(1) == "ZZZZ" ? std::string() : std::string(s.Get(1)); // ZZZZ: mutually defined, no code
 	a.amount = N2(ctx, i, s.Get(4)); // SAC05
 	a.percent = ctx.Number(i, s.Get(6));
 	a.reason = std::string(s.Get(14));
@@ -1048,7 +1054,12 @@ Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector
 		InvoiceLine l;
 		l.id = std::string(s.Get(0));
 		l.quantity = ctx.Number(at, s.Get(1));
-		l.unit = std::string(s.Get(2));
+		std::string x12_unit(s.Get(2));
+		l.unit = Rec20ForX12Unit(x12_unit); // the unit column is UN/ECE Rec 20, as for every other format (ADR 0006)
+		if (l.unit.empty() && !x12_unit.empty()) {
+			ctx.Warn(at, "X12 unit '" + x12_unit + "' has no UN/ECE Rec 20 code in the closed unit map; the unit is "
+			             "left empty (raw has it)", "map.code");
+		}
 		l.price.net = ctx.Number(at, s.Get(3)); // IT104 is R: written with its decimal point
 		for (size_t e = 5; e + 1 < s.ElementCount() + 1; e += 2) {
 			auto q = s.Get(e);

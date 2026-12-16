@@ -1,15 +1,16 @@
 # 06 EDIFACT and X12 invoices
 
 `read_invoice` reads EDIFACT INVOIC and X12 810 next to ZUGFeRD, XRechnung and Peppol. Each message becomes a row
-in the same invoice model, so one query covers an inbox that holds all of them. This guide shows what comes out,
-how the values are found, and what to do when a partner's file is not quite right.
+in the same invoice model, so one query covers an inbox that holds all of them. `COPY … (FORMAT edifact)` and
+`(FORMAT x12)` write them. This guide shows what comes out, how the values are found, what to do when a partner's
+file is not quite right, and [how to write EDI](#write-edifact-and-x12).
 
 What works today:
 
 | Message | Directories and versions | Read | Write |
 |---|---|---|---|
-| EDIFACT INVOIC | D93A to D20B, EANCOM; tested on D93A, D96A, D97B, D01B, D03B | ✅ | planned |
-| X12 810 | 003010 to 008010; tested on 004010 | ✅ | planned |
+| EDIFACT INVOIC | D93A to D20B, EANCOM; tested on D93A, D96A, D97B, D01B, D03B | ✅ | ✅ D96A, D01B (plain UN, UNOC) |
+| X12 810 | 003010 to 008010; tested on 004010 | ✅ | ✅ 004010, 005010 |
 | EDIFACT ORDERS, ORDRSP, DESADV, …, X12 850, 855, 856, … | any | detected, `raw` and `edi_segments()` only (`map.not_yet`) | planned |
 
 The test files are real files from public projects (staedi, smooks, stupidedi, EDI.Net; see
@@ -173,3 +174,145 @@ In a file with several interchanges, a later one that cannot be read leaves the 
 warning on the last of them. Known limit: an X12 `ISA` whose separators cannot be told apart, after an EDIFACT
 interchange and followed by more than 1 MiB, is read as part of the EDIFACT segment before it and fails the file
 with `limit.edi_segment`.
+
+## Write EDIFACT and X12
+
+The billing rows of [05 Writing e-invoices](05-writing-invoices.md) go to a partner on EDI with `COPY`. Each invoice
+becomes its own interchange with one message, in a file named after its number. A runnable version with both formats
+is [`examples/08_billing_to_edi.sql`](../../examples/08_billing_to_edi.sql).
+
+```sql
+CREATE TABLE partner_billing AS SELECT
+  'RE-2026-0101' AS number, DATE '2026-12-15' AS issue_date, DATE '2027-01-14' AS due_date, 'EUR' AS currency,
+  {'name': 'Muster Pumpen GmbH', 'vat_id': 'DE123456789',
+   'address': {'lines': ['Industriestraße 5'], 'postcode': '10115', 'city': 'Berlin', 'country': 'DE'}} AS seller,
+  {'name': 'Stadtwerke Musterstadt', 'address': {'postcode': '20095', 'city': 'Hamburg', 'country': 'DE'}} AS buyer,
+  {'terms': 'Zahlbar innerhalb von 30 Tagen ohne Abzug.'} AS payment,
+  [{'id': '1', 'quantity': 4, 'unit': 'H87', 'price': {'net': 249.00}, 'vat': {'category': 'S', 'rate': 19},
+    'item': {'name': 'Kreiselpumpe KP-40'}}] AS lines;
+
+COPY (SELECT * FROM partner_billing) TO 'out/edifact' (FORMAT edifact,
+      sender '4012345000009', sender_scheme '14', receiver '4098765000002', receiver_scheme '14');
+
+SELECT number, format, version, totals.payable, envelope.control_reference FROM read_invoice('out/edifact/*.edi');
+```
+
+The file is plain UN/EDIFACT INVOIC D96A in syntax UNOC version 3 (ISO 8859-1), `RE-2026-0101.edi`. Totals and the
+VAT breakdown are computed from the lines, as for XML. Every interchange is read back before it is written: if it would
+not read back as the invoice you gave, the row fails with `write.internal`, which is a bug to report.
+
+| Option | Meaning |
+|---|---|
+| `sender`, `receiver` | the partners' ids in UNB or ISA; required. Printable ASCII: EDIFACT up to 35 characters, X12 2 to 15 |
+| `sender_scheme`, `receiver_scheme` | the code list of each id, in upper case: EDIFACT `14` (GLN), `ZZZ`, …, optional; X12 `ZZ`, `01`, `08`, …, required |
+| `group_sender`, `group_receiver` | X12 only: the application ids of the functional group (GS02, GS03), when the partner gives them. Default: `sender`, `receiver` |
+| `version` | EDIFACT `D96A` (default) or `D01B`; X12 `004010` (default) or `005010` |
+| `control_column` | the column with each interchange's control number |
+| `test_indicator` | `true` marks a test interchange (UNB 0035 `1`, ISA15 `T`) |
+| `acknowledgement` | `true` asks the partner for a technical acknowledgement: a CONTRL (UNB 0031 `1`) or a TA1 (ISA14 `1`). Reading what comes back is not part of erpl_edi yet |
+| `prepared_at` | the interchange's date and time, in local time as UNB and ISA/GS carry it (they have no zone). A `TIMESTAMP` is written as given; a `TIMESTAMPTZ`, or a text with or without an offset, in the session's `TimeZone`. Default: the start of the transaction in that zone, so one COPY has one time |
+| `allow_lossy`, `file_column`, `OVERWRITE` | as for XML |
+
+An option of another format is an error that says which format it belongs to (`option syntax is for FORMAT xrechnung,
+…`).
+
+### Control numbers
+
+EDIFACT uses the invoice number as the interchange reference when it fits UNB 0020 (1 to 14 characters, no spaces and
+none of `+ : ' ?`). Otherwise, and always for X12, a column gives them. X12 control numbers are whole numbers from 1 to
+999999999, unique per partner, so a sequence is the natural source. Two rules keep it clean:
+
+- **Never repeat a number.** A sequence in an in-memory database starts again in the next session; keep it in a
+  database file. erpl_edi checks for repeats within one COPY only.
+- **Number only what will be written.** `nextval` runs for every row, also for rows that fail, so check first. List
+  what will not be sent and why, then number and write the rest; the listed invoices wait until they are fixed:
+
+```sql
+CREATE TABLE us_billing AS SELECT
+  'INV-2026-0042' AS number, DATE '2026-12-15' AS issue_date, 'USD' AS currency,
+  {'name': 'Acme Pumps Inc'} AS seller, {'name': 'Riverside Water Co'} AS buyer,
+  [{'id': '1', 'quantity': 10, 'unit': 'C62', 'price': {'net': 249.00}, 'item': {'name': 'Centrifugal pump CP-40'}}] AS lines;
+
+ATTACH 'partner_state.duckdb' AS partner_state;
+CREATE SEQUENCE IF NOT EXISTS partner_state.isa_control;
+```
+
+What will not be sent, and why (nothing here):
+
+```sql
+SELECT number, p.rule, p.location, p.message
+FROM (SELECT number, unnest(check_invoice(b, 'x12')) AS p FROM us_billing b)
+WHERE p.severity = 'error';
+```
+
+Number and write the rest:
+
+```sql
+CREATE TEMP TABLE ready AS
+SELECT * FROM us_billing b WHERE len(list_filter(check_invoice(b, 'x12'), lambda p: p.severity = 'error')) = 0;
+
+COPY (SELECT *, nextval('partner_state.isa_control') AS ctl FROM ready) TO 'out/x12' (FORMAT x12,
+      sender 'ACMEPUMPS', sender_scheme 'ZZ', receiver '123456789', receiver_scheme '01', control_column 'ctl');
+```
+
+A control number used twice in one COPY fails the second invoice and names the first. A COPY that fails for another
+reason (a file that exists, a full disk) can still leave a gap; partners accept gaps, not repeats.
+
+**Sending an invoice again** (the partner lost it, or rejected the interchange) needs a new interchange reference:
+translators reject a reference they have seen as a duplicate. For EDIFACT, where the invoice number is the default
+reference, name `control_column` for the re-send and take the reference from a second sequence in the same file,
+for example `'R' || nextval('partner_state.resend')`: a suffix on the invoice number can exceed the 14 characters of
+UNB 0020, and comes out the same on the second re-send. For X12 the sequence gives a new number anyway.
+
+### What EDI has no place for
+
+EDI carries less than EN 16931. `check_invoice(invoice, 'edifact')` (or `'x12'`) lists, per invoice, every value the
+message cannot hold, before anything is written. The envelope is not part of this check.
+
+```sql
+SELECT p.severity, p.rule, p.location
+FROM (SELECT *, '04011000-12345-34' AS buyer_reference FROM partner_billing) b, unnest(check_invoice(b, 'edifact')) AS u(p);
+```
+
+- **Routing of e-invoice networks** (`specification_id`, `business_process`, the parties' `electronic_address`, a
+  read row's `envelope`) is an `info` and is not written: the interchange is addressed by the COPY options.
+- **Content without a place** (here the Leitweg-ID `buyer_reference`; for X12 also VAT categories and bank accounts;
+  for both an attached file) is `write.not_carried`, an error. Leave the column out (`SELECT * EXCLUDE (buyer_reference)`),
+  or pass `allow_lossy true` to write without it; then it is a warning.
+- **An amount already paid, or a rounding amount, in X12** is `write.value` even with `allow_lossy`: the 810 has no
+  place for them, and its total (TDS01) is read as the amount due, so dropping them would ask for too much. Invoice
+  the remaining amount, or send EDIFACT (`MOA+113`, `MOA+165`).
+- **Text that is too long** for its element (a name over 5 × 35 characters, a note over 5 × 70) is split at spaces
+  where EDIFACT allows repeats, otherwise it is `write.not_carried`; `allow_lossy` cuts it. Runs of spaces come back
+  as written when erpl_edi reads the file; a partner's translator may trim the spaces at the end of a piece.
+- **Too many entries** for the message's repeats fail the row with `write.value` on the list: D96A has 10 header
+  `FTX` (the payment terms among them; D01B 99), 5 notes per line (D01B 99), 15 allowances per line (D01B 30), 10 VAT
+  rates; the X12 810 has 100 `NTE`, 25 allowances (`SAC`) per line and per invoice, 10 tax rates.
+- **Parties** go where the reader finds them again: seller, buyer, delivery and payee as `NAD+SE`, `BY`, `DP`, `PE`
+  (X12 `N1*SE`, `BY`, `ST`, `RI`), the others from `other_parties` under their own role. Read files with pairs come
+  back as they were: an EDIFACT `NAD+SU` beside `NAD+SE` keeps `SE` in `other_parties`, and so on for `BY`/`IV` and
+  `DP`/`ST`; an X12 `N1*BT` beside `N1*BY` likewise.
+- **A sub-line** (`parent_line_id`) is `write.value` even with `allow_lossy`: EDI readers add every line to the line
+  total, so leaving out only the link would change the amounts. Fold its amount into the parent line, or leave it out.
+- **An X12 line** needs its unit when it has a quantity or price (IT102 to IT104 come together), and its VAT rate goes
+  in a `TXI` after the `IT1`.
+- **Characters** are never replaced. A character outside ISO 8859-1 (`€`) fails the row for EDIFACT, anything outside
+  printable ASCII for X12, and so do X12's separators `* ~ > ^`. Line breaks and tabs fail both; the message shows the
+  repair, `regexp_replace(text, '\s+', ' ', 'g')`. For X12, `strip_accents()` turns `Müller` into `Muller`.
+- **Identifiers and codes are never shortened**: an EDIFACT line id has at most 6 characters, a postcode 9; a longer
+  one is `write.value`.
+- **X12 units** go through one closed map in both directions: `C62` ↔ `EA`, `H87` ↔ `PC`, `HUR` ↔ `HR`, `KGM` ↔ `KG`,
+  `MTR` ↔ `MR`, `LTR` ↔ `LT`, `DAY` ↔ `DA` and 18 more (weeks, months, dozens, pounds, feet, …). A unit outside it is `write.code`. The `unit`
+  column stays a UN/ECE Rec 20 code for X12 invoices too; the reader maps back.
+
+The EN 16931 business rules (a VAT id with its country prefix, a reason for every allowance, ISO 6523 id schemes) do
+not apply to EDI. The code lists do: currency, country and unit.
+
+### Code lists
+
+Codes are written as given, in today's UNTDID: EDIFACT D96A predates many EN 16931 codes (document types, payment
+means, note subjects, allowance and charge reasons). A partner whose translator checks the D96A lists may reject such
+a code; map it in the query, for example `CASE means_code WHEN '58' THEN '31' ELSE means_code END` for a SEPA
+transfer sent as a plain debit transfer, after agreeing it with the partner. Payment terms are written as `FTX+AAB`,
+a note without a subject as `FTX+AAI`.
+

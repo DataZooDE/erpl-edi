@@ -4,13 +4,19 @@
 
 #include "edi_core.hpp"
 #include "edi_model.hpp"
+#include "edi_write_edi.hpp"
 
+#include <functional>
 #include <string>
 #include <vector>
 
 namespace edi {
 
-enum class WriteFormat { XRechnung, Peppol, Ubl, Cii };
+enum class WriteFormat { XRechnung, Peppol, Ubl, Cii, Edifact, X12 };
+//! EDIFACT INVOIC or X12 810 (ADR 0006): no EN 16931 business rules, an envelope around the message.
+inline bool IsEdi(WriteFormat f) {
+	return f == WriteFormat::Edifact || f == WriteFormat::X12;
+}
 enum class WriteSyntax { Ubl, Cii };
 //! ZUGFeRD / Factur-X profiles a PDF is written in (ADR 0007). MINIMUM and BASIC WL are not invoices in Germany.
 enum class ZugferdProfile { En16931, XRechnung, Extended };
@@ -25,7 +31,7 @@ struct WriteRequest {
 	ZugferdProfile profile = ZugferdProfile::En16931;
 };
 
-//! Parses "xrechnung", "peppol", "ubl", "cii", "zugferd" with an optional syntax ("" = the format's default) and, for
+//! Parses "xrechnung", "peppol", "ubl", "cii", "zugferd", "edifact", "x12" with an optional syntax ("" = the format's default) and, for
 //! zugferd only, a profile ("" = en16931). Throws EdiError write.usage for anything else, naming what is possible.
 WriteRequest ParseWriteRequest(const std::string &format, const std::string &syntax, bool allow_lossy,
                                const std::string &profile = "");
@@ -45,14 +51,22 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &inv, const WriteRequest &reques
 bool UsesExtension(const Invoice &inv, const WriteRequest &request);
 
 struct WriteOutcome {
-	std::string xml;                       // empty when an error stopped it
+	std::string payload;                   // the document's bytes; empty when an error stopped it
 	std::vector<Diagnostic> problems;      // errors and warnings, in the order found
 	Invoice invoice;                       // the completed invoice the XML was written from (when ok)
 	std::vector<std::string> dropped;      // model paths the XML could not hold (only under allow_lossy, when ok)
 	bool ok() const;
 };
 
+//! Every text field of the invoice with its model path ("lines[2].item.name", lists 1-based), in model order.
+void VisitInvoiceStrings(Invoice &inv, const std::function<void(const std::string &, std::string &)> &visit);
+
 //! CompleteInvoice, then the writer, then the XSD check of the result. Never throws for a problem of the invoice.
 WriteOutcome WriteInvoice(Invoice inv, const WriteRequest &request);
+
+//! CompleteInvoice, then the EDIFACT or X12 writer with this envelope (request.format Edifact or X12), then the
+//! self-check: the interchange is read back with the E1a reader and compared with the completed invoice on every path
+//! it carries (ADR 0006 decision 17); a difference is write.internal.
+WriteOutcome WriteEdiInvoice(Invoice inv, const WriteRequest &request, const EdiWriteEnvelope &envelope);
 
 } // namespace edi

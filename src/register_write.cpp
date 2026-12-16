@@ -14,6 +14,8 @@
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
+#include "duckdb/common/types/time.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/copy_statement.hpp"
@@ -508,20 +510,34 @@ private:
 struct Outcome {
 	string number; // as given, for messages
 	edi::WriteOutcome write;
-	string pdf; // zugferd: the PDF around write.xml
+	string pdf; // zugferd: the PDF around write.payload
 	bool ok() const {
 		return write.ok();
 	}
 	//! What goes into the file: the PDF for zugferd, else the XML.
 	const string &Content() const {
-		return pdf.empty() ? write.xml : pdf;
+		return pdf.empty() ? write.payload : pdf;
 	}
 };
 
+//! check_invoice for EDI checks the invoice, not the interchange: any valid envelope does (ADR 0006 decision 10).
+const edi::EdiWriteEnvelope &ContentOnlyEnvelope() {
+	static const edi::EdiWriteEnvelope env = [] {
+		edi::EdiWriteEnvelope e;
+		e.sender = e.receiver = "CHECK";
+		e.sender_scheme = e.receiver_scheme = "ZZ";
+		e.control = "1";
+		e.date = "20000101";
+		e.time = "0000";
+		return e;
+	}();
+	return env;
+}
+
 //! `pdf`: render the zugferd PDF with these options (nullptr: the XML only, as check_invoice). `logo`: this row's
-//! logo (logo_column), overriding the options' logo.
+//! logo (logo_column), overriding the options' logo. `envelope`: EDI only (nullptr: check_invoice).
 Outcome WriteRow(const Value &row, const WriteRequest &request, const PdfOptions *pdf = nullptr,
-                 const string &logo = string()) {
+                 const string &logo = string(), const edi::EdiWriteEnvelope *envelope = nullptr) {
 	Outcome out;
 	In in(&row);
 	out.number = in["number"].Str();
@@ -529,7 +545,9 @@ Outcome WriteRow(const Value &row, const WriteRequest &request, const PdfOptions
 	Reader reader(before);
 	reader.ReaderLosses(in, request);
 	auto invoice = reader.Invoice(in);
-	out.write = edi::WriteInvoice(std::move(invoice), request);
+	out.write = edi::IsEdi(request.format)
+	                ? edi::WriteEdiInvoice(std::move(invoice), request, envelope ? *envelope : ContentOnlyEnvelope())
+	                : edi::WriteInvoice(std::move(invoice), request);
 	before.insert(before.end(), out.write.problems.begin(), out.write.problems.end());
 	out.write.problems = std::move(before);
 	if (out.write.ok() && request.zugferd && pdf != nullptr &&
@@ -537,7 +555,7 @@ Outcome WriteRow(const Value &row, const WriteRequest &request, const PdfOptions
 		out.pdf.clear();
 	}
 	if (!out.write.ok()) {
-		out.write.xml.clear();
+		out.write.payload.clear();
 	}
 	return out;
 }
@@ -558,6 +576,7 @@ public:
 				continue;
 			}
 			problems_++;
+			content_ = content_ || d.rule != "write.envelope";
 			// by rule and field, list positions removed: what a bulk job has to fix, with how many invoices it hits
 			string field;
 			for (size_t i = 0; i < d.location.size(); i++) {
@@ -590,6 +609,10 @@ public:
 	}
 	bool Failed() const {
 		return failed_ > 0;
+	}
+	//! Some failure is a problem of an invoice, which check_invoice shows; envelope problems (control numbers) are not.
+	bool ContentProblems() const {
+		return content_;
 	}
 	//! counted: the caller saw every row (COPY); a scalar function sees one batch and names no totals.
 	string Message(const string &caller, const string &format, const string &tail, bool counted) const {
@@ -633,6 +656,7 @@ private:
 		idx_t last_row;
 	};
 	idx_t total_ = 0, failed_ = 0, problems_ = 0;
+	bool content_ = false;
 	vector<string> lines_;
 	std::unordered_map<string, Group> groups_;
 	vector<string> order_;
@@ -874,7 +898,8 @@ unique_ptr<FunctionData> CheckBind(BindScalarFunctionInput &input) {
 	}
 	if (args.size() < 2 || input.GetConstant(1).IsNull()) {
 		throw BinderException(
-		    "check_invoice(invoice, format): format is one of 'xrechnung', 'peppol', 'ubl', 'cii', 'zugferd'");
+		    "check_invoice(invoice, format): format is one of 'xrechnung', 'peppol', 'ubl', 'cii', 'zugferd', 'edifact', "
+		    "'x12'");
 	}
 	result->request = ParseRequest(result->caller, ConstantString(input, 1, result->caller, "format"),
 	                               ConstantString(input, 2, result->caller, "syntax"),
@@ -900,7 +925,7 @@ void ToFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		}
 		auto o = WriteRow(row, bind.request);
 		report.Add(o, i);
-		out[i] = o.ok() ? Value(o.write.xml) : Value(LogicalType::VARCHAR);
+		out[i] = o.ok() ? Value(o.write.payload) : Value(LogicalType::VARCHAR);
 	}
 	if (report.Failed()) {
 		throw InvalidInputException(
@@ -1011,6 +1036,9 @@ struct CopyBindData : public TableFunctionData {
 	optional_idx file_col;
 	optional_idx logo_col; // zugferd: a BLOB column with each invoice's logo
 	PdfOptions pdf;        // zugferd
+	edi::EdiWriteEnvelope envelope; // edifact, x12: control is set per row
+	optional_idx control_col;       // edifact, x12: the interchange's control number
+	optional_idx number_col;        // edifact: the default control number is the invoice number
 	Existing existing = Existing::Refuse;
 	bool existing_known = false;
 };
@@ -1039,53 +1067,191 @@ void CreateDirectories(FileSystem &fs, const string &dir) {
 	fs.CreateDirectory(dir);
 }
 
+//! Every COPY option with the formats it belongs to (ADR 0006 decision 10): parsing, the "option of another format"
+//! errors and the options declared to DuckDB come from this one table.
+//! The formats an option is for, as bits: zugferd is both an XML format (its syntax) and the PDF.
+enum CopyFormats : uint8_t { XML_FORMATS = 1, PDF_FORMAT = 2, EDIFACT_FORMAT = 4, X12_FORMAT = 8, ALL_FORMATS = 15 };
+const uint8_t EDI_FORMATS = EDIFACT_FORMAT | X12_FORMAT;
+
+uint8_t FormatBits(const string &format) {
+	if (format == "zugferd") {
+		return XML_FORMATS | PDF_FORMAT;
+	}
+	return format == "edifact" ? EDIFACT_FORMAT : format == "x12" ? X12_FORMAT : XML_FORMATS;
+}
+
+//! The formats of an option, as a user reads them.
+const char *FormatsText(uint8_t formats) {
+	switch (formats) {
+	case XML_FORMATS:
+		return "xrechnung, peppol, ubl, cii and zugferd";
+	case PDF_FORMAT:
+		return "zugferd (the PDF)";
+	case EDI_FORMATS:
+		return "edifact and x12";
+	case X12_FORMAT:
+		return "x12";
+	default:
+		return "every format";
+	}
+}
+
+struct CopyOptionSpec {
+	const char *name;
+	uint8_t formats;
+	LogicalTypeId type;
+};
+const CopyOptionSpec COPY_OPTIONS[] = {
+    {"syntax", XML_FORMATS, LogicalTypeId::VARCHAR},         {"profile", PDF_FORMAT, LogicalTypeId::VARCHAR},
+    {"language", PDF_FORMAT, LogicalTypeId::VARCHAR},         {"logo", PDF_FORMAT, LogicalTypeId::VARCHAR},
+    {"logo_column", PDF_FORMAT, LogicalTypeId::VARCHAR},      {"accent", PDF_FORMAT, LogicalTypeId::VARCHAR},
+    {"footer", PDF_FORMAT, LogicalTypeId::VARCHAR},           {"template", PDF_FORMAT, LogicalTypeId::VARCHAR},
+    {"sender", EDI_FORMATS, LogicalTypeId::VARCHAR},         {"sender_scheme", EDI_FORMATS, LogicalTypeId::VARCHAR},
+    {"receiver", EDI_FORMATS, LogicalTypeId::VARCHAR},       {"receiver_scheme", EDI_FORMATS, LogicalTypeId::VARCHAR},
+    {"group_sender", X12_FORMAT, LogicalTypeId::VARCHAR},    {"group_receiver", X12_FORMAT, LogicalTypeId::VARCHAR},
+    {"control_column", EDI_FORMATS, LogicalTypeId::VARCHAR}, {"version", EDI_FORMATS, LogicalTypeId::VARCHAR},
+    {"test_indicator", EDI_FORMATS, LogicalTypeId::BOOLEAN}, {"acknowledgement", EDI_FORMATS, LogicalTypeId::BOOLEAN},
+    {"prepared_at", EDI_FORMATS, LogicalTypeId::ANY},        {"allow_lossy", ALL_FORMATS, LogicalTypeId::BOOLEAN},
+    {"file_column", ALL_FORMATS, LogicalTypeId::VARCHAR},
+};
+
+bool OptionFor(const CopyOptionSpec &o, const string &format) {
+	return (o.formats & FormatBits(format)) != 0;
+}
+
+//! prepared_at, written to the minute (CCYYMMDD, HHMM) in local time, as UNB S004 and ISA09/10, GS04/05 carry it
+//! without a zone: a TIMESTAMP or DATE as given; a TIMESTAMPTZ, and a text (with or without an offset), in the session's
+//! TimeZone. The conversion is the cast to VARCHAR, which ICU makes zone-aware when it is loaded (UTC without it).
+void SetPreparedAt(ClientContext &context, edi::EdiWriteEnvelope &env, const Value &v, const string &caller) {
+	auto bad = [&]() {
+		return BinderException("%s: prepared_at '%s' is not a finite timestamp from year 1 to 9999", caller,
+		                       v.ToString());
+	};
+	string local; // "YYYY-MM-DD HH:MM..."
+	switch (v.type().id()) {
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::DATE: {
+		auto cast = v.DefaultTryCastAs(LogicalType::TIMESTAMP);
+		if (!cast || cast->IsNull() || !cast->GetValue<timestamp_t>().IsFinite()) {
+			throw bad();
+		}
+		local = cast->ToString();
+		break;
+	}
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::VARCHAR: {
+		auto tz = v.TryCastAs(context, LogicalType::TIMESTAMP_TZ);
+		if (!tz || tz->IsNull()) {
+			throw bad();
+		}
+		auto text = tz->TryCastAs(context, LogicalType::VARCHAR);
+		if (!text) {
+			throw bad();
+		}
+		local = text->ToString();
+		break;
+	}
+	default:
+		throw BinderException("%s: prepared_at is %s; give a TIMESTAMP (local time), a TIMESTAMPTZ or a text", caller,
+		                      v.type().ToString());
+	}
+	auto digits = [&](size_t at, size_t n) {
+		return local.size() >= at + n && local.substr(at, n).find_first_not_of("0123456789") == string::npos;
+	};
+	// infinity, BC and years past 9999 do not have this shape
+	if (local.find("BC") != string::npos || !digits(0, 4) || local[4] != '-' || !digits(5, 2) || local[7] != '-' || !digits(8, 2) || local[10] != ' ' ||
+	    !digits(11, 2) || local[13] != ':' || !digits(14, 2)) {
+		throw bad();
+	}
+	env.date = local.substr(0, 4) + local.substr(5, 2) + local.substr(8, 2);
+	env.time = local.substr(11, 2) + local.substr(14, 2);
+}
+
 unique_ptr<FunctionData> CopyBindFor(ClientContext &context, CopyFunctionBindInput &input, const vector<Identifier> &names,
                                      const vector<LogicalType> &sql_types, const string &format) {
 	auto result = make_uniq<CopyBindData>();
 	result->caller = "COPY (FORMAT " + format + ")";
 	const bool zugferd = format == "zugferd";
-	string syntax, file_column, profile, logo_path, logo_column, template_path;
-	bool allow_lossy = false;
+	const bool edi_format = format == "edifact" || format == "x12";
+	std::unordered_map<string, Value> given;
 	for (auto &opt : input.info.options) {
 		auto key = StringUtil::Lower(opt.first.GetIdentifierName());
-		auto one = [&]() {
-			if (opt.second.size() != 1 || opt.second[0].IsNull()) {
-				throw BinderException("%s: option %s takes one value", result->caller, key);
-			}
-			return opt.second[0];
-		};
-		if (key == "syntax") {
-			syntax = StringUtil::Lower(one().ToString());
-		} else if (key == "allow_lossy") {
-			allow_lossy = opt.second.empty() || BooleanValue::Get(one().DefaultCastAs(LogicalType::BOOLEAN));
-		} else if (key == "file_column") {
-			file_column = one().ToString();
-		} else if (zugferd && key == "profile") {
-			profile = one().ToString();
-		} else if (zugferd && key == "language") {
-			result->pdf.language = StringUtil::Lower(one().ToString());
-		} else if (zugferd && key == "accent") {
-			result->pdf.accent = one().ToString();
-		} else if (zugferd && key == "footer") {
-			result->pdf.footer = one().ToString();
-		} else if (zugferd && key == "logo") {
-			logo_path = one().ToString();
-		} else if (zugferd && key == "logo_column") {
-			logo_column = one().ToString();
-		} else if (zugferd && key == "template") {
-			template_path = one().ToString();
-		} else if (key == "profile" || key == "language" || key == "accent" || key == "footer" || key == "logo" ||
-		           key == "logo_column" || key == "template") {
-			throw BinderException("%s: option %s is for FORMAT zugferd (the PDF), not for %s", result->caller, key,
-			                      format);
-		} else if (zugferd) {
-			throw BinderException("%s: unknown option %s; the options are profile, language, logo, logo_column, accent, "
-			                      "footer, template, allow_lossy, file_column and OVERWRITE",
-			                      result->caller, key);
-		} else {
-			throw BinderException("%s: unknown option %s; the options are syntax, allow_lossy, file_column and OVERWRITE",
-			                      result->caller, key);
+		const CopyOptionSpec *spec = nullptr;
+		for (auto &o : COPY_OPTIONS) {
+			spec = key == o.name ? &o : spec;
 		}
+		if (spec == nullptr) {
+			throw BinderException("%s: unknown option %s", result->caller, key); // DuckDB rejects it first
+		}
+		if (!OptionFor(*spec, format)) {
+			throw BinderException("%s: option %s is for FORMAT %s, not for %s", result->caller, key,
+			                      FormatsText(spec->formats), format);
+		}
+		if (spec->type == LogicalTypeId::BOOLEAN && opt.second.empty()) {
+			given[key] = Value::BOOLEAN(true); // (allow_lossy) alone means true
+			continue;
+		}
+		if (opt.second.size() != 1 || opt.second[0].IsNull()) {
+			throw BinderException("%s: option %s takes one value", result->caller, key);
+		}
+		given[key] = opt.second[0];
+	}
+	auto text = [&](const char *key, bool lower = false) {
+		auto it = given.find(key);
+		if (it == given.end()) {
+			return string();
+		}
+		return lower ? StringUtil::Lower(it->second.ToString()) : it->second.ToString();
+	};
+	auto flag = [&](const char *key) { // DuckDB has cast it to BOOLEAN (CopyOptions), with its own error
+		auto it = given.find(key);
+		return it != given.end() && BooleanValue::Get(it->second.DefaultCastAs(LogicalType::BOOLEAN));
+	};
+	string syntax = text("syntax", true), file_column = text("file_column"), profile = text("profile");
+	string logo_path = text("logo"), logo_column = text("logo_column"), template_path = text("template");
+	string control_column = text("control_column");
+	bool allow_lossy = flag("allow_lossy");
+	if (given.count("language")) {
+		result->pdf.language = text("language", true);
+	}
+	result->pdf.accent = text("accent");
+	result->pdf.footer = text("footer");
+	if (edi_format) {
+		const auto target = format == "x12" ? edi::EdiTarget::X12 : edi::EdiTarget::Edifact;
+		auto &env = result->envelope;
+		env.sender = text("sender");
+		env.sender_scheme = text("sender_scheme");
+		env.receiver = text("receiver");
+		env.receiver_scheme = text("receiver_scheme");
+		env.version = StringUtil::Upper(text("version"));
+		env.test = flag("test_indicator");
+		env.acknowledgement = flag("acknowledgement");
+		env.group_sender = text("group_sender");
+		env.group_receiver = text("group_receiver");
+		auto prepared = given.find("prepared_at");
+		if (prepared != given.end()) {
+			SetPreparedAt(context, env, prepared->second, result->caller);
+		} else { // the transaction's start, as current_timestamp, in the session's zone
+			auto start = MetaTransaction::Get(context).GetCurrentTransactionStartTimestamp();
+			SetPreparedAt(context, env, Value::TIMESTAMPTZ(timestamp_tz_t(start)), result->caller);
+		}
+		auto problems = edi::CheckEnvelope(target, env);
+		if (!problems.empty()) {
+			vector<string> list(problems.begin(), problems.end());
+			throw BinderException("%s: %s [write.envelope]", result->caller, StringUtil::Join(list, "; "));
+		}
+		if (target == edi::EdiTarget::X12 && control_column.empty()) {
+			throw BinderException(
+			    "%s: option control_column is required: X12 control numbers (ISA13, GS06) are whole numbers from 1 to "
+			    "999999999, unique per trading partner, and an invoice number rarely is one. Number the interchanges "
+			    "with a sequence: CREATE SEQUENCE isa_control; COPY (SELECT *, nextval('isa_control') AS ctl FROM "
+			    "<your query>) TO '<dir>' (FORMAT x12, control_column 'ctl', ...) [write.envelope]",
+			    result->caller);
+		}
+		result->ext = target == edi::EdiTarget::X12 ? ".x12" : ".edi";
 	}
 	result->request = ParseRequest(result->caller, format, syntax, allow_lossy, profile);
 	if (zugferd) {
@@ -1104,6 +1270,12 @@ unique_ptr<FunctionData> CopyBindFor(ClientContext &context, CopyFunctionBindInp
 		if (!file_column.empty() && StringUtil::CIEquals(name, file_column)) {
 			result->file_col = i;
 		}
+		if (!control_column.empty() && StringUtil::CIEquals(name, control_column)) {
+			result->control_col = i;
+		}
+		if (StringUtil::CIEquals(name, "number")) {
+			result->number_col = i;
+		}
 		if (!logo_column.empty() && StringUtil::CIEquals(name, logo_column)) {
 			if (sql_types[i].id() != LogicalTypeId::BLOB && sql_types[i].id() != LogicalTypeId::SQLNULL) {
 				throw BinderException("%s: logo_column '%s' is %s; it holds the image bytes as BLOB, e.g. "
@@ -1115,6 +1287,9 @@ unique_ptr<FunctionData> CopyBindFor(ClientContext &context, CopyFunctionBindInp
 		result->names.push_back(name);
 		row.emplace_back(Identifier(name), sql_types[i]);
 	}
+	if (!control_column.empty() && !result->control_col.IsValid()) {
+		throw BinderException("%s: control_column '%s' is not a column of the query", result->caller, control_column);
+	}
 	if (!file_column.empty() && !result->file_col.IsValid()) {
 		throw BinderException("%s: file_column '%s' is not a column of the query", result->caller, file_column);
 	}
@@ -1123,7 +1298,7 @@ unique_ptr<FunctionData> CopyBindFor(ClientContext &context, CopyFunctionBindInp
 	}
 	result->types = sql_types;
 	vector<string> errors;
-	CheckShape(LogicalType::STRUCT(row), InvoiceType(), "", errors, {file_column, logo_column});
+	CheckShape(LogicalType::STRUCT(row), InvoiceType(), "", errors, {file_column, logo_column, control_column});
 	ThrowShape(result->caller, errors);
 
 	result->target = input.info.file_path;
@@ -1194,6 +1369,7 @@ struct CopyGlobalState : public GlobalFunctionData {
 	vector<Staged> staged;
 	string single_content;
 	std::unordered_map<string, string> taken; // lower-case name -> invoice number
+	std::unordered_map<string, string> controls; // EDI control number -> invoice number (decision 11)
 };
 
 struct CopyLocalState : public LocalFunctionData {};
@@ -1238,7 +1414,7 @@ void FileProblem(Outcome &o, const string &message) {
 	d.rule = "write.file";
 	d.message = message;
 	o.write.problems.push_back(std::move(d));
-	o.write.xml.clear();
+	o.write.payload.clear();
 }
 
 //! Where the files wait until every invoice is checked: inside an existing target directory (so a read-only parent
@@ -1262,6 +1438,38 @@ void WriteFile(FileSystem &fs, const string &path, const string &content) {
 	handle->Close();
 }
 
+//! The control number of one interchange (decision 11): "" when it can be used; else why not. With `reserve` (the
+//! row's content is fine) a usable number is also taken, so a later row with it fails. X12 numbers are compared as
+//! numbers (042 is 42), EDIFACT references as written.
+string ControlProblem(const CopyBindData &bind, CopyGlobalState &state, const string &control, bool control_null,
+                      const string &number, bool reserve) {
+	const bool x12 = bind.request.format == WriteFormat::X12;
+	const auto target = x12 ? edi::EdiTarget::X12 : edi::EdiTarget::Edifact;
+	if (control.empty()) {
+		return control_null || bind.control_col.IsValid()
+		           ? "control_column is NULL; every interchange needs its control number"
+		           : "the invoice has no number to be the interchange reference; give one, or name control_column";
+	}
+	if (!edi::IsControlNumber(target, control)) {
+		return x12 ? "the control number '" + control + "' must be a whole number from 1 to 999999999 (ISA13, GS06)"
+		           : "the interchange reference '" + control + "' must have 1 to 14 printable characters without spaces "
+		             "and + : ' ? (UNB 0020)" + (bind.control_col.IsValid() ? "" : "; the invoice number is used unless "
+		                                                                            "you name control_column");
+	}
+	if (!reserve) {
+		return string();
+	}
+	auto key = x12 ? control.substr(std::min(control.find_first_not_of('0'), control.size())) : control;
+	std::lock_guard<std::mutex> guard(state.lock);
+	auto taken = state.controls.find(key);
+	if (taken != state.controls.end()) {
+		return "the control number '" + control + "' is already used by invoice '" + taken->second +
+		       "'; each interchange needs its own";
+	}
+	state.controls.emplace(key, number);
+	return string();
+}
+
 void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunctionData &gstate, LocalFunctionData &,
               DataChunk &input) {
 	auto &bind = bind_data.Cast<CopyBindData>();
@@ -1272,9 +1480,18 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 			throw InterruptException();
 		}
 		child_list_t<Value> fields;
-		string file_name, logo;
+		string file_name, logo, control, number;
+		bool control_null = false;
 		for (idx_t c = 0; c < input.ColumnCount(); c++) {
 			auto v = input.data[c].GetValue(r);
+			if (bind.control_col.IsValid() && c == bind.control_col.GetIndex()) {
+				control_null = v.IsNull();
+				control = v.IsNull() ? string() : v.ToString();
+				continue;
+			}
+			if (bind.number_col.IsValid() && c == bind.number_col.GetIndex() && !v.IsNull()) {
+				number = v.ToString();
+			}
 			if (bind.file_col.IsValid() && c == bind.file_col.GetIndex()) {
 				file_name = v.IsNull() ? string() : v.ToString();
 				continue;
@@ -1285,8 +1502,31 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 			}
 			fields.emplace_back(Identifier(bind.names[c]), std::move(v));
 		}
-		auto o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, bind.request.zugferd ? &bind.pdf : nullptr,
-		                  logo);
+		Outcome o;
+		if (edi::IsEdi(bind.request.format)) {
+			auto envelope = bind.envelope;
+			auto given = bind.control_col.IsValid() ? control : number;
+			const auto target = bind.request.format == WriteFormat::X12 ? edi::EdiTarget::X12 : edi::EdiTarget::Edifact;
+			// the content first: a row's own problems are named whatever its control number, and only a row that
+			// is written takes its number. A number that cannot be one fails the row; the writer gets a stand-in.
+			envelope.control = edi::IsControlNumber(target, given) ? given : string("1");
+			o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, nullptr, string(), &envelope);
+			auto problem = ControlProblem(bind, state, given, control_null, number, o.ok());
+			if (!problem.empty()) {
+				if (o.number.empty()) {
+					o.number = number;
+				}
+				Diagnostic d;
+				d.kind = edi::DiagKind::Write;
+				d.rule = "write.envelope";
+				d.location = bind.control_col.IsValid() ? "control_column" : "number";
+				d.message = problem;
+				o.write.problems.push_back(std::move(d));
+				o.write.payload.clear();
+			}
+		} else {
+			o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, bind.request.zugferd ? &bind.pdf : nullptr, logo);
+		}
 
 		std::unique_lock<std::mutex> guard(state.lock);
 		auto row = state.rows++;
@@ -1366,7 +1606,10 @@ void CopyFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctio
 	if (state.report.Failed()) {
 		state.Cleanup();
 		auto msg = state.report.Message(bind.caller, edi::RequestName(bind.request),
-		                                "Nothing was written. " + CheckQuery(bind.request, "(<your query>)"), true);
+		                                state.report.ContentProblems()
+		                                    ? "Nothing was written. " + CheckQuery(bind.request, "(<your query>)")
+		                                    : string("Nothing was written."),
+		                                true);
 		if (!bind.existing_known) {
 			msg += "\n(The statement's options could not be read, so existing files are refused; run the COPY as plain SQL "
 			       "to use OVERWRITE.)";
@@ -1421,14 +1664,11 @@ void CopyFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctio
 	state.Cleanup();
 }
 
-//! Every format declares the PDF options too: the bind then says "option language is for FORMAT zugferd" instead of
-//! DuckDB's bare "unrecognized option".
+//! Every format declares every option of COPY_OPTIONS: the bind then says "option language is for FORMAT zugferd"
+//! instead of DuckDB's bare "unrecognized option".
 void CopyOptions(ClientContext &, CopyOptionsInput &input) {
-	input.options[Identifier("syntax")] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
-	input.options[Identifier("allow_lossy")] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
-	input.options[Identifier("file_column")] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
-	for (auto key : {"profile", "language", "logo", "logo_column", "accent", "footer", "template"}) {
-		input.options[Identifier(key)] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
+	for (auto &o : COPY_OPTIONS) {
+		input.options[Identifier(o.name)] = CopyOption(LogicalType(o.type), CopyOptionMode::WRITE_ONLY);
 	}
 }
 
@@ -1500,6 +1740,9 @@ void RegisterWriteFunctions(ExtensionLoader &loader) {
 	RegisterFormat<WriteFormat::Cii>(loader);
 
 	RegisterZugferd(loader);
+	// EDIFACT INVOIC and X12 810 (ADR 0006, E1b): COPY only; scalars may follow
+	loader.RegisterFunction(MakeCopy("edifact", CopyBind<WriteFormat::Edifact>, CopyOptions, "edi"));
+	loader.RegisterFunction(MakeCopy("x12", CopyBind<WriteFormat::X12>, CopyOptions, "x12"));
 
 	ScalarFunction check(Identifier("check_invoice"),
 	                     {FunctionParameter(Identifier("invoice"), LogicalType::ANY),

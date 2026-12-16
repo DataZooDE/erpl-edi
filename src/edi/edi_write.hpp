@@ -15,7 +15,7 @@
 namespace edi {
 
 struct Written {
-	std::string xml;                  // UTF-8, with an XML declaration
+	std::string payload;              // the document's bytes: XML in UTF-8 with a declaration, or EDI as sent
 	std::vector<std::string> dropped; // model paths of filled values the document cannot hold
 };
 

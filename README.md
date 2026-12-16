@@ -11,6 +11,8 @@
 - **EDI**: EDIFACT INVOIC (D93A to D20B, EANCOM) and X12 810 invoices; other EDIFACT and X12 messages are detected
   and shown segment by segment.
 
+It also writes them: XRechnung, Peppol, UBL and CII files, ZUGFeRD PDFs, EDIFACT INVOIC and X12 810 interchanges.
+
 Every format lands in **one canonical model**. A ZUGFeRD PDF from one supplier and a Peppol UBL file from
 another come back as the same typed row: number, dates, parties, VAT breakdown, totals and lines. The
 complete source tree stays available next to it as `raw`.
@@ -60,6 +62,11 @@ It is part of the [erpl](https://erpl.io) family, next to
 - **ZUGFeRD PDFs from the same rows.** `COPY (SELECT * FROM billing) TO 'out' (FORMAT zugferd)` writes a PDF/A-3
   per invoice: a DIN 5008 page in German, English or French with your logo, and the CII XML inside (EN 16931,
   XRechnung or EXTENDED). veraPDF and Mustang accept them; `read_invoice` reads them back. [Guide](docs/guides/07-zugferd-pdf.md).
+- **EDIFACT and X12 for EDI partners.** `COPY (SELECT * FROM billing) TO 'out' (FORMAT edifact, sender '…',
+  receiver '…')` writes one INVOIC D96A (or D01B) interchange per invoice; `FORMAT x12` an 810 (004010 or 005010)
+  with control numbers from a column. What EDI has no place for is named before writing, and every interchange is
+  read back before it is written. Smooks and stupidedi accept every file written from the test corpus.
+  [Guide](docs/guides/06-edi.md#write-edifact-and-x12).
 - **Structural validation with an XPath.** `validate_document` checks each file against the XSD of its
   detected profile (Factur-X/ZUGFeRD MINIMUM … EXTENDED, XRechnung, UBL 2.1) and returns one row per
   violation. `document_valid(content)` is the boolean form. The rules are compiled in; nothing is downloaded.
@@ -75,7 +82,8 @@ It is part of the [erpl](https://erpl.io) family, next to
 | Write ZUGFeRD / Factur-X PDF/A-3b (`COPY … (FORMAT zugferd)`, `to_zugferd_pdf`): EN 16931, XRechnung, EXTENDED; accepted by veraPDF and Mustang | ✅ |
 | Write KSeF, XAdES | planned |
 | Read EDIFACT INVOIC and X12 810 into the same invoice model; `edi_segments()`; envelope checks in `validate_document` | ✅ |
-| Write EDIFACT and X12; orders, despatch advices, schedules | planned |
+| Write EDIFACT INVOIC (D96A, D01B) and X12 810 (004010, 005010) (`COPY … (FORMAT edifact \| x12)`); accepted by Smooks and stupidedi in `make oracle` | ✅ |
+| Read and write orders, despatch advices, schedules | planned |
 | VDA, ENGDAT | parked until sample files exist |
 | LLM extraction from plain PDFs | planned (P5) |
 | E-invoices → SAP INVOIC02 IDocs, composing [`erpl_idoc`](https://github.com/DataZooDE/erpl-idoc) | preview (P6 slice) |
@@ -257,7 +265,7 @@ documented and which are still assumptions.
 | [03 Errors and warnings](docs/guides/03-errors.md) | every rule: what it means, where it shows up, what to do |
 | [04 Invoices into SAP as INVOIC02 IDocs](docs/guides/04-invoices-to-sap-idocs.md) | `invoice_to_invoic02`, the mapping table, rejections, validating and writing with erpl_idoc |
 | [05 Writing e-invoices](docs/guides/05-writing-invoices.md) | billing tables to XRechnung, Peppol, UBL and CII: the row shape, `check_invoice`, `COPY … (FORMAT xrechnung)`, `to_xrechnung`, what is computed and checked |
-| [06 EDIFACT and X12](docs/guides/06-edi.md) | INVOIC and 810 in `read_invoice`, how values are found, `edi_segments()`, partner quirks, envelope checks |
+| [06 EDIFACT and X12](docs/guides/06-edi.md) | INVOIC and 810 in `read_invoice`, how values are found, `edi_segments()`, partner quirks, envelope checks; writing INVOIC and 810 with `COPY` |
 | [07 ZUGFeRD PDFs](docs/guides/07-zugferd-pdf.md) | billing tables to ZUGFeRD / Factur-X PDF/A-3: profiles, language, logo, fonts, `to_zugferd_pdf`, own Typst templates and their limits |
 | [Contracts (developers)](docs/dev/CONTRACTS.md) | layers, limits, the raw view, errors, network policy |
 | [Fixture sources](docs/dev/FIXTURE-SOURCES.md) | where every test file comes from, and its licence |
@@ -298,10 +306,11 @@ results.
 | `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL)` | one row per invoice problem (`document_key`, `filename`, `document_index`, `number`, `code`, `segnam`, `qualifier`, `seg_index`, `parent_index`, `field_name`, `kind`, `source`, `rejection`): a missing mapping, an incomplete invoice, content the IDoc would lose, a value the field cannot hold, a file that is not an invoice ([codes](docs/guides/03-errors.md#rejections-an-invoice-that-cannot-become-an-idoc)). No rows means every invoice encodes, not that it is approved. Needs erpl_idoc. |
 | `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | INVOIC02 records (`document_key`, `filename`, `document_index`, `number`, `record_index`, `record_type`, `raw_record`) for `sap_idoc_validate` and `COPY … (FORMAT sap_idoc)`. `control` sets `EDI_DC40` fields by name, in any case (`direct` defaults to `'2'`, `mestyp` to `INVOIC`; `idoctyp` and `arckey` = invoice number are set by the macro). Fails when an invoice is rejected, unless `skip_rejected := true`. Needs erpl_idoc. |
 | `invoic02_default_mapping()` | the shipped mapping (`kind`, `source`, `target`, `note`). `mapping := 'my_map'` (a table, a view, a `.csv` or a query in parentheses) lies over it: keep only your own rows there (`vendor`, `buyer_partner`, `po_number`, `unit`, `tax_code`, …). |
-| `check_invoice(invoice, format, syntax := NULL, allow_lossy := false, profile := NULL)` | every problem of one invoice before it is written: LIST(STRUCT(kind, severity, rule, location, message)), `kind` always `write`, `[]` when it can be written. `invoice` is a row (`SELECT check_invoice(b, 'xrechnung') FROM billing b`) or a STRUCT shaped like `erpl_edi_model()`; `format` (a constant) is `xrechnung`, `peppol`, `ubl`, `cii` or `zugferd` (with `profile :=`); `syntax` `ubl` or `cii` for XRechnung. Rules: `write.missing`, `write.total`, `write.value`, `write.code`, `write.not_carried` ([guide 05](docs/guides/05-writing-invoices.md#rules)). A NULL invoice gives one `write.missing`. |
+| `check_invoice(invoice, format, syntax := NULL, allow_lossy := false, profile := NULL)` | every problem of one invoice before it is written: LIST(STRUCT(kind, severity, rule, location, message)), `kind` always `write`, `[]` when it can be written. `invoice` is a row (`SELECT check_invoice(b, 'xrechnung') FROM billing b`) or a STRUCT shaped like `erpl_edi_model()`; `format` (a constant) is `xrechnung`, `peppol`, `ubl`, `cii`, `zugferd` (with `profile :=`), `edifact` or `x12` (the content only; the envelope comes from the COPY options); `syntax` `ubl` or `cii` for XRechnung. Rules: `write.missing`, `write.total`, `write.value`, `write.code`, `write.not_carried` ([guide 05](docs/guides/05-writing-invoices.md#rules)). A NULL invoice gives one `write.missing`. |
 | `to_xrechnung(invoice, syntax := NULL, allow_lossy := false)`, `to_peppol(…)`, `to_ubl(…)`, `to_cii(…)` | the XML of one invoice as VARCHAR, computed totals and VAT breakdown filled in, validated against the XSD. A problem fails the query with the `check_invoice` messages; a NULL invoice gives NULL. |
 | `to_zugferd_pdf(invoice, profile := 'en16931', language := 'de', logo := NULL, accent := NULL, footer := NULL, template := NULL, allow_lossy := false)` | one ZUGFeRD / Factur-X PDF/A-3b as BLOB: the page, with the CII XML of the profile (`en16931`, `xrechnung`, `extended`) attached. `logo` is a PNG, JPEG or SVG BLOB, `template` a path to a Typst file. Problems fail the query ([guide 07](docs/guides/07-zugferd-pdf.md#rules)). |
 | `COPY (query) TO 'dir' (FORMAT zugferd, profile, language, logo, logo_column, accent, footer, template, allow_lossy, file_column, OVERWRITE)` | one PDF per invoice, as the XML formats below; or one file ending in `.pdf`. |
+| `COPY (query) TO 'dir' (FORMAT edifact \| x12, sender, sender_scheme, receiver, receiver_scheme, group_sender, group_receiver, version, control_column, test_indicator, acknowledgement, prepared_at, allow_lossy, file_column, OVERWRITE)` | one interchange per invoice (`.edi`, `.x12`), as the XML formats below. `sender` and `receiver` are required; X12 also needs both schemes and `control_column`; EDIFACT takes the invoice number as the interchange reference unless `control_column` is given. A control number used twice fails the second invoice (`write.envelope`). `group_sender`/`group_receiver` are X12's GS02/GS03; `prepared_at` is local time (the session `TimeZone`). [Guide 06](docs/guides/06-edi.md#write-edifact-and-x12). |
 | `COPY (query) TO 'dir' (FORMAT xrechnung \| peppol \| ubl \| cii, syntax, allow_lossy, file_column, OVERWRITE)` | one file per invoice, named after its number (or `file_column`), into a directory (created if missing), or one invoice into a file ending in `.xml`. All invoices are checked and staged before the first file appears; existing files, local or remote, need `OVERWRITE`, which replaces files of the same name and deletes nothing else. |
 | `erpl_edi_model()` | the data dictionary of the class models, one row per field and group: `class`, `path` (`[]` marks a list), `type`, `business_terms` (EN 16931 BT and BG numbers; empty for a field EN 16931 does not have, or a group without a number of its own), `cardinality`, `description` |
 | `erpl_edi_version()` | the extension version: the release tag (`v2026.12.15`), or the commit for a development build |
@@ -341,10 +350,11 @@ description and example.
 - **One embedded invoice per PDF.** The reader looks for `factur-x.xml`, `zugferd-invoice.xml`,
   `xrechnung.xml` or `order-x.xml`, and otherwise for an XML attached as `Alternative` or `Data`. A PDF
   with more than one gives the warning `pdf.multiple_candidates`; `pdf_attachments` lists them all.
-- **EDI reads invoices only, and checks only the envelope.** INVOIC and 810 map into the model; other messages are
-  rows of `read_document` (`unmapped`; `not_an_invoice` in `read_invoice`) with their segments in `raw` and
-  `edi_segments()`. `validate_document` checks counts, references and
-  cut-off messages, not yet the segment order of each message. Writing EDI is planned.
+- **EDI reads and writes invoices only, and checks only the envelope.** INVOIC and 810 map into the model; other
+  messages are rows of `read_document` (`unmapped`; `not_an_invoice` in `read_invoice`) with their segments in `raw`
+  and `edi_segments()`. `validate_document` checks counts, references and cut-off messages, not yet the segment order
+  of each message. The writer writes plain UN/EDIFACT (not EANCOM) and today's code lists, which older D96A
+  translators may not know ([guide 06](docs/guides/06-edi.md#code-lists)).
 - **Encrypted PDFs are refused** (`pdf.encrypted`; an error row with `ignore_errors := true`).
 - **Formats without a mapping yet** (ZUGFeRD 1.0, Order-X) are detected and read into `raw`. The row
   carries the `map.not_yet` warning.

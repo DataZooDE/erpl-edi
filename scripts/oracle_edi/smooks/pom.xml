@@ -1,0 +1,18 @@
+<!-- The EDIFACT oracle of make oracle (ADR 0006 decision 17): Smooks' D96A and D01B DFDL schemas, full validation.
+     scripts/oracle_tools.sh builds it into build/oracle/smooks-edi (classes and the pinned dependencies in lib/). -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>io.erpl.oracle</groupId><artifactId>edifact-check</artifactId><version>1</version>
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <oracle.dir>${project.basedir}/../../../build/oracle/smooks-edi</oracle.dir>
+  </properties>
+  <dependencies>
+    <dependency><groupId>org.smooks.cartridges.edi</groupId><artifactId>smooks-edifact-cartridge</artifactId><version>2.1.0</version></dependency>
+    <dependency><groupId>org.smooks.cartridges.edi</groupId><artifactId>edifact-schemas</artifactId><version>2.1.0</version><classifier>d96a</classifier></dependency>
+    <dependency><groupId>org.smooks.cartridges.edi</groupId><artifactId>edifact-schemas</artifactId><version>2.1.0</version><classifier>d01b</classifier></dependency>
+    <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-nop</artifactId><version>2.0.16</version></dependency>
+  </dependencies>
+  <build><directory>${oracle.dir}</directory></build>
+</project>

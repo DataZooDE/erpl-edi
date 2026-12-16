@@ -9,12 +9,17 @@
 #      equal but for what ADR 0005 names (scripts/golden_write.py).
 #   4. ZUGFeRD (ADR 0007): the same samples as PDFs in the en16931 and xrechnung profiles; veraPDF 1.30.4 (PDF/A-3b)
 #      and Mustang check every PDF, KoSIT the xrechnung.xml extracted from each xrechnung PDF (pdfdetach, poppler).
+#   5. EDI (ADR 0006, decision 17): the samples EDIFACT can carry (allow_lossy) as D96A and D01B, the committed EDI
+#      invoices in their own syntax, example 08 and every interchange the core tests write go to Smooks 2.1.0 (EDIFACT
+#      D96A/D01B schemas, Apache Daffodil) and stupidedi 1.5.2 (X12 004010 810); the mutants in
+#      test/data/edi_oracle_mutants must be rejected, or the checks prove nothing.
 # Plain UBL has no official validator outside XRechnung and Peppol; it is checked against the XSD when written.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 EXT=${EXT:-build/release/extension/erpl_edi/erpl_edi.duckdb_extension}
 DUCKDB=${DUCKDB:-build/release/duckdb}
-[ -f build/oracle/kosit-validator.jar ] || scripts/oracle_tools.sh
+[ -f build/oracle/kosit-validator.jar ] && [ -f build/oracle/smooks-edi/classes/oracle/Check.class ] &&
+	[ -d build/oracle/gems/gems/stupidedi-1.5.2 ] || scripts/oracle_tools.sh
 unset _JAVA_OPTIONS
 RUN=build/oracle-run
 rm -rf build/oracle-run
@@ -126,4 +131,58 @@ if [ ${#pdfs[@]} -gt 0 ]; then
 	kosit xrechnung "$RUN/report-zugferd-xrechnung" "$RUN"/zugferd-xrechnung-xml/*.xml
 fi
 uv run --quiet --script scripts/golden_write.py "$RUN/lossless/manifest.csv" || failed=1
+
+# ---- EDI ----
+"$DUCKDB" -unsigned -no-agent -c "
+LOAD '$EXT';
+-- prepared_at is local time in the session zone; stupidedi refuses an ISA time ahead of its UTC clock
+SET TimeZone = 'UTC';
+CREATE MACRO target(f, i) AS regexp_replace(replace(f, 'test/data/committed/', ''), '[^A-Za-z0-9._-]', '_', 'g') || '_' || i;
+CREATE MACRO writable(s, f) AS len(list_filter(check_invoice(s, f, allow_lossy := true), lambda p: p.severity = 'error')) = 0;
+CREATE TABLE xml AS SELECT * FROM read_invoice('test/data/committed/**/*.xml', ignore_errors := true) WHERE status IN ('ok', 'warning');
+CREATE TABLE edi AS SELECT * FROM read_invoice(['test/data/committed/staedi/*', 'test/data/committed/smooks/*',
+    'test/data/committed/stupidedi/*', 'test/data/committed/edinet/*'], ignore_errors := true)
+WHERE format IN ('edifact', 'x12') AND status <> 'not_an_invoice';
+COPY (SELECT *, target(filename, document_index) AS target, row_number() OVER (ORDER BY filename) AS ctl FROM xml s WHERE writable(s, 'edifact'))
+TO '$RUN/edifact' (FORMAT edifact, sender 'ORACLE', receiver 'PARTNER', control_column 'ctl', file_column 'target', allow_lossy true);
+COPY (SELECT *, target(filename, document_index) AS target, row_number() OVER (ORDER BY filename) AS ctl FROM xml s WHERE writable(s, 'edifact'))
+TO '$RUN/edifact-d01b' (FORMAT edifact, version 'D01B', sender 'ORACLE', receiver 'PARTNER', control_column 'ctl', file_column 'target', allow_lossy true);
+COPY (SELECT *, 'edi_' || target(filename, document_index) AS target, row_number() OVER (ORDER BY filename) AS ctl FROM edi s WHERE format = 'edifact' AND writable(s, 'edifact'))
+TO '$RUN/edifact-edi' (FORMAT edifact, sender 'ORACLE', receiver 'PARTNER', control_column 'ctl', file_column 'target', allow_lossy true);
+COPY (SELECT *, 'edi_' || target(filename, document_index) AS target, row_number() OVER (ORDER BY filename) AS ctl FROM edi s WHERE format = 'x12' AND writable(s, 'x12'))
+TO '$RUN/x12' (FORMAT x12, sender 'ORACLE', receiver 'PARTNER', sender_scheme 'ZZ', receiver_scheme 'ZZ', control_column 'ctl', file_column 'target', allow_lossy true);
+" >/dev/null
+scripts/run_examples.sh examples/08_billing_to_edi.sql >/dev/null || { echo "example 08 failed"; exit 1; }
+# every interchange the core tests write; built each time, so a stale binary cannot leave the directory empty
+make -f make/edi.mk core_tests >/dev/null
+mkdir -p "$RUN/core"
+ERPL_EDI_ORACLE_DIR="$RUN/core" build/core/core_tests "[write_edi]" >/dev/null
+core=("$RUN"/core/*)
+echo "core tests: ${#core[@]} interchanges kept"
+[ ${#core[@]} -ge 8 ] || { echo "  expected at least 8 (Keep() in test/cpp/test_write_edi.cpp)"; failed=1; }
+edi_check() { # label expect(OK|FAIL) command... files...; prints a summary, sets failed on any surprise
+	local label=$1 expect=$2
+	shift 2
+	local out
+	out=$("$@" 2>&1 || true)
+	local ok fail
+	ok=$(grep -c '^OK ' <<<"$out" || true)
+	fail=$(grep -c '^FAIL ' <<<"$out" || true)
+	echo "$label: $ok OK, $fail rejected (expected: all $expect)"
+	if [ "$expect" = OK ]; then
+		[ "$fail" -eq 0 ] && [ "$ok" -gt 0 ] || { grep '^FAIL ' <<<"$out" | head -10 | sed 's/^/  /'; failed=1; }
+	else
+		[ "$ok" -eq 0 ] && [ "$fail" -gt 0 ] || { grep '^OK ' <<<"$out" | sed 's/^/  ACCEPTED (a mutant): /'; failed=1; }
+	fi
+}
+smooks() { java -cp "build/oracle/smooks-edi/classes:build/oracle/smooks-edi/lib/*" oracle.Check "$@"; }
+stupidedi() { GEM_HOME=build/oracle/gems GEM_PATH=build/oracle/gems ruby scripts/oracle_edi/x12/check.rb "$@"; }
+d96a=("$RUN"/edifact/*.edi "$RUN"/edifact-edi/*.edi build/example-out/edifact/*.edi test/data/edi_golden/*.edi)
+for f in "$RUN"/core/*.edi; do case "$f" in *d01b*) ;; *) d96a+=("$f") ;; esac; done
+edi_check "smooks (d96a)" OK smooks d96a "${d96a[@]}"
+edi_check "smooks (d01b)" OK smooks d01b "$RUN"/edifact-d01b/*.edi "$RUN"/core/*d01b*.edi
+x12=("$RUN"/x12/*.x12 build/example-out/x12/*.x12 test/data/edi_golden/*.x12 "$RUN"/core/*.x12)
+edi_check "stupidedi (004010 810)" OK stupidedi "${x12[@]}"
+edi_check "smooks mutants" FAIL smooks d96a test/data/edi_oracle_mutants/edifact_*
+edi_check "stupidedi mutants" FAIL stupidedi test/data/edi_oracle_mutants/x12_*
 exit $failed

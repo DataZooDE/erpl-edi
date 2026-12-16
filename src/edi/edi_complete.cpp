@@ -728,6 +728,9 @@ void SetSpecification(Invoice &v, const WriteRequest &r, Problems &pr) {
 		}
 		replace(SPEC_EN16931, false);
 		break;
+	case WriteFormat::Edifact:
+	case WriteFormat::X12:
+		break; // no specification identifier in EDI: routing metadata, reported by the writer (decision 15)
 	}
 }
 
@@ -749,9 +752,32 @@ void Settle(std::string &field, const Decimal &computed, const std::string &at, 
 	}
 }
 
+//! What a target requires beyond the arithmetic, number forms and code lists that bind every target (ADR 0006
+//! decision 16). Built once from the request: the rules below read it instead of comparing formats.
+struct CompletionPolicy {
+	bool en16931;        // EN 16931's business rules (BR-*): the XML formats; EDIFACT and X12 have none
+	bool xrechnung;      // XRechnung's own rules (BR-DE-*)
+	bool peppol;         // Peppol BIS's own rules
+	bool strict_amounts; // PEPPOL-EN16931-R040..R042 are fatal (Peppol and XRechnung), else a warning
+	bool untdid_reasons; // allowance and charge reasons are UNTDID 5189 / 7161; X12 has its own 1300 codes
+
+	static CompletionPolicy For(const WriteRequest &r) {
+		CompletionPolicy p;
+		p.en16931 = !IsEdi(r.format);
+		p.xrechnung = r.format == WriteFormat::XRechnung;
+		p.peppol = r.format == WriteFormat::Peppol;
+		p.strict_amounts = p.xrechnung || p.peppol;
+		p.untdid_reasons = r.format != WriteFormat::X12;
+		return p;
+	}
+};
+
 //! PEPPOL-EN16931-R040/R041/R042: amount = base * percent / 100, and base and percent come together. Peppol and
 //! XRechnung enforce them (fatal in both Schematrons); plain EN 16931 does not, so there a mismatch is a warning.
-void AllowanceAmount(AllowanceCharge &a, const std::string &at, Problems &pr, bool peppol) {
+//! The reason code is checked against UNTDID 5189 / 7161 except for X12 (its 1300 codes, which the 810 writer checks);
+//! a reason is required by EN 16931 only (EDI's ALC and SAC need neither a reason nor a code).
+void AllowanceAmount(AllowanceCharge &a, const std::string &at, Problems &pr, const CompletionPolicy &policy) {
+	const bool peppol = policy.strict_amounts, untdid = policy.untdid_reasons, en = policy.en16931;
 	if (!a.base_amount.empty() && !a.percent.empty()) {
 		Settle(a.amount, Div(Dec(a.base_amount) * Dec(a.percent), HUNDRED), at + ".amount",
 		       a.is_charge ? "the charge" : "the allowance", "base_amount × percent / 100 (PEPPOL-EN16931-R040)", pr,
@@ -763,12 +789,14 @@ void AllowanceAmount(AllowanceCharge &a, const std::string &at, Problems &pr, bo
 	if (a.amount.empty()) {
 		pr.Missing(at + ".amount", "an allowance or charge needs its amount (BR-31, BR-36, BR-41, BR-43)");
 	}
-	if (a.reason.empty() && a.reason_code.empty()) {
+	if (en && a.reason.empty() && a.reason_code.empty()) {
 		pr.Missing(at + ".reason", std::string("an ") + (a.is_charge ? "charge" : "allowance") +
 		                               " needs a reason or a reason_code (BR-33, BR-38, BR-42, BR-44)");
 	}
-	Code(a.reason_code, a.is_charge ? CodeList::ChargeReason : CodeList::AllowanceReason, at + ".reason_code",
-	     a.is_charge ? "charge reason code (BT-105)" : "allowance reason code (BT-98)", pr);
+	if (untdid) {
+		Code(a.reason_code, a.is_charge ? CodeList::ChargeReason : CodeList::AllowanceReason, at + ".reason_code",
+		     a.is_charge ? "charge reason code (BT-105)" : "allowance reason code (BT-98)", pr);
+	}
 }
 
 } // namespace
@@ -783,6 +811,10 @@ const char *FormatName(WriteFormat f) {
 		return "ubl";
 	case WriteFormat::Cii:
 		return "cii";
+	case WriteFormat::Edifact:
+		return "edifact";
+	case WriteFormat::X12:
+		return "x12";
 	}
 	return "";
 }
@@ -822,6 +854,15 @@ WriteRequest ParseWriteRequest(const std::string &format, const std::string &syn
 		r.format = WriteFormat::Ubl;
 	} else if (format == "cii") {
 		r.format = WriteFormat::Cii;
+	} else if (format == "edifact" || format == "x12") {
+		r.format = format == "edifact" ? WriteFormat::Edifact : WriteFormat::X12;
+		if (!syntax.empty()) {
+			usage("syntax is an option of format xrechnung only, not of " + format);
+		}
+		if (!profile.empty()) {
+			usage("profile is an option of format zugferd only, not of " + format);
+		}
+		return r;
 	} else if (format == "zugferd") {
 		r.zugferd = true;
 		std::string p;
@@ -845,7 +886,7 @@ WriteRequest ParseWriteRequest(const std::string &format, const std::string &syn
 		r.syntax = WriteSyntax::Cii;
 		return r;
 	} else {
-		usage("unknown format '" + format + "'; the formats are xrechnung, peppol, ubl, cii and zugferd");
+		usage("unknown format '" + format + "'; the formats are xrechnung, peppol, ubl, cii, zugferd, edifact and x12");
 	}
 	if (!profile.empty()) {
 		usage("profile is an option of format zugferd only, not of " + format);
@@ -877,7 +918,7 @@ bool UsesExtension(const Invoice &v, const WriteRequest &r) {
 std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 	std::vector<Diagnostic> out;
 	Problems pr(out);
-	const bool xr = r.format == WriteFormat::XRechnung, peppol = r.format == WriteFormat::Peppol;
+	const auto policy = CompletionPolicy::For(r);
 
 	// 1. blank is absent; characters XML 1.0 cannot hold are an error (never repeated: the value may be anything)
 	VisitStrings(v, [&](const std::string &at, std::string &s) {
@@ -952,13 +993,13 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 	if (!v.period_start.empty() && !v.period_end.empty() && v.period_end < v.period_start) {
 		pr.Add("write.value", "period_end", "the billing period ends before it starts (BR-29)");
 	}
-	if (xr && v.buyer_reference.empty()) {
+	if (policy.xrechnung && v.buyer_reference.empty()) {
 		pr.Missing("buyer_reference", "XRechnung needs the buyer reference (BT-10, BR-DE-15): for public buyers the "
 		                              "Leitweg-ID, otherwise the reference the buyer asked for");
 	}
 	// Peppol's German rules apply when both postal addresses are in Germany (supplierCountryIsDE, customerCountryIsDE)
-	const bool peppol_de = peppol && v.seller.address.country == "DE" && v.buyer.address.country == "DE";
-	if (peppol) {
+	const bool peppol_de = policy.peppol && v.seller.address.country == "DE" && v.buyer.address.country == "DE";
+	if (policy.peppol) {
 		if (peppol_de && v.buyer_reference.empty()) {
 			pr.Missing("buyer_reference", "Peppol needs the buyer reference when seller and buyer are in Germany (BT-10, "
 			                              "DE-R-015): for public buyers the Leitweg-ID");
@@ -988,19 +1029,21 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			return;
 		}
 		Code(p.address.country, CodeList::Country, at + ".address.country", "country", pr);
-		for (size_t i = 0; i < p.ids.size(); i++) {
-			if (p.ids[i].scheme != "SEPA" && !(xr && Diga(p.ids[i].scheme))) {
+		for (size_t i = 0; policy.en16931 && i < p.ids.size(); i++) {
+			if (p.ids[i].scheme != "SEPA" && !(policy.xrechnung && Diga(p.ids[i].scheme))) {
 				Code(p.ids[i].scheme, CodeList::Icd, Idx(at + ".ids", i) + ".scheme", "identifier scheme (ISO 6523 ICD)", pr);
 			}
 		}
-		Code(p.legal_id.scheme, CodeList::Icd, at + ".legal_id.scheme", "legal registration scheme (ISO 6523 ICD)", pr);
-		if (!p.vat_id.empty() && (p.vat_id.size() < 3 || !InCodeList(CodeList::VatPrefix, p.vat_id.substr(0, 2)))) {
+		if (policy.en16931) { // EDI writes the scheme as given, or names it as not carried
+			Code(p.legal_id.scheme, CodeList::Icd, at + ".legal_id.scheme", "legal registration scheme (ISO 6523 ICD)", pr);
+		}
+		if (policy.en16931 && !p.vat_id.empty() && (p.vat_id.size() < 3 || !InCodeList(CodeList::VatPrefix, p.vat_id.substr(0, 2)))) {
 			pr.Add("write.value", at + ".vat_id", "a VAT identifier starts with its country code, in capitals: DE123456789, "
 			                                      "ATU12345678, EL for Greece (BT-31, BT-48, BT-63, BR-CO-09)");
 		}
-		Code(p.electronic_address.scheme, peppol ? CodeList::PeppolEas : CodeList::Eas, at + ".electronic_address.scheme",
+		Code(p.electronic_address.scheme, policy.peppol ? CodeList::PeppolEas : CodeList::Eas, at + ".electronic_address.scheme",
 		     "electronic address scheme (EAS)", pr);
-		if (peppol) { // PEPPOL-COMMON-R040
+		if (policy.peppol) { // PEPPOL-COMMON-R040
 			auto gln = [&](const SchemeId &id, const std::string &where) {
 				if (id.scheme == "0088" && !id.id.empty() && !Gln(id.id)) {
 					pr.Add("write.value", where, "'" + id.id + "' is not a GLN: Peppol checks the GS1 check digit of scheme 0088 "
@@ -1027,7 +1070,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		if (v.seller.name.empty()) {
 			pr.Missing("seller.name", "the seller has no name (BT-27, BR-06)");
 		}
-		if (v.seller.address.country.empty()) {
+		if (policy.en16931 && v.seller.address.country.empty()) {
 			pr.Missing("seller.address.country", "the seller's address has no country (BT-40, BR-09)");
 		}
 	}
@@ -1035,7 +1078,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		if (v.buyer.name.empty()) {
 			pr.Missing("buyer.name", "the buyer has no name (BT-44, BR-07)");
 		}
-		if (v.buyer.address.country.empty()) {
+		if (policy.en16931 && v.buyer.address.country.empty()) {
 			pr.Missing("buyer.address.country", "the buyer's address has no country (BT-55, BR-11)");
 		}
 	}
@@ -1050,7 +1093,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			pr.Missing("tax_representative.vat_id", "a tax representative needs a VAT number (BT-63, BR-56)");
 		}
 	}
-	if (xr) { // BR-DE-2 to -9
+	if (policy.xrechnung) { // BR-DE-2 to -9
 		auto need = [&](const std::string &value, const std::string &at, const char *what) {
 			if (value.empty()) {
 				pr.Missing(at, std::string("XRechnung needs ") + what);
@@ -1078,11 +1121,11 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			need(dp.postcode, "delivery.party.address.postcode", "the post code of a delivery address (BT-78, BR-DE-11)");
 		}
 	}
-	if (xr || peppol) { // PEPPOL-EN16931-R010, R020
+	if (policy.xrechnung || policy.peppol) { // PEPPOL-EN16931-R010, R020
 		auto ea = [&](const Party &p, const char *at, const char *what) {
 			if (!p.empty() && p.electronic_address.id.empty()) {
 				pr.Missing(std::string(at) + ".electronic_address",
-				           std::string(what) + (peppol ? "; the Peppol participant id, e.g. {'scheme': '0088', 'id': '<GLN>'}"
+				           std::string(what) + (policy.peppol ? "; the Peppol participant id, e.g. {'scheme': '0088', 'id': '<GLN>'}"
 				                                       : "; an email address works: {'scheme': 'EM', 'id': 'invoices@example.com'}"));
 			}
 		};
@@ -1095,7 +1138,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 	}
 
 	// 5. lines: ids, tree, values
-	if (v.lines.empty()) {
+	if (policy.en16931 && v.lines.empty()) {
 		pr.Missing("lines", "the invoice has no lines (BG-25, BR-16); with a LEFT JOIN, build them with "
 		                    "list(...) FILTER (line.pos IS NOT NULL)");
 	}
@@ -1166,7 +1209,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		if (l.quantity.empty() && !sub_line[i]) {
 			pr.Missing(at + ".quantity", "a line needs its quantity (BT-129, BR-22)");
 		}
-		if (l.unit.empty() && !sub_line[i]) { // the extension samples have sub-lines without a unit
+		if (policy.en16931 && l.unit.empty() && !sub_line[i]) { // the extension samples have sub-lines without a unit
 			pr.Missing(at + ".unit", "a line needs its unit (BT-130, BR-23); pieces are H87 or C62, hours HUR");
 		}
 		Code(l.unit, CodeList::Unit, at + ".unit", "unit (BT-130)", pr);
@@ -1174,11 +1217,11 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		if (!l.price.base_unit.empty() && !l.unit.empty() && l.price.base_unit != l.unit) {
 			pr.Add("write.value", at + ".price.base_unit", "the price's unit differs from the line's unit (PEPPOL-EN16931-R130)");
 		}
-		if (l.item.name.empty()) {
+		if (policy.en16931 && l.item.name.empty()) {
 			pr.Missing(at + ".item.name", "a line needs the item's name (BT-153, BR-25)");
 		}
 		Code(l.item.origin_country, CodeList::Country, at + ".item.origin_country", "country of origin (BT-159)", pr);
-		if (!(xr && Diga(l.item.standard_id.scheme))) {
+		if (!(policy.xrechnung && Diga(l.item.standard_id.scheme))) {
 			Code(l.item.standard_id.scheme, CodeList::Icd, at + ".item.standard_id.scheme", "item identifier scheme (BT-157-1)", pr);
 		}
 		if (!l.item.standard_id.id.empty() && l.item.standard_id.scheme.empty()) {
@@ -1228,7 +1271,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			}
 		}
 		// VAT of the line
-		if (l.vat.category.empty()) {
+		if (policy.en16931 && l.vat.category.empty()) {
 			pr.Missing(at + ".vat.category", "a line needs its VAT category (BT-151, BR-CO-04): S standard rate, Z zero, E exempt, "
 			                                 "AE reverse charge, K intra-community, G export, O outside the scope");
 		}
@@ -1254,7 +1297,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		for (size_t k = 0; k < l.allowances_charges.size(); k++) {
 			auto &a = l.allowances_charges[k];
 			auto where = Idx(at + ".allowances_charges", k);
-			AllowanceAmount(a, where, pr, peppol || xr);
+			AllowanceAmount(a, where, pr, policy);
 			adjust = adjust + (a.is_charge ? Dec(a.amount) : -Dec(a.amount));
 			// a line allowance has no VAT of its own in EN 16931: one that is given must be the line's
 			if (Code(a.vat_category, CodeList::VatCategory, where + ".vat_category", "VAT category", pr) &&
@@ -1274,7 +1317,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 				// PEPPOL-EN16931-R120; EN 16931 has no such rule (gross price samples differ), so elsewhere a warning
 				Settle(l.net_amount, computed, at + ".net_amount", "the line's net amount (BT-131)",
 				       "quantity × net price / base quantity ± allowances and charges (PEPPOL-EN16931-R120)", pr,
-				       Dec("0.02"), peppol ? Severity::Error : Severity::Warning);
+				       Dec("0.02"), policy.peppol ? Severity::Error : Severity::Warning);
 			}
 		}
 		if (l.net_amount.empty() && sub_line[i] && (l.quantity.empty() || l.price.net.empty())) {
@@ -1290,9 +1333,9 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 	for (size_t i = 0; i < v.allowances_charges.size(); i++) {
 		auto &a = v.allowances_charges[i];
 		auto at = Idx("allowances_charges", i);
-		AllowanceAmount(a, at, pr, peppol || xr);
+		AllowanceAmount(a, at, pr, policy);
 		(a.is_charge ? charges : allowances) = (a.is_charge ? charges : allowances) + Dec(a.amount);
-		if (a.vat_category.empty()) {
+		if (policy.en16931 && a.vat_category.empty()) {
 			pr.Missing(at + ".vat_category", "a document allowance or charge needs its VAT category (BT-95, BT-102, BR-32, BR-37)");
 		}
 		Code(a.vat_category, CodeList::VatCategory, at + ".vat_category", "VAT category", pr);
@@ -1315,7 +1358,8 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 	};
 	std::map<std::string, Group> groups;
 	auto add = [&](const std::string &category, const std::string &rate, const Decimal &amount) {
-		if (category.empty()) {
+		// EN 16931 requires the category (checked above); EDI groups a rate without one under its rate (decision 16)
+		if (category.empty() && (policy.en16931 || rate.empty())) {
 			return;
 		}
 		auto &g = groups[RateKey(category, rate)];
@@ -1380,11 +1424,11 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		if (b.category == "O") {
 			b.rate = "0"; // the breakdown states it (BR-DE-14 needs a rate); the lines have none (BR-O-05)
 		}
-		if (b.exemption_code.empty()) {
+		if (policy.en16931 && b.exemption_code.empty()) { // EDI has no exemption code: none is made up
 			b.exemption_code = DefaultVatex(b.category);
 		}
 		Code(b.exemption_code, CodeList::Vatex, at + ".exemption_code", "exemption reason code (BT-121)", pr);
-		if (b.category == "E" && b.exemption_reason.empty() && b.exemption_code.empty()) {
+		if (policy.en16931 && b.category == "E" && b.exemption_reason.empty() && b.exemption_code.empty()) {
 			pr.Missing(at + ".exemption_reason",
 			           "exempt VAT (E) needs the reason (BT-120, BR-E-10): give a vat_breakdown row "
 			           "{'category': 'E', 'rate': 0, 'exemption_reason': '...'}; its amounts are computed");
@@ -1446,13 +1490,13 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		}
 	}
 	Code(v.type_code, CodeList::DocumentType, "type_code", "document type (BT-3)", pr);
-	if (xr) {
+	if (policy.xrechnung) {
 		static const std::set<std::string> allowed {"326", "380", "384", "389", "381", "875", "876", "877"};
 		if (!v.type_code.empty() && !allowed.count(v.type_code)) {
 			pr.Add("write.code", "type_code", "XRechnung allows the document types 326, 380, 381, 384, 389, 875, 876, 877 (BR-DE-17)");
 		}
 	}
-	if (peppol) {
+	if (policy.peppol) {
 		static const std::set<std::string> allowed {"71",  "80",  "81",  "82",  "83",  "84",  "102", "218", "219", "331", "380", "381",
 		                                            "382", "383", "386", "388", "393", "395", "396", "532", "553", "575", "623", "780",
 		                                            "817", "870", "875", "876", "877"};
@@ -1464,7 +1508,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		pr.Add("write.value", "totals.payable", "a credit note with a negative amount due reverses the credit; credit note "
 		                                        "amounts are positive", Severity::Warning);
 	}
-	if (v.type_code == "384" && v.preceding_invoices.empty() && xr) {
+	if (v.type_code == "384" && v.preceding_invoices.empty() && policy.xrechnung) {
 		pr.Add("write.missing", "preceding_invoices", "a corrected invoice (384) should name the invoice it corrects (BR-DE-26)",
 		       Severity::Warning);
 	}
@@ -1475,7 +1519,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		categories.insert(b.category);
 	}
 	bool seller_vat = !v.seller.vat_id.empty() || !v.tax_representative.vat_id.empty();
-	for (auto &c : categories) {
+	for (auto &c : policy.en16931 ? categories : std::set<std::string>()) {
 		if ((c == "S" || c == "Z" || c == "E" || c == "AE" || c == "K" || c == "G" || c == "L" || c == "M") && !seller_vat &&
 		    v.seller.tax_number.empty()) {
 			pr.Missing("seller.vat_id", "VAT category " + c + " needs the seller's VAT number or tax number (BT-31, BT-32; BR-" + c +
@@ -1494,17 +1538,17 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 	Code(p.means_code, CodeList::PaymentMeans, "payment.means_code", "payment means code (BT-81)", pr);
 	bool has_payment = !p.means_code.empty() || !p.accounts.empty() || !p.card_number.empty() || !p.mandate_reference.empty() ||
 	                   !p.reference.empty();
-	if (has_payment && p.means_code.empty()) {
+	if (policy.en16931 && has_payment && p.means_code.empty()) {
 		pr.Missing("payment.means_code", "payment data needs its means code (BT-81, BR-49); 58 SEPA credit transfer, "
 		                                 "59 SEPA direct debit, 30 credit transfer, 48 card");
 	}
-	if (xr && p.means_code.empty()) {
+	if (policy.xrechnung && p.means_code.empty()) {
 		pr.Missing("payment.means_code", "XRechnung needs payment instructions (BG-16, BR-DE-1); for a bank transfer: "
 		                                 "{'means_code': '58', 'accounts': [{'iban': 'DE…'}]}");
 	}
 	const std::string &m = p.means_code;
 	bool transfer = m == "30" || m == "58", card = m == "48" || m == "54" || m == "55", debit = m == "59";
-	if (transfer && p.accounts.empty()) {
+	if (policy.en16931 && transfer && p.accounts.empty()) {
 		pr.Missing("payment.accounts", "a credit transfer (" + m + ") needs the account to pay to (BT-84, BR-61, BR-DE-23)");
 	}
 	for (size_t i = 0; i < p.accounts.size(); i++) {
@@ -1512,7 +1556,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			pr.Missing(Idx("payment.accounts", i) + ".iban", "an account needs its IBAN or account number (BT-84, BR-50)");
 		}
 	}
-	if (xr && (transfer || card || debit)) {
+	if (policy.xrechnung && (transfer || card || debit)) {
 		bool accounts = !p.accounts.empty(), has_card = !p.card_number.empty(), mandate = !p.mandate_reference.empty() ||
 		                                                                                   !p.debtor_account.empty();
 		if ((transfer && (has_card || mandate)) || (card && (accounts || mandate)) || (debit && (accounts || has_card))) {
@@ -1524,13 +1568,13 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		}
 	}
 	if (debit) {
-		if (p.mandate_reference.empty() && (xr || peppol)) {
+		if (p.mandate_reference.empty() && (policy.xrechnung || policy.peppol)) {
 			pr.Missing("payment.mandate.reference", "a direct debit needs the mandate reference (BT-89, PEPPOL-EN16931-R061)");
 		}
-		if (xr && p.creditor_id.empty()) {
+		if (policy.xrechnung && p.creditor_id.empty()) {
 			pr.Missing("payment.mandate.creditor_id", "a direct debit needs the creditor identifier (BT-90, BR-DE-30)");
 		}
-		if (xr && p.debtor_account.empty()) {
+		if (policy.xrechnung && p.debtor_account.empty()) {
 			pr.Missing("payment.mandate.debtor_account", "a direct debit needs the debited account (BT-91, BR-DE-31)");
 		}
 	}
@@ -1547,7 +1591,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			       "write e.g. right(number, 4)");
 		}
 	}
-	if (!t.payable.empty() && ZERO < Dec(t.payable) && v.due_date.empty() && p.terms.empty()) {
+	if (policy.en16931 && !t.payable.empty() && ZERO < Dec(t.payable) && v.due_date.empty() && p.terms.empty()) {
 		// EN 16931 BR-CO-25, which the pinned Schematron does not test: a warning, a recipient may still ask for it
 		pr.Add("write.missing", "due_date", "with an amount due, the invoice should have a due date or payment terms (BT-9, "
 		                                    "BT-20, BR-CO-25)",
@@ -1556,7 +1600,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 
 	// XRechnung payment terms: a line starting with '#' is Skonto, in its fixed form, and the terms end with a line
 	// break after it (BR-DE-18). A reader trims that line break, so it is put back.
-	if ((xr || peppol_de) && !p.terms.empty()) { // BR-DE-18, and DE-R-018 in Peppol
+	if ((policy.xrechnung || peppol_de) && !p.terms.empty()) { // BR-DE-18, and DE-R-018 in Peppol
 		bool skonto = false;
 		size_t start = 0;
 		while (start <= p.terms.size()) {
@@ -1593,9 +1637,9 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			pr.Add("write.missing", at + ".content",
 			       "the attachment has a type or file name but no content (BT-125); Peppol rejects empty elements "
 			       "(PEPPOL-EN16931-R008)",
-			       peppol ? Severity::Error : Severity::Warning);
+			       policy.peppol ? Severity::Error : Severity::Warning);
 		}
-		if (xr && !a.uri.empty() && !AbsoluteUrl(a.uri)) {
+		if (policy.xrechnung && !a.uri.empty() && !AbsoluteUrl(a.uri)) {
 			pr.Add("write.value", at + ".uri", "XRechnung needs an absolute URL with its scheme, e.g. https://… (BT-124, BR-TMP-2)");
 		}
 		if (!a.content.empty()) {
@@ -1605,7 +1649,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			}
 			if (a.filename.empty()) {
 				pr.Missing(at + ".filename", "attached content needs a file name (BT-125-2)");
-			} else if (!filenames.insert(a.filename).second && xr) {
+			} else if (!filenames.insert(a.filename).second && policy.xrechnung) {
 				pr.Add("write.value", at + ".filename", "two attachments are named '" + a.filename + "' (BR-DE-22)");
 			}
 		}
@@ -1614,7 +1658,11 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 }
 
 bool WriteOutcome::ok() const {
-	return !xml.empty() && std::none_of(problems.begin(), problems.end(), [](const Diagnostic &d) { return d.severity == Severity::Error; });
+	return !payload.empty() && std::none_of(problems.begin(), problems.end(), [](const Diagnostic &d) { return d.severity == Severity::Error; });
+}
+
+void VisitInvoiceStrings(Invoice &inv, const std::function<void(const std::string &, std::string &)> &visit) {
+	VisitStrings(inv, visit);
 }
 
 WriteOutcome WriteInvoice(Invoice inv, const WriteRequest &request) {
@@ -1637,7 +1685,7 @@ WriteOutcome WriteInvoice(Invoice inv, const WriteRequest &request) {
 		return r;
 	}
 	ParseContext ctx;
-	auto doc = ParseXml(ByteView(reinterpret_cast<const uint8_t *>(written.xml.data()), written.xml.size()), ctx);
+	auto doc = ParseXml(ByteView(reinterpret_cast<const uint8_t *>(written.payload.data()), written.payload.size()), ctx);
 	auto detection = DetectXml(doc);
 	auto schema_id = SchemaFor(detection, doc);
 	if (auto *schema = xsd::FindSchema(schema_id)) {
@@ -1649,7 +1697,43 @@ WriteOutcome WriteInvoice(Invoice inv, const WriteRequest &request) {
 		pr.Add("write.schema", "", "no schema to check the written document against (" + schema_id + ")");
 	}
 	if (!pr.HasErrors()) {
-		r.xml = std::move(written.xml);
+		r.payload = std::move(written.payload);
+		r.dropped = std::move(written.dropped);
+		r.invoice = std::move(inv);
+	}
+	return r;
+}
+
+WriteOutcome WriteEdiInvoice(Invoice inv, const WriteRequest &request, const EdiWriteEnvelope &envelope) {
+	WriteOutcome r;
+	Problems pr(r.problems);
+	const auto target = request.format == WriteFormat::X12 ? EdiTarget::X12 : EdiTarget::Edifact;
+	if (!IsEdi(request.format)) {
+		pr.Add("write.usage", "", std::string("WriteEdiInvoice writes edifact or x12, not ") + RequestName(request));
+		return r;
+	}
+	for (auto &problem : CheckEnvelope(target, envelope)) { // the COPY layer checked them: here only a guard
+		pr.Add("write.usage", "envelope", problem);
+	}
+	if (pr.HasErrors()) {
+		return r;
+	}
+	auto completed = CompleteInvoice(inv, request);
+	r.problems.insert(r.problems.end(), completed.begin(), completed.end());
+	if (pr.HasErrors()) {
+		return r;
+	}
+	auto written = target == EdiTarget::X12 ? WriteX12(inv, envelope, request.allow_lossy)
+	                                        : WriteEdifact(inv, envelope, request.allow_lossy);
+	r.problems.insert(r.problems.end(), written.problems.begin(), written.problems.end());
+	if (pr.HasErrors()) {
+		return r;
+	}
+	for (auto &d : SelfCheckEdi(target, inv, written)) {
+		r.problems.push_back(d);
+	}
+	if (!pr.HasErrors()) {
+		r.payload = std::move(written.payload);
 		r.dropped = std::move(written.dropped);
 		r.invoice = std::move(inv);
 	}

@@ -453,9 +453,9 @@ struct Out {
 	Written w;
 	Doc d;
 	explicit Out(const Invoice &inv, bool ext = false) : w(WriteUbl(inv, ext)) {
-		INFO(w.xml);
-		REQUIRE(!w.xml.empty());
-		d = Read(w.xml);
+		INFO(w.payload);
+		REQUIRE(!w.payload.empty());
+		d = Read(w.payload);
 	}
 	//! Text of the first match, or the attribute after "@"; "<none>" when there is no such node or attribute.
 	std::string V(const std::string &path) const {
@@ -477,7 +477,7 @@ struct Out {
 		return std::find(w.dropped.begin(), w.dropped.end(), p) != w.dropped.end();
 	}
 	void Valid() const {
-		INFO(w.xml);
+		INFO(w.payload);
 		std::string all;
 		for (auto &v : d.violations) {
 			all += v + "\n";
@@ -644,10 +644,10 @@ TEST_CASE("UBL writer: every sample reads back as written, without a schema viol
 			runs++;
 			INFO(path << " extension=" << mode);
 			auto w = WriteUbl(inv, mode);
-			REQUIRE(!w.xml.empty());
+			REQUIRE(!w.payload.empty());
 			Doc d;
 			try {
-				d = Read(w.xml);
+				d = Read(w.payload);
 			} catch (const EdiError &e) {
 				FAIL("the output of " << path << " does not parse: " << e.what());
 			}
@@ -791,16 +791,16 @@ TEST_CASE("UBL writer: every credit note type code gives a CreditNote, other cod
 		inv.type_code = t;
 		auto w = WriteUbl(inv, false);
 		INFO(t);
-		CHECK(w.xml.find("<Invoice") == std::string::npos);
-		CHECK(w.xml.find("<CreditNote") != std::string::npos);
+		CHECK(w.payload.find("<Invoice") == std::string::npos);
+		CHECK(w.payload.find("<CreditNote") != std::string::npos);
 	}
 	for (const char *t : {"380", "384", "389", "326", "875", ""}) {
 		auto inv = Base();
 		inv.type_code = t;
 		auto w = WriteUbl(inv, false);
 		INFO(t);
-		CHECK(w.xml.find("<CreditNote") == std::string::npos);
-		CHECK(w.xml.find("<Invoice") != std::string::npos);
+		CHECK(w.payload.find("<CreditNote") == std::string::npos);
+		CHECK(w.payload.find("<Invoice") != std::string::npos);
 	}
 }
 
@@ -1287,10 +1287,10 @@ TEST_CASE("UBL writer: text that needs escaping is escaped everywhere and comes 
 	CHECK(o.V("cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@filename") == "f\"<>&.txt");
 	CHECK(o.V("cac:AdditionalDocumentReference/cac:Attachment/cbc:EmbeddedDocumentBinaryObject/@mimeCode") == "a/b&c");
 	// no raw special character outside of markup: every '&' starts an entity
-	for (size_t i = 0; i < o.w.xml.size(); i++) {
-		if (o.w.xml[i] == '&') {
-			CHECK(o.w.xml.compare(i, 5, "&amp;") * o.w.xml.compare(i, 4, "&lt;") * o.w.xml.compare(i, 4, "&gt;") *
-			          o.w.xml.compare(i, 6, "&quot;") * o.w.xml.compare(i, 5, "&#10;") ==
+	for (size_t i = 0; i < o.w.payload.size(); i++) {
+		if (o.w.payload[i] == '&') {
+			CHECK(o.w.payload.compare(i, 5, "&amp;") * o.w.payload.compare(i, 4, "&lt;") * o.w.payload.compare(i, 4, "&gt;") *
+			          o.w.payload.compare(i, 6, "&quot;") * o.w.payload.compare(i, 5, "&#10;") ==
 			      0);
 		}
 	}
@@ -1404,8 +1404,8 @@ Invoice Sentinel(const std::string &type, bool special) {
 void CheckDropped(const Invoice &inv, bool ext) {
 	auto w = WriteUbl(inv, ext);
 	INFO("extension=" << ext << " type=" << inv.type_code);
-	REQUIRE(!w.xml.empty());
-	auto d = Read(w.xml);
+	REQUIRE(!w.payload.empty());
+	auto d = Read(w.payload);
 	auto before = Leaves(inv), after = Leaves(d.back);
 	std::vector<std::string> not_back, wrongly_dropped, invented;
 	for (auto &kv : before) {

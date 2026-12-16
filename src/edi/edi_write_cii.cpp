@@ -101,7 +101,7 @@ public:
 			Drop("envelope"); // CII carries no interchange envelope
 		}
 		Written w;
-		w.xml = x_.Finish();
+		w.payload = x_.Finish();
 		w.dropped = std::move(dropped_);
 		return w;
 	}

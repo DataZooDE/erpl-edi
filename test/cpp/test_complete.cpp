@@ -540,7 +540,7 @@ TEST_CASE("complete: format and syntax arguments", "[complete]") {
 		}
 		return std::string("no error");
 	};
-	CHECK(usage("facturx", "").find("xrechnung, peppol, ubl, cii and zugferd") != std::string::npos);
+	CHECK(usage("facturx", "").find("xrechnung, peppol, ubl, cii, zugferd, edifact and x12") != std::string::npos);
 	CHECK(usage("zugferd", "") == "no error");
 	CHECK(usage("peppol", "cii").find("write.usage") == 0);
 	CHECK(usage("xrechnung", "json").find("ubl or cii") != std::string::npos);
@@ -560,12 +560,12 @@ TEST_CASE("write: a complete invoice becomes schema-valid XML in every format", 
 		auto r = WriteInvoice(v, ParseWriteRequest(c.format, c.syntax, false));
 		INFO(Dump(r.problems));
 		CHECK(r.ok());
-		CHECK(r.xml.find("<?xml") == 0);
+		CHECK(r.payload.find("<?xml") == 0);
 		// optional: EDI_WRITE_OUT=dir writes the files, for the official validators (make oracle)
 		if (auto *dir = std::getenv("EDI_WRITE_OUT")) {
 			std::ofstream(std::string(dir) + "/complete-" + c.format + (*c.syntax ? std::string("-") + c.syntax : "") +
 			              ".xml", std::ios::binary)
-			    << r.xml;
+			    << r.payload;
 		}
 	}
 	auto credit = ForXRechnung();
@@ -573,7 +573,7 @@ TEST_CASE("write: a complete invoice becomes schema-valid XML in every format", 
 	auto r = WriteInvoice(credit, XR);
 	INFO(Dump(r.problems));
 	CHECK(r.ok());
-	CHECK(r.xml.find("<CreditNote") != std::string::npos);
+	CHECK(r.payload.find("<CreditNote") != std::string::npos);
 }
 
 TEST_CASE("complete: XRechnung Skonto terms and attachment URLs", "[complete]") {
@@ -890,7 +890,7 @@ TEST_CASE("zugferd: BT-24 follows the profile, the outcome carries the completed
 	CHECK(o.invoice.specification_id == "urn:cen.eu:en16931:2017");
 	CHECK(o.invoice.totals.payable == "291.40"); // computed, see Plain()
 	CHECK(o.invoice.lines[1].net_amount == "180.00");
-	CHECK(o.xml.find("urn:cen.eu:en16931:2017<") != std::string::npos);
+	CHECK(o.payload.find("urn:cen.eu:en16931:2017<") != std::string::npos);
 	CHECK(o.dropped.empty());
 
 	auto ext = WriteInvoice(Plain(), ParseWriteRequest("zugferd", "", false, "extended"));
@@ -906,7 +906,7 @@ TEST_CASE("zugferd: BT-24 follows the profile, the outcome carries the completed
 	INFO(Dump(xr.problems));
 	REQUIRE(xr.ok());
 	CHECK(xr.invoice.specification_id == "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0");
-	CHECK(xr.xml.find("CrossIndustryInvoice") != std::string::npos);
+	CHECK(xr.payload.find("CrossIndustryInvoice") != std::string::npos);
 	CHECK(Find(WriteInvoice(Plain(), ParseWriteRequest("zugferd", "", false, "xrechnung")).problems, "write.missing",
 	           "buyer_reference"));
 }

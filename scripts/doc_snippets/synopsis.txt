@@ -1,0 +1,2 @@
+# file<TAB>first SQL line: doc blocks that show a surface and are not run (tables they name are not defined there).
+docs/adr/0006-edifact-x12.md	COPY (SELECT * EXCLUDE (buyer_reference) FROM billing) TO 'out/edifact' (FORMAT edifact,

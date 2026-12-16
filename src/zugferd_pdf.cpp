@@ -237,7 +237,7 @@ bool RenderZugferdPdf(const edi::WriteOutcome &w, const edi::WriteRequest &r, co
 	options += '}';
 	auto invoice = edi::InvoiceToJson(w.invoice);
 	RustBuf out, error;
-	auto status = erpl_edi_render_pdf(In(w.xml), In(invoice), In(options), In(o.template_src), In(logo), out.out(),
+	auto status = erpl_edi_render_pdf(In(w.payload), In(invoice), In(options), In(o.template_src), In(logo), out.out(),
 	                                  error.out());
 	if (status == ERPL_RENDER_OK) {
 		pdf = out.str();

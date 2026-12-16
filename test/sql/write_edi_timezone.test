@@ -1,0 +1,75 @@
+# name: test/sql/write_edi_timezone.test
+# description: E1b (ADR 0006, decision 10) — prepared_at is local time, as UNB and ISA/GS carry it: a TIMESTAMPTZ, a
+#   text with an offset and the default (the transaction start) are converted to the session's TimeZone; a TIMESTAMP and
+#   a text without an offset are local already. The expected times are worked out by hand in the comments.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require icu
+
+statement ok
+CREATE TABLE billing AS SELECT
+  'RE-2026-0101' AS number, DATE '2026-12-16' AS issue_date, 'EUR' AS currency,
+  {'name': 'Muster Pumpen GmbH'} AS seller, {'name': 'Stadtwerke Musterstadt'} AS buyer,
+  [{'id': '1', 'quantity': 2, 'unit': 'C62', 'price': {'net': 100.00}, 'vat': {'category': 'S', 'rate': 19},
+    'item': {'name': 'Pumpe'}}] AS lines;
+
+# Berlin: 09:30 at +01:00 is 09:30
+statement ok
+SET TimeZone = 'Europe/Berlin';
+
+statement ok
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/edi_berlin' (FORMAT edifact, sender 'A', receiver 'B',
+      prepared_at TIMESTAMPTZ '2026-12-16 09:30:00+01');
+
+query I
+SELECT split_part(decode(content[1:60]), '+', 6) FROM read_blob('{TEST_DIR}/edi_berlin/RE-2026-0101.edi');
+----
+261216:0930
+
+# prepared_at in another session zone: a TIMESTAMPTZ and a text with an offset are converted to it, a text
+# without one is taken in it, a TIMESTAMP is written as given
+statement ok
+SET TimeZone = 'America/New_York';
+
+statement ok
+COPY (SELECT * FROM billing WHERE number = 'RE-2026-0101') TO '{TEST_DIR}/edi_ny1' (FORMAT edifact,
+      sender 'A', receiver 'B', prepared_at TIMESTAMPTZ '2026-12-16 09:30:00+01');
+
+statement ok
+COPY (SELECT * FROM billing WHERE number = 'RE-2026-0101') TO '{TEST_DIR}/edi_ny2' (FORMAT edifact,
+      sender 'A', receiver 'B', prepared_at '2026-12-16 10:00+01');
+
+statement ok
+COPY (SELECT * FROM billing WHERE number = 'RE-2026-0101') TO '{TEST_DIR}/edi_ny3' (FORMAT edifact,
+      sender 'A', receiver 'B', prepared_at '2026-12-16 10:00');
+
+statement ok
+COPY (SELECT * FROM billing WHERE number = 'RE-2026-0101') TO '{TEST_DIR}/edi_ny4' (FORMAT edifact,
+      sender 'A', receiver 'B', prepared_at TIMESTAMP '2026-12-16 08:30');
+
+# 08:30 UTC is 03:30 in New York; 10:00 at +01:00 is 04:00
+query I
+SELECT split_part(decode(content[1:60]), '+', 6) FROM read_blob('{TEST_DIR}/edi_ny*/RE-2026-0101.edi') ORDER BY filename;
+----
+261216:0330
+261216:0400
+261216:1000
+261216:0830
+
+# the default is the transaction start in the session's zone (the same moment as current_timestamp)
+statement ok
+BEGIN
+
+statement ok
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/edi_default' (FORMAT edifact, sender 'A', receiver 'B');
+
+query I
+SELECT split_part(decode(content[1:60]), '+', 6) = strftime(current_timestamp, '%y%m%d:%H%M')
+FROM read_blob('{TEST_DIR}/edi_default/RE-2026-0101.edi');
+----
+true
+
+statement ok
+COMMIT
