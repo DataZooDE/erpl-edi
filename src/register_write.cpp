@@ -20,6 +20,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <unordered_map>
 #include <algorithm>
 #include <filesystem>
@@ -732,21 +733,56 @@ string ReadAsset(ClientContext &context, const string &path, idx_t cap, const st
 	}
 	auto size = handle->GetFileSize();
 	if (size > cap) {
-		throw BinderException("%s: the %s '%s' has %llu bytes; at most %llu are read [write.limit]", caller, what, path,
-		                      (unsigned long long)size, (unsigned long long)cap);
+		auto kb = [](idx_t n) { return n >= 1024 * 1024 ? std::to_string(n / (1024 * 1024)) + " MB"
+		                                                 : std::to_string((n + 1023) / 1024) + " KB"; };
+		throw BinderException("%s: the %s '%s' has %s; a %s may have at most %s [write.limit]", caller, what, path,
+		                      kb(size), what, kb(cap));
 	}
 	string content(size, '\0');
 	handle->Read(QueryContext(), (void *)content.data(), size, 0);
 	return content;
 }
 
-//! Where the guarded template helper is written once: ~/.cache/erpl_edi, else the temp directory.
-string HelperDir(ClientContext &context) {
-	auto home = FileSystem::GetFileSystem(context).GetHomeDirectory();
-	if (home.empty()) {
-		return (std::filesystem::temp_directory_path() / "erpl_edi").string();
+//! Where the guarded template helper is written once: the setting erpl_edi_helper_dir, else the per-user cache
+//! directory of the platform. Never a directory other users share: the helper is started from there, and the renderer
+//! refuses a directory that is not private (ADR 0007 decision 5).
+string HelperDir(ClientContext &context, const string &caller) {
+	Value setting;
+	if (context.TryGetCurrentSetting(HELPER_DIR_SETTING, setting) && !setting.IsNull() &&
+	    !setting.ToString().empty()) {
+		std::error_code ec; // the helper is started by this path: relative to the process, not to a later cwd
+		auto abs = std::filesystem::absolute(setting.ToString(), ec);
+		return ec ? setting.ToString() : abs.string();
 	}
-	return (std::filesystem::path(home) / ".cache" / "erpl_edi").string();
+	auto env = [](const char *name) {
+		auto v = std::getenv(name);
+		return string(v ? v : "");
+	};
+	std::filesystem::path base;
+#if defined(_WIN32)
+	base = env("LOCALAPPDATA");
+#elif defined(__APPLE__)
+	auto home = FileSystem::GetFileSystem(context).GetHomeDirectory();
+	if (!home.empty()) {
+		base = std::filesystem::path(home) / "Library" / "Caches";
+	}
+#else
+	auto xdg = env("XDG_CACHE_HOME");
+	if (!xdg.empty() && xdg[0] == '/') {
+		base = xdg;
+	} else {
+		auto home = FileSystem::GetFileSystem(context).GetHomeDirectory();
+		if (!home.empty()) {
+			base = std::filesystem::path(home) / ".cache";
+		}
+	}
+#endif
+	if (base.empty()) {
+		throw BinderException("%s: an own template needs a private directory for its helper, and this user has no "
+		                      "cache directory: SET %s = '<a directory only you can write>' [write.template]",
+		                      caller, HELPER_DIR_SETTING);
+	}
+	return (base / "erpl_edi").string();
 }
 
 //! language, accent, footer, template: the same checks for to_zugferd_pdf and COPY (FORMAT zugferd).
@@ -758,7 +794,7 @@ void FinishPdfOptions(ClientContext &context, PdfOptions &pdf, const string &tem
 		                      caller);
 #endif
 		pdf.template_src = ReadAsset(context, template_path, 256 * 1024, caller, "template");
-		pdf.helper_dir = HelperDir(context);
+		pdf.helper_dir = HelperDir(context, caller);
 	}
 	try {
 		CheckPdfOptions(pdf);

@@ -323,6 +323,8 @@ results.
   `DESCRIBE SELECT * FROM read_invoice(...)` shows the full shape.
 - **Settings.** `erpl_edi_max_decompressed_size` (bytes one document may decompress to; `0`, the default, means a few
   times the file size plus `maximum_object_size`, at most 256 MiB);
+  `erpl_edi_helper_dir` (where the helper for own ZUGFeRD templates is written; empty: the per-user cache directory,
+  [guide 07](docs/guides/07-zugferd-pdf.md#5-your-own-template));
   `erpl_telemetry_enabled` (see [Telemetry](#-telemetry)).
 
 `SELECT * FROM duckdb_functions() WHERE 'edi' = ANY(categories)` lists every function with its

@@ -157,3 +157,110 @@ statement error
 SELECT to_zugferd_pdf(b, logo := 'not an image'::BLOB) FROM billing b;
 ----
 <REGEX>:[\s\S]*logo: the logo is not a PNG, JPEG or SVG image \[write\.value\][\s\S]*
+
+# ---- Story 6: crew review W2 (F6, F13, F14) ---------------------------------------------------------------------------
+
+# a footer that is too long is the user's mistake, said once at bind, not "a bug in erpl_edi" per row
+statement error
+SELECT to_zugferd_pdf(b, footer := repeat('x', 2001)) FROM billing b;
+----
+<REGEX>:[\s\S]*footer has 2001 bytes; at most 2000 \[write\.usage\][\s\S]*
+
+# a path where to_zugferd_pdf wants the image's bytes: say how to read the file
+statement error
+SELECT to_zugferd_pdf(b, logo := 'test/data/assets/logo.png'::BLOB) FROM billing b;
+----
+<REGEX>:[\s\S]*looks like a file name[\s\S]*read_blob\('test/data/assets/logo\.png'\)[\s\S]*
+
+# the logo file as bytes works, and the PDF reads back
+statement ok
+COPY (SELECT to_zugferd_pdf(b, logo := (SELECT content FROM read_blob('test/data/assets/logo.png'))) AS content
+      FROM billing b WHERE number = 'RE-2026-001') TO '{TEST_DIR}/with_logo.pdf' (FORMAT blob);
+
+query I
+SELECT number FROM read_invoice('{TEST_DIR}/with_logo.pdf');
+----
+RE-2026-001
+
+# a render problem (not a W1 check) in row 2 of 3: nothing is written, staged PDFs are removed
+statement error
+COPY (SELECT * FROM billing UNION ALL SELECT * FROM hebrew) TO '{TEST_DIR}/render_fails' (FORMAT zugferd);
+----
+<REGEX>:[\s\S]*buyer\.name[\s\S]*U\+05D0[\s\S]*
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/render_fails/*');
+----
+0
+
+# check_invoice for zugferd equals the CII check also when there are problems
+query II
+SELECT check_invoice(b, 'zugferd') = check_invoice(b, 'cii'), len(check_invoice(b, 'zugferd')) > 0
+FROM (SELECT * REPLACE ('Stk' AS currency) FROM billing) b WHERE number = 'RE-2026-001';
+----
+true	true
+
+# the same rows give the same bytes with 1 and with 8 threads (ADR 0007 decision 7)
+statement ok
+SET threads = 1;
+
+statement ok
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/t1' (FORMAT zugferd);
+
+statement ok
+SET threads = 8;
+
+statement ok
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/t8' (FORMAT zugferd);
+
+query I
+SELECT count(*) FROM read_blob('{TEST_DIR}/t1/*.pdf') a JOIN read_blob('{TEST_DIR}/t8/*.pdf') b
+  ON parse_filename(a.filename) = parse_filename(b.filename) AND md5(a.content) = md5(b.content);
+----
+2
+
+# a BT-24 of another CIUS is named, not replaced silently (ADR 0007 decision 2); allow_lossy makes it a warning
+statement error
+SELECT to_zugferd_pdf(b) FROM (SELECT *, 'urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0' AS specification_id FROM billing) b;
+----
+<REGEX>:[\s\S]*specification_id \(BT-24\)[\s\S]*is not the ZUGFeRD profile en16931[\s\S]*
+
+# ---- Story 7: an own template runs in the guarded helper ---------------------------------------------------------------
+
+statement ok
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/own' (FORMAT zugferd, template 'test/data/assets/minimal.typ');
+
+query II
+SELECT number, profile FROM read_invoice('{TEST_DIR}/own/*.pdf') ORDER BY number;
+----
+RE-2026-001	EN16931
+RE-2026-002	EN16931
+
+# a template that never ends is stopped by the helper's limits; nothing is written
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/own_loop' (FORMAT zugferd, template 'test/data/assets/loop.typ');
+----
+<REGEX>:[\s\S]*\[write\.template\][\s\S]*
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/own_loop/*');
+----
+0
+
+# the helper directory is a setting
+statement ok
+SET erpl_edi_helper_dir = '{TEST_DIR}/helper';
+
+statement ok
+COPY (SELECT to_zugferd_pdf(b, template := 'test/data/assets/minimal.typ') AS content FROM billing b
+      WHERE number = 'RE-2026-002') TO '{TEST_DIR}/own_blob.pdf' (FORMAT blob);
+
+query I
+SELECT number FROM read_invoice('{TEST_DIR}/own_blob.pdf');
+----
+RE-2026-002
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/helper/erpl-edi-render-*');
+----
+1

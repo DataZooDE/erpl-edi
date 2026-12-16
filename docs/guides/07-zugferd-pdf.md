@@ -48,7 +48,8 @@ SELECT parse_filename(filename) AS file, status, format, profile, number, totals
 FROM read_invoice('out/zugferd/*.pdf') ORDER BY number;
 ```
 
-- **Profiles:** `profile 'en16931'` (the default), `'xrechnung'` (the XML is XRechnung CII, attached as
+- **Profiles** (`read_invoice` reports them as the PDF names them, in capitals: `EN16931`, `XRECHNUNG`, `EXTENDED`):
+  `profile 'en16931'` (the default), `'xrechnung'` (the XML is XRechnung CII, attached as
   `xrechnung.xml`; the Leitweg-ID is required), `'extended'` (Factur-X EXTENDED: sub-lines and other parties).
   MINIMUM and BASIC WL are not invoices in Germany and are not offered.
 - **The page:** a DIN 5008 letter with the address window, invoice number, dates and references, the lines (sub-lines
@@ -89,16 +90,51 @@ WHERE p.severity = 'error';
 ## 5. Your own template
 
 `template 'invoice.typ'` renders the page with your own [Typst](https://typst.app) template instead of the built-in
-one. The template reads the invoice as data, `json(bytes(sys.inputs.view))`, never as markup, so an item named
-`#import` prints as text. The view holds what the built-in template shows, with labels in the chosen language and
-dates and amounts already written out; start from the built-in template,
-[`rust/erpl-edi-rs/templates/invoice.typ`](../../rust/erpl-edi-rs/templates/invoice.typ). The XML attachment, the PDF/A settings and the Factur-X metadata are added by `erpl_edi`,
-not by the template.
+one. The XML attachment, the PDF/A settings and the Factur-X metadata are added by `erpl_edi`, not by the template.
+The smallest template that works ([`test/data/assets/minimal.typ`](../../test/data/assets/minimal.typ)):
 
-A template is treated as untrusted. It runs in a separate helper process, written once to `~/.cache/erpl_edi/`, with
-operating-system limits: 1 GiB of memory, 10 s of CPU, 15 s in all, no files or network apart from the built-in fonts.
-A template that exceeds a limit or crashes is `write.template` with the cause, and nothing is written. Templates may
-have at most 256 KB. DuckDB-Wasm cannot start processes, so there `template` is refused.
+```text
+#let inv = json(bytes(sys.inputs.view))
+#set text(font: inv.fonts)
+= #inv.title #inv.number
+#for line in inv.lines [
+  - #line.name: #line.net
+]
+```
+
+```sql
+COPY (SELECT * FROM billing) TO 'out/own' (FORMAT zugferd, template 'test/data/assets/minimal.typ');
+```
+
+The template reads the invoice as data, never as markup, so an item named `#import` prints as text. The view holds
+what the built-in template shows: labels in the chosen language, dates and amounts written out, empty parts as `none`.
+`#set text(font: inv.fonts)` is needed, or Typst uses a font that is not there. The keys are a contract, versioned with
+erpl_edi; the built-in template [`invoice.typ`](../../rust/erpl-edi-rs/templates/invoice.typ) uses every one.
+
+| Key | Holds |
+|---|---|
+| `lang`, `title`, `number`, `doc_title`, `author` | language code; "Rechnung", "Invoice", "Gutschrift" …; the number |
+| `fonts` | the font list for `#set text(font: …)` |
+| `logo`, `accent` | the logo's path for `image(inv.logo)` (or `none`), the accent colour `#RRGGBB` (or `none`) |
+| `sender_line`, `seller`, `buyer`, `delivery`, `contact` | the return line; `{name, lines}` of the parties; contact rows |
+| `info` | `[label, value]` rows: number, dates, references (the Leitweg-ID for XRechnung in German) |
+| `head`, `lines` | column labels; per line `pos`, `depth` (0, or deeper for sub-lines), `name`, `details`, `acs`, `qty`, `unit`, `price`, `vat`, `net` |
+| `allowances`, `vat`, `totals` | document allowances and charges; the VAT breakdown `{title, head, rows}`; total rows |
+| `payment`, `notes`, `attachments` | `{title, rows, terms_label, terms}`; `{title, items}` |
+| `footer`, `page`, `currency` | `{cols, text}` (your `footer`); the "Seite" / "von" labels; the currency code |
+
+**Limits.** A template is treated as untrusted. It runs in a separate helper process with operating-system limits:
+1 GiB of memory, 10 s of CPU, 15 s in all, at most 1000 pages, and no files or network apart from the built-in fonts
+and the logo. A template that exceeds a limit or crashes is `write.template` with the cause, and nothing is written.
+Templates may have at most 256 KB.
+
+- **macOS** does not enforce the memory limit, so there a template that allocates without end is stopped by the CPU
+  and time limits only, after up to 15 s and with as much memory as the system gives it.
+- **The helper** (about 27 MB) is written once per version to the per-user cache directory: `~/.cache/erpl_edi`
+  (or `$XDG_CACHE_HOME/erpl_edi`), `~/Library/Caches/erpl_edi` on macOS, `%LOCALAPPDATA%\erpl_edi` on Windows. Another
+  place is `SET erpl_edi_helper_dir = '…'`; it must be a directory only you can write, and on a file system that
+  allows running programs. The helper's hash is checked before every start; older helpers are removed.
+- **DuckDB-Wasm** cannot start processes, so there `template` is refused.
 
 ## Rules
 
@@ -106,5 +142,7 @@ have at most 256 KB. DuckDB-Wasm cannot start processes, so there `template` is 
 |---|---|
 | `write.value` (location `buyer.name` …) | a character no built-in font has; a logo that is not PNG, JPEG or SVG, is damaged, or an SVG that loads files or URLs |
 | `write.limit` | more than 5 000 lines, a logo over 5 MB or 4096 × 4096 px, a PDF over 50 MB, a template over 256 KB |
-| `write.template` | an own template failed: time, memory, stack, crash, or the helper cannot run |
+| `write.template` | an own template failed: time, memory, stack, crash, or the helper cannot run (a directory that is not private, or does not allow running programs) |
+| `write.usage` | an option that cannot work: language, accent, a footer over 2000 bytes, an unknown profile |
+| `write.not_carried` (location `specification_id`) | the row names another profile or CIUS in BT-24 than the one written; `allow_lossy` makes it a warning |
 | everything else | as for `to_cii` (guide 05 and [03](03-errors.md)) |

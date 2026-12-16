@@ -10,6 +10,11 @@
 
 namespace duckdb {
 
+//! The longest footer line the renderer accepts (rust/erpl-edi-rs/src/options.rs).
+constexpr size_t MAX_FOOTER_BYTES = 2000;
+//! Where the guarded template helper is written once (empty: the platform's per-user cache directory).
+constexpr const char *HELPER_DIR_SETTING = "erpl_edi_helper_dir";
+
 struct PdfOptions {
 	std::string language = "de"; // de, en, fr
 	std::string accent;          // "#RRGGBB" or empty

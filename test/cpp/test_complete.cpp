@@ -919,7 +919,7 @@ TEST_CASE("zugferd: an EXTENDED row under the en16931 profile is not carried; lo
 	auto *d = Find(strict.problems, "write.not_carried", "specification_id");
 	REQUIRE(d != nullptr);
 	CHECK(d->severity == Severity::Error);
-	CHECK(d->message.find("zugferd") != std::string::npos);
+	CHECK(d->message.find("ZUGFeRD profile en16931") != std::string::npos);
 
 	auto w = Plain();
 	OtherParty payee_agent;
@@ -931,4 +931,44 @@ TEST_CASE("zugferd: an EXTENDED row under the en16931 profile is not carried; lo
 	REQUIRE(lossy.ok());
 	CHECK(lossy.dropped == std::vector<std::string> {"other_parties"});
 	CHECK(lossy.invoice.other_parties.size() == 1); // the model keeps it; the page leaves it out (options "dropped")
+}
+
+TEST_CASE("zugferd: a BT-24 of another profile or CIUS is named, not replaced silently (ADR 0007 decision 2)",
+          "[complete][zugferd]") {
+	const std::string peppol = "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0";
+	auto v = Plain();
+	v.specification_id = peppol;
+	auto strict = WriteInvoice(v, ParseWriteRequest("zugferd", "", false));
+	auto *d = Find(strict.problems, "write.not_carried", "specification_id");
+	REQUIRE(d != nullptr);
+	CHECK(d->severity == Severity::Error);
+	CHECK(d->message.find(peppol) != std::string::npos);            // what the row says
+	CHECK(d->message.find("urn:cen.eu:en16931:2017'") != std::string::npos); // what the profile writes
+	CHECK(d->message.find("en16931") != std::string::npos);
+
+	auto lossy = WriteInvoice(v, ParseWriteRequest("zugferd", "", true));
+	INFO(Dump(lossy.problems));
+	REQUIRE(lossy.ok());
+	CHECK(lossy.invoice.specification_id == "urn:cen.eu:en16931:2017");
+	auto *w = Find(lossy.problems, "write.not_carried", "specification_id");
+	REQUIRE(w != nullptr);
+	CHECK(w->severity == Severity::Warning);
+
+	// an XRechnung row under the en16931 profile: also named
+	auto x = ForXRechnung();
+	x.specification_id = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0";
+	CHECK(Find(WriteInvoice(x, ParseWriteRequest("zugferd", "", false)).problems, "write.not_carried",
+	           "specification_id") != nullptr);
+	// the XRechnung extension is an XRechnung: kept under the xrechnung profile, no problem
+	x.specification_id = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0#conformant#"
+	                     "urn:xeinkauf.de:kosit:extension:xrechnung_3.0";
+	auto xe = WriteInvoice(x, ParseWriteRequest("zugferd", "", false, "xrechnung"));
+	INFO(Dump(xe.problems));
+	CHECK(xe.ok());
+	CHECK(Find(xe.problems, "write.not_carried", "specification_id") == nullptr);
+	// the row's own profile is no problem
+	auto same = Plain();
+	same.specification_id = "urn:cen.eu:en16931:2017";
+	CHECK(Find(WriteInvoice(same, ParseWriteRequest("zugferd", "", false)).problems, "write.not_carried",
+	           "specification_id") == nullptr);
 }

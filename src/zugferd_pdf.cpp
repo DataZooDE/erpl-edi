@@ -36,6 +36,29 @@ erpl_buf_in In(const std::string &s) {
 	return erpl_buf_in {reinterpret_cast<const uint8_t *>(s.data()), s.size()};
 }
 
+//! A short printable text ending like an image file: a path given where the image's bytes belong.
+bool LooksLikePath(const std::string &b) {
+	if (b.empty() || b.size() > 1024) {
+		return false;
+	}
+	for (unsigned char c : b) {
+		if (c < 0x20) {
+			return false;
+		}
+	}
+	auto lower = b;
+	for (auto &c : lower) {
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	}
+	for (auto ext : {".png", ".jpg", ".jpeg", ".svg"}) {
+		std::string e(ext);
+		if (lower.size() > e.size() && lower.compare(lower.size() - e.size(), e.size(), e) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void Key(std::string &out, const char *key) {
 	if (out.size() > 1) {
 		out += ',';
@@ -138,9 +161,9 @@ void CheckPdfOptions(const PdfOptions &o) {
 			throw std::invalid_argument("accent '" + o.accent + "' is not a colour like '#1F4E79'");
 		}
 	}
-	if (o.template_src.size() > 256 * 1024) {
-		throw std::invalid_argument("the template has " + std::to_string(o.template_src.size()) +
-		                            " bytes; a template may have at most 256 KB [write.limit]");
+	if (o.footer.size() > MAX_FOOTER_BYTES) { // the renderer's own check (options.rs), said once at bind
+		throw std::invalid_argument("footer has " + std::to_string(o.footer.size()) + " bytes; at most " +
+		                            std::to_string(MAX_FOOTER_BYTES));
 	}
 }
 
@@ -152,9 +175,9 @@ std::string LogoType(const std::string &b) {
 	    static_cast<unsigned char>(b[2]) == 0xFF) {
 		return "jpeg";
 	}
+	// markup is taken for SVG; the renderer's SVG parser decides whether it is one (write.value at logo if not)
 	auto start = b.find_first_not_of(" \t\r\n\xEF\xBB\xBF");
-	if (start != std::string::npos && b[start] == '<' && b.find("<svg", start) != std::string::npos &&
-	    b.find("<svg", start) < 4096) {
+	if (start != std::string::npos && b[start] == '<') {
 		return "svg";
 	}
 	return std::string();
@@ -180,6 +203,11 @@ bool RenderZugferdPdf(const edi::WriteOutcome &w, const edi::WriteRequest &r, co
 	const std::string &logo = row_logo.empty() ? o.logo : row_logo;
 	auto logo_type = LogoType(logo);
 	if (!logo.empty() && logo_type.empty()) {
+		if (LooksLikePath(logo)) {
+			return fail("write.value", "logo",
+			            "the logo '" + logo + "' looks like a file name; logo takes the image's bytes: logo := (SELECT "
+			            "content FROM read_blob('" + logo + "'))");
+		}
 		return fail("write.value", "logo", "the logo is not a PNG, JPEG or SVG image");
 	}
 	std::string options = "{";
@@ -220,6 +248,9 @@ bool RenderZugferdPdf(const edi::WriteOutcome &w, const edi::WriteRequest &r, co
 	auto message = Field(json, "message");
 	if (status == ERPL_RENDER_INVOICE && !rule.empty()) {
 		return fail(rule, Field(json, "location"), message);
+	}
+	if (status == ERPL_RENDER_USAGE) { // an option the bind checks did not catch: still the user's to fix
+		return fail("write.usage", "", message);
 	}
 	return fail("write.internal", "",
 	            "the PDF renderer failed (status " + std::to_string(status) + "): " + message +

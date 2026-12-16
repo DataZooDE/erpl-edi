@@ -671,6 +671,14 @@ void SetSpecification(Invoice &v, const WriteRequest &r, Problems &pr) {
 	};
 	switch (r.format) {
 	case WriteFormat::XRechnung:
+		if (r.zugferd && !v.specification_id.empty() && v.specification_id != SPEC_XRECHNUNG &&
+		    v.specification_id != SPEC_XRECHNUNG_EXT) {
+			pr.Add("write.not_carried", "specification_id",
+			       "specification_id (BT-24) '" + v.specification_id + "' is not the ZUGFeRD profile xrechnung ('" +
+			           SPEC_XRECHNUNG + "'), which is written instead; leave it out, or choose the profile it names",
+			       r.allow_lossy ? Severity::Warning : Severity::Error);
+			v.specification_id = SPEC_XRECHNUNG;
+		}
 		replace(SPEC_XRECHNUNG, true);
 		if (v.business_process.empty()) {
 			v.business_process = PEPPOL_PROCESS;
@@ -689,12 +697,19 @@ void SetSpecification(Invoice &v, const WriteRequest &r, Problems &pr) {
 		break;
 	case WriteFormat::Ubl:
 	case WriteFormat::Cii:
-		if (r.zugferd) { // the profile decides; another revision's name for EXTENDED is the same profile
-			if (r.profile == ZugferdProfile::Extended && ContainsCI(v.specification_id, "extended")) {
-				v.specification_id = SPEC_FACTURX_EXTENDED;
-			} else {
-				replace(r.profile == ZugferdProfile::Extended ? SPEC_FACTURX_EXTENDED : SPEC_EN16931, false);
+		if (r.zugferd) { // the profile decides (ADR 0007 decision 2): a row naming another is told, not overruled silently
+			const std::string with = r.profile == ZugferdProfile::Extended ? SPEC_FACTURX_EXTENDED : SPEC_EN16931;
+			// another revision's name for EXTENDED is the same profile
+			bool same = v.specification_id.empty() || v.specification_id == with ||
+			            (r.profile == ZugferdProfile::Extended && ContainsCI(v.specification_id, "extended"));
+			if (!same) {
+				pr.Add("write.not_carried", "specification_id",
+				       "specification_id (BT-24) '" + v.specification_id + "' is not the ZUGFeRD profile " +
+				           ProfileName(r.profile) + " ('" + with + "'), which is written instead; leave it out, or " +
+				           "choose the profile it names",
+				       r.allow_lossy ? Severity::Warning : Severity::Error);
 			}
+			v.specification_id = with;
 			break;
 		}
 		// Plain EN 16931, so that no validator applies the rules of a CIUS (XRechnung, Peppol) that were not checked

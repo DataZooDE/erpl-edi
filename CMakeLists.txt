@@ -31,18 +31,19 @@ add_subdirectory(datazoo-banner)
 # Rust staticlib (rust/erpl-edi-rs) linked through corrosion. Typst PDF rendering
 # will live there (P2). Target selection follows anofox-forecast: the CI tools pass
 # OS_NAME/OS_ARCH, local builds fall back to the rustc host.
-execute_process(COMMAND rustup target list --installed OUTPUT_VARIABLE RUST_TARGETS ERROR_QUIET)
+# The C library follows the DuckDB platform (the musl images set DUCKDB_PLATFORM=linux_*_musl), never which rustup
+# targets happen to be installed: a musl staticlib in a glibc extension mixes two C libraries.
 set(Rust_CARGO_TARGET "")
+if("$ENV{DUCKDB_PLATFORM}" MATCHES "musl")
+    set(ERPL_RUST_LIBC "musl")
+else()
+    set(ERPL_RUST_LIBC "gnu")
+endif()
 if("${OS_NAME}" STREQUAL "linux")
     if("${OS_ARCH}" STREQUAL "arm64" OR "${CMAKE_CXX_COMPILER}" MATCHES "aarch64")
-        set(Rust_CARGO_TARGET "aarch64-unknown-linux-gnu")
+        set(Rust_CARGO_TARGET "aarch64-unknown-linux-${ERPL_RUST_LIBC}")
     else()
-        string(FIND "${RUST_TARGETS}" "musl" MUSL_TARGET_FOUND)
-        if(NOT MUSL_TARGET_FOUND EQUAL -1)
-            set(Rust_CARGO_TARGET "x86_64-unknown-linux-musl")
-        else()
-            set(Rust_CARGO_TARGET "x86_64-unknown-linux-gnu")
-        endif()
+        set(Rust_CARGO_TARGET "x86_64-unknown-linux-${ERPL_RUST_LIBC}")
     endif()
 elseif("${OS_NAME}" STREQUAL "osx")
     if("${OSX_BUILD_ARCH}" STREQUAL "arm64" OR "${OS_ARCH}" STREQUAL "arm64")
