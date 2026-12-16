@@ -21,7 +21,8 @@ typedef struct {
 	size_t len;
 } erpl_buf_out;
 
-//! Version of this ABI. 2: erpl_edi_render_pdf.
+//! Version of this ABI. 2: erpl_edi_render_pdf. The C++ side checks it before the first render.
+#define ERPL_EDI_RS_ABI 2u
 uint32_t erpl_edi_rs_abi_version(void);
 
 //! Status codes of erpl_edi_render_pdf.

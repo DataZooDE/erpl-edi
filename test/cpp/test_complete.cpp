@@ -540,7 +540,8 @@ TEST_CASE("complete: format and syntax arguments", "[complete]") {
 		}
 		return std::string("no error");
 	};
-	CHECK(usage("zugferd", "").find("xrechnung, peppol, ubl and cii") != std::string::npos);
+	CHECK(usage("facturx", "").find("xrechnung, peppol, ubl, cii and zugferd") != std::string::npos);
+	CHECK(usage("zugferd", "") == "no error");
 	CHECK(usage("peppol", "cii").find("write.usage") == 0);
 	CHECK(usage("xrechnung", "json").find("ubl or cii") != std::string::npos);
 }

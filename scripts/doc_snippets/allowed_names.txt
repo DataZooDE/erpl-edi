@@ -11,7 +11,6 @@ edi_document	core source file name (src/edi/edi_document.*)
 erpl_edi_functions	DuckDB-layer source file name (src/erpl_edi_functions.cpp)
 erpl_edi_extension	DuckDB-layer source file name
 erpl_edi_rs	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2
-erpl_edi_rs_abi_version	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2
 erpl_edi_rust_abi	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2
 erpl-edi-rs	spike S-1b probe (docs/adr/0001), on spike/s1b-rust until P2
 edi_xsd_gen_	file name prefix of the generated XSD rule tables (src/edi/edi_xsd_gen_*.cpp), not a SQL name
@@ -34,3 +33,6 @@ edi_segment	part of the rule id limit.edi_segment
 edi_elements	part of the rule id limit.edi_elements
 edi_components	part of the rule id limit.edi_components
 edi_repetitions	part of the rule id limit.edi_repetitions
+erpl_edi_rs_abi_version	C ABI of the Rust renderer (rust/include/erpl_edi_rs.h), not SQL
+erpl_edi_free_buf	C ABI of the Rust renderer (rust/include/erpl_edi_rs.h), not SQL
+erpl_edi_render_pdf	C ABI of the Rust renderer (rust/include/erpl_edi_rs.h), not SQL

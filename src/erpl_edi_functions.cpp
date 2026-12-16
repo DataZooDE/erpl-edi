@@ -4,7 +4,6 @@ namespace duckdb {
 
 void RegisterEdiFunctions(ExtensionLoader &loader) {
 	RegisterVersionFunctions(loader);
-	RegisterRustProbeFunctions(loader);
 	RegisterReadFunctions(loader);
 	RegisterScalarFunctions(loader);
 	RegisterValidateFunctions(loader);

@@ -172,6 +172,11 @@ bool RenderZugferdPdf(const edi::WriteOutcome &w, const edi::WriteRequest &r, co
 		problems.push_back(std::move(d));
 		return false;
 	};
+	// a stale Rust library (a build mixing old and new objects) must not be called with a changed contract
+	static const bool abi_ok = erpl_edi_rs_abi_version() == ERPL_EDI_RS_ABI;
+	if (!abi_ok) {
+		return fail("write.internal", "", "the PDF renderer linked into erpl_edi has another ABI version");
+	}
 	const std::string &logo = row_logo.empty() ? o.logo : row_logo;
 	auto logo_type = LogoType(logo);
 	if (!logo.empty() && logo_type.empty()) {
