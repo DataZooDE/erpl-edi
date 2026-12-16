@@ -25,9 +25,11 @@ struct EdiWriteEnvelope {
 	std::string receiver, receiver_scheme; // UNB S003 0010:0007 / ISA08, ISA07
 	std::string control;                   // UNB 0020 / ISA13 = GS06 (digits)
 	std::string version;                   // D96A | D01B | 004010 | 005010; empty = the target's default
-	std::string date;                      // CCYYMMDD, UTC
-	std::string time;                      // HHMM, UTC
+	std::string date;                      // CCYYMMDD, local time of the sender (no zone on the wire)
+	std::string time;                      // HHMM, local time
 	bool test = false;                     // UNB 0035 1 / ISA15 T
+	bool acknowledgement = false;          // UNB 0031 1 (CONTRL) / ISA14 1 (TA1, 997 by agreement)
+	std::string group_sender, group_receiver; // X12 GS02, GS03 (application ids); empty = sender, receiver
 };
 
 //! The default version of a target: D96A, 004010.

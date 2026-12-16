@@ -61,7 +61,9 @@ SELECT CASE WHEN list(number ORDER BY number) = ['RE-2026-0101', 'RE-2026-0102']
             THEN 'PASS the interchanges read back' ELSE error('FAIL edifact read back') END
 FROM read_invoice('build/example-out/edifact/*.edi');
 
--- 4. X12 810 for a US customer. Control numbers are whole numbers, unique per partner: a sequence gives them.
+-- 4. X12 810 for a US customer. Control numbers are whole numbers, never repeated for a partner: a sequence kept in a
+--    database file gives them (an in-memory one starts again next session), and only invoices that pass the check
+--    take one, so a failing row leaves no gap.
 CREATE TABLE us_billing AS SELECT
   'INV-2026-0042' AS number, DATE '2026-12-15' AS issue_date, DATE '2027-01-14' AS due_date, 'USD' AS currency,
   'PO-7781' AS purchase_order_reference,
@@ -74,15 +76,20 @@ CREATE TABLE us_billing AS SELECT
     'item': {'name': 'Centrifugal pump CP-40', 'seller_item_id': 'CP-40', 'standard_id': {'scheme': '0160', 'id': '00012345678905'}}},
    {'id': '2', 'quantity': 2.5, 'unit': 'HUR', 'price': {'net': 85.00}, 'item': {'name': 'Installation'}}] AS lines;
 
-CREATE SEQUENCE isa_control START 42;
+ATTACH 'build/example-out/partner_state.duckdb' AS partner_state;
+CREATE SEQUENCE IF NOT EXISTS partner_state.isa_control START 42;
 
-COPY (SELECT *, nextval('isa_control') AS ctl FROM us_billing) TO 'build/example-out/x12' (FORMAT x12,
+CREATE TEMP TABLE ready AS
+SELECT * FROM us_billing b WHERE len(list_filter(check_invoice(b, 'x12'), lambda p: p.severity = 'error')) = 0;
+
+COPY (SELECT *, nextval('partner_state.isa_control') AS ctl FROM ready) TO 'build/example-out/x12' (FORMAT x12,
       sender 'ACMEPUMPS', sender_scheme 'ZZ', receiver '123456789', receiver_scheme '01', control_column 'ctl',
       prepared_at TIMESTAMP '2026-12-16 08:30', OVERWRITE);
 
--- 10 × 249.00 + 2.5 × 85.00 = 2702.50; the X12 units EA and HR read back as the Rec 20 codes C62 and HUR
+-- 10 × 249.00 + 2.5 × 85.00 = 2702.50; the X12 units EA and HR read back as the Rec 20 codes C62 and HUR. The control
+-- number is 42 on the first run and counts on (ISA13 has nine digits)
 SELECT CASE WHEN number = 'INV-2026-0042' AND totals.payable = 2702.50 AND [l.unit FOR l IN lines] = ['C62', 'HUR']
-             AND envelope.control_reference = '000000042'
+             AND envelope.control_reference::BIGINT >= 42 AND length(envelope.control_reference) = 9
             THEN 'PASS the 810 reads back' ELSE error('FAIL x12 read back') END
 FROM read_invoice('build/example-out/x12/*.x12');
 

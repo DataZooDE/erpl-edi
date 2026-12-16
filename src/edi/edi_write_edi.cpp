@@ -171,10 +171,15 @@ public:
 		return pieces.empty() ? std::string() : pieces[0];
 	}
 
-	//! A code or identifier: never shortened.
-	std::string Code(const std::string &path, const std::string &value, size_t max) {
+	//! A code or identifier of `min` to `max` characters: never shortened, never padded.
+	std::string Code(const std::string &path, const std::string &value, size_t max, size_t min = 1) {
 		std::string enc;
 		if (value.empty() || !Encode(path, value, enc)) {
+			return std::string();
+		}
+		if (enc.size() < min) {
+			Value(path, path + " '" + value + "' has " + std::to_string(enc.size()) + " characters; " + name_ +
+			                " needs at least " + std::to_string(min) + " here");
 			return std::string();
 		}
 		if (enc.size() > max) {
@@ -225,6 +230,18 @@ public:
 	void Sweep(const Invoice &completed) {
 		Invoice copy = completed;
 		std::set<std::string> routing_noted;
+		auto unplaced = [&](const std::string &path) {
+			if (!lossy_) {
+				Problem("write.not_carried", path,
+				        path + " has a value that " + name_ +
+				            " has no place for; leave it NULL, or pass allow_lossy := true to leave it out",
+				        Severity::Error);
+				return;
+			}
+			Problem("write.not_carried", path, path + " has no place in " + name_ + "; it was left out (allow_lossy)",
+			        Severity::Warning);
+			dropped.push_back(path);
+		};
 		VisitInvoiceStrings(copy, [&](const std::string &path, std::string &value) {
 			if (value.empty() || carried.count(path) || derived.count(path) || refused.count(path) ||
 			    std::find(dropped.begin(), dropped.end(), path) != dropped.end()) {
@@ -240,17 +257,14 @@ public:
 				}
 				return;
 			}
-			if (!lossy_) {
-				Problem("write.not_carried", path,
-				        path + " has a value that " + name_ +
-				            " has no place for; leave it NULL, or pass allow_lossy := true to leave it out",
-				        Severity::Error);
-				return;
-			}
-			Problem("write.not_carried", path, path + " has no place in " + name_ + "; it was left out (allow_lossy)",
-			        Severity::Warning);
-			dropped.push_back(path);
+			unplaced(path);
 		});
+		// the bytes of an embedded file are no text the visitor walks; neither message has a place for them
+		for (size_t i = 0; i < completed.attachments.size(); i++) {
+			if (!completed.attachments[i].content.empty()) {
+				unplaced(Idx("attachments", i) + ".content");
+			}
+		}
 	}
 
 	bool HasErrors() const {
@@ -427,6 +441,16 @@ const UnitPair UNITS[] = {
 
 // ---- EDIFACT INVOIC ---------------------------------------------------------------------------------------------
 
+//! A sub-line has no place in either message, and leaving out only the link would be wrong: the reader adds every
+//! line to the line total, completion only the top-level ones. So it is refused, also under allow_lossy.
+void SubLine(Ledger &l, const InvoiceLine &line, const std::string &at) {
+	if (!line.parent_line_id.empty()) {
+		l.Value(at + ".parent_line_id", at + " is a sub-line of '" + line.parent_line_id +
+		                                    "'; EDI readers add every line to the invoice's line total, so it cannot be "
+		                                    "written: fold its amount into the parent line, or leave it out");
+	}
+}
+
 // ---- other parties, as the reader sorts them ---------------------------------------------------------------------
 
 bool HasOtherParty(const Invoice &v, const std::string &role) {
@@ -585,6 +609,7 @@ public:
 	}
 
 	void Line(const InvoiceLine &line, const std::string &at) {
+		SubLine(l_, line, at);
 		EdiOut::Element gtin;
 		if (!line.item.standard_id.id.empty() && line.item.standard_id.scheme == "0160") {
 			gtin = {l_.Code(at + ".item.standard_id.id", line.item.standard_id.id, 35), "EN"};
@@ -809,7 +834,7 @@ public:
 		if (!p.ids.empty() && !p.ids[0].id.empty()) { // a scheme without its id: the sweep names it
 			qualifier = X12IdQualifierFor(p.ids[0].scheme);
 			if (!qualifier.empty()) {
-				id = l_.Code(Idx(at + ".ids", 0) + ".id", p.ids[0].id, 80);
+				id = l_.Code(Idx(at + ".ids", 0) + ".id", p.ids[0].id, 80, 2); // N104 AN 2/80
 				l_.carried.insert(Idx(at + ".ids", 0) + ".scheme");
 			}
 		}
@@ -824,8 +849,10 @@ public:
 		}
 		auto &a = p.address;
 		if (!a.city.empty() || !a.subdivision.empty() || !a.postcode.empty() || !a.country.empty()) {
-			o_.Flat("N4", {l_.Text1(at + ".address.city", a.city, 30), l_.Code(at + ".address.subdivision", a.subdivision, 2),
-			               l_.Code(at + ".address.postcode", a.postcode, 15), l_.Code(at + ".address.country", a.country, 3)});
+			// N402 ID 2/2, N403 ID 3/15, N404 ID 2/3
+			o_.Flat("N4", {l_.Text1(at + ".address.city", a.city, 30), l_.Code(at + ".address.subdivision", a.subdivision, 2, 2),
+			               l_.Code(at + ".address.postcode", a.postcode, 15, 3),
+			               l_.Code(at + ".address.country", a.country, 3, 2)});
 		}
 		if (!p.vat_id.empty()) {
 			o_.Flat("REF", {"VX", l_.Code(at + ".vat_id", p.vat_id, 30)});
@@ -866,6 +893,7 @@ public:
 	}
 
 	void Line(const InvoiceLine &line, const std::string &at) {
+		SubLine(l_, line, at);
 		auto unit = X12UnitFor(line.unit);
 		if (!line.unit.empty() && unit.empty()) {
 			l_.Value(at + ".unit",
@@ -1144,6 +1172,9 @@ std::vector<std::string> CheckEnvelope(EdiTarget target, const EdiWriteEnvelope 
 	const bool x12 = target == EdiTarget::X12;
 	auto id = [&](const char *option, const std::string &value) {
 		size_t min = x12 ? 2 : 1, max = x12 ? 15 : 35;
+		if (value.empty() && std::string(option).rfind("group_", 0) == 0) {
+			return; // the interchange's ids
+		}
 		if (value.empty()) {
 			problems.push_back(std::string("option '") + option + "' is required: the interchange " +
 			                   (std::string(option) == "sender" ? "sender" : "recipient") + " id (" +
@@ -1165,11 +1196,26 @@ std::vector<std::string> CheckEnvelope(EdiTarget target, const EdiWriteEnvelope 
 		if (x12 && value.size() == 2 && !SafeEnvelopeText(target, value)) {
 			problems.push_back(std::string("option '") + option + "' '" + value + "' holds an X12 separator");
 		}
+		std::string upper = value;
+		for (auto &c : upper) {
+			c = static_cast<char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
+		}
+		if (upper != value) { // a code of the partner's list: translators compare it as written
+			problems.push_back(std::string("option '") + option + "' '" + value + "' is a code: write it in upper case, '" +
+			                   upper + "'");
+		}
 	};
 	id("sender", env.sender);
 	id("receiver", env.receiver);
 	scheme("sender_scheme", env.sender_scheme);
 	scheme("receiver_scheme", env.receiver_scheme);
+	if (x12) {
+		id("group_sender", env.group_sender);
+		id("group_receiver", env.group_receiver);
+	} else if (!env.group_sender.empty() || !env.group_receiver.empty()) {
+		problems.push_back("options 'group_sender' and 'group_receiver' are for x12 (GS02, GS03); an EDIFACT "
+		                   "interchange here has no functional group");
+	}
 	if (!env.control.empty() && !IsControlNumber(target, env.control)) {
 		problems.push_back(x12 ? "the control number '" + env.control + "' must be a whole number from 1 to 999999999"
 		                       : "the interchange reference '" + env.control +
@@ -1212,6 +1258,10 @@ EdiWritten WriteEdifact(const Invoice &inv, const EdiWriteEnvelope &env, bool al
 	std::vector<EdiOut::Element> unb {{"UNOC", "3"}, party(env.sender, env.sender_scheme),
 	                                  party(env.receiver, env.receiver_scheme),
 	                                  {env.date.substr(2), env.time}, {env.control}};
+	if (env.acknowledgement) { // 0031: acknowledgement (CONTRL) requested
+		unb.resize(9);
+		unb[8] = {"1"};
+	}
 	if (env.test) {
 		unb.resize(11);
 		unb[10] = {"1"};
@@ -1243,16 +1293,19 @@ EdiWritten WriteX12(const Invoice &inv, const EdiWriteEnvelope &env, bool allow_
 		}
 	}
 	auto control = X12Control(env.control);
+	auto isa13 = control.size() < 9 ? std::string(9 - control.size(), '0') + control : control; // ISA13 is 9 digits
 	const bool v5 = version == "005010";
 	std::string isa = "ISA*00*" + Pad("", 10) + "*00*" + Pad("", 10) + "*" + env.sender_scheme + "*" + Pad(env.sender, 15) +
 	                  "*" + env.receiver_scheme + "*" + Pad(env.receiver, 15) + "*" + env.date.substr(2) + "*" + env.time +
 	                  "*" + (v5 ? "^" : "U") + "*" + (v5 ? "00501" : "00401") + "*" +
-	                  std::string(9 - control.size(), '0') + control + "*0*" + (env.test ? "T" : "P") + "*>~";
+	                  isa13 + "*" + (env.acknowledgement ? "1" : "0") + "*" + (env.test ? "T" : "P") + "*>~";
 	EdiOut gs(EdiTarget::X12);
-	gs.Flat("GS", {"IN", env.sender, env.receiver, env.date, env.time, control, "X", version});
+	gs.Flat("GS", {"IN", env.group_sender.empty() ? env.sender : env.group_sender,
+	               env.group_receiver.empty() ? env.receiver : env.group_receiver, env.date, env.time, control, "X",
+	               version});
 	EdiOut end(EdiTarget::X12);
 	end.Flat("GE", {"1", control});
-	end.Flat("IEA", {"1", std::string(9 - control.size(), '0') + control});
+	end.Flat("IEA", {"1", isa13});
 	w.payload = isa + gs.out + message.out + end.out;
 	return w;
 }

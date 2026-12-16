@@ -137,9 +137,15 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
   0007 an..4, optional; X12 ISA05/07, 2 characters, required) — separate options, so a value copied from a UNB cannot
   be swapped without a word; `control_column`; `version` (EDIFACT `D96A` | `D01B`, X12 `004010` | `005010`; the same
   word as the `version` column of `read_invoice`); `test_indicator` (default false: UNB 0035 absent / ISA15 `P`;
-  true: `1` / `T`); `prepared_at` (TIMESTAMP taken as UTC, or TIMESTAMPTZ converted to UTC; written to the minute;
-  default the transaction's start time, so one COPY has one time); `allow_lossy`; `file_column`. An option of another
-  format is a bind error naming the formats it belongs to; one static option table drives parsing and these errors.
+  true: `1` / `T`); `acknowledgement` (default false: UNB 0031 absent / ISA14 `0`; true: `1` / `1`; reading the
+  CONTRL, TA1 or 997 that comes back is E2's); X12 only `group_sender`, `group_receiver` (GS02, GS03, 2–15 characters;
+  default the ISA ids); `prepared_at` (local time, as UNB S004 and ISA09/10, GS04/05 carry it without a zone: a
+  TIMESTAMP or DATE as given, a TIMESTAMPTZ or a text (with or without offset) in the session `TimeZone`, through the
+  ICU-aware cast to VARCHAR; written to the minute; default the transaction's start time in that zone, so one COPY has
+  one time; user decision 2026-12-16); `allow_lossy`; `file_column`. Qualifiers are codes and must be upper case.
+  Envelope ids and references are printable ASCII also for UNOC: VAN routers match them byte for byte. An option of
+  another format is a bind error naming the formats it belongs to; one static option table (formats as bits) drives
+  parsing and these errors.
 - The input's `control_column` is not an invoice column (`CheckShape` skips it as it skips `file_column`). The row's
   `envelope` column (from `read_invoice`) is never used (decision 10).
 - Scalars `to_edifact`/`to_x12` stay later (Scope); `check_invoice(inv, 'edifact' | 'x12')` exists now and checks the
@@ -153,8 +159,11 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
     (`RE-2026-0101` is), else the row fails (`write.envelope`, location `number`, naming `control_column` as the
     remedy); X12 without the option is a bind error that shows the `CREATE SEQUENCE` recipe. A NULL
     control number fails its row; the second row with a control number already used in this COPY fails and names the
-    first (`write.envelope`, location `control_column`; X12 numbers compare as numbers, `042` is `42`). Numbers are never
-    kept by the tool: uniqueness across COPYs is the user's (guide and skill say so). Message
+    first (`write.envelope`, location `control_column`; X12 numbers compare as numbers, `042` is `42`). A row's content
+    is checked first and only a written row takes its number, so a row with content errors names them whatever its
+    number, and which of two rows keeps a number does not depend on thread order. Numbers are never kept by the tool:
+    uniqueness across COPYs is the user's (guide, example 08 and skill show a sequence in a database file, numbering
+    only rows that pass `check_invoice`, and a new reference for a re-sent invoice). Message
     reference UNH 0062 `1`, ST02 `0001`. Envelope problems are listed in the COPY error without the `check_invoice`
     hint, which cannot see them.
 
@@ -186,6 +195,16 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
     one NTE (80). What does not fit is `write.not_carried` naming the field and the limit: an error, or with
     `allow_lossy` a warning and the text cut at the limit (listed in `dropped`).
 
+    As built (crew review E1b): there is no separate table. Each element is written once, by one ledger call that
+    carries its limits next to the segment it builds (`Text(path, value, max, repeats)`, `Code(path, value, max, min)`,
+    `Number(path, value, digits)`); a table would repeat every call site. The limits are chosen to hold in both
+    versions of a target (X12 REF02 30, though 005010 allows 50). Minimums that user data can miss are enforced: X12
+    N104 2, N402 2, N403 3, N404 2. A run of spaces survives a split (the extra spaces end a component; the reader does
+    not trim). Repeat limits of the message are checked per list before writing (`Limits()`, from the D96A/D01B
+    directories as Smooks ships them and the oracle's 810 definition): D96A 10 header FTX with the terms (D01B 99), 99
+    NAD, 5 FII, 10 summary TAX, 15 ALC per line (D01B 30); X12 100 NTE, 200 N1 loops, 10 summary TXI, 25 SAC per line
+    and per invoice. A longer list is `write.value` on the list.
+
 15. **What is written: one path table.** A table in code gives every model path, per target, one class:
     - *written*: segment, element and position (below);
     - *derived*: completion computes it and the reader recomputes or does not need it (X12 `totals.line_net`,
@@ -194,8 +213,22 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
     - *routing*: format or routing metadata with no meaning in the message — `specification_id`, `business_process`,
       `electronic_address` of every party, `envelope`: an Info note, never an error;
     - *not carried*: content without a place (`buyer_reference`; X12: VAT categories, payment means and accounts,
-      `prepaid`, `rounding`, …): `write.not_carried`, an error, or with `allow_lossy` a warning and listed in `dropped`.
+      attached files (their bytes too), …): `write.not_carried`, an error, or with `allow_lossy` a warning and listed in
+    `dropped`;
+    - *refused*: X12 `prepaid` and `rounding` when not zero are `write.value` even with `allow_lossy`, because TDS01 is
+      read as the amount due and dropping them would ask for more than is due (user decision 2026-12-16); a sub-line
+      (`parent_line_id`) in both, because readers add every line to the line total while completion adds the
+      top-level ones (found by the property test).
     The writer check, the self-check (17) and the round-trip tests use this one table.
+
+    Parties as built (crew review E1b): the reader takes the first of each role pair as the column (EDIFACT SU before
+    SE, BY before IV, DP before ST; X12 SE before SU, RI before RE, BY before SO before BT) and keeps the others in
+    `other_parties`, after the roles it does not know. The writer mirrors it: an `other_parties` SE moves the seller to
+    `NAD+SU`; IV and ST stand beside BY and DP; X12 writes SU, RE, SO and BT as N1 loops beside the main roles. A role
+    the reader would take as a main party, a repeated role, or a role without a party is not written and is named.
+    The reader's order is what the self-check expects (`EdiWritten::moved` maps each list entry that reads back at
+    another index, also notes that are not written as FTX). An X12 line with quantity or price needs its unit (IT102 to
+    IT104 come together), and its VAT rate is a TXI after the IT1.
 
     EDIFACT order: `UNH BGM DTM(137,35,13,131,263) PAI FTX* (RFF+DTM)* (NAD FII* RFF* (CTA COM*)*)* CUX
     (ALC PCD? MOA* TAX?)* (LIN PIA* IMD* QTY FTX* MOA PRI* RFF* TAX? (ALC PCD? MOA* TAX?)*)* UNS MOA* (TAX MOA*)*
@@ -213,10 +246,10 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
     (TDS01, SAC05) have at most two decimals.
 
 16. **What the formats require.** Neither has EN 16931's business rules: `CompleteInvoice` takes a per-target policy
-    (one struct) instead of the `xr`/`peppol` flags. EDI requires number, issue date, currency, seller name and buyer
+    (one struct, `CompletionPolicy`, built from the request) instead of the `xr`/`peppol` flags. EDI requires number, issue date, currency, seller name and buyer
     name, and nothing of EN 16931's VAT categories, buyer reference or electronic addresses. The arithmetic stays (NULL
     totals computed from the lines, given ones checked, `write.total`); the VAT breakdown is keyed by category and rate,
-    an absent category counts as its own key. Code lists: currency, country, unit (Rec 20). X12 units go through one
+    an absent category counts as its own key (a line with a rate and no category is taxed and grouped under its rate). Code lists: currency, country, unit (Rec 20). X12 units go through one
     closed Rec 20 ↔ X12 355 table used by writer and reader (C62/H87 ↔ EA, KGM ↔ KG, HUR ↔ HR, LTR ↔ LT, MTR ↔ MR,
     …): the `unit` column is Rec 20 for X12 invoices too; an unmapped unit fails the row (`write.code`) and reads back
     as written with `map.value`. Party id schemes go through one shared map too (0088 ↔ 9 / UL, 0060 ↔ 16 / 1).
@@ -229,6 +262,12 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
 17. **Self-check.** Every written interchange is read back with the E1a reader: tokenised, checked with the
     `edi-syntax` and `edi-structure` rules, mapped, and compared with the completed invoice under the path table. Any
     difference is `write.internal` (our bug); user data that would read back differently is caught before, by 13.
+    As built (crew review E1b): carried identifiers and codes are compared as text, other carried values as numbers
+    where both are numbers (`00042` is not `42`, `10.000` is `10`); a *derived* path is compared with the read-back
+    invoice completed again as the writer's was, where that has a value (a wrong `Derived()` claim is caught); list
+    entries are followed to the index they read back at. A property test throws hostile values into random fields
+    of real invoices (`ERPL_EDI_PROPERTY_SEED`, `_ROUNDS`): every row is written or fails with named problems, never
+    an exception and never `write.internal`.
 
 18. **edi-structure rules** (also in `validate_document`): INVOIC has BGM, a DTM, UNS and a MOA after it; 810 has BIG
     and TDS; CTT01 = number of IT1 (exists; a Warning in `validate_document`, an error in the self-check). No group
@@ -252,7 +291,9 @@ SELECT number, unnest(check_invoice(b, 'edifact')) FROM billing b;      -- conte
     Normalisation a round trip shows (test/sql/write_edi_roundtrip.test): `price.discount` is not repeated when gross
     and net are written (completion checks net = gross − discount first), and totals that are 0 (allowances, charges,
     prepaid, rounding) are left out; the totals a read file left out are filled in by completion, and a line without an
-    id gets its position (LIN 1082 is mandatory; X12 the same, for one rule).
+    id gets its position (LIN 1082 is mandatory; X12 the same, for one rule); a note without a subject comes back as
+    `AAI`. The test compares every leaf value and excuses only the paths `check_invoice` reported and what is under
+    them.
 
 ### Code
 First a refactor commit: `Written.xml` becomes `payload` (bytes) and each format has its suffix; the self-check is

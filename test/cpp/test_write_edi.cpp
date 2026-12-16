@@ -761,6 +761,58 @@ TEST_CASE("EDI: lists longer than the message's repeat limits fail the row (crew
 	CHECK(Has(WriteEdiInvoice(sac, X12(), X12Envelope()), "write.value", "allowances_charges"));
 }
 
+TEST_CASE("EDI: an embedded file has no place either; its bytes are named like any other value", "[write_edi]") {
+	for (bool x12 : {false, true}) {
+		auto v = x12 ? UsBilling() : Billing();
+		Attachment pdf;
+		pdf.id = "Anhang 1";
+		pdf.mime = "application/pdf";
+		pdf.filename = "anhang.pdf";
+		pdf.content = std::string("%PDF-1.5\r\n\xB5\xB5", 11);
+		v.attachments = {pdf};
+		auto strict = WriteEdiInvoice(v, x12 ? X12() : Edifact(), x12 ? X12Envelope() : EdifactEnvelope());
+		INFO(Problems(strict, Severity::Info));
+		CHECK(Has(strict, "write.not_carried", "attachments[1].content"));
+		auto lossy = WriteEdiInvoice(v, x12 ? X12(true) : Edifact(true), x12 ? X12Envelope() : EdifactEnvelope());
+		CHECK(lossy.ok());
+		CHECK(Has(lossy, "write.not_carried", "attachments[1].content", Severity::Warning));
+	}
+}
+
+TEST_CASE("X12: elements with a minimum length refuse shorter values (N104, N402, N403)", "[write_edi]") {
+	auto v = UsBilling();
+	v.buyer.address.postcode = "12";   // N403 is 3 to 15
+	v.buyer.address.subdivision = "C"; // N402 is 2
+	v.seller.ids[0].id = "7";          // N104 is 2 to 80
+	auto o = WriteEdiInvoice(v, X12(), X12Envelope());
+	INFO(Problems(o, Severity::Info));
+	CHECK(Has(o, "write.value", "buyer.address.postcode"));
+	CHECK(Has(o, "write.value", "buyer.address.subdivision"));
+	CHECK(Has(o, "write.value", "seller.ids[1].id"));
+	auto ok = UsBilling();
+	ok.buyer.address.postcode = "925";
+	CHECK(WriteEdiInvoice(ok, X12(), X12Envelope()).ok());
+}
+
+TEST_CASE("EDI: a sub-line is refused even with allow_lossy: readers add every line to the total", "[write_edi]") {
+	for (bool x12 : {false, true}) {
+		auto v = x12 ? UsBilling() : Billing();
+		v.lines[1].parent_line_id = v.lines[0].id; // found by the property test (seed 6)
+		v.totals = Totals();
+		v.vat_breakdown.clear();
+		for (auto &l : v.lines) {
+			l.net_amount.clear();
+		}
+		auto o = WriteEdiInvoice(v, x12 ? X12(true) : Edifact(true), x12 ? X12Envelope() : EdifactEnvelope());
+		INFO((x12 ? "x12 " : "edifact ") << Problems(o, Severity::Info));
+		CHECK_FALSE(o.ok());
+		CHECK(Has(o, "write.value", "lines[2].parent_line_id"));
+		for (auto &d : o.problems) {
+			CHECK(d.rule != "write.internal");
+		}
+	}
+}
+
 // Hostile values in random fields of real invoices (ADR 0006, proof: boundaries and hostile input). Every outcome
 // is a written interchange or a failed row with named problems; never an exception, never write.internal (the
 // self-check disagreeing with the writer, which is our bug). Seed: ERPL_EDI_PROPERTY_SEED; rounds:

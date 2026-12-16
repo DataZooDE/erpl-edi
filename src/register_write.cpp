@@ -1069,14 +1069,38 @@ void CreateDirectories(FileSystem &fs, const string &dir) {
 
 //! Every COPY option with the formats it belongs to (ADR 0006 decision 10): parsing, the "option of another format"
 //! errors and the options declared to DuckDB come from this one table.
+//! The formats an option is for, as bits: zugferd is both an XML format (its syntax) and the PDF.
+enum CopyFormats : uint8_t { XML_FORMATS = 1, PDF_FORMAT = 2, EDIFACT_FORMAT = 4, X12_FORMAT = 8, ALL_FORMATS = 15 };
+const uint8_t EDI_FORMATS = EDIFACT_FORMAT | X12_FORMAT;
+
+uint8_t FormatBits(const string &format) {
+	if (format == "zugferd") {
+		return XML_FORMATS | PDF_FORMAT;
+	}
+	return format == "edifact" ? EDIFACT_FORMAT : format == "x12" ? X12_FORMAT : XML_FORMATS;
+}
+
+//! The formats of an option, as a user reads them.
+const char *FormatsText(uint8_t formats) {
+	switch (formats) {
+	case XML_FORMATS:
+		return "xrechnung, peppol, ubl, cii and zugferd";
+	case PDF_FORMAT:
+		return "zugferd (the PDF)";
+	case EDI_FORMATS:
+		return "edifact and x12";
+	case X12_FORMAT:
+		return "x12";
+	default:
+		return "every format";
+	}
+}
+
 struct CopyOptionSpec {
 	const char *name;
-	const char *formats; // the formats, as a user reads them; nullptr: every format
+	uint8_t formats;
 	LogicalTypeId type;
 };
-const char *const XML_FORMATS = "xrechnung, peppol, ubl, cii and zugferd";
-const char *const EDI_FORMATS = "edifact and x12";
-const char *const PDF_FORMAT = "zugferd (the PDF)";
 const CopyOptionSpec COPY_OPTIONS[] = {
     {"syntax", XML_FORMATS, LogicalTypeId::VARCHAR},         {"profile", PDF_FORMAT, LogicalTypeId::VARCHAR},
     {"language", PDF_FORMAT, LogicalTypeId::VARCHAR},         {"logo", PDF_FORMAT, LogicalTypeId::VARCHAR},
@@ -1084,58 +1108,63 @@ const CopyOptionSpec COPY_OPTIONS[] = {
     {"footer", PDF_FORMAT, LogicalTypeId::VARCHAR},           {"template", PDF_FORMAT, LogicalTypeId::VARCHAR},
     {"sender", EDI_FORMATS, LogicalTypeId::VARCHAR},         {"sender_scheme", EDI_FORMATS, LogicalTypeId::VARCHAR},
     {"receiver", EDI_FORMATS, LogicalTypeId::VARCHAR},       {"receiver_scheme", EDI_FORMATS, LogicalTypeId::VARCHAR},
+    {"group_sender", X12_FORMAT, LogicalTypeId::VARCHAR},    {"group_receiver", X12_FORMAT, LogicalTypeId::VARCHAR},
     {"control_column", EDI_FORMATS, LogicalTypeId::VARCHAR}, {"version", EDI_FORMATS, LogicalTypeId::VARCHAR},
-    {"test_indicator", EDI_FORMATS, LogicalTypeId::BOOLEAN}, {"prepared_at", EDI_FORMATS, LogicalTypeId::ANY},
-    {"allow_lossy", nullptr, LogicalTypeId::BOOLEAN},        {"file_column", nullptr, LogicalTypeId::VARCHAR},
+    {"test_indicator", EDI_FORMATS, LogicalTypeId::BOOLEAN}, {"acknowledgement", EDI_FORMATS, LogicalTypeId::BOOLEAN},
+    {"prepared_at", EDI_FORMATS, LogicalTypeId::ANY},        {"allow_lossy", ALL_FORMATS, LogicalTypeId::BOOLEAN},
+    {"file_column", ALL_FORMATS, LogicalTypeId::VARCHAR},
 };
 
 bool OptionFor(const CopyOptionSpec &o, const string &format) {
-	if (o.formats == nullptr) {
-		return true;
-	}
-	// the format as a whole word of the list ("cii" is not "ciix")
-	for (auto &word : StringUtil::Split(StringUtil::Replace(o.formats, ",", " "), ' ')) {
-		if (word == format) {
-			return true;
-		}
-	}
-	return false;
+	return (o.formats & FormatBits(format)) != 0;
 }
 
-//! prepared_at: a TIMESTAMP is UTC, a TIMESTAMPTZ is converted; written to the minute (CCYYMMDD, HHMM).
-void SetPreparedAt(edi::EdiWriteEnvelope &env, const Value &v, const string &caller) {
-	timestamp_t ts;
+//! prepared_at, written to the minute (CCYYMMDD, HHMM) in local time, as UNB S004 and ISA09/10, GS04/05 carry it
+//! without a zone: a TIMESTAMP or DATE as given; a TIMESTAMPTZ, and a text (with or without an offset), in the session's
+//! TimeZone. The conversion is the cast to VARCHAR, which ICU makes zone-aware when it is loaded (UTC without it).
+void SetPreparedAt(ClientContext &context, edi::EdiWriteEnvelope &env, const Value &v, const string &caller) {
+	auto bad = [&]() {
+		return BinderException("%s: prepared_at '%s' is not a finite timestamp from year 1 to 9999", caller,
+		                       v.ToString());
+	};
+	string local; // "YYYY-MM-DD HH:MM..."
 	switch (v.type().id()) {
-	case LogicalTypeId::TIMESTAMP_TZ:
-		ts = timestamp_t(v.GetValue<timestamp_tz_t>().value);
-		break;
 	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::VARCHAR: {
+	case LogicalTypeId::DATE: {
 		auto cast = v.DefaultTryCastAs(LogicalType::TIMESTAMP);
-		if (!cast || cast->IsNull()) {
-			throw BinderException("%s: prepared_at '%s' is not a timestamp", caller, v.ToString());
+		if (!cast || cast->IsNull() || !cast->GetValue<timestamp_t>().IsFinite()) {
+			throw bad();
 		}
-		ts = cast->GetValue<timestamp_t>();
+		local = cast->ToString();
+		break;
+	}
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::VARCHAR: {
+		auto tz = v.TryCastAs(context, LogicalType::TIMESTAMP_TZ);
+		if (!tz || tz->IsNull()) {
+			throw bad();
+		}
+		auto text = tz->TryCastAs(context, LogicalType::VARCHAR);
+		if (!text) {
+			throw bad();
+		}
+		local = text->ToString();
 		break;
 	}
 	default:
-		throw BinderException("%s: prepared_at is %s; give a TIMESTAMP (UTC) or a TIMESTAMPTZ", caller, v.type().ToString());
+		throw BinderException("%s: prepared_at is %s; give a TIMESTAMP (local time), a TIMESTAMPTZ or a text", caller,
+		                      v.type().ToString());
 	}
-	if (!ts.IsFinite()) {
-		throw BinderException("%s: prepared_at must be a finite timestamp", caller);
+	auto digits = [&](size_t at, size_t n) {
+		return local.size() >= at + n && local.substr(at, n).find_first_not_of("0123456789") == string::npos;
+	};
+	// infinity, BC and years past 9999 do not have this shape
+	if (local.find("BC") != string::npos || !digits(0, 4) || local[4] != '-' || !digits(5, 2) || local[7] != '-' || !digits(8, 2) || local[10] != ' ' ||
+	    !digits(11, 2) || local[13] != ':' || !digits(14, 2)) {
+		throw bad();
 	}
-	date_t date;
-	dtime_t time;
-	Timestamp::Convert(ts, date, time);
-	int32_t y, m, d, h, mi, sec, us;
-	Date::Convert(date, y, m, d);
-	Time::Convert(time, h, mi, sec, us);
-	char buf[32];
-	std::snprintf(buf, sizeof(buf), "%04d%02d%02d", y, m, d);
-	env.date = buf;
-	std::snprintf(buf, sizeof(buf), "%02d%02d", h, mi);
-	env.time = buf;
+	env.date = local.substr(0, 4) + local.substr(5, 2) + local.substr(8, 2);
+	env.time = local.substr(11, 2) + local.substr(14, 2);
 }
 
 unique_ptr<FunctionData> CopyBindFor(ClientContext &context, CopyFunctionBindInput &input, const vector<Identifier> &names,
@@ -1155,7 +1184,8 @@ unique_ptr<FunctionData> CopyBindFor(ClientContext &context, CopyFunctionBindInp
 			throw BinderException("%s: unknown option %s", result->caller, key); // DuckDB rejects it first
 		}
 		if (!OptionFor(*spec, format)) {
-			throw BinderException("%s: option %s is for FORMAT %s, not for %s", result->caller, key, spec->formats, format);
+			throw BinderException("%s: option %s is for FORMAT %s, not for %s", result->caller, key,
+			                      FormatsText(spec->formats), format);
 		}
 		if (spec->type == LogicalTypeId::BOOLEAN && opt.second.empty()) {
 			given[key] = Value::BOOLEAN(true); // (allow_lossy) alone means true
@@ -1173,7 +1203,7 @@ unique_ptr<FunctionData> CopyBindFor(ClientContext &context, CopyFunctionBindInp
 		}
 		return lower ? StringUtil::Lower(it->second.ToString()) : it->second.ToString();
 	};
-	auto flag = [&](const char *key) {
+	auto flag = [&](const char *key) { // DuckDB has cast it to BOOLEAN (CopyOptions), with its own error
 		auto it = given.find(key);
 		return it != given.end() && BooleanValue::Get(it->second.DefaultCastAs(LogicalType::BOOLEAN));
 	};
@@ -1195,12 +1225,15 @@ unique_ptr<FunctionData> CopyBindFor(ClientContext &context, CopyFunctionBindInp
 		env.receiver_scheme = text("receiver_scheme");
 		env.version = StringUtil::Upper(text("version"));
 		env.test = flag("test_indicator");
+		env.acknowledgement = flag("acknowledgement");
+		env.group_sender = text("group_sender");
+		env.group_receiver = text("group_receiver");
 		auto prepared = given.find("prepared_at");
 		if (prepared != given.end()) {
-			SetPreparedAt(env, prepared->second, result->caller);
-		} else { // the transaction's start, as current_timestamp
+			SetPreparedAt(context, env, prepared->second, result->caller);
+		} else { // the transaction's start, as current_timestamp, in the session's zone
 			auto start = MetaTransaction::Get(context).GetCurrentTransactionStartTimestamp();
-			SetPreparedAt(env, Value::TIMESTAMPTZ(timestamp_tz_t(start)), result->caller);
+			SetPreparedAt(context, env, Value::TIMESTAMPTZ(timestamp_tz_t(start)), result->caller);
 		}
 		auto problems = edi::CheckEnvelope(target, env);
 		if (!problems.empty()) {
@@ -1402,10 +1435,11 @@ void WriteFile(FileSystem &fs, const string &path, const string &content) {
 	handle->Close();
 }
 
-//! The control number of one interchange (decision 11): "" when it can be used, which also reserves it; else why not.
-//! X12 numbers are compared as numbers (042 is 42), EDIFACT references as written.
+//! The control number of one interchange (decision 11): "" when it can be used; else why not. With `reserve` (the
+//! row's content is fine) a usable number is also taken, so a later row with it fails. X12 numbers are compared as
+//! numbers (042 is 42), EDIFACT references as written.
 string ControlProblem(const CopyBindData &bind, CopyGlobalState &state, const string &control, bool control_null,
-                      const string &number) {
+                      const string &number, bool reserve) {
 	const bool x12 = bind.request.format == WriteFormat::X12;
 	const auto target = x12 ? edi::EdiTarget::X12 : edi::EdiTarget::Edifact;
 	if (control.empty()) {
@@ -1418,6 +1452,9 @@ string ControlProblem(const CopyBindData &bind, CopyGlobalState &state, const st
 		           : "the interchange reference '" + control + "' must have 1 to 14 printable characters without spaces "
 		             "and + : ' ? (UNB 0020)" + (bind.control_col.IsValid() ? "" : "; the invoice number is used unless "
 		                                                                            "you name control_column");
+	}
+	if (!reserve) {
+		return string();
 	}
 	auto key = x12 ? control.substr(std::min(control.find_first_not_of('0'), control.size())) : control;
 	std::lock_guard<std::mutex> guard(state.lock);
@@ -1465,18 +1502,24 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 		Outcome o;
 		if (edi::IsEdi(bind.request.format)) {
 			auto envelope = bind.envelope;
-			envelope.control = bind.control_col.IsValid() ? control : number;
-			auto problem = ControlProblem(bind, state, envelope.control, control_null, number);
-			if (problem.empty()) {
-				o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, nullptr, string(), &envelope);
-			} else {
-				o.number = number;
+			auto given = bind.control_col.IsValid() ? control : number;
+			const auto target = bind.request.format == WriteFormat::X12 ? edi::EdiTarget::X12 : edi::EdiTarget::Edifact;
+			// the content first: a row's own problems are named whatever its control number, and only a row that
+			// is written takes its number. A number that cannot be one fails the row; the writer gets a stand-in.
+			envelope.control = edi::IsControlNumber(target, given) ? given : string("1");
+			o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, nullptr, string(), &envelope);
+			auto problem = ControlProblem(bind, state, given, control_null, number, o.ok());
+			if (!problem.empty()) {
+				if (o.number.empty()) {
+					o.number = number;
+				}
 				Diagnostic d;
 				d.kind = edi::DiagKind::Write;
 				d.rule = "write.envelope";
 				d.location = bind.control_col.IsValid() ? "control_column" : "number";
 				d.message = problem;
 				o.write.problems.push_back(std::move(d));
+				o.write.payload.clear();
 			}
 		} else {
 			o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, bind.request.zugferd ? &bind.pdf : nullptr, logo);

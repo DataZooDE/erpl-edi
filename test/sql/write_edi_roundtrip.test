@@ -158,10 +158,14 @@ TO '{TEST_DIR}/xml_rt' (FORMAT edifact, sender 'A', receiver 'B', allow_lossy tr
 statement ok
 CREATE TABLE xml_back AS SELECT * FROM read_invoice('{TEST_DIR}/xml_rt/*.edi');
 
-# the documented normalisation, applied to what was written
+# the documented normalisation (ADR 0006 decision 19), applied to what was written: a note without a subject is
+# general information (FTX 4451 is mandatory: AAI)
 statement ok
-CREATE MACRO normal(inv) AS struct_update(inv,
-    lines := list_transform(inv.lines, lambda l: struct_update(l, price := struct_update(l.price,
+CREATE MACRO aai(notes) AS list_transform(notes, lambda n: struct_update(n, subject_code := coalesce(n.subject_code, 'AAI')));
+
+statement ok
+CREATE MACRO normal(inv) AS struct_update(inv, notes := aai(inv.notes),
+    lines := list_transform(inv.lines, lambda l: struct_update(l, notes := aai(l.notes), price := struct_update(l.price,
              discount := CASE WHEN l.price.gross IS NOT NULL AND l.price.net IS NOT NULL THEN NULL ELSE l.price.discount END))),
     totals := struct_update(inv.totals, allowances := nullif(inv.totals.allowances, 0), charges := nullif(inv.totals.charges, 0),
                             prepaid := nullif(inv.totals.prepaid, 0), rounding := nullif(inv.totals.rounding, 0)));
@@ -178,16 +182,43 @@ FROM xml_pairs;
 ----
 true	0	true
 
-# each column that changed was named by check_invoice (an error-free check under allow_lossy names it as a warning,
-# routing metadata as an info), so a lossy COPY drops nothing it did not report
+# each value that changed was named by check_invoice (an error-free check under allow_lossy names it as a warning,
+# routing metadata as an info), so a lossy COPY drops nothing it did not report. Compared leaf by leaf: a warning on
+# lines[2].item.description excuses that value and what is under it, not the other lines.
+statement ok
+CREATE MACRO jpath(loc) AS '$.' || array_to_string(list_transform(regexp_split_to_array(loc, '\[|\]'),
+    lambda t, i: CASE WHEN i % 2 = 0 THEN '[' || (t::INT - 1) || ']' ELSE t END), '');
+
+statement ok
+CREATE TABLE leaves AS
+WITH w AS (SELECT p.filename AS f, t.fullkey AS k, nullif(t.value::VARCHAR, 'null') AS v
+           FROM xml_pairs p, json_tree(p.was) t WHERE t.type NOT IN ('OBJECT', 'ARRAY')),
+     n AS (SELECT p.filename AS f, t.fullkey AS k, nullif(t.value::VARCHAR, 'null') AS v
+           FROM xml_pairs p, json_tree(p.now) t WHERE t.type NOT IN ('OBJECT', 'ARRAY'))
+SELECT coalesce(w.f, n.f) AS filename, coalesce(w.k, n.k) AS k, w.v AS was, n.v AS now
+FROM w FULL OUTER JOIN n ON w.f = n.f AND w.k = n.k;
+
 query I
-SELECT count(*) FROM xml_pairs, unnest(json_keys(now)) AS t(k)
-WHERE k NOT IN ('filename', 'document_index', 'status', 'format', 'syntax', 'container', 'version', 'profile', 'envelope',
-                'warnings', 'error')
-  AND (was->k) IS DISTINCT FROM (now->k)
-  AND NOT list_contains(list_transform(problems, lambda p: regexp_extract(p.location, '^[a-z_]+')), k);
+SELECT count(*) FROM leaves l JOIN xml_pairs p USING (filename)
+WHERE l.was IS DISTINCT FROM l.now
+  AND regexp_extract(l.k, '^\$\.([a-z_]+)', 1) NOT IN ('filename', 'document_index', 'status', 'format', 'syntax',
+      'container', 'version', 'profile', 'envelope', 'warnings', 'error', 'problems')
+  AND NOT coalesce(list_bool_or(list_transform(p.problems, lambda q: l.k = jpath(q.location)
+      OR starts_with(l.k, jpath(q.location) || '.') OR starts_with(l.k, jpath(q.location) || '['))), false);
 ----
 0
+
+# the check bites: a changed first-line quantity, which no file reported, is found in each file
+statement ok
+UPDATE leaves SET now = now || '1' WHERE k = '$.lines[0].quantity' AND now IS NOT NULL;
+
+query I
+SELECT count(DISTINCT l.filename) >= 30 FROM leaves l JOIN xml_pairs p USING (filename)
+WHERE l.was IS DISTINCT FROM l.now AND l.k = '$.lines[0].quantity'
+  AND NOT coalesce(list_bool_or(list_transform(p.problems, lambda q: l.k = jpath(q.location)
+      OR starts_with(l.k, jpath(q.location) || '.') OR starts_with(l.k, jpath(q.location) || '['))), false);
+----
+true
 
 # and the derived values hold: the discount is gross - net, so nothing a reader needs is gone
 query I
