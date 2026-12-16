@@ -13,6 +13,8 @@
 #      invoices in their own syntax, example 08 and every interchange the core tests write go to Smooks 2.1.0 (EDIFACT
 #      D96A/D01B schemas, Apache Daffodil) and stupidedi 1.5.2 (X12 004010 810); the mutants in
 #      test/data/edi_oracle_mutants must be rejected, or the checks prove nothing.
+#   6. KSeF (ADR 0009): the FA(3) samples written back, example 09 and the core writer tests' files go to xmllint
+#      against the official FA(3) schema (scripts/oracle_ksef.sh).
 # Plain UBL has no official validator outside XRechnung and Peppol; it is checked against the XSD when written.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -185,4 +187,7 @@ x12=("$RUN"/x12/*.x12 build/example-out/x12/*.x12 test/data/edi_golden/*.x12 "$R
 edi_check "stupidedi (004010 810)" OK stupidedi "${x12[@]}"
 edi_check "smooks mutants" FAIL smooks d96a test/data/edi_oracle_mutants/edifact_*
 edi_check "stupidedi mutants" FAIL stupidedi test/data/edi_oracle_mutants/x12_*
+
+# ---- KSeF FA(3) ----
+EXT="$EXT" DUCKDB="$DUCKDB" scripts/oracle_ksef.sh build || failed=1
 exit $failed

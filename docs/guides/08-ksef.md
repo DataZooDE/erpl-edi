@@ -11,6 +11,8 @@ invoice, the roles of further parties) is in one extra column, `ksef`, which is 
 | the FA(3) data without an EN 16931 term | the `ksef` column, e.g. `ksef.annotations.split_payment` |
 | the structural check against the FA(3) schema | `validate_document('ksef/*.xml')` (schema `ksef-fa3`) |
 | FA(2), the structure before February 2026 | detected (`version = 'FA(2)'`), not mapped: the tree is in `raw` |
+| FA(3) files for upload from your billing data | `COPY (...) TO 'out' (FORMAT ksef, drop [...])`, `to_ksef(b)` ([5](#5-writing-fa3)) |
+| what stands in the way of writing an invoice | `check_invoice(b, 'ksef', drop := [...])` |
 
 ## 1. Read a KSeF folder
 
@@ -83,4 +85,86 @@ An invoice in another currency carries its VAT in PLN as well: `totals.tax_in_ta
 Attachments (`Zalacznik`), the order of an advance invoice (`Zamowienie`), registers, transport data and a few
 identifiers have no column. Each such element is an info `map.not_carried` once per element; the tree is in
 `raw` (`read_invoice(..., include_raw := true)` or `read_document`). FA(2) files are detected but not mapped
-(`map.not_yet`). [03 Errors](03-errors.md#ksef) lists the KSeF warnings.
+(`map.not_yet`). [03 Errors](03-errors.md#ksef) lists the KSeF warnings and what the writer reports.
+
+## 5. Writing FA(3)
+
+`COPY (FORMAT ksef)` writes one FA(3) file per invoice, from the same columns any invoice has; `to_ksef(b)` returns
+the XML of one row. Every file is checked against the FA(3) schema and read back before it is written: if the file
+would not read back as the invoice given, nothing is written (`write.internal`). Uploading to KSeF (and the KSeF
+number it assigns) is your system's part; erpl_edi writes the files. The example
+[`examples/09_billing_to_ksef.sql`](../../examples/09_billing_to_ksef.sql) runs end to end.
+
+```sql
+CREATE TABLE billing_pl AS SELECT
+  'FV/2026/12/001' AS number, DATE '2026-12-15' AS issue_date, DATE '2027-01-14' AS due_date, 'PLN' AS currency,
+  'K-1001' AS buyer_reference,
+  {'name': 'Tekstylia Domowe Sp. z o.o.', 'vat_id': 'PL1111111111',
+   'address': {'lines': ['ul. Marszałkowska 10/12'], 'postcode': '00-590', 'city': 'Warszawa', 'country': 'PL'}} AS seller,
+  {'name': 'Hotel Pod Lipami', 'vat_id': 'PL2222222222',
+   'address': {'lines': ['ul. Lipowa 7'], 'postcode': '31-001', 'city': 'Kraków', 'country': 'PL'}} AS buyer,
+  {'means_code': '58', 'accounts': [{'iban': 'PL61109010140000071219812874'}], 'terms': '30 dni od daty wystawienia'} AS payment,
+  [{'id': '1', 'quantity': 10, 'unit': 'szt.', 'price': {'net': 120.00}, 'vat': {'category': 'S', 'rate': 23},
+    'item': {'name': 'Zasłony'}}] AS lines;
+
+-- what is in the way: here the buyer reference, which FA(3) has no place for
+SELECT p.severity, p.rule, p.location, p.message FROM billing_pl b, unnest(check_invoice(b, 'ksef')) u(p)
+WHERE p.severity = 'error';
+
+COPY (SELECT * FROM billing_pl) TO 'ksef-out' (FORMAT ksef, drop ['buyer_reference'],
+      cash_accounting false, self_billing false, OVERWRITE);
+SELECT number, totals.payable, ksef.generated_at FROM read_invoice('ksef-out/*.xml');
+```
+
+How the columns become FA(3):
+
+| Column | FA(3) |
+|---|---|
+| `seller.vat_id` | `Podmiot1` `NIP`: `PL` + the NIP, or the NIP in `seller.tax_number`; the check digit must be right (`write.value`) |
+| `buyer.vat_id` | `NIP` for `PL`, `KodUE` + `NrVatUE` for another EU country, `NrID` elsewhere; no id is `BrakID` |
+| `lines` | `FaWiersz`; the unit is `P_8A` as text (`szt.`, `kpl.`; no code list), a line note a `DodatkowyOpis` with its `NrWiersza` |
+| `vat.category`/`rate` | the bucket: `S` 23 or 22 → `P_13_1`, 8 or 7 → `P_13_2`, 5 → `P_13_3`, 4 or 3 → `P_13_4` (`S` with `lines[].ksef.oss` → `P_13_5`); `Z` `0 KR`, `K` goods `0 WDT`, services `np II`; `G` `0 EX`, `E` `zw`, `O` `np I`; `AE` `oo` for a buyer in Poland, `np II` in another EU state, `np I` outside the EU. Any other rate is `write.code`, with this table |
+| document `allowances_charges` | FA(3) has none: each becomes a line of its own (negative for an allowance), with a `DodatkowyOpis` marker `erpl-edi:v1:BG-20`/`BG-21` that reads back as the allowance or charge (`write.converted`, info) |
+| line allowances | `P_10` (the discount of the line); a line charge has no place |
+| `payment.means_code` | `FormaPlatnosci` 10 → 1, 48/54/55 → 2, 20 → 4, 30/31/42/58 → 6, 68 → 7; others `PlatnoscInna` with `means_text` |
+| `payment.terms` | `TerminPlatnosci/TerminOpis` when it reads `<number> <unit> <event>` (`30 dni od daty wystawienia`), else a note |
+| `totals.prepaid` | `Rozliczenie/Odliczenia` with the reason `Zapłacono wcześniej (BT-113)`; `DoZaplaty` is what is left |
+| `type_code` 381 | `KOR` with the amounts negated (a credit reduces); `preceding_invoices` and `ksef.correction.reason` are needed. 384 is a `KOR` that adds |
+| another currency | `KursWaluty` per line and the VAT in PLN (`P_14_xW`) from `ksef.exchange_rate`, or the buckets in `ksef.vat_pln` |
+
+### What FA(3) cannot carry: `drop`
+
+A filled field FA(3) has no place for (the buyer reference, a Leitweg-ID, an electronic address, an order number
+…) is an error `write.not_carried`, and nothing of that invoice is written. Decide per field: leave it NULL, or name
+it in `drop`; then it is an info `write.dropped`. The message names the entry to use:
+
+```sql
+SELECT to_ksef(b, drop := ['buyer_reference'], prepared_at := TIMESTAMPTZ '2026-12-16 09:00:00+00') LIKE '%<P_15>1476.00</P_15>%'
+FROM billing_pl b;
+```
+
+`drop` takes only paths FA(3) leaves out; any other path is a binder error that lists them. `allow_lossy := true`
+writes the file and turns every such error into a warning, without naming each field: prefer `drop`.
+
+### Annotations: the issuer's statements
+
+`Adnotacje` are statements of the issuer: cash accounting (`P_16`), self-billing (`P_17`), reverse charge (`P_18`),
+split payment (`P_18A`), exemption, new means of transport, the simplified triangular procedure (`P_23`), margin
+schemes, and since FA(3) `JST` and `GV`. erpl_edi sets what the data decides (a reverse-charge bucket is `P_18 1`,
+a `389` is self-billing, annex-15 goods over 15 000 PLN gross are split payment, an exemption reason from the
+`E` lines' `exemption_reason`). The rest comes from the `ksef.annotations` column or the COPY options
+`cash_accounting`, `self_billing`, `split_payment`, `triangular`; what nothing decides is written as "no" and
+listed as an info `write.defaulted`. These are tax statements: check them with your tax adviser; erpl_edi gives no
+tax advice.
+
+### COPY options
+
+| Option | Means |
+|---|---|
+| `drop` | a list of paths FA(3) leaves out, left out on purpose (`write.dropped`) |
+| `cash_accounting`, `self_billing`, `split_payment`, `triangular` | the issuer's annotations for every invoice of the COPY; the `ksef.annotations` column of a row wins |
+| `prepared_at` | `DataWytworzeniaFa`: a `TIMESTAMPTZ` as it is, a `TIMESTAMP` as local time of the session's `TimeZone`; written in UTC. Default: the transaction's start |
+| `system_info` | `SystemInfo`; default `erpl_edi <version>` |
+| `allow_lossy`, `file_column` | as for every format ([05](05-writing-invoices.md)); the files are `<number>.xml` |
+
+`to_ksef` and `check_invoice(b, 'ksef', ...)` take the same options as named arguments.

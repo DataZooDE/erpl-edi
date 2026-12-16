@@ -275,7 +275,7 @@ COPY (SELECT * REPLACE ({'name': 'Tekstylia Domowe Sp. z o.o.', 'vat_id': 'PL111
       FROM billing_pl WHERE number = 'FV/2026/12/001')
 TO '{TEST_DIR}/bad' (FORMAT ksef, drop ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address']);
 ----
-<REGEX>:[\s\S]*write\.value[\s\S]*seller\.vat_id[\s\S]*Nothing was written[\s\S]*
+<REGEX>:[\s\S]*ksef\.kind: ksef\.kind ROZ needs type_code 380, not 381[^\n]*\[write\.code\][\s\S]*seller\.vat_id: [^\n]*not a NIP[^\n]*\[write\.value\][\s\S]*lines\[3\]\.vat: [^\n]*19 %[^\n]*\[write\.code\][\s\S]*Nothing was written[\s\S]*
 
 statement error
 COPY (SELECT * REPLACE (list_concat(lines, [{'id': '3', 'quantity': 1, 'unit': 'szt.', 'price': {'net': 10.00},
@@ -283,7 +283,7 @@ COPY (SELECT * REPLACE (list_concat(lines, [{'id': '3', 'quantity': 1, 'unit': '
       FROM billing_pl WHERE number = 'FV/2026/12/001')
 TO '{TEST_DIR}/bad' (FORMAT ksef, drop ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address']);
 ----
-<REGEX>:[\s\S]*write\.code[\s\S]*lines\[\]\.vat[\s\S]*np II[\s\S]*
+<REGEX>:[\s\S]*lines\[3\]\.vat: VAT category S at 19 % has no FA\(3\) rate[^\n]*S 23/22 -> 23[^\n]*np II[^\n]*\[write\.code\][\s\S]*
 
 query I
 SELECT count(*) FROM glob('{TEST_DIR}/bad*');

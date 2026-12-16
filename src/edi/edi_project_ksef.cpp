@@ -161,6 +161,11 @@ private:
 		d.message = message;
 		problems_.push_back(std::move(d));
 	}
+	//! Whether a problem with this rule was already reported at `at` (one report per field).
+	bool Said(const char *rule, const std::string &at) const {
+		return std::any_of(problems_.begin(), problems_.end(),
+		                   [&](const Diagnostic &d) { return d.rule == rule && d.location == at; });
+	}
 	void Take(const std::string &path) {
 		out_.carried.insert(path);
 	}
@@ -173,6 +178,27 @@ private:
 			            std::to_string(max));
 		}
 		return value;
+	}
+	//! A number given as is (a ksef field, not completed): its shortest text, at least `min_places` decimals; more than
+	//! `places` decimals do not fit the FA(3) type (TKwotowy 2, TIlosci 6, TKwotowy2 8): write.value. A DECIMAL column
+	//! arrives with its scale (1500.0000000000), which is the same number.
+	std::string Num(const std::string &path, const std::string &value, uint32_t places, uint32_t min_places,
+	                const char *element) {
+		Take(path);
+		if (value.empty()) {
+			return value;
+		}
+		Decimal d;
+		if (!Decimal::Parse(value, d)) {
+			Problem("write.value", path, "'" + BoundedSnippet(value) + "' is not a number (" + element + ")");
+			return value;
+		}
+		if (d.Places() > places) {
+			Problem("write.value", path,
+			        path + " has " + std::to_string(d.Places()) + " decimals; FA(3) " + element + " holds " +
+			            std::to_string(places));
+		}
+		return d.ToString(min_places);
 	}
 	static std::string Key(const std::string &category, const std::string &rate) {
 		auto r = category == "O" || rate.empty() ? std::string() : Dec(rate).ToString();
@@ -724,13 +750,10 @@ private:
 			Take(at + ".net_amount");
 			o.p11 = Signed(Signed(l.net_amount, negate_), before);
 			auto &k = l.ksef;
-			o.p9b = Text(at + ".ksef.gross_price", k.gross_price, 40, "P_9B");
-			Take(at + ".ksef.gross_amount");
-			o.p11a = Signed(k.gross_amount, negate_);
-			Take(at + ".ksef.vat_amount");
-			o.p11vat = Signed(k.vat_amount, negate_);
-			Take(at + ".ksef.excise_amount");
-			o.akcyza = Signed(k.excise_amount, negate_);
+			o.p9b = Num(at + ".ksef.gross_price", k.gross_price, 8, 2, "P_9B");
+			o.p11a = Signed(Num(at + ".ksef.gross_amount", k.gross_amount, 2, 2, "P_11A"), negate_);
+			o.p11vat = Signed(Num(at + ".ksef.vat_amount", k.vat_amount, 2, 2, "P_11Vat"), negate_);
+			o.akcyza = Signed(Num(at + ".ksef.excise_amount", k.excise_amount, 2, 2, "KwotaAkcyzy"), negate_);
 			Take(at + ".ksef.annex15");
 			o.zal15 = k.annex15 == "true" ? "1" : "";
 			Take(at + ".ksef.gtu");
@@ -747,10 +770,9 @@ private:
 				Problem("write.code", at + ".ksef.procedure",
 				        "Procedura is one of WSTO_EE, IED, TT_D, I_42, I_63, B_SPV, B_SPV_DOSTAWA, B_MPV_PROWIZJA");
 			}
-			Take(at + ".ksef.exchange_rate");
-			o.kurs = k.exchange_rate;
+			o.kurs = Num(at + ".ksef.exchange_rate", k.exchange_rate, 6, 0, "KursWaluty");
 			if (o.kurs.empty() && !zal_ && v_.currency != "PLN" && !v_.ksef.exchange_rate.empty()) {
-				o.kurs = v_.ksef.exchange_rate;
+				o.kurs = Num("ksef.exchange_rate", v_.ksef.exchange_rate, 6, 0, "KursWaluty");
 			}
 			// bucket
 			Take(at + ".vat.category");
@@ -1154,7 +1176,7 @@ private:
 		if (annex15) {
 			auto gross = Dec(v_.totals.tax_inclusive).Abs();
 			if (v_.currency != "PLN") {
-				if (v_.ksef.exchange_rate.empty()) {
+				if (v_.ksef.exchange_rate.empty() && !Said("write.missing", "ksef.exchange_rate")) {
 					Problem("write.missing", "ksef.exchange_rate",
 					        "annex-15 goods or services oblige split payment above 15 000 PLN gross: an invoice in " +
 					            v_.currency + " needs ksef.exchange_rate to tell");
@@ -1290,15 +1312,13 @@ private:
 			}
 		}
 		if (zal_) {
-			Take("ksef.exchange_rate");
-			out_.kurs_z = k.exchange_rate;
+			out_.kurs_z = Num("ksef.exchange_rate", k.exchange_rate, 6, 0, "KursWalutyZ");
 			for (size_t i = 0; i < k.advance.partial.size(); i++) {
 				auto at = Idx("ksef.advance.partial", i);
-				for (auto *f : {"date", "amount", "exchange_rate"}) {
-					Take(at + "." + f);
-				}
+				Take(at + ".date");
 				auto z = k.advance.partial[i];
-				z.amount = Signed(z.amount, negate_);
+				z.amount = Signed(Num(at + ".amount", z.amount, 2, 2, "P_15Z"), negate_);
+				z.exchange_rate = Num(at + ".exchange_rate", z.exchange_rate, 6, 0, "KursWalutyZW");
 				out_.partial_advance.push_back(z);
 			}
 			if (out_.partial_advance.size() > 31) {
@@ -1424,10 +1444,11 @@ private:
 		}
 		for (size_t i = 0; i < k.partial.size(); i++) {
 			auto at = Idx("ksef.payment.partial", i);
-			for (auto *f : {"amount", "date", "means"}) {
+			for (auto *f : {"date", "means"}) {
 				Take(at + "." + f);
 			}
-			auto &z = k.partial[i];
+			auto z = k.partial[i];
+			z.amount = Num(at + ".amount", z.amount, 2, 2, "KwotaZaplatyCzesciowej");
 			if (z.date.empty()) {
 				Problem("write.missing", at + ".date", "a partial payment needs its date");
 			}

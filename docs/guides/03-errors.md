@@ -147,7 +147,7 @@ What the KSeF reader reports besides the warnings above ([08 KSeF](08-ksef.md)):
 | `map.converted` | info: a line erpl_edi wrote for a document allowance or charge (its `DodatkowyOpis` marker `erpl-edi:v1:BG-20` or `BG-21`) was read back as that allowance or charge | nothing to do |
 | `map.converted_kept` | info: a line carries such a marker, but its `P_8B`, `P_9A` or `P_11` no longer fit it (someone edited the file); it stays a line, and the marker stays a line note | check the line |
 
-When writing, FA(3) needs more than EN 16931 and has less room ([08 KSeF](08-ksef.md)):
+When writing, FA(3) needs more than EN 16931 and has less room ([08 KSeF](08-ksef.md#5-writing-fa3)):
 
 | Rule | Means | What to do |
 |---|---|---|
