@@ -1,0 +1,68 @@
+# name: test/sql/write_zugferd_template.test
+# description: W2 (ADR 0007 decision 5) — own Typst templates run in the guarded helper process (Unix). The helper's
+#   directory must be private, its ancestors included, so the test sets one under /tmp (root-owned, sticky): the
+#   default under $HOME is refused where HOME lies in a directory another user owns (CI runs as root in a build
+#   directory of uid 1001; that refusal is tested in rust/erpl-edi-rs/tests/helper.rs).
+# group: [erpl_edi]
+
+require erpl_edi
+
+require notwindows
+
+statement ok
+CREATE MACRO inv(n, buyer) AS {
+  'number': n, 'issue_date': DATE '2026-12-15', 'due_date': DATE '2027-01-14', 'currency': 'EUR',
+  'buyer_reference': '04011000-12345-34',
+  'seller': {'name': 'Muster GmbH', 'vat_id': 'DE123456789', 'address': {'city': 'Berlin', 'postcode': '10115', 'country': 'DE'},
+             'contact': {'name': 'Erika Muster', 'phone': '+49 30 123', 'email': 'rechnung@muster.example'},
+             'electronic_address': {'scheme': 'EM', 'id': 'rechnung@muster.example'}},
+  'buyer': {'name': buyer, 'address': {'city': 'Hamburg', 'postcode': '20095', 'country': 'DE'},
+            'electronic_address': {'scheme': 'EM', 'id': 'eingang@kunde.example'}},
+  'payment': {'means_code': '58', 'accounts': [{'iban': 'DE02120300000000202051'}]},
+  'lines': [{'quantity': 1, 'unit': 'H87', 'price': {'net': 100}, 'vat': {'category': 'S', 'rate': 19}, 'item': {'name': 'Pumpe'}}]};
+
+statement ok
+CREATE TABLE billing AS SELECT unnest(inv(n, 'Kunde AG')) FROM (VALUES ('RE-2026-001'), ('RE-2026-002')) t(n);
+
+# ---- Story 7: an own template runs in the guarded helper ---------------------------------------------------------------
+
+statement ok
+SET erpl_edi_helper_dir = '/tmp/erpl_edi_sqltest_helper';
+
+statement ok
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/own' (FORMAT zugferd, template 'test/data/assets/minimal.typ');
+
+query II
+SELECT number, profile FROM read_invoice('{TEST_DIR}/own/*.pdf') ORDER BY number;
+----
+RE-2026-001	EN16931
+RE-2026-002	EN16931
+
+# a template that never ends is stopped by the helper's limits; nothing is written
+statement error
+COPY (SELECT * FROM billing) TO '{TEST_DIR}/own_loop' (FORMAT zugferd, template 'test/data/assets/loop.typ');
+----
+<REGEX>:[\s\S]*\[write\.template\][\s\S]*
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/own_loop/*');
+----
+0
+
+# the helper directory is a setting
+statement ok
+SET erpl_edi_helper_dir = '/tmp/erpl_edi_sqltest_helper2';
+
+statement ok
+COPY (SELECT to_zugferd_pdf(b, template := 'test/data/assets/minimal.typ') AS content FROM billing b
+      WHERE number = 'RE-2026-002') TO '{TEST_DIR}/own_blob.pdf' (FORMAT blob);
+
+query I
+SELECT number FROM read_invoice('{TEST_DIR}/own_blob.pdf');
+----
+RE-2026-002
+
+query I
+SELECT count(*) FROM glob('/tmp/erpl_edi_sqltest_helper2/erpl-edi-render-*');
+----
+1

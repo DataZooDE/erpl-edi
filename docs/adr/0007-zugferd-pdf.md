@@ -167,5 +167,7 @@ SELECT check_invoice(b, 'zugferd') FROM billing b;                              
 - **The SVG cost estimator** (`logo.rs`) models how usvg resolves `<use>`, markers and patterns: re-audit it on every
   usvg, typst or krilla bump (seeds in `test/fuzz/corpus/svg`).
 
-## Open
-- The helper's limits measured on real macOS and Windows (full-ci runs the SQL stories with an own template there).
+- **Measured on macOS 15 (arm64, 2026-12-16):** `setrlimit(RLIMIT_AS)` fails with EINVAL, so the helper does not
+  set it there. The 17 hostile templates end as on Linux (time, page cap, Typst's depth limits), except that the
+  memory-hungry ones (b1–b4, d_recursion_loop, f1_big_table) may finish within the CPU and wall-clock limits.
+  Windows: the own-template SQL stories pass under the Job Object in full-ci.

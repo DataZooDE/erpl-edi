@@ -142,16 +142,25 @@ fn hostile_templates_end_in_write_template_and_the_process_carries_on() {
             Err(e) => eprintln!("  {name:24} {d:>8.1?}  {} {}: {}", e.rule, e.location, e.message.chars().take(140).collect::<String>()),
         }
     }
+    // macOS has no memory limit (it refuses RLIMIT_AS; user decision 2026-12-16): a template that only needs much
+    // memory may finish there within the CPU and wall-clock limits. Everything else ends the same on every platform.
+    let memory_only = |n: &str| cfg!(target_os = "macos") && n.starts_with('b') || cfg!(target_os = "macos") &&
+        matches!(n, "d_recursion_loop" | "f1_big_table");
     for (name, d, r) in &results {
+        // At most 4 helpers run at once, so a call may wait behind CPU-limited ones (10-15 s each) before its own.
+        assert!(*d < Duration::from_secs(45), "{name} took {d:?}");
+        if memory_only(name) && r.is_ok() {
+            continue;
+        }
         let e = r.as_ref().err().unwrap_or_else(|| panic!("{name} rendered; it must end in write.template or write.limit"));
         assert!(matches!(e.rule.as_str(), "write.template" | "write.limit"), "{name}: {e:?}");
         assert_eq!(e.status, 1, "{name}");
-        // At most 4 helpers run at once, so a call may wait behind CPU-limited ones (10-15 s each) before its own.
-        assert!(*d < Duration::from_secs(45), "{name} took {d:?}");
     }
     let msg = |n: &str| results.iter().find(|(x, _, _)| x == n).unwrap().2.as_ref().err().unwrap().message.clone();
     assert!(msg("a_nested_for").contains("time limit"), "{}", msg("a_nested_for"));
-    assert!(msg("b4_str_repeat").contains("memory"), "{}", msg("b4_str_repeat"));
+    if !cfg!(target_os = "macos") {
+        assert!(msg("b4_str_repeat").contains("memory"), "{}", msg("b4_str_repeat"));
+    }
     assert!(msg("h_parse_nesting").contains("256 KB"));
     assert!(msg("c_20000_pages").contains("pages"), "{}", msg("c_20000_pages"));
 

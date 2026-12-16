@@ -3,7 +3,7 @@
 //! The helper executable is embedded in this library (build.rs), written once to `helper_dir` as
 //! `erpl-edi-render-<sha256>` (atomically: temp file + rename, mode 0700), its hash checked before every start, and
 //! started with OS limits that are in force before it reads the request, let alone renders:
-//! - Linux/macOS: setrlimit in the child before exec: RLIMIT_AS 1 GiB, RLIMIT_CPU 10 s (hard 12 s), RLIMIT_STACK
+//! - Linux/macOS: setrlimit in the child before exec: RLIMIT_AS 1 GiB (not on macOS, which refuses it), RLIMIT_CPU 10 s (hard 12 s), RLIMIT_STACK
 //!   256 MiB, RLIMIT_FSIZE = the output cap, RLIMIT_NOFILE 16, RLIMIT_CORE 0.
 //! - Windows: a Job Object with a 1 GiB process memory limit, 10 s user-time limit, kill-on-close and
 //!   die-on-unhandled-exception, assigned before the request is written (the helper blocks on stdin until then).
@@ -575,6 +575,9 @@ mod sys {
                     Ok(())
                 };
                 set(libc::RLIMIT_CORE, 0, 0)?;
+                // macOS refuses RLIMIT_AS with EINVAL (measured on macOS 15, arm64) and would not enforce it anyway:
+                // there the CPU and wall-clock limits stop a template (user decision 2026-12-16, guide 07).
+                #[cfg(not(target_os = "macos"))]
                 set(libc::RLIMIT_AS, MEMORY_LIMIT, MEMORY_LIMIT)?;
                 set(libc::RLIMIT_CPU, CPU_SECONDS, CPU_SECONDS + 2)?;
                 set(libc::RLIMIT_STACK, STACK_LIMIT, STACK_LIMIT)?;
