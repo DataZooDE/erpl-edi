@@ -368,3 +368,39 @@ TEST_CASE("ZUGFeRD 1.0 corpus PDFs are read (fetched, skipped when absent)", "[z
 	CHECK(n == 21);
 	CHECK(drafts == 2);
 }
+
+TEST_CASE("ZUGFeRD 1.0 diagnostics name the elements the file has", "[zugferd1][map]") {
+	// 1. header AdditionalReferencedDocument with a qualifier that has no field
+	auto xml = Slurp(FX + "zugferd-basic.xml");
+	ReplaceOnce(xml, "</ram:BuyerTradeParty>",
+	            "</ram:BuyerTradeParty><ram:AdditionalReferencedDocument><ram:TypeCode>CT</ram:TypeCode>"
+	            "<ram:ID>X1</ram:ID></ram:AdditionalReferencedDocument>");
+	std::vector<Diagnostic> w;
+	MapString(xml, w);
+	REQUIRE(w.size() == 1);
+	CHECK(w[0].location == "/rsm:CrossIndustryDocument/rsm:SpecifiedSupplyChainTradeTransaction/"
+	                       "ram:ApplicableSupplyChainTradeAgreement/ram:AdditionalReferencedDocument");
+
+	// 2. a tax other than VAT in the header (ApplicableSupplyChainTradeSettlement) and in a line
+	//    (IncludedSupplyChainTradeLineItem / SpecifiedSupplyChainTradeSettlement)
+	xml = Slurp(FX + "zugferd-comfort.xml");
+	ReplaceOnce(xml, "<ram:TypeCode>VAT</ram:TypeCode>", "<ram:TypeCode>ZZZ</ram:TypeCode>");
+	auto line = xml.find("<ram:SpecifiedSupplyChainTradeSettlement>");
+	REQUIRE(line != std::string::npos);
+	auto vat = xml.find("<ram:TypeCode>VAT</ram:TypeCode>", line);
+	REQUIRE(vat != std::string::npos);
+	xml.replace(vat, std::string("<ram:TypeCode>VAT</ram:TypeCode>").size(), "<ram:TypeCode>ZZZ</ram:TypeCode>");
+	w.clear();
+	MapString(xml, w);
+	std::vector<std::string> where;
+	for (auto &d : w)
+		if (d.rule == "map.other_tax")
+			where.push_back(d.location);
+	REQUIRE(!where.empty());
+	CHECK(where[0] == "/rsm:CrossIndustryDocument/rsm:SpecifiedSupplyChainTradeTransaction/"
+	                  "ram:ApplicableSupplyChainTradeSettlement/ram:ApplicableTradeTax/ram:TypeCode");
+	CHECK(std::find(where.begin(), where.end(),
+	                "/rsm:CrossIndustryDocument/rsm:SpecifiedSupplyChainTradeTransaction/"
+	                "ram:IncludedSupplyChainTradeLineItem[1]/ram:SpecifiedSupplyChainTradeSettlement/"
+	                "ram:ApplicableTradeTax/ram:TypeCode") != where.end());
+}
