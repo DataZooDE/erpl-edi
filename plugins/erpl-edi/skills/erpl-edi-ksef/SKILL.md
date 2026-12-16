@@ -4,9 +4,10 @@ description: >
   Polish KSeF e-invoices (structure FA(3)) with the erpl_edi DuckDB extension: read a KSeF download folder into the
   same invoice columns as XRechnung or ZUGFeRD (plus a ksef column for annotations, VAT in PLN, corrections, advance
   and final invoices), and write FA(3) files for upload from billing tables with COPY ... (FORMAT ksef) or to_ksef,
-  after check_invoice(b, 'ksef'). Use when the user mentions KSeF, FA(3), faktura ustrukturyzowana, a Polish NIP
-  invoice, KOR/ZAL/ROZ invoices, Adnotacje, split payment (MPP), or wants to issue invoices to Polish customers from
-  SQL.
+  after check_invoice(b, 'ksef'), and sign the KSeF login request (XAdES) with a key in a CREATE SECRET (TYPE ksef)
+  or check a XAdES signature (ksef_auth_request, xades_sign, xades_verify). Use when the user mentions KSeF, FA(3),
+  faktura ustrukturyzowana, a Polish NIP invoice, KOR/ZAL/ROZ invoices, Adnotacje, split payment (MPP), the KSeF
+  login, AuthTokenRequest, a qualified seal or XAdES, or wants to issue invoices to Polish customers from SQL.
 ---
 
 # KSeF FA(3) with erpl_edi
@@ -19,8 +20,8 @@ INSTALL erpl_edi FROM 'https://get.erpl.io';
 LOAD erpl_edi;
 ```
 
-erpl_edi reads and writes the files. Sending them to KSeF, the KSeF number it assigns and signing in are the user's
-system's part. Annotations are tax statements of the issuer: tell the user to check them with their tax adviser;
+erpl_edi reads and writes the files and signs the login request. The API calls (challenge, login, upload) and the KSeF
+number KSeF assigns are the user's system's part: erpl_edi makes no network access. Annotations are tax statements of the issuer: tell the user to check them with their tax adviser;
 never present a default as tax advice.
 
 ## Read
@@ -95,3 +96,30 @@ COPY (SELECT * FROM billing) TO 'out/ksef' (FORMAT ksef,
   takes the same named options.
 - All or nothing: one bad invoice writes no file. Every file is checked against the FA(3) schema and read back first.
 - Example: examples/09_billing_to_ksef.sql.
+
+## Sign the KSeF login (XAdES)
+
+```sql
+CREATE TEMPORARY SECRET ksef_seal (TYPE ksef, pkcs12_path 'test/data/xades/keys/rsa.p12', password 'test');
+SELECT xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111')) AS signed;
+```
+
+- The challenge (36 characters) comes from the KSeF API call the user's system makes. `context_type` is `nip`,
+  `internal_id` or `nip_vat_ue`.
+- The secret: `pkcs12_path` (local) or `pkcs12_base64` with `password`, or `private_key` + `certificate` (PEM). Always
+  `TEMPORARY` (a persistent secret stores the password in plain text). Never echo, log or put a key or password in
+  a file you write; never paste one into a message. A literal password stays in DuckDB's query log while logging is on.
+- With two `ksef` secrets, name one: `secret := 'ksef_seal'`. The secret signs KSeF login requests only.
+- Anyone who can query the connection can sign with the secret: recommend a separate connection or process.
+- Errors end in `[xades.<code>]`: `key_invalid` (wrong password), `key_mismatch`, `key_too_small`,
+  `root_not_allowed`, `bad_option` (a wrong NIP check digit, a challenge that is not 36 characters).
+
+Check a signature:
+
+```sql
+SELECT v.intact, v.reason, v.signer.nip FROM (SELECT xades_verify(content) AS v FROM read_text('test/data/xades/positive/dss-rsa.xml'));
+```
+
+- `intact` with `reason = 'ok'`; otherwise the reason (`digest_mismatch`: edited after signing; guide 03 lists them).
+- Intact is not trusted: no chain or revocation check. Read values from `signed_xml`, not from the file.
+- Guide: docs/guides/08-ksef.md section 6.

@@ -403,6 +403,18 @@ Where the writer, as built in Phase 2, differs from or adds to the decisions abo
 - **The read-back compares each bucket**: every written `P_13_x`/`P_14_x` against what the VAT breakdown puts into
   it (signed as written), besides the totals; a ROZ writes what is still to pay, which the totals check covers.
 
+### XAdES in SQL as built
+
+- `xades_verify(xml)` takes VARCHAR or BLOB (`read_blob`), so a UTF-16 file reaches the verifier (`malformed`) instead
+  of failing `read_text`. `signing_time` is VARCHAR, as signed (.NET writes seven fractional digits); the signer's
+  `not_before`/`not_after` are TIMESTAMPTZ.
+- The key is loaded and checked at `CREATE SECRET`, and again when a query binds `xades_sign`; the bind data holds
+  the loaded key, the plan the secret's name. `xades_sign` is VOLATILE.
+- DuckDB's own query log keeps statement text, so a password written as a literal in `CREATE SECRET` is there while
+  logging is on; the guide says so and shows `getvariable`. erpl_edi itself logs nothing.
+- `ksef_auth_request` checks a NIP's check digit; an `InternalId` or `NipVatUe` value only for 1 to 64 printable
+  characters (no official pattern is pinned offline).
+
 ### ZUGFeRD 1.0
 
 11. **A dialect switch in the CII reader, with context-aware renames** (crew F23). `MapCiiInvoice` takes a

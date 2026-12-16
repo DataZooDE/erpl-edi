@@ -76,7 +76,7 @@ true	ECDSA-SHA256
 
 # the secret signs KSeF login requests only (sign_roots), not an invoice
 statement error
-SELECT xades_sign((SELECT content FROM read_text('test/data/committed/ksef/fa3/FA_3_Przyklad_1.xml')), secret := 'ksef_pem');
+SELECT xades_sign((SELECT content FROM read_text('test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-attachment.xml')), secret := 'ksef_pem');
 ----
 <REGEX>:.*xades_sign:.*AuthTokenRequest.*\[xades\.root_not_allowed\].*
 
@@ -112,10 +112,10 @@ ORDER BY 1;
 dss-rsa-external-ref.xml	false	external_reference	true	true	true
 dss-rsa-tamper-nip.xml	false	digest_mismatch	true	true	true
 
-# every attack and policy vector gives the reason expected.tsv assigns by hand
+# every vector gives the reason expected.tsv assigns by hand; read_blob, as one is UTF-16 (read_text refuses it)
 query I
 SELECT count(*) FROM read_csv('test/data/xades/expected.tsv', delim = '\t', comment = '#', header = true) e
-JOIN read_text('test/data/xades/*/*.xml') t ON t.filename = 'test/data/xades/' || e.file
+JOIN read_blob('test/data/xades/*/*.xml') t ON t.filename = 'test/data/xades/' || e.file
 WHERE xades_verify(t.content).reason IS DISTINCT FROM e.reason;
 ----
 0
@@ -145,9 +145,10 @@ true	signer_mismatch
 
 # ---- story 5: the key never shows ---------------------------------------------------------------------------------
 
-# duckdb_secrets() redacts the key and the password
+# duckdb_secrets() redacts the key and the password (YiNZubw5fXFDK is from the first line of rsa.key; the
+# certificate, public, is shown)
 query III
-SELECT name, secret_string LIKE '%private_key=redacted%', secret_string LIKE '%MII%'
+SELECT name, secret_string LIKE '%private_key=redacted%', secret_string LIKE '%YiNZubw5fXFDK%'
 FROM duckdb_secrets() WHERE name = 'ksef_pem';
 ----
 ksef_pem	true	false
@@ -170,19 +171,18 @@ CREATE TEMPORARY SECRET bad_pw (TYPE ksef, pkcs12_path 'test/data/xades/keys/rsa
 <!REGEX>:.*Zq7.*
 
 # a key that does not match the certificate: named, without either
-statement error
-CREATE TEMPORARY SECRET mismatch (TYPE ksef, private_key getvariable('rsa_key'),
-                                  certificate (SELECT content FROM read_text('test/data/xades/keys/ec.crt')));
-----
-<REGEX>:.*ksef secret mismatch:.*does not belong to the certificate.*\[xades\.key_mismatch\].*
-
 statement ok
 SET VARIABLE ec_crt = (SELECT content FROM read_text('test/data/xades/keys/ec.crt'));
 
 statement error
 CREATE TEMPORARY SECRET mismatch (TYPE ksef, private_key getvariable('rsa_key'), certificate getvariable('ec_crt'));
 ----
-<!REGEX>:.*(MII|PRIVATE KEY|CERTIFICATE).*
+<REGEX>:.*ksef secret mismatch:.*does not belong to the certificate.*\[xades\.key_mismatch\].*
+
+statement error
+CREATE TEMPORARY SECRET mismatch (TYPE ksef, private_key getvariable('rsa_key'), certificate getvariable('ec_crt'));
+----
+<!REGEX>:.*(YiNZubw5fXFDK|PRIVATE KEY|CERTIFICATE).*
 
 # a broken key is named as broken, with nothing of it
 statement error
@@ -207,10 +207,10 @@ CREATE TEMPORARY SECRET small (TYPE ksef, pkcs12_path 'test/data/xades/keys/rsa1
 
 # both or neither: one source of the key
 statement error
-CREATE TEMPORARY SECRET both (TYPE ksef, private_key getvariable('rsa_key'), certificate getvariable('rsa_crt'),
+CREATE TEMPORARY SECRET two_sources (TYPE ksef, private_key getvariable('rsa_key'), certificate getvariable('rsa_crt'),
                               pkcs12_path 'test/data/xades/keys/rsa.p12', password 'test');
 ----
-<REGEX>:.*either private_key and certificate, or pkcs12_path.*
+<REGEX>:.*either private_key and certificate.*or pkcs12_path.*
 
 # a remote PKCS#12 is refused before anything is fetched
 statement error
@@ -222,7 +222,7 @@ CREATE TEMPORARY SECRET remote (TYPE ksef, pkcs12_path 'https://example.invalid/
 query II
 EXPLAIN SELECT xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111'), secret := 'ksef_pem');
 ----
-physical_plan	<!REGEX>:.*(MII|PRIVATE KEY).*
+physical_plan	<!REGEX>:.*(YiNZubw5fXFDK|PRIVATE KEY).*
 
 # nothing of the key in DuckDB's log either
 statement ok
@@ -237,9 +237,13 @@ CREATE TEMPORARY SECRET bad_pw2 (TYPE ksef, pkcs12_path 'test/data/xades/keys/rs
 PKCS#12
 
 query I
-SELECT count(*) FROM duckdb_logs WHERE message LIKE '%MII%' OR message LIKE '%PRIVATE KEY%' OR message LIKE '%Zq7%';
+SELECT count(*) FROM duckdb_logs
+WHERE type <> 'QueryLog' AND (message LIKE '%YiNZubw5fXFDK%' OR message LIKE '%PRIVATE KEY%' OR message LIKE '%Zq7%');
 ----
 0
+
+# (DuckDB's own QueryLog keeps each statement's text, so a password written as a literal is there, as is this query;
+# the guide says so. erpl_edi adds nothing to any log.)
 
 statement ok
 CALL disable_logging();

@@ -13,6 +13,7 @@ invoice, the roles of further parties) is in one extra column, `ksef`, which is 
 | FA(2), the structure before February 2026 | detected (`version = 'FA(2)'`), not mapped: the tree is in `raw` |
 | FA(3) files for upload from your billing data | `COPY (...) TO 'out' (FORMAT ksef, drop [...])`, `to_ksef(b)` ([5](#5-writing-fa3)) |
 | what stands in the way of writing an invoice | `check_invoice(b, 'ksef', drop := [...])` |
+| sign the KSeF login request, check a signature | `xades_sign(ksef_auth_request(…), secret := …)`, `xades_verify(xml)` ([6](#6-the-ksef-login-xades)) |
 
 ## 1. Read a KSeF folder
 
@@ -169,3 +170,51 @@ tax advice.
 | `allow_lossy`, `file_column` | as for every format ([05](05-writing-invoices.md)); the files are `<number>.xml` |
 
 `to_ksef` and `check_invoice(b, 'ksef', ...)` take the same options as named arguments.
+
+## 6. The KSeF login: XAdES
+
+To open a KSeF session, your system asks the KSeF API for a challenge, signs an `AuthTokenRequest` with a qualified
+seal or signature (XAdES), and sends it back. erpl_edi builds and signs the request and checks signatures; the calls to
+the API stay in your system: erpl_edi makes no network access.
+
+```sql
+-- the key, in a TEMPORARY secret (a persistent secret stores the password in plain text)
+CREATE TEMPORARY SECRET ksef_seal (TYPE ksef, pkcs12_path 'test/data/xades/keys/rsa.p12', password 'test');
+
+SELECT xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111')) AS signed;
+```
+
+- `ksef_auth_request(challenge, context_type, context_value, subject_type := 'certificateSubject')`: the challenge is
+  the 36 characters the API returned; `context_type` is `nip` (checked with the check digit), `internal_id` or
+  `nip_vat_ue`; `subject_type` `certificateSubject` or `certificateFingerprint`.
+- `CREATE SECRET (TYPE ksef, …)`: `pkcs12_path` (a local file) or `pkcs12_base64`, with `password`; or
+  `private_key` and `certificate` as PEM (`password` for an encrypted key). The key must match the certificate, RSA
+  with at least 2048 bits or ECDSA P-256/384/521; a key that cannot sign is refused at `CREATE`.
+- `xades_sign(xml, secret := 'name', signing_time := …, rsa_padding := 'pss')`: with one `ksef` secret, `secret :=`
+  is not needed. `SigningTime` is the transaction start in UTC unless given. A secret signs KSeF login requests only
+  (its `sign_roots`); anything else is `xades.root_not_allowed`.
+
+Check a signature, yours or one you received:
+
+```sql
+SELECT v.intact, v.reason, v.shape, v.signer.nip, v.signing_time
+FROM (SELECT xades_verify(content) AS v FROM read_text('test/data/xades/positive/dotnet-rsa.xml'));
+```
+
+`xades_verify(xml)` (VARCHAR, or BLOB from `read_blob`) returns `intact`, `reason` (`ok` or why not: the codes are in
+[03 Errors](03-errors.md#xades)), `detail`, `shape` (`csharp`, `dss` or `erpl`), `algorithm`, `digest`,
+`signing_time` (as signed), `signer` (`subject`, `issuer`, `serial`, `sha256`, `not_before`, `not_after`, `nip`,
+`pesel`, `organization_identifier`) and `signed_xml`, the canonical text the signature covers: read values from it,
+not from the file. On any failure the signer and the rest are NULL. `certificate := pem` also requires that exact
+signer. **Intact is not trusted:** no certificate chain or revocation is checked; KSeF does that.
+
+The key stays in the secret: `duckdb_secrets()` shows `private_key`, `password` and `pkcs12_base64` as `redacted`,
+and no error, plan (`EXPLAIN`), log entry or telemetry of erpl_edi carries key material. Two things are yours to
+mind:
+
+- **Anyone who can run queries on the connection can sign** with a secret they can name. Sign on a connection or in a
+  process of its own, and keep `sign_roots` at its default.
+- **DuckDB's query log keeps each statement's text.** A password written as a literal in `CREATE SECRET` is in it
+  while logging is on (`CALL enable_logging()`); turn logging off for that statement, or read the password from a
+  file into a variable (`SET VARIABLE pw = (SELECT trim(content) FROM read_text('…'))`, then `password
+  getvariable('pw')`).

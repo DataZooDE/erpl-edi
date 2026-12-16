@@ -16,6 +16,8 @@ Changes a user of a stored table has to act on (ADR 0004 decision 2). The releas
   [guide 08](guides/08-ksef.md#5-writing-fa3)). `check_invoice` takes the KSeF options as named arguments
   (`drop`, `cash_accounting`, …); on another format they are a binder error. A query that matched the text of the
   unknown-format error ("… edifact and x12") now sees "… x12 and ksef".
+- **KSeF login signatures:** the secret type `ksef`, `ksef_auth_request`, `xades_sign` and `xades_verify`
+  ([guide 08](guides/08-ksef.md#6-the-ksef-login-xades)). Nothing to act on for existing tables.
 - **KSeF reading, two changes in what a file gives:** a line note `DodatkowyOpis` with `NrWiersza` and the key
   `Uwagi` has an empty `subject_code`; a line with an erpl_edi marker (`erpl-edi:v1:BG-20`/`BG-21`) reads back as
   the document allowance or charge it was written from (`map.converted`). On a `381`, `ksef.settlement` charges and

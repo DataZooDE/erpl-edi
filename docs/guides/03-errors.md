@@ -247,6 +247,38 @@ first ten, each with invoice number, field (`location`), business term and remed
 A warning (`severity = 'warning'`) does not stop the write: BR-CO-25 (no due date or terms), Peppol-only rules in
 another format, `write.not_carried` with `allow_lossy`.
 
+## XAdES
+
+`xades_verify` never fails a query for a document: it returns `intact` false and one `reason` ([08 KSeF](08-ksef.md#6-the-ksef-login-xades)).
+`detail` names the reference, URI or algorithm.
+
+| `reason` | Means | What to do |
+|---|---|---|
+| `ok` | intact: the signature and both references are correct over `signed_xml` (not: trusted; no chain or revocation is checked) | read the values from `signed_xml` |
+| `malformed` | not well-formed XML, not UTF-8, a DOCTYPE, or a signature element out of shape | ask the sender for the file as signed |
+| `limit` | past a budget: 16 MiB input, 2 references, 10 certificates, the canonical output | not a KSeF login request |
+| `no_signature`, `multiple_signatures`, `not_enveloped` | no `ds:Signature`, more than one, or not a child of the document element | sign once, enveloped |
+| `duplicate_id` | an `Id`/`ID`/`id`/`xml:id` value occurs twice: the reference could point at either | a sign of tampering (wrapping) |
+| `unresolved_reference`, `external_reference`, `reference_not_allowed` | a reference that points nowhere, outside the document, or not where the profile allows | not the KSeF shapes |
+| `transform_not_allowed`, `c14n_not_allowed`, `algorithm_not_allowed` | a transform, canonicalisation or algorithm outside the profile (SHA-1, MD5, C14N 1.1, a curve other than P-256/384/521 …) | sign with the KSeF clients' settings |
+| `key_too_small` | an RSA key below 2048 bits | a stronger key |
+| `signed_properties_missing`, `cert_digest_mismatch` | the XAdES signed properties are missing, or their certificate digest fits no certificate given | not a XAdES signature KSeF accepts |
+| `digest_mismatch` | the document or the signed properties changed after signing | the file was edited: do not use it |
+| `signature_mismatch` | the signature value does not fit the signed info and the key | the file was edited, or the wrong certificate is attached |
+| `signer_mismatch` | intact, but not by the certificate given in `certificate :=` | another signer than expected |
+
+Errors of `CREATE SECRET (TYPE ksef)`, `xades_sign` and `ksef_auth_request` are query errors ending in `[xades.<code>]`;
+none contains key material:
+
+| Code | Means | What to do |
+|---|---|---|
+| `xades.key_invalid` | the key or certificate could not be read: a wrong password, a broken PEM, legacy PKCS#12 encryption | check the password; re-export the PKCS#12 with current encryption |
+| `xades.key_mismatch` | the private key does not belong to the certificate | pair the key with its own certificate |
+| `xades.key_too_small`, `xades.algorithm_not_allowed` | an RSA key below 2048 bits; a curve other than P-256/384/521 or another kind of key | a key KSeF accepts |
+| `xades.root_not_allowed` | the secret signs KSeF login requests only (its `sign_roots`) | sign `ksef_auth_request(…)`; widen `sign_roots` only on purpose |
+| `xades.multiple_signatures`, `xades.duplicate_id` | the document is already signed, or uses the Ids the signature needs | sign the unsigned request |
+| `xades.bad_option` | an argument KSeF would refuse: a challenge that is not 36 characters, a NIP with a wrong check digit, an unknown `context_type`, both or no key sources in the secret | the message names the argument |
+
 ## `internal`
 
 An error with the rule `internal` or `xml.internal` (or one that ends with a link to the issue tracker) is a bug in
