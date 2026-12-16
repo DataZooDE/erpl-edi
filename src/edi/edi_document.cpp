@@ -217,7 +217,7 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 }
 
 //! The canonical class of an EDI message type (UNH 0065 / ST01); "" for types without one.
-std::string EdiClass(const std::string &type) {
+std::string MessageClass(const std::string &type) {
 	static const std::pair<const char *, const char *> CLASSES[] = {
 	    {"INVOIC", "invoice"},          {"810", "invoice"},           {"ORDERS", "order"},
 	    {"850", "order"},               {"ORDRSP", "order_response"}, {"855", "order_response"},
@@ -254,7 +254,7 @@ std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const Par
 			d.container = "edi";
 			d.version = m.version;
 			d.profile = m.association;
-			d.document_class = EdiClass(m.type);
+			d.document_class = MessageClass(m.type);
 			d.root = m.type; // the message type (INVOIC, 810): what the root element is for XML
 			doc.warnings = ic.warnings;
 			doc.warnings.insert(doc.warnings.end(), m.warnings.begin(), m.warnings.end());
