@@ -24,6 +24,14 @@ ORDER BY filename;
 test_edi_830_forecast.edi	forecast	00	107917420230130161236	2023-01-29	2023-07-29	2023-01-30	LOBLAWS INC.	TO Heartland Sweeteners LLC	2
 004010__PS830__pass__1.edi	forecast	00	0259083902	2003-04-01	2004-03-31	2003-07-28	NISSAN NORTH AMERICA, INC.	NULL	2
 
+# PS830 has SDP*Y*Y twice (the ship/delivery pattern of each LIN), which the model has no column for: the warning names
+# the delivery schedule columns
+query T
+SELECT [w.message FOR w IN warnings IF w.rule = 'map.not_carried']
+FROM read_delivery_schedule('test/data/committed/stupidedi/004010__PS830__pass__1.edi');
+----
+[SDP (2×) has no place in the delivery schedule columns; it is in raw and in edi_segments()]
+
 query T
 SELECT [w.rule FOR w IN warnings IF w.message LIKE '%BB%']
 FROM read_delivery_schedule('test/data/committed/pyedi830/test_edi_830_forecast.edi');
