@@ -11,6 +11,7 @@
 #include "edi_xml.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -262,13 +263,15 @@ TEST_CASE("KSeF official sample: Podmiot3 roles, references, per-unit P_10, a de
 	REQUIRE(assumed);
 	CHECK(assumed->location == "/Faktura/Fa/FaWiersz[2]/P_10");
 	// Rozliczenie/Odliczenia {1000, "nadwyżka salda nierozliczonych środków"}, DoZaplaty 63279.92; P_15 64279.92.
-	// The deduction is not the prepaid marker: it is settlement, and payable differs from P_15 - prepaid: map.totals.
+	// The deduction is not the prepaid marker: it is settlement. The XSD documents DoZaplaty as "Kwota należności do
+	// zapłaty równa polu P_15 powiększonemu o Obciazenia i pomniejszonemu o Odliczenia": 64279.92 - 1000 = 63279.92
+	// holds, so there is no map.totals.
 	REQUIRE(inv.ksef.settlement.deductions.size() == 1);
 	CHECK(inv.ksef.settlement.deductions[0].amount == "1000");
 	CHECK(inv.totals.tax_inclusive == "64279.92");
 	CHECK(inv.totals.payable == "63279.92");
 	CHECK(inv.totals.prepaid.empty());
-	CHECK(Find(w, "map.totals"));
+	CHECK_FALSE(Find(w, "map.totals"));
 	// Platnosc/RachunekBankowyFaktora
 	REQUIRE(inv.ksef.payment.factor_accounts.size() == 1);
 	CHECK(inv.ksef.payment.factor_accounts[0].account_number == "73111111111111111111111111");
@@ -607,7 +610,7 @@ TEST_CASE("KSeF ours: four buckets, Podmiot3 roles, prepaid in Rozliczenie, note
 	CHECK(inv.lines[1].allowances_charges[0].amount == "50");
 	CHECK(inv.lines[3].vat.category == "E");
 	// Rozliczenie: Odliczenia "Zapłacono wcześniej (BT-113)" 1000.00 -> prepaid; Obciazenia -> settlement;
-	// DoZaplaty 15359.00 differs from 16334.00 - 1000.00: both kept, map.totals
+	// DoZaplaty 15359.00 = P_15 16334.00 + Obciazenia 25.00 - Odliczenia 1000.00 (the XSD's rule for DoZaplaty)
 	CHECK(inv.totals.tax_inclusive == "16334.00");
 	CHECK(inv.totals.prepaid == "1000.00");
 	CHECK(inv.totals.payable == "15359.00");
@@ -615,7 +618,7 @@ TEST_CASE("KSeF ours: four buckets, Podmiot3 roles, prepaid in Rozliczenie, note
 	CHECK(inv.ksef.settlement.charges[0].amount == "25.00");
 	CHECK(inv.ksef.settlement.charges[0].reason == "Opłata za transport");
 	CHECK(inv.ksef.settlement.deductions.empty());
-	CHECK(Find(w, "map.totals"));
+	CHECK_FALSE(Find(w, "map.totals"));
 	// Platnosc: RachunekBankowyFaktora, Skonto
 	REQUIRE(inv.ksef.payment.factor_accounts.size() == 1);
 	CHECK(inv.ksef.payment.factor_accounts[0].account_number == "27114020040000300201355387");
@@ -712,4 +715,39 @@ TEST_CASE("KSeF hostile: 10 000 lines sharing a number and 10 000 line notes map
 	CHECK(inv.lines[0].notes.size() == 10000);
 	CHECK(inv.totals.line_net == "10000");
 	CHECK(inv.vat_breakdown[0].rate == "23");
+}
+
+TEST_CASE("KSeF: map.totals only when DoZaplaty breaks the XSD's rule P_15 + Obciazenia - Odliczenia", "[ksef][map]") {
+	// schemat_FA(3), DoZaplaty: "Kwota należności do zapłaty równa polu P_15 powiększonemu o Obciazenia i
+	// pomniejszonemu o Odliczenia". mixed.xml: 16334.00 + 25.00 - 1000.00 = 15359.00.
+	std::vector<Diagnostic> w;
+	MapFile(OURS + "mixed.xml", w);
+	CHECK_FALSE(Find(w, "map.totals"));
+	// the same file with DoZaplaty 15000.00: 359.00 short, both values kept
+	auto xml = Slurp(OURS + "mixed.xml");
+	ReplaceOnce(xml, "<DoZaplaty>15359.00</DoZaplaty>", "<DoZaplaty>15000.00</DoZaplaty>");
+	std::vector<Diagnostic> w2;
+	auto inv = MapString(xml, w2);
+	CHECK(inv.totals.payable == "15000.00");
+	auto *t = Find(w2, "map.totals");
+	REQUIRE(t);
+	CHECK(t->location == "/Faktura/Fa/Rozliczenie/DoZaplaty");
+	CHECK(t->message.find("15359.00") != std::string::npos);
+	// a SumaOdliczen that is not the sum of its Odliczenia is a map.totals as well
+	xml = Slurp(OURS + "mixed.xml");
+	ReplaceOnce(xml, "<SumaOdliczen>1000.00</SumaOdliczen>", "<SumaOdliczen>900.00</SumaOdliczen>");
+	std::vector<Diagnostic> w3;
+	MapString(xml, w3);
+	auto *s = Find(w3, "map.totals");
+	REQUIRE(s);
+	CHECK(s->location == "/Faktura/Fa/Rozliczenie/SumaOdliczen");
+}
+
+TEST_CASE("KSeF: no official template reads with map.totals", "[ksef][map]") {
+	for (auto &e : std::filesystem::directory_iterator(OFFICIAL)) {
+		std::vector<Diagnostic> w;
+		MapFile(e.path().string(), w);
+		INFO(e.path().string());
+		CHECK_FALSE(Find(w, "map.totals"));
+	}
 }

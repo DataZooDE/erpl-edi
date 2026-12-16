@@ -11,8 +11,7 @@ require json
 statement ok
 CREATE TABLE inbox AS SELECT * FROM read_invoice(['test/data/ksef/*.xml', 'test/data/committed/ksef/fa3/*.xml']);
 
-# 10 hand-written + 13 official files, all FA(3), all mapped; map.totals (a warning) on the seven whose Rozliczenie changes
-# the amount due (DoZaplaty 63279.92 against P_15 64279.92 in six templates, 15359.00 against 16334.00 - 1000.00 in mixed.xml)
+# 10 hand-written + 13 official files, all FA(3), all mapped
 query IIII
 SELECT count(*), count(*) FILTER (format = 'ksef' AND version = 'FA(3)' AND syntax = 'ksef'), count(error),
        count(*) FILTER (status NOT IN ('ok', 'warning'))
@@ -20,16 +19,12 @@ FROM inbox;
 ----
 23	23	0	0
 
+# no warning at all: Rozliczenie/DoZaplaty follows the XSD's rule "P_15 powiększonemu o Obciazenia i pomniejszonemu
+# o Odliczenia" in every file (63279.92 = 64279.92 - 1000 in six templates, 15359.00 = 16334.00 + 25.00 - 1000.00 in
+# mixed.xml), so nothing is map.totals
 query T
 SELECT DISTINCT replace(filename, 'test/data/', '') FROM inbox, unnest(warnings) w WHERE w.unnest.severity <> 'info' ORDER BY 1;
 ----
-committed/ksef/fa3/cs-KSeF.Client.Tests-invoice-template-fa-3-with-custom-Subject2.xml
-committed/ksef/fa3/cs-KSeF.Client.Tests-invoice-template-fa-3-with-custom-Subject3.xml
-committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-custom-Subject3.xml
-committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-multiple-Subject3.xml
-committed/ksef/fa3/java-invoices-invoice-template-fa-3-with-custom-subject_2.xml
-committed/ksef/fa3/java-invoices-invoice-template-fa-3-with-custom-subject_3.xml
-ksef/mixed.xml
 
 # the same columns as an XRechnung inbox: the KOR reduction (Fa/RodzajFaktury KOR, P_15 -405.90) is a credit note with
 # positive amounts; the increase (P_15 216.00) a corrected invoice of differences
