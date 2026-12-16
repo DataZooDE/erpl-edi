@@ -22,6 +22,10 @@ struct ParseOptions {
 	bool keep_xml = false;      // keep the parsed XML tree in ParsedDocument::xml (validation)
 	bool map = true;            // map to the canonical class (off: detection, raw and xml only)
 	bool document_json = true;  // also serialise the canonical document as JSON (read_document)
+	//! The class a class reader wants (read_invoice: "invoice"); "" maps every class (read_document). A document of
+	//! another class is not mapped and carries no mapping finding, only a map.not_yet note when its class has no
+	//! mapping at all, as released (ADR 0008, crew F6).
+	std::string wanted_class;
 };
 
 struct ParsedDocument {

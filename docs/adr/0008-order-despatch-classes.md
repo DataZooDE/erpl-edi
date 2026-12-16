@@ -104,7 +104,9 @@ registered reader, and that each reader's field list equals its descriptor table
 **Status and minimum:**
 - A document of another class gives `status` `not_an_order`, `not_an_order_response`, `not_an_order_change`,
   `not_a_despatch_advice` or `not_a_delivery_schedule`, with the warning `read.not_an_order` (and so on) and NULL
-  class columns, as `not_an_invoice` does.
+  class columns, as `not_an_invoice` does. The reader passes its class to the core (`ParseOptions::wanted_class`):
+  a document of another class is not mapped, so it carries no finding of that class's mapper, exactly as released
+  (crew F6, user decision 2026-12-16). `read_document` still maps every class.
 - `status 'ok'` needs a minimum per class; otherwise `map.missing`:
 
   | Class | Minimum |

@@ -302,6 +302,7 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 		options.format = bind.format;
 		options.include_raw = global.need_raw;
 		options.document_json = global.need_document;
+		options.wanted_class = bind.cls ? bind.cls->info->name : string();
 		auto docs = edi::ParseDocuments(edi::ByteView(bytes), ctx, options);
 		int64_t index = 0;
 		vector<ReadRow> parsed;

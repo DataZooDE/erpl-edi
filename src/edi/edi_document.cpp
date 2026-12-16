@@ -193,7 +193,10 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 	if (!options.map) {
 		return out;
 	}
-	if (d.document_class == "invoice") {
+	bool wanted = options.wanted_class.empty() || options.wanted_class == d.document_class;
+	if (!wanted) {
+		// another class than the reader's: not mapped; the note only when nothing could map it
+	} else if (d.document_class == "invoice") {
 		// CII D16B+ only: ZUGFeRD 1.0 (root CrossIndustryDocument, ram :12) is another schema.
 		if (d.syntax == "cii" && doc.root.name == "CrossIndustryInvoice") {
 			out.invoice = std::make_shared<const Invoice>(MapCiiInvoice(doc, out.warnings, &ctx));
@@ -211,7 +214,10 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 			}
 		}
 	}
-	if (!out.invoice && !out.model && !d.document_class.empty()) {
+	bool can_map = d.document_class == "invoice" ? (d.syntax == "ubl" || (d.syntax == "cii" && doc.root.name == "CrossIndustryInvoice"))
+	                                             : FindMapper(d.document_class, d.syntax) != nullptr &&
+	                                                   FindMapper(d.document_class, d.syntax)->xml != nullptr;
+	if (!out.invoice && !out.model && !d.document_class.empty() && (wanted || !can_map)) {
 		Diagnostic w;
 		w.kind = DiagKind::Mapping;
 		w.severity = Severity::Info;
@@ -281,7 +287,11 @@ std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const Par
 			if (options.include_raw) {
 				doc.raw_json = EdiRawJson(ic, m);
 			}
-			if (options.map && d.document_class == "invoice") {
+			bool wanted = options.wanted_class.empty() || options.wanted_class == d.document_class;
+			bool mappable = d.document_class == "invoice" || Mapped(d.document_class, m.type, x12);
+			if (options.map && !wanted && mappable) {
+				// another class than the reader's (crew F6): not mapped, no finding of that mapper
+			} else if (options.map && d.document_class == "invoice") {
 				std::vector<Diagnostic> mapped; // its own capped list: tokeniser noise must not crowd out mapping findings
 				doc.invoice = std::make_shared<const Invoice>(x12 ? MapX12Invoice(ic, m, mapped)
 				                                                  : MapEdifactInvoic(ic, m, mapped));
