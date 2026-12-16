@@ -20,6 +20,10 @@
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
 
+#if OPENSSL_VERSION_NUMBER < 0x30200000L
+#error "erpl_edi XAdES needs OpenSSL >= 3.2: ECDSA signatures use deterministic nonces (RFC 6979)"
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
