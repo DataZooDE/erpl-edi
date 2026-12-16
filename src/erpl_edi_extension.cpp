@@ -4,6 +4,7 @@
 #include "erpl_edi_banner.hpp"
 #include "erpl_edi_functions.hpp"
 #include "edi_files.hpp"
+#include "zugferd_pdf.hpp"
 #include "duckdb.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -47,6 +48,11 @@ static void RegisterConfiguration(DatabaseInstance &instance) {
 	                          "Most bytes erpl_edi decompresses from one document (protection against decompression bombs). 0: automatic, a few "
 	                          "times the file size plus maximum_object_size, at most 256 MiB.",
 	                          LogicalType::UBIGINT, Value::UBIGINT(0), OnMaxDecompressed);
+	config.AddExtensionOption(HELPER_DIR_SETTING,
+	                          "Directory where erpl_edi writes the guarded helper that renders own ZUGFeRD templates. "
+	                          "Empty: the per-user cache directory (~/.cache/erpl_edi, ~/Library/Caches/erpl_edi, "
+	                          "%LOCALAPPDATA%\\erpl_edi). It must be private to the user.",
+	                          LogicalTypeId::VARCHAR, Value(""));
 	config.AddExtensionOption("erpl_telemetry_key", "PostHog project key for ERPL telemetry.",
 	                          LogicalTypeId::VARCHAR, Value(ERPL_TELEMETRY_KEY), OnTelemetryKey);
 }

@@ -104,15 +104,23 @@ EDI_FUZZ_ITERS ?= 20000
 fuzz: sanitize
 	EDI_FUZZ_ITERS=$(EDI_FUZZ_ITERS) build/core/core_tests "[.fuzz]"
 
-# Binary size report (reported, not gated).
+# Binary size, gated (ADR 0007): the PDF writer was measured at ~146 MiB on linux_amd64 (user decision 2026-12-16 to
+# ship it with CJK fonts and the template helper). Above SIZE_LIMIT_MIB the gate fails: look before raising it.
+SIZE_LIMIT_MIB ?= 165
 size:
-	@ls -l build/release/extension/erpl_edi/erpl_edi.duckdb_extension | awk '{printf "erpl_edi.duckdb_extension: %.1f MiB\n", $$5/1048576}'
+	@ls -l build/release/extension/erpl_edi/erpl_edi.duckdb_extension | awk -v lim=$(SIZE_LIMIT_MIB) '{m=$$5/1048576; printf "erpl_edi.duckdb_extension: %.1f MiB (limit %d)\n", m, lim; if (m > lim) exit 1}'
+
+# The Rust renderer (rust/): unit and integration tests with veraPDF and Mustang (make oracle_tools fetches them).
+.PHONY: rust_tests
+rust_tests: oracle_tools
+	ERPL_EDI_VERAPDF=$(CURDIR)/build/oracle/verapdf/verapdf rust/check.sh
 
 # The local phase gate (see CLAUDE.md). Oracles join at P1b/P2.
 gate:
 	ERPL_EDI_REQUIRE_FIXTURES=1 $(MAKE) fixtures_verify
 	GEN=ninja $(MAKE) release
 	$(MAKE) core_tests
+	$(MAKE) rust_tests
 	$(MAKE) idoc_extension
 	ERPL_EDI_REQUIRE_FIXTURES=1 ERPL_EDI_REQUIRE_IDOC=1 $(MAKE) sql_tests
 	ERPL_EDI_REQUIRE_REMOTE=1 $(MAKE) process_tests

@@ -3,7 +3,9 @@ name: erpl-edi-write-invoices
 description: >
   Write e-invoices from SQL with the erpl_edi DuckDB extension: turn billing tables (ERP exports, headers and lines)
   or invoices read with read_invoice into XRechnung (UBL or CII), Peppol BIS Billing 3.0, or EN 16931 UBL/CII files
-  with COPY ... (FORMAT xrechnung | peppol | ubl | cii), or into XML text with to_xrechnung/to_peppol/to_ubl/to_cii.
+  with COPY ... (FORMAT xrechnung | peppol | ubl | cii), or into XML text with to_xrechnung/to_peppol/to_ubl/to_cii,
+  or into ZUGFeRD / Factur-X PDF/A-3 invoices (a readable page with the CII XML inside) with COPY ... (FORMAT zugferd)
+  or to_zugferd_pdf.
   Use when the user wants to issue e-invoices (the German e-invoicing mandate, Leitweg-ID, public buyers, Peppol),
   convert an invoice from one format to another, or find out why an invoice cannot be written: check_invoice lists
   every problem with field, business term and remedy before anything is written.
@@ -105,6 +107,25 @@ SELECT number, totals.tax, totals.payable FROM read_invoice('out/xrechnung/*.xml
 - **One document as text** (for an API): `to_xrechnung(b)`, `to_peppol(b)`, `to_ubl(b)`, `to_cii(b)`, with `syntax :=` and
   `allow_lossy :=`. A problem fails the query, so check first.
 
+## ZUGFeRD / Factur-X PDFs
+
+For a customer who wants a PDF they can read and a system can book: the same rows, the same check.
+
+```sql
+COPY (SELECT * FROM billing) TO 'out/zugferd' (FORMAT zugferd, language 'de');
+```
+
+- **Profiles:** `profile 'en16931'` (default), `'xrechnung'` (XRechnung CII inside, Leitweg-ID required), `'extended'`.
+  Check with `check_invoice(b, 'zugferd', profile := 'xrechnung')`: the CII rules plus a `specification_id` (BT-24)
+  of another profile or CIUS, which is `write.not_carried` (leave it out, or pick the matching profile).
+- **Look:** `language` `de`/`en`/`fr`, `logo '<path>'` (PNG, JPEG, SVG) or `logo_column 'col'` (a BLOB per invoice),
+  `accent '#1F4E79'`, `footer '…'` (company register, managing directors). These options exist only for `zugferd`.
+- **Errors only rendering finds**, reported when writing: a character no built-in font has (Hebrew, for example) is
+  `write.value` with field and code point; a bad logo is `write.value` at `logo`; caps are `write.limit`.
+- **As a BLOB** (e-mail attachment): `to_zugferd_pdf(b, language := 'en', logo := (SELECT content FROM read_blob('logo.png')))`.
+- **Own Typst template:** `template 'invoice.typ'`, run in a guarded helper process (`write.template` when it fails or
+  exceeds its limits; not in DuckDB-Wasm). Guide: docs/guides/07-zugferd-pdf.md.
+
 ## Converting between formats
 
 `read_invoice` rows have the shape already: `COPY (SELECT * FROM read_invoice('in/*.xml')) TO 'out' (FORMAT xrechnung)`.
@@ -123,4 +144,4 @@ contact) or have values a stricter format rejects.
 `check_invoice` covers the rules portals reject most: mandatory fields, sums, code lists, payment data, Skonto syntax.
 It is not the full Schematron. The project's `make oracle` runs the official KoSIT validator and Mustang over every
 file it writes from the test corpus, and all are accepted. For legal certainty on a new kind of invoice, point the
-user to the KoSIT validator. ZUGFeRD PDF/A-3 output is not available yet.
+user to the KoSIT validator. ZUGFeRD PDFs pass veraPDF (PDF/A-3b) and Mustang in the same run.

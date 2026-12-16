@@ -10,6 +10,7 @@
 #include "edi_xsd.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cctype>
@@ -25,6 +26,7 @@ const char *const SPEC_EN16931 = "urn:cen.eu:en16931:2017";
 const char *const SPEC_XRECHNUNG = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0";
 const char *const SPEC_XRECHNUNG_EXT = "urn:cen.eu:en16931:2017#compliant#urn:xeinkauf.de:kosit:xrechnung_3.0#conformant#"
                                        "urn:xeinkauf.de:kosit:extension:xrechnung_3.0";
+const char *const SPEC_FACTURX_EXTENDED = "urn:cen.eu:en16931:2017#conformant#urn:factur-x.eu:1p0:extended";
 const char *const SPEC_PEPPOL = "urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0";
 const char *const PEPPOL_PROCESS = "urn:fdc:peppol.eu:2017:poacc:billing:01:1.0";
 
@@ -662,13 +664,21 @@ void SetSpecification(Invoice &v, const WriteRequest &r, Problems &pr) {
 		if (!v.specification_id.empty() && v.specification_id != with && CarriesMore(v.specification_id)) {
 			pr.Add("write.not_carried", "specification_id",
 			       "specification_id (BT-24) '" + v.specification_id + "' names more than this format holds; it is written as " +
-			           FormatName(r.format) + ", so content of that extension or profile may not fit",
+			           RequestName(r) + ", so content of that extension or profile may not fit",
 			       r.allow_lossy ? Severity::Warning : Severity::Error);
 		}
 		v.specification_id = with;
 	};
 	switch (r.format) {
 	case WriteFormat::XRechnung:
+		if (r.zugferd && !v.specification_id.empty() && v.specification_id != SPEC_XRECHNUNG &&
+		    v.specification_id != SPEC_XRECHNUNG_EXT) {
+			pr.Add("write.not_carried", "specification_id",
+			       "specification_id (BT-24) '" + v.specification_id + "' is not the ZUGFeRD profile xrechnung ('" +
+			           SPEC_XRECHNUNG + "'), which is written instead; leave it out, or choose the profile it names",
+			       r.allow_lossy ? Severity::Warning : Severity::Error);
+			v.specification_id = SPEC_XRECHNUNG;
+		}
 		replace(SPEC_XRECHNUNG, true);
 		if (v.business_process.empty()) {
 			v.business_process = PEPPOL_PROCESS;
@@ -687,6 +697,30 @@ void SetSpecification(Invoice &v, const WriteRequest &r, Problems &pr) {
 		break;
 	case WriteFormat::Ubl:
 	case WriteFormat::Cii:
+		if (r.zugferd) { // the profile decides (ADR 0007 decision 2): a row naming another is told, not overruled silently
+			const bool extended = r.profile == ZugferdProfile::Extended;
+			const std::string with = extended ? SPEC_FACTURX_EXTENDED : SPEC_EN16931;
+			const auto &spec = v.specification_id;
+			// the same profile: another revision's name for EXTENDED, or EN 16931, which EXTENDED holds entirely
+			bool same = spec.empty() || spec == with ||
+			            (extended && (ContainsCI(spec, "extended") || spec == SPEC_EN16931));
+			// a smaller Factur-X profile: its content fits, the PDF names the larger one
+			bool smaller = ContainsCI(spec, "factur-x.eu") &&
+			               (ContainsCI(spec, ":basic") || ContainsCI(spec, ":minimum"));
+			if (smaller) {
+				pr.Add("write.not_carried", "specification_id",
+				       "specification_id (BT-24) '" + spec + "' is a smaller Factur-X profile; the invoice is written as " +
+				           ProfileName(r.profile) + " ('" + with + "')",
+				       Severity::Warning);
+			} else if (!same) {
+				pr.Add("write.not_carried", "specification_id",
+				       "specification_id (BT-24) '" + spec + "' is not the ZUGFeRD profile " + ProfileName(r.profile) +
+				           " ('" + with + "'), which is written instead; leave it out, or choose the profile it names",
+				       r.allow_lossy ? Severity::Warning : Severity::Error);
+			}
+			v.specification_id = with;
+			break;
+		}
 		// Plain EN 16931, so that no validator applies the rules of a CIUS (XRechnung, Peppol) that were not checked
 		// here. The one extension kept is CII EXTENDED (Factur-X, ZUGFeRD), which the CII writer holds.
 		if (r.format == WriteFormat::Cii && ContainsCI(v.specification_id, "extended")) {
@@ -753,7 +787,24 @@ const char *FormatName(WriteFormat f) {
 	return "";
 }
 
-WriteRequest ParseWriteRequest(const std::string &format, const std::string &syntax, bool allow_lossy) {
+std::string RequestName(const WriteRequest &r) {
+	return r.zugferd ? "zugferd" : FormatName(r.format);
+}
+
+const char *ProfileName(ZugferdProfile p) {
+	switch (p) {
+	case ZugferdProfile::En16931:
+		return "en16931";
+	case ZugferdProfile::XRechnung:
+		return "xrechnung";
+	case ZugferdProfile::Extended:
+		return "extended";
+	}
+	return "";
+}
+
+WriteRequest ParseWriteRequest(const std::string &format, const std::string &syntax, bool allow_lossy,
+                               const std::string &profile) {
 	WriteRequest r;
 	r.allow_lossy = allow_lossy;
 	auto usage = [](const std::string &message) {
@@ -771,8 +822,33 @@ WriteRequest ParseWriteRequest(const std::string &format, const std::string &syn
 		r.format = WriteFormat::Ubl;
 	} else if (format == "cii") {
 		r.format = WriteFormat::Cii;
+	} else if (format == "zugferd") {
+		r.zugferd = true;
+		std::string p;
+		for (char c : profile) {
+			p += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		}
+		if (p.empty() || p == "en16931") {
+			r.profile = ZugferdProfile::En16931;
+		} else if (p == "xrechnung") {
+			r.profile = ZugferdProfile::XRechnung;
+		} else if (p == "extended") {
+			r.profile = ZugferdProfile::Extended;
+		} else {
+			usage("unknown profile '" + profile + "'; the ZUGFeRD profiles are en16931, xrechnung, extended "
+			      "(MINIMUM and BASIC WL are not invoices)");
+		}
+		if (!syntax.empty() && syntax != "cii") {
+			usage("format zugferd is written as cii, not as " + syntax);
+		}
+		r.format = r.profile == ZugferdProfile::XRechnung ? WriteFormat::XRechnung : WriteFormat::Cii;
+		r.syntax = WriteSyntax::Cii;
+		return r;
 	} else {
-		usage("unknown format '" + format + "'; the formats are xrechnung, peppol, ubl and cii");
+		usage("unknown format '" + format + "'; the formats are xrechnung, peppol, ubl, cii and zugferd");
+	}
+	if (!profile.empty()) {
+		usage("profile is an option of format zugferd only, not of " + format);
 	}
 	r.syntax = r.format == WriteFormat::Cii ? WriteSyntax::Cii : WriteSyntax::Ubl;
 	if (syntax.empty()) {
@@ -1552,7 +1628,7 @@ WriteOutcome WriteInvoice(Invoice inv, const WriteRequest &request) {
 	auto written = request.syntax == WriteSyntax::Ubl ? WriteUbl(inv, extension) : WriteCii(inv, extension);
 	for (auto &path : written.dropped) {
 		pr.Add("write.not_carried", path,
-		       std::string(path) + " has a value that " + FormatName(request.format) +
+		       std::string(path) + " has a value that " + RequestName(request) +
 		           (extension ? "" : " without its extension") + " cannot hold" +
 		           (request.allow_lossy ? "; it was left out (allow_lossy)" : "; leave it NULL, or pass allow_lossy := true to leave it out"),
 		       request.allow_lossy ? Severity::Warning : Severity::Error);
@@ -1574,6 +1650,8 @@ WriteOutcome WriteInvoice(Invoice inv, const WriteRequest &request) {
 	}
 	if (!pr.HasErrors()) {
 		r.xml = std::move(written.xml);
+		r.dropped = std::move(written.dropped);
+		r.invoice = std::move(inv);
 	}
 	return r;
 }

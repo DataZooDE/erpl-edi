@@ -1,0 +1,42 @@
+[package]
+name = "erpl-edi-rs"
+version.workspace = true
+edition.workspace = true
+publish = false
+build = "build.rs"
+
+[lib]
+# staticlib for the extension (corrosion, ADR 0001); rlib so the integration tests in tests/ can call the C ABI.
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+erpl-edi-render = { path = "../erpl-edi-render" }
+typst.workspace = true
+lopdf.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+roxmltree = "0.21"
+# Both already in the tree through typst (usvg) and usvg (data-url): the SVG logo check parses exactly as the
+# renderer will, and decodes data: URLs with the same code.
+usvg = { version = "=0.47.0", default-features = false }
+data-url = "=0.3.2"
+# Already in the tree through typst-layout: the word cap finds line-break opportunities as Typst does.
+icu_segmenter = "=2.4.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+
+[build-dependencies]
+sha2.workspace = true
+zstd = { version = "0.13", default-features = false }
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+# Streams the 40000 x 40000 1-bit PNG of the SVG bomb tests (already in the tree through image).
+png = "0.18"

@@ -12,17 +12,27 @@ namespace edi {
 
 enum class WriteFormat { XRechnung, Peppol, Ubl, Cii };
 enum class WriteSyntax { Ubl, Cii };
+//! ZUGFeRD / Factur-X profiles a PDF is written in (ADR 0007). MINIMUM and BASIC WL are not invoices in Germany.
+enum class ZugferdProfile { En16931, XRechnung, Extended };
 
 struct WriteRequest {
 	WriteFormat format = WriteFormat::Ubl;
 	WriteSyntax syntax = WriteSyntax::Ubl;
 	bool allow_lossy = false;
+	//! zugferd: the XML of a ZUGFeRD / Factur-X PDF. It is CII (format Cii, or XRechnung for that profile) with the
+	//! profile's BT-24; the PDF around it is the caller's (rust/erpl-edi-rs).
+	bool zugferd = false;
+	ZugferdProfile profile = ZugferdProfile::En16931;
 };
 
-//! Parses "xrechnung", "peppol", "ubl", "cii" with an optional syntax ("" = the format's default). Throws EdiError
-//! write.usage for anything else, naming what is possible.
-WriteRequest ParseWriteRequest(const std::string &format, const std::string &syntax, bool allow_lossy);
+//! Parses "xrechnung", "peppol", "ubl", "cii", "zugferd" with an optional syntax ("" = the format's default) and, for
+//! zugferd only, a profile ("" = en16931). Throws EdiError write.usage for anything else, naming what is possible.
+WriteRequest ParseWriteRequest(const std::string &format, const std::string &syntax, bool allow_lossy,
+                               const std::string &profile = "");
 const char *FormatName(WriteFormat format);
+//! The name a user wrote: "zugferd" for a ZUGFeRD request, else FormatName(format).
+std::string RequestName(const WriteRequest &request);
+const char *ProfileName(ZugferdProfile profile);
 
 //! Problems are DiagKind::Write diagnostics: location is the model path with 1-based list positions
 //! ("lines[2].unit"), rule one of write.missing / write.total / write.value / write.code / write.not_carried, the
@@ -37,6 +47,8 @@ bool UsesExtension(const Invoice &inv, const WriteRequest &request);
 struct WriteOutcome {
 	std::string xml;                       // empty when an error stopped it
 	std::vector<Diagnostic> problems;      // errors and warnings, in the order found
+	Invoice invoice;                       // the completed invoice the XML was written from (when ok)
+	std::vector<std::string> dropped;      // model paths the XML could not hold (only under allow_lossy, when ok)
 	bool ok() const;
 };
 

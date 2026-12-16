@@ -10,7 +10,8 @@ Rust staticlib build through `extension-ci-tools` `_extension_distribution.yml@v
 
 ## Spike (branch `spike/s1b-rust`)
 - `rust/` workspace, crate `erpl-edi-rs` (staticlib, `panic = "abort"`, LTO, `opt-level = "s"`),
-  one C function `erpl_edi_rs_abi_version()`, exposed as SQL `erpl_edi_rust_abi()`.
+  one C function `erpl_edi_rs_abi_version()`, exposed as SQL `erpl_edi_rust_abi()` during the spike (removed in W2:
+  the PDF writer checks the version itself, ADR 0007).
 - CMake: corrosion v0.6.1 via FetchContent, target triple from `OS_NAME`/`OS_ARCH` (pattern of
   anofox-forecast); `install(TARGETS erpl_edi_rs EXPORT DuckDBExports)` is required, otherwise
   configure fails ("requires target erpl_edi_rs that is not in any export set").
