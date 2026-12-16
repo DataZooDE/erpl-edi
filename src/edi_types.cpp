@@ -4,12 +4,36 @@
 
 namespace duckdb {
 
+// One function per shared type (ADR 0008, decision 5): the E2 classes reuse them with the same SQL text; their
+// descriptor tables (src/edi/edi_fields.cpp) must give the same types (test/sql/read_despatch_advice.test).
+
+string EdiSchemeIdTypeSql() {
+	return "STRUCT(scheme VARCHAR, id VARCHAR)";
+}
+
+string EdiAddressTypeSql() {
+	return "STRUCT(lines VARCHAR[], city VARCHAR, postcode VARCHAR, subdivision VARCHAR, country VARCHAR)";
+}
+
+string EdiContactTypeSql() {
+	return "STRUCT(name VARCHAR, phone VARCHAR, email VARCHAR)";
+}
+
 string EdiPartyTypeSql() {
-	return "STRUCT(name VARCHAR, trading_name VARCHAR, ids STRUCT(scheme VARCHAR, id VARCHAR)[], "
-	       "legal_id STRUCT(scheme VARCHAR, id VARCHAR), vat_id VARCHAR, tax_number VARCHAR, legal_info VARCHAR, "
-	       "electronic_address STRUCT(scheme VARCHAR, id VARCHAR), "
-	       "address STRUCT(lines VARCHAR[], city VARCHAR, postcode VARCHAR, subdivision VARCHAR, country VARCHAR), "
-	       "contact STRUCT(name VARCHAR, phone VARCHAR, email VARCHAR))";
+	auto scheme = EdiSchemeIdTypeSql();
+	return "STRUCT(name VARCHAR, trading_name VARCHAR, ids " + scheme + "[], "
+	       "legal_id " + scheme + ", vat_id VARCHAR, tax_number VARCHAR, legal_info VARCHAR, "
+	       "electronic_address " + scheme + ", "
+	       "address " + EdiAddressTypeSql() + ", "
+	       "contact " + EdiContactTypeSql() + ")";
+}
+
+string EdiNoteTypeSql() {
+	return "STRUCT(subject_code VARCHAR, text VARCHAR)";
+}
+
+string EdiOtherPartyTypeSql() {
+	return "STRUCT(role VARCHAR, party " + EdiPartyTypeSql() + ")";
 }
 
 string EdiAllowanceChargeTypeSql() {
@@ -17,9 +41,33 @@ string EdiAllowanceChargeTypeSql() {
 	       "reason VARCHAR, reason_code VARCHAR, vat_category VARCHAR, vat_rate DECIMAL(7,4))";
 }
 
+string EdiItemTypeSql() {
+	return "STRUCT(name VARCHAR, description VARCHAR, seller_item_id VARCHAR, buyer_item_id VARCHAR, "
+	       "standard_id " + EdiSchemeIdTypeSql() + ", origin_country VARCHAR, "
+	       "classifications STRUCT(scheme VARCHAR, version VARCHAR, id VARCHAR)[], attributes STRUCT(name VARCHAR, value VARCHAR)[])";
+}
+
+string EdiPriceTypeSql() {
+	return "STRUCT(net DECIMAL(28,10), gross DECIMAL(28,10), discount DECIMAL(28,10), base_quantity DECIMAL(19,6), base_unit VARCHAR)";
+}
+
+string EdiTotalsTypeSql() {
+	return "STRUCT(line_net DECIMAL(19,4), allowances DECIMAL(19,4), charges DECIMAL(19,4), "
+	       "tax_exclusive DECIMAL(19,4), tax DECIMAL(19,4), tax_in_tax_currency DECIMAL(19,4), "
+	       "tax_inclusive DECIMAL(19,4), prepaid DECIMAL(19,4), rounding DECIMAL(19,4), payable DECIMAL(19,4))";
+}
+
+string EdiEnvelopeTypeSql() {
+	auto scheme = EdiSchemeIdTypeSql();
+	return "STRUCT(sender " + scheme + ", receiver " + scheme + ", "
+	       "control_reference VARCHAR, prepared_at TIMESTAMP, test BOOLEAN)";
+}
+
 string EdiInvoiceTypeSql() {
 	auto party = EdiPartyTypeSql();
 	auto ac = EdiAllowanceChargeTypeSql();
+	auto scheme = EdiSchemeIdTypeSql();
+	auto notes = EdiNoteTypeSql();
 	return "STRUCT("
 	       "specification_id VARCHAR, business_process VARCHAR, "
 	       "type_code VARCHAR, number VARCHAR, issue_date DATE, due_date DATE, tax_point_date DATE, tax_point_code VARCHAR, "
@@ -27,11 +75,11 @@ string EdiInvoiceTypeSql() {
 	       "currency VARCHAR, tax_currency VARCHAR, "
 	       "buyer_reference VARCHAR, purchase_order_reference VARCHAR, sales_order_reference VARCHAR, contract_reference VARCHAR, "
 	       "project_reference VARCHAR, tender_reference VARCHAR, despatch_advice_reference VARCHAR, "
-	       "receiving_advice_reference VARCHAR, buyer_accounting_reference VARCHAR, invoiced_object STRUCT(scheme VARCHAR, id VARCHAR), "
+	       "receiving_advice_reference VARCHAR, buyer_accounting_reference VARCHAR, invoiced_object " + scheme + ", "
 	       "preceding_invoices STRUCT(number VARCHAR, issue_date DATE)[], "
-	       "notes STRUCT(subject_code VARCHAR, text VARCHAR)[], "
+	       "notes " + notes + "[], "
 	       "seller " + party + ", buyer " + party + ", payee " + party + ", tax_representative " + party + ", " +
-	       "other_parties STRUCT(role VARCHAR, party " + party + ")[], " +
+	       "other_parties " + EdiOtherPartyTypeSql() + "[], " +
 	       "delivery STRUCT(party " + party + ", date DATE), " +
 	       "payment STRUCT(means_code VARCHAR, means_text VARCHAR, reference VARCHAR, "
 	       "accounts STRUCT(iban VARCHAR, account_number VARCHAR, bic VARCHAR, name VARCHAR)[], "
@@ -40,23 +88,18 @@ string EdiInvoiceTypeSql() {
 	       "allowances_charges " + ac + "[], " +
 	       "vat_breakdown STRUCT(category VARCHAR, rate DECIMAL(7,4), taxable DECIMAL(19,4), tax DECIMAL(19,4), "
 	       "exemption_reason VARCHAR, exemption_code VARCHAR)[], "
-	       "totals STRUCT(line_net DECIMAL(19,4), allowances DECIMAL(19,4), charges DECIMAL(19,4), "
-	       "tax_exclusive DECIMAL(19,4), tax DECIMAL(19,4), tax_in_tax_currency DECIMAL(19,4), "
-	       "tax_inclusive DECIMAL(19,4), prepaid DECIMAL(19,4), rounding DECIMAL(19,4), payable DECIMAL(19,4)), "
-	       "lines STRUCT(id VARCHAR, parent_line_id VARCHAR, notes STRUCT(subject_code VARCHAR, text VARCHAR)[], quantity DECIMAL(19,6), unit VARCHAR, "
+	       "totals " + EdiTotalsTypeSql() + ", "
+	       "lines STRUCT(id VARCHAR, parent_line_id VARCHAR, notes " + notes + "[], quantity DECIMAL(19,6), unit VARCHAR, "
 	       "net_amount DECIMAL(19,4), purchase_order_reference VARCHAR, purchase_order_line_reference VARCHAR, "
 	       "despatch_advice_reference VARCHAR, buyer_accounting_reference VARCHAR, "
-	       "invoiced_object STRUCT(scheme VARCHAR, id VARCHAR), period_start DATE, period_end DATE, "
-	       "price STRUCT(net DECIMAL(28,10), gross DECIMAL(28,10), discount DECIMAL(28,10), base_quantity DECIMAL(19,6), base_unit VARCHAR), "
+	       "invoiced_object " + scheme + ", period_start DATE, period_end DATE, "
+	       "price " + EdiPriceTypeSql() + ", "
 	       "vat STRUCT(category VARCHAR, rate DECIMAL(7,4)), "
-	       "item STRUCT(name VARCHAR, description VARCHAR, seller_item_id VARCHAR, buyer_item_id VARCHAR, "
-	       "standard_id STRUCT(scheme VARCHAR, id VARCHAR), origin_country VARCHAR, "
-	       "classifications STRUCT(scheme VARCHAR, version VARCHAR, id VARCHAR)[], attributes STRUCT(name VARCHAR, value VARCHAR)[]), "
+	       "item " + EdiItemTypeSql() + ", "
 	       "allowances_charges " + ac + "[])[], " +
 	       "attachments STRUCT(id VARCHAR, description VARCHAR, mime VARCHAR, filename VARCHAR, uri VARCHAR, "
 	       "content BLOB)[], "
-	       "envelope STRUCT(sender STRUCT(scheme VARCHAR, id VARCHAR), receiver STRUCT(scheme VARCHAR, id VARCHAR), "
-	       "control_reference VARCHAR, prepared_at TIMESTAMP, test BOOLEAN))";
+	       "envelope " + EdiEnvelopeTypeSql() + ")";
 }
 
 namespace {
