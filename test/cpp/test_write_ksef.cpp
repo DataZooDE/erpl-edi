@@ -9,6 +9,7 @@
 #include "edi_write_ksef.hpp"
 #include "edi_xml.hpp"
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -100,6 +101,18 @@ Invoice ReadBack(const std::string &xml, std::vector<Diagnostic> &w) {
 	return MapKsefInvoice(doc, w);
 }
 
+//! WriteKsefInvoice; with ERPL_EDI_ORACLE_DIR set, every file written is kept there for xmllint (scripts/oracle_ksef.sh).
+WriteOutcome Kept(const Invoice &v, const WriteRequest &r, const KsefOptions &o) {
+	auto out = WriteKsefInvoice(v, r, o);
+	static int n = 0;
+	const char *dir = std::getenv("ERPL_EDI_ORACLE_DIR");
+	if (dir != nullptr && out.ok()) {
+		std::ofstream f(std::string(dir) + "/ksef_" + std::to_string(++n) + ".xml", std::ios::binary);
+		f << out.payload;
+	}
+	return out;
+}
+
 std::string Slurp(const std::string &path) {
 	std::ifstream f(path, std::ios::binary);
 	std::stringstream s;
@@ -110,7 +123,7 @@ std::string Slurp(const std::string &path) {
 } // namespace
 
 TEST_CASE("KSeF write: a domestic billing row in two buckets, schema-valid and read back", "[ksef][write]") {
-	auto o = WriteKsefInvoice(Billing(), Ksef(), Options());
+	auto o = Kept(Billing(), Ksef(), Options());
 	INFO(Errors(o));
 	REQUIRE(o.ok());
 	auto &x = o.payload;
@@ -173,7 +186,7 @@ TEST_CASE("KSeF write: the guide 05 routing fields are write.not_carried until d
 	v.buyer_reference = "04011000-12345-34";
 	v.seller.electronic_address = {"EM", "rechnung@tekstylia.example"};
 	v.buyer.electronic_address = {"EM", "eingang@podlipami.example"};
-	auto o = WriteKsefInvoice(v, Ksef(), Options());
+	auto o = Kept(v, Ksef(), Options());
 	CHECK_FALSE(o.ok());
 	auto *br = Find(o.problems, "write.not_carried", "buyer_reference");
 	REQUIRE(br);
@@ -184,14 +197,14 @@ TEST_CASE("KSeF write: the guide 05 routing fields are write.not_carried until d
 
 	auto opt = Options();
 	opt.drop = {"buyer_reference", "seller.electronic_address", "buyer.electronic_address"};
-	auto dropped = WriteKsefInvoice(v, Ksef(), opt);
+	auto dropped = Kept(v, Ksef(), opt);
 	INFO(Errors(dropped));
 	REQUIRE(dropped.ok());
 	CHECK(Count(dropped.problems, "write.dropped") == 3);
 	CHECK(Find(dropped.problems, "write.dropped", "buyer_reference")->severity == Severity::Info);
 	CHECK_FALSE(Has(dropped.payload, "04011000-12345-34"));
 	// allow_lossy instead of drop: a warning, written without it
-	auto lossy = WriteKsefInvoice(v, Ksef(true), Options());
+	auto lossy = Kept(v, Ksef(true), Options());
 	REQUIRE(lossy.ok());
 	CHECK(Find(lossy.problems, "write.not_carried", "buyer_reference")->severity == Severity::Warning);
 	CHECK(KsefDroppable("lines[].item.description"));
@@ -205,7 +218,7 @@ TEST_CASE("KSeF write: a 381 credit note becomes KOR with negative amounts and r
 	v.lines = {Line("1", "Zasłony, zwrot", "1", "90.00", "S", "23")};
 	v.preceding_invoices.push_back({"FV/2026/09/017", "2026-09-15"});
 	v.ksef.correction.reason = "Zwrot towaru";
-	auto o = WriteKsefInvoice(v, Ksef(), Options());
+	auto o = Kept(v, Ksef(), Options());
 	INFO(Errors(o));
 	REQUIRE(o.ok());
 	auto &x = o.payload;
@@ -227,7 +240,7 @@ TEST_CASE("KSeF write: a 381 credit note becomes KOR with negative amounts and r
 	CHECK(back.lines[0].quantity == "1");
 	// no preceding invoice: a KOR needs one
 	v.preceding_invoices.clear();
-	auto missing = WriteKsefInvoice(v, Ksef(), Options());
+	auto missing = Kept(v, Ksef(), Options());
 	CHECK(Find(missing.problems, "write.missing", "preceding_invoices"));
 }
 
@@ -242,7 +255,7 @@ TEST_CASE("KSeF write: a document allowance becomes a marked line and reads back
 	a.vat_category = "S";
 	a.vat_rate = "23";
 	v.allowances_charges.push_back(a);
-	auto o = WriteKsefInvoice(v, Ksef(), Options());
+	auto o = Kept(v, Ksef(), Options());
 	INFO(Errors(o));
 	REQUIRE(o.ok());
 	auto &x = o.payload;
@@ -307,7 +320,7 @@ TEST_CASE("KSeF write: line allowances are P_10 with one marker each", "[ksef][w
 	a.amount = "100.00";
 	a.reason = "Rabat ilościowy";
 	v.lines[0].allowances_charges.push_back(a);
-	auto o = WriteKsefInvoice(v, Ksef(), Options());
+	auto o = Kept(v, Ksef(), Options());
 	INFO(Errors(o));
 	REQUIRE(o.ok());
 	// 10 x 120.00 - 100.00 = 1100.00
@@ -326,7 +339,7 @@ TEST_CASE("KSeF write: line allowances are P_10 with one marker each", "[ksef][w
 	ch.amount = "5.00";
 	ch.reason = "Montaż";
 	v.lines[1].allowances_charges.push_back(ch);
-	auto c = WriteKsefInvoice(v, Ksef(), Options());
+	auto c = Kept(v, Ksef(), Options());
 	CHECK(Find(c.problems, "write.not_carried", "lines[2].allowances_charges[1]"));
 }
 
@@ -339,7 +352,7 @@ TEST_CASE("KSeF write: reverse charge to a German buyer is np II with P_18 1", "
 	v.buyer.address.city = "Berlin";
 	v.buyer.address.country = "DE";
 	v.lines = {Line("1", "Projekt wnętrza", "1", "4000.00", "AE", "0")};
-	auto o = WriteKsefInvoice(v, Ksef(), Options());
+	auto o = Kept(v, Ksef(), Options());
 	INFO(Errors(o));
 	REQUIRE(o.ok());
 	CHECK(Has(o.payload, "<KodUE>DE</KodUE>"));
@@ -352,7 +365,7 @@ TEST_CASE("KSeF write: reverse charge to a German buyer is np II with P_18 1", "
 	// the same to a Polish buyer is oo (P_13_10)
 	auto pl = Billing();
 	pl.lines = {Line("1", "Złom stalowy", "1", "12000.00", "AE", "0")};
-	auto p = WriteKsefInvoice(pl, Ksef(), Options());
+	auto p = Kept(pl, Ksef(), Options());
 	REQUIRE(p.ok());
 	CHECK(Has(p.payload, "<P_12>oo</P_12>"));
 	CHECK(Has(p.payload, "<P_13_10>12000.00</P_13_10>"));
@@ -361,7 +374,7 @@ TEST_CASE("KSeF write: reverse charge to a German buyer is np II with P_18 1", "
 	none.buyer.address.country.clear();
 	none.buyer.vat_id.clear();
 	none.buyer.tax_number.clear();
-	CHECK(Find(WriteKsefInvoice(none, Ksef(), Options()).problems, "write.missing", "buyer.address.country"));
+	CHECK(Find(Kept(none, Ksef(), Options()).problems, "write.missing", "buyer.address.country"));
 }
 
 TEST_CASE("KSeF write: annex-15 goods over 15 000 PLN in EUR need the exchange rate; with it P_18A 1 and P_14_1W",
@@ -370,11 +383,14 @@ TEST_CASE("KSeF write: annex-15 goods over 15 000 PLN in EUR need the exchange r
 	v.currency = "EUR";
 	v.lines = {Line("1", "Stal zbrojeniowa", "1", "4000.00", "S", "23")};
 	v.lines[0].ksef.annex15 = "true";
-	auto o = WriteKsefInvoice(v, Ksef(), Options());
+	auto o = Kept(v, Ksef(), Options());
 	CHECK_FALSE(o.ok());
-	CHECK(Find(o.problems, "write.missing", "ksef.exchange_rate"));
+	// one report for the field, though both the VAT in PLN and the split-payment threshold need it
+	CHECK(std::count_if(o.problems.begin(), o.problems.end(), [](const Diagnostic &d) {
+		      return d.rule == "write.missing" && d.location == "ksef.exchange_rate";
+	      }) == 1);
 	v.ksef.exchange_rate = "4.2651";
-	auto ok = WriteKsefInvoice(v, Ksef(), Options());
+	auto ok = Kept(v, Ksef(), Options());
 	INFO(Errors(ok));
 	REQUIRE(ok.ok());
 	// gross 4920.00 EUR x 4.2651 = 20984.29 PLN > 15 000: split payment; VAT in PLN 920.00 x 4.2651 = 3923.89
@@ -385,13 +401,13 @@ TEST_CASE("KSeF write: annex-15 goods over 15 000 PLN in EUR need the exchange r
 	CHECK_FALSE(Find(ok.problems, "write.defaulted", "ksef.annotations.split_payment"));
 	// below the threshold: no split payment, defaulted
 	v.lines[0].price.net = "1000.00";
-	auto small = WriteKsefInvoice(v, Ksef(), Options());
+	auto small = Kept(v, Ksef(), Options());
 	REQUIRE(small.ok());
 	CHECK(Has(small.payload, "<P_18A>2</P_18A>"));
 	// a row saying no while the fact says yes
 	v.lines[0].price.net = "4000.00";
 	v.ksef.annotations.split_payment = "false";
-	CHECK(Find(WriteKsefInvoice(v, Ksef(), Options()).problems, "write.value", "ksef.annotations.split_payment"));
+	CHECK(Find(Kept(v, Ksef(), Options()).problems, "write.value", "ksef.annotations.split_payment"));
 }
 
 TEST_CASE("KSeF write: vat_pln parts add up to BT-111 by the largest remainder", "[ksef][write]") {
@@ -400,7 +416,7 @@ TEST_CASE("KSeF write: vat_pln parts add up to BT-111 by the largest remainder",
 	v.ksef.exchange_rate = "4.3333";
 	// tax 276.00 and 16.00 EUR; BT-111 = round(292.00 x 4.3333, 2) = 1265.32; parts 1195.99 (1195.9908) and 69.33
 	// (69.3328): sum 1265.32, nothing to distribute
-	auto o = WriteKsefInvoice(v, Ksef(), Options());
+	auto o = Kept(v, Ksef(), Options());
 	INFO(Errors(o));
 	REQUIRE(o.ok());
 	CHECK(Has(o.payload, "<P_14_1W>1195.99</P_14_1W>"));
@@ -409,7 +425,7 @@ TEST_CASE("KSeF write: vat_pln parts add up to BT-111 by the largest remainder",
 	// .99 has .08), so 69.34
 	v.tax_currency = "PLN";
 	v.totals.tax_in_tax_currency = "1265.33";
-	auto given = WriteKsefInvoice(v, Ksef(), Options());
+	auto given = Kept(v, Ksef(), Options());
 	REQUIRE(given.ok());
 	CHECK(Has(given.payload, "<P_14_1W>1195.99</P_14_1W>"));
 	CHECK(Has(given.payload, "<P_14_2W>69.34</P_14_2W>"));
@@ -417,7 +433,7 @@ TEST_CASE("KSeF write: vat_pln parts add up to BT-111 by the largest remainder",
 	v.ksef.exchange_rate.clear();
 	v.tax_currency.clear();
 	v.totals.tax_in_tax_currency.clear();
-	CHECK(Find(WriteKsefInvoice(v, Ksef(), Options()).problems, "write.missing", "ksef.exchange_rate"));
+	CHECK(Find(Kept(v, Ksef(), Options()).problems, "write.missing", "ksef.exchange_rate"));
 }
 
 TEST_CASE("KSeF write: a bad row writes nothing and names each problem", "[ksef][write]") {
@@ -427,7 +443,7 @@ TEST_CASE("KSeF write: a bad row writes nothing and names each problem", "[ksef]
 	v.type_code = "381";
 	v.preceding_invoices.push_back({"FV/1", "2026-01-01"});
 	v.ksef.kind = "ROZ"; // ROZ needs 380
-	auto o = WriteKsefInvoice(v, Ksef(), Options());
+	auto o = Kept(v, Ksef(), Options());
 	CHECK_FALSE(o.ok());
 	CHECK(o.payload.empty());
 	CHECK(Find(o.problems, "write.value", "seller.vat_id"));
@@ -447,7 +463,7 @@ TEST_CASE("KSeF write: annotations from facts, the row, the options, then no", "
 	auto opt = Options();
 	opt.cash_accounting = "true";
 	opt.triangular = "false";
-	auto o = WriteKsefInvoice(v, Ksef(), opt);
+	auto o = Kept(v, Ksef(), opt);
 	INFO(Errors(o));
 	REQUIRE(o.ok());
 	CHECK(Has(o.payload, "<P_16>1</P_16>")); // option
@@ -458,18 +474,18 @@ TEST_CASE("KSeF write: annotations from facts, the row, the options, then no", "
 	CHECK_FALSE(Find(o.problems, "write.defaulted", "ksef.annotations.triangular"));
 	// the row wins over the option
 	v.ksef.annotations.cash_accounting = "false";
-	auto row = WriteKsefInvoice(v, Ksef(), opt);
+	auto row = Kept(v, Ksef(), opt);
 	REQUIRE(row.ok());
 	CHECK(Has(row.payload, "<P_16>2</P_16>"));
 	// a row that says no while 389 says self-billing
 	v.ksef.annotations.self_billing = "false";
-	CHECK(Find(WriteKsefInvoice(v, Ksef(), opt).problems, "write.value", "ksef.annotations.self_billing"));
+	CHECK(Find(Kept(v, Ksef(), opt).problems, "write.value", "ksef.annotations.self_billing"));
 	// exempt lines need a legal basis
 	auto e = Billing();
 	e.lines.push_back(Line("3", "Szkolenie", "1", "500.00", "E", "0"));
-	CHECK(Find(WriteKsefInvoice(e, Ksef(), Options()).problems, "write.missing", "ksef.annotations.exemption_basis_act"));
+	CHECK(Find(Kept(e, Ksef(), Options()).problems, "write.missing", "ksef.annotations.exemption_basis_act"));
 	e.ksef.annotations.exemption_basis_act = "art. 43 ust. 1 pkt 29 lit. c";
-	auto ex = WriteKsefInvoice(e, Ksef(), Options());
+	auto ex = Kept(e, Ksef(), Options());
 	INFO(Errors(ex));
 	REQUIRE(ex.ok());
 	CHECK(Has(ex.payload, "<P_19>1</P_19>"));
@@ -484,17 +500,17 @@ TEST_CASE("KSeF write: DataWytworzeniaFa and SystemInfo: the row, then the optio
 	auto opt = Options();
 	opt.generated_at = "2026-12-16 08:00:00.5";
 	opt.system_info = "ERP 4.2";
-	auto o = WriteKsefInvoice(v, Ksef(), opt);
+	auto o = Kept(v, Ksef(), opt);
 	REQUIRE(o.ok());
 	CHECK(Has(o.payload, "<DataWytworzeniaFa>2026-12-16T08:00:00.5Z</DataWytworzeniaFa>"));
 	CHECK(Has(o.payload, "<SystemInfo>ERP 4.2</SystemInfo>"));
 	v.ksef.generated_at = "2026-12-01 10:00:00";
 	v.ksef.system_info = "Kasa 1";
-	auto row = WriteKsefInvoice(v, Ksef(), opt);
+	auto row = Kept(v, Ksef(), opt);
 	CHECK(Has(row.payload, "<DataWytworzeniaFa>2026-12-01T10:00:00Z</DataWytworzeniaFa>"));
 	CHECK(Has(row.payload, "<SystemInfo>Kasa 1</SystemInfo>"));
 	v.ksef.generated_at.clear();
-	CHECK(Find(WriteKsefInvoice(v, Ksef(), Options()).problems, "write.missing", "ksef.generated_at"));
+	CHECK(Find(Kept(v, Ksef(), Options()).problems, "write.missing", "ksef.generated_at"));
 }
 
 TEST_CASE("KSeF write: every committed and hand-written FA(3) sample reads, writes, validates and reads back the same",
@@ -514,7 +530,7 @@ TEST_CASE("KSeF write: every committed and hand-written FA(3) sample reads, writ
 		auto bytes = Slurp(f);
 		std::vector<Diagnostic> w;
 		auto inv = ReadBack(bytes, w);
-		auto o = WriteKsefInvoice(inv, Ksef(), Options());
+		auto o = Kept(inv, Ksef(), Options());
 		INFO(Errors(o));
 		REQUIRE(o.ok());
 		std::vector<Diagnostic> w2;
@@ -536,7 +552,7 @@ TEST_CASE("KSeF write: every committed and hand-written FA(3) sample reads, writ
 TEST_CASE("KSeF write hostile: limits and lengths are write.value, not schema errors", "[ksef][write][hostile]") {
 	auto v = Billing();
 	v.lines[0].item.name = std::string(600, 'x'); // P_7 holds 512
-	auto o = WriteKsefInvoice(v, Ksef(), Options());
+	auto o = Kept(v, Ksef(), Options());
 	CHECK(Find(o.problems, "write.value", "lines[1].item.name"));
 	CHECK_FALSE(Find(o.problems, "write.schema"));
 	auto many = Billing();
@@ -550,6 +566,30 @@ TEST_CASE("KSeF write hostile: limits and lengths are write.value, not schema er
 	a.vat_category = "S";
 	a.vat_rate = "23";
 	many.allowances_charges.push_back(a); // the 10 001st line after conversion
-	auto big = WriteKsefInvoice(many, Ksef(), Options());
+	auto big = Kept(many, Ksef(), Options());
 	CHECK(Find(big.problems, "write.value", "lines"));
+}
+
+TEST_CASE("KSeF write: ksef numbers come as DECIMAL columns give them; too many decimals are write.value",
+          "[ksef][write]") {
+	// a DECIMAL(28,10) gross price and DECIMAL(19,4) amounts arrive with their whole scale: the same numbers
+	auto v = Billing();
+	v.lines.resize(1);
+	v.lines[0].ksef.gross_price = "147.6000000000";
+	v.lines[0].ksef.gross_amount = "1476.0000";
+	v.lines[0].ksef.vat_amount = "276.0000";
+	auto o = Kept(v, Ksef(), Options());
+	INFO(Errors(o));
+	REQUIRE(o.ok());
+	CHECK(o.payload.find("<P_9B>147.60</P_9B>") != std::string::npos);
+	CHECK(o.payload.find("<P_11A>1476.00</P_11A>") != std::string::npos);
+	CHECK(o.payload.find("<P_11Vat>276.00</P_11Vat>") != std::string::npos);
+	// what the FA(3) type cannot hold is the user's value, not a schema error of ours: P_9B has 8 decimals
+	v.lines[0].ksef.gross_price = "0.123456789";
+	auto bad = Kept(v, Ksef(), Options());
+	INFO(Errors(bad));
+	CHECK(Find(bad.problems, "write.value", "lines[1].ksef.gross_price"));
+	CHECK_FALSE(Find(bad.problems, "write.schema"));
+	v.lines[0].ksef.gross_price = "0.12345678";
+	CHECK(Kept(v, Ksef(), Options()).ok());
 }
