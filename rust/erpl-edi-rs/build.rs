@@ -45,13 +45,37 @@ fn main() {
     let compressed = if helper.is_empty() {
         Vec::new()
     } else {
-        // Level 19 (the C zstd, a build dependency only; ruzstd decodes it at run time): 27 MB → ~9 MB, where ruzstd's
-        // own encoder (fastest level only) gave 14.7 MB.
-        zstd::bulk::compress(&helper[..], 19).expect("zstd compression of the render helper")
+        compress_verified(&helper)
     };
     fs::write(out.join("helper.zst"), &compressed).unwrap();
     fs::write(out.join("helper.sha256"), sha.as_bytes()).unwrap();
     fs::write(out.join("helper.len"), helper.len().to_string()).unwrap();
+}
+
+/// The C zstd at a high level (a build dependency only) gives ~9 MB where ruzstd's own encoder (fastest level only)
+/// gives ~15 MB. But ruzstd, the run-time decoder, returned wrong bytes for one level-19 frame of the glibc helper
+/// (2026-12-16; the run-time SHA-256 check caught it). So every candidate is decoded here with exactly the run-time
+/// decoder, and only a byte-identical one is embedded; ruzstd's own encoding is the last resort.
+fn compress_verified(helper: &[u8]) -> Vec<u8> {
+    use std::io::Read;
+    let decodes_back = |c: &[u8]| -> bool {
+        let mut out = Vec::with_capacity(helper.len());
+        match ruzstd::decoding::StreamingDecoder::new(c) {
+            Ok(mut d) => d.read_to_end(&mut out).is_ok() && out == helper,
+            Err(_) => false,
+        }
+    };
+    for level in [19, 17, 15, 12, 9, 6, 3] {
+        let c = zstd::bulk::compress(helper, level).expect("zstd compression of the render helper");
+        if decodes_back(&c) {
+            println!("cargo:warning=render helper: zstd level {level}, {} bytes", c.len());
+            return c;
+        }
+        println!("cargo:warning=render helper: ruzstd does not decode zstd level {level} back; trying a lower level");
+    }
+    let c = ruzstd::encoding::compress_to_vec(helper, ruzstd::encoding::CompressionLevel::Fastest);
+    assert!(decodes_back(&c), "ruzstd cannot round-trip its own encoding of the render helper");
+    c
 }
 
 fn hex(b: &[u8]) -> String {
