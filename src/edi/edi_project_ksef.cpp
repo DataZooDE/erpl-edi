@@ -950,6 +950,16 @@ private:
 				        "is " + Money(sum) + ", not " + Money(Dec(row.tax)));
 			}
 		}
+		if (!roz_) {
+			for (int b = 0; b < KSEF_BUCKETS; b++) {
+				auto &e = out_.expected_buckets[b];
+				e.used = out_.buckets[b].used;
+				if (e.used) {
+					e.taxable = Signed(Money(Dec(out_.buckets[b].taxable)), negate_);
+					e.tax = BUCKET_NAMES[b].tax ? Signed(Money(Dec(out_.buckets[b].tax)), negate_) : "";
+				}
+			}
+		}
 		if (roz_) {
 			Remaining();
 		}
@@ -1436,7 +1446,9 @@ private:
 		auto &k = v_.ksef.payment;
 		Take("ksef.payment.paid");
 		Take("ksef.payment.paid_date");
-		if (k.paid == "true") {
+		// paid with partial payments: paid in full in two or more parts (ZnacznikZaplatyCzesciowej 2), no Zaplacono
+		const bool in_parts = k.paid == "true" && !k.partial.empty() && k.paid_date.empty();
+		if (k.paid == "true" && !in_parts) {
 			out_.zaplacono_date = k.paid_date;
 			if (k.paid_date.empty()) {
 				Problem("write.missing", "ksef.payment.paid_date", "a paid invoice (Zaplacono) needs the date of payment");
@@ -1457,7 +1469,18 @@ private:
 			out_.partial_payments.push_back({z.amount, z.date, Means(code, code.empty() ? z.means : std::string())});
 		}
 		if (!out_.zaplacono_date.empty() && !out_.partial_payments.empty()) {
-			Problem("write.value", "ksef.payment.partial", "FA(3) has either paid (Zaplacono) or partial payments, not both");
+			Problem("write.value", "ksef.payment.partial",
+			        "FA(3) has either paid on a date (Zaplacono, DataZaplaty) or partial payments, not both; paid in full in "
+			        "parts is ksef.payment.paid true with the parts and no paid_date");
+		}
+		if (!out_.partial_payments.empty()) {
+			// ZnacznikZaplatyCzesciowej: 1 paid in part; 2 paid in full in two or more parts (the XSD's annotation)
+			out_.partial_flag = in_parts ? "2" : "1";
+			if (in_parts && out_.partial_payments.size() < 2) {
+				Problem("write.value", "ksef.payment.partial",
+				        "paid in full in one payment is Zaplacono with its date (ksef.payment.paid_date), not a partial "
+				        "payment: FA(3) marks paid in full in parts (ZnacznikZaplatyCzesciowej 2) for two or more parts");
+			}
 		}
 		Take("due_date");
 		out_.termin = v_.due_date;

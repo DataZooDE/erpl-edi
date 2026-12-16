@@ -437,7 +437,7 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 			Take(v.despatch_advice_reference, value, ctx, r->trigger(), "the despatch advice reference");
 		} else if (q == "IV" || q == "OI") {
 			ctx.Use(r->trigger());
-			PrecedingInvoice p {value, ""};
+			PrecedingInvoice p {value, "", ""};
 			for (auto d : r->Segments(m, "DTM")) {
 				p.issue_date = EdiDate(ctx.Use(d).Get(0, 1), m.Seg(d).Get(0, 2));
 			}
@@ -460,7 +460,7 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 		Party p;
 		ReadParty(*n, ctx, p);
 		if (!roles.count(role)) {
-			v.other_parties.push_back({role, p});
+			v.other_parties.push_back({role, p, {}});
 			continue;
 		}
 		if (role == "SU" || role == "SE" || role == "PE") { // where the invoice says to pay; never the buyer's bank
@@ -474,7 +474,7 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 		if (a != party.end()) {
 			into = a->second;
 			if (b != party.end()) {
-				v.other_parties.push_back({second, b->second});
+				v.other_parties.push_back({second, b->second, {}});
 			}
 		} else if (b != party.end()) {
 			into = b->second;
@@ -712,7 +712,7 @@ Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector
 		if (roles.count(role)) {
 			party[role] = std::move(p);
 		} else {
-			v.other_parties.push_back({role, p});
+			v.other_parties.push_back({role, p, {}});
 		}
 	}
 	auto first_of = [&](std::initializer_list<const char *> order, Party &into) -> std::string {
@@ -726,7 +726,7 @@ Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector
 				into = it->second;
 				chosen = r;
 			} else {
-				v.other_parties.push_back({r, it->second});
+				v.other_parties.push_back({r, it->second, {}});
 			}
 		}
 		return chosen;

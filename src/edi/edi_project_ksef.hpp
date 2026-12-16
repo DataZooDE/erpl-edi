@@ -86,6 +86,9 @@ struct KsefProjection {
 	std::string currency, p1_date, p1m, p2_number, p6, p6_od, p6_do, p15, kurs_z, kind;
 	std::vector<std::string> wz;
 	KsefBucketOut buckets[KSEF_BUCKETS];
+	//! What the invoice's VAT breakdown puts into each bucket, signed as written (decision 3); the read-back compares
+	//! each written P_13_x/P_14_x with it. A final invoice (ROZ) writes what is still to pay instead: not filled.
+	KsefBucketOut expected_buckets[KSEF_BUCKETS];
 	struct {
 		std::string p16, p17, p18, p18a, p19a, p19b, p19c, p23;
 		bool p19 = false, p22n = true;
@@ -105,6 +108,7 @@ struct KsefProjection {
 	// Platnosc
 	std::string zaplacono_date;
 	std::vector<KsefPartialPaymentOut> partial_payments;
+	std::string partial_flag; // ZnacznikZaplatyCzesciowej: "1" paid in part, "2" paid in full in parts
 	std::string termin, termin_ilosc, termin_jednostka, termin_zdarzenie;
 	KsefMeansOut means;
 	std::vector<KsefAccountOut> accounts, factor_accounts;

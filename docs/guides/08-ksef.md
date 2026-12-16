@@ -128,6 +128,7 @@ How the columns become FA(3):
 | line allowances | `P_10` (the discount of the line); a line charge has no place |
 | `payment.means_code` | `FormaPlatnosci` 10 → 1, 48/54/55 → 2, 20 → 4, 30/31/42/58 → 6, 68 → 7; others `PlatnoscInna` with `means_text` |
 | `payment.terms` | `TerminPlatnosci/TerminOpis` when it reads `<number> <unit> <event>` (`30 dni od daty wystawienia`), else a note |
+| `ksef.payment` | `paid` with `paid_date` is `Zaplacono`; `partial` the `ZaplataCzesciowa` list with `ZnacznikZaplatyCzesciowej` 1 (a part paid), or 2 when `paid` is true and two or more parts paid it all |
 | `totals.prepaid` | `Rozliczenie/Odliczenia` with the reason `Zapłacono wcześniej (BT-113)`; `DoZaplaty` is what is left |
 | `type_code` 381 | `KOR` with the amounts negated (a credit reduces); `preceding_invoices` and `ksef.correction.reason` are needed. 384 is a `KOR` that adds |
 | another currency | `KursWaluty` per line and the VAT in PLN (`P_14_xW`) from `ksef.exchange_rate`, or the buckets in `ksef.vat_pln` |

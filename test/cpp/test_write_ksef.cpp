@@ -217,7 +217,7 @@ TEST_CASE("KSeF write: a 381 credit note becomes KOR with negative amounts and r
 	v.type_code = "381";
 	v.number = "FK/2026/12/001";
 	v.lines = {Line("1", "Zasłony, zwrot", "1", "90.00", "S", "23")};
-	v.preceding_invoices.push_back({"FV/2026/09/017", "2026-09-15"});
+	v.preceding_invoices.push_back({"FV/2026/09/017", "2026-09-15", ""});
 	v.ksef.correction.reason = "Zwrot towaru";
 	auto o = Kept(v, Ksef(), Options());
 	INFO(Errors(o));
@@ -442,7 +442,7 @@ TEST_CASE("KSeF write: a bad row writes nothing and names each problem", "[ksef]
 	v.seller.vat_id = "PL1111111112";                    // NIP check digit
 	v.lines.push_back(Line("3", "Koc", "1", "10.00", "S", "19")); // S 19 without oss
 	v.type_code = "381";
-	v.preceding_invoices.push_back({"FV/1", "2026-01-01"});
+	v.preceding_invoices.push_back({"FV/1", "2026-01-01", ""});
 	v.ksef.kind = "ROZ"; // ROZ needs 380
 	auto o = Kept(v, Ksef(), Options());
 	CHECK_FALSE(o.ok());

@@ -855,7 +855,8 @@ private:
 			return;
 		}
 		auto &k = inv.ksef.payment;
-		k.paid = T(pl, "Zaplacono") == "1" ? "true" : "";
+		// Zaplacono 1, or ZnacznikZaplatyCzesciowej 2: paid in full in two or more parts
+		k.paid = T(pl, "Zaplacono") == "1" || T(pl, "ZnacznikZaplatyCzesciowej") == "2" ? "true" : "";
 		k.paid_date = T(pl, "DataZaplaty");
 		for (auto *z : All(pl, "ZaplataCzesciowa")) {
 			std::string code, text;

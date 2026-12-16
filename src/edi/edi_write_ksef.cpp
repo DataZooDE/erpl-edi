@@ -306,7 +306,7 @@ std::string Serialise(const KsefProjection &p) {
 			x.Leaf("Zaplacono", "1");
 			x.Leaf("DataZaplaty", p.zaplacono_date);
 		} else if (!p.partial_payments.empty()) {
-			x.Leaf("ZnacznikZaplatyCzesciowej", "1");
+			x.Leaf("ZnacznikZaplatyCzesciowej", p.partial_flag);
 			for (auto &z : p.partial_payments) {
 				x.Open("ZaplataCzesciowa");
 				x.Leaf("KwotaZaplatyCzesciowej", z.amount);
@@ -402,12 +402,41 @@ std::vector<Diagnostic> SelfCheck(const Invoice &completed, const KsefProjection
 	ParseContext ctx;
 	std::vector<Diagnostic> found;
 	Invoice back;
+	XmlDocument doc;
 	try {
-		auto doc = ParseXml(ByteView(reinterpret_cast<const uint8_t *>(xml.data()), xml.size()), ctx);
+		doc = ParseXml(ByteView(reinterpret_cast<const uint8_t *>(xml.data()), xml.size()), ctx);
 		back = MapKsefInvoice(doc, found);
 	} catch (EdiError &e) {
 		internal("", e.diag.message);
 		return problems;
+	}
+	// each bucket as written against what the VAT breakdown puts into it (decision 4; ADR 0005 decision 8): totals
+	// that still match do not excuse an amount in the wrong bucket
+	if (projection.kind != "ROZ") {
+		static const char *const NS = "http://crd.gov.pl/wzor/2025/06/25/13775/";
+		auto *fa = doc.root.child(NS, "Fa");
+		auto text = [&](const char *name) {
+			auto *n = name && fa ? fa->child(NS, name) : nullptr;
+			return n ? n->text : std::string();
+		};
+		for (int b = 0; b < KSEF_BUCKETS; b++) {
+			auto &want = projection.expected_buckets[b];
+			auto &names = KsefBucket(b);
+			const std::pair<const char *, std::string> parts[] = {{names.taxable, want.taxable}, {names.tax, want.tax}};
+			for (auto &part : parts) {
+				if (!part.first) {
+					continue;
+				}
+				auto have = text(part.first);
+				Decimal dw, dh;
+				bool equal = want.used ? (Decimal::Parse(part.second, dw) && Decimal::Parse(have, dh) && dw == dh) || part.second == have
+				                       : have.empty();
+				if (!equal) {
+					internal("vat_breakdown", std::string(part.first) + " is written as '" + BoundedSnippet(have) +
+					                              "' but the VAT breakdown puts '" + part.second + "' into it");
+				}
+			}
+		}
 	}
 	for (auto &d : found) {
 		if (d.rule == "map.totals" || d.rule == "map.converted_kept" || d.rule == "map.value") {

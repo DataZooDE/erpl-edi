@@ -383,6 +383,26 @@ SELECT xades_verify(signed, certificate := pem).intact FROM requests;   -- also 
       at most 10 000 lines after conversion, at most 100 Podmiot3, code lists (currency, country, GTU, procedure), and
       the size limit (1 000 000 bytes; `write.value`).
 
+### FA(3) as built (for the crew's review)
+
+Where the writer, as built in Phase 2, differs from or adds to the decisions above:
+
+- **Line notes are carried** (decision 1 left them out): a line note is `Fa/DodatkowyOpis` with `NrWiersza` = the
+  line's number, `Klucz` the subject code (`Uwagi` when there is none) and `Wartosc` the text; the reader gives a
+  `Uwagi` key back as an empty subject code. The allowance markers of decision 5 use the same element.
+- **`P_6A`** (the line's date of supply) is written when a line's `period_start` equals its `period_end`; a real
+  period has no place on a line and is `write.not_carried`.
+- **A buyer without a Polish or EU VAT id** goes as `NrID` with `KodKraju`; it reads back as `buyer.tax_number`, so
+  the self-check excuses `buyer.vat_id` there.
+- **One `TerminPlatnosci`.** `due_date` is `Termin`; `payment.terms` is `TerminOpis` (`Ilosc`, `Jednostka`,
+  `ZdarzeniePoczatkowe`) only when it reads `<number> <unit> <event>`, else it stays a note.
+- **`KursWaluty` on the lines** (`FaWiersz/KursWaluty`) for an invoice in another currency; `KursWalutyZ` only on ZAL.
+- **`ZnacznikZaplatyCzesciowej`** follows its XSD annotation: written with the partial payments (the schema puts it in
+  their sequence), `1` while a part is paid, `2` when `ksef.payment.paid` is true and two or more parts paid it in
+  full; the reader maps `2` to `paid`. One part that pays all is `Zaplacono` with its date.
+- **The read-back compares each bucket**: every written `P_13_x`/`P_14_x` against what the VAT breakdown puts into
+  it (signed as written), besides the totals; a ROZ writes what is still to pay, which the totals check covers.
+
 ### ZUGFeRD 1.0
 
 11. **A dialect switch in the CII reader, with context-aware renames** (crew F23). `MapCiiInvoice` takes a

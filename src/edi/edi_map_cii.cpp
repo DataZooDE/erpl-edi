@@ -540,7 +540,7 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 	for (auto &r : {std::make_pair("InvoicerTradeParty", "II"), std::make_pair("InvoiceeTradeParty", "IV"),
 	                std::make_pair("PayerTradeParty", "PR")}) {
 		for (auto p : set.all_ram(r.first)) {
-			inv.other_parties.push_back({r.second, MapParty(p)});
+			inv.other_parties.push_back({r.second, MapParty(p), {}});
 		}
 	}
 	MapPeriod(set.ram("BillingSpecifiedPeriod"), SET + "/ram:BillingSpecifiedPeriod", ctx, inv.period_start,
