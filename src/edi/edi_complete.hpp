@@ -12,7 +12,7 @@
 
 namespace edi {
 
-enum class WriteFormat { XRechnung, Peppol, Ubl, Cii, Edifact, X12 };
+enum class WriteFormat { XRechnung, Peppol, Ubl, Cii, Edifact, X12, Ksef };
 //! EDIFACT INVOIC or X12 810 (ADR 0006): no EN 16931 business rules, an envelope around the message.
 inline bool IsEdi(WriteFormat f) {
 	return f == WriteFormat::Edifact || f == WriteFormat::X12;
@@ -31,7 +31,7 @@ struct WriteRequest {
 	ZugferdProfile profile = ZugferdProfile::En16931;
 };
 
-//! Parses "xrechnung", "peppol", "ubl", "cii", "zugferd", "edifact", "x12" with an optional syntax ("" = the format's default) and, for
+//! Parses "xrechnung", "peppol", "ubl", "cii", "zugferd", "edifact", "x12", "ksef" with an optional syntax ("" = the format's default) and, for
 //! zugferd only, a profile ("" = en16931). Throws EdiError write.usage for anything else, naming what is possible.
 WriteRequest ParseWriteRequest(const std::string &format, const std::string &syntax, bool allow_lossy,
                                const std::string &profile = "");

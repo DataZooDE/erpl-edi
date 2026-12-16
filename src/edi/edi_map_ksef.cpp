@@ -211,6 +211,7 @@ public:
 		References(inv, fa);
 		Footer(inv);
 		Signs(inv);
+		Converted(inv);
 		NotCarried();
 		return inv;
 	}
@@ -550,7 +551,8 @@ private:
 				     "map.value");
 				continue;
 			}
-			inv.lines[it->second].notes.push_back({T(d, "Klucz"), T(d, "Wartosc")});
+			auto key = T(d, "Klucz");
+			inv.lines[it->second].notes.push_back({key == "Uwagi" ? std::string() : key, T(d, "Wartosc")});
 		}
 	}
 
@@ -954,6 +956,150 @@ private:
 		Keep(st, "Rejestry", "/Stopka");
 	}
 
+	// ---- converted allowances and charges (decision 5, read side) ------------------------------------------------
+	//! "k=v;k=v" with %XX escapes; false when it is not one.
+	static bool Fields(const std::string &text, std::map<std::string, std::string> &out) {
+		size_t start = 0;
+		while (start <= text.size()) {
+			auto end = text.find(';', start);
+			auto part = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+			auto eq = part.find('=');
+			if (eq == std::string::npos) {
+				return false;
+			}
+			std::string value;
+			for (size_t i = eq + 1; i < part.size(); i++) {
+				if (part[i] == '%' && i + 2 < part.size() + 0 && isxdigit((unsigned char)part[i + 1]) &&
+				    isxdigit((unsigned char)part[i + 2])) {
+					value += char(std::stoi(part.substr(i + 1, 2), nullptr, 16));
+					i += 2;
+				} else if (part[i] == '%') {
+					return false;
+				} else {
+					value += part[i];
+				}
+			}
+			out[part.substr(0, eq)] = value;
+			if (end == std::string::npos) {
+				break;
+			}
+			start = end + 1;
+		}
+		return true;
+	}
+
+	//! The markers erpl_edi writes (DodatkowyOpis with NrWiersza, Klucz erpl-edi:v1:BG-20/BG-21/BG-27) turned back into
+	//! what they stand for, when the line still says what the marker says; otherwise the line stays as it is, with
+	//! Info map.converted_kept. Runs after Signs(): amounts are in model terms (a 381 is positive).
+	void Converted(Invoice &inv) {
+		std::vector<bool> remove(inv.lines.size(), false);
+		Decimal removed_net;
+		for (size_t i = 0; i < inv.lines.size(); i++) {
+			auto &l = inv.lines[i];
+			const std::string loc = "/Fa/FaWiersz[" + std::to_string(i + 1) + "]";
+			std::vector<AllowanceCharge> line_markers;
+			bool line_marker_bad = false;
+			std::vector<Note> kept;
+			for (auto &n : l.notes) {
+				const bool doc_marker = n.subject_code == "erpl-edi:v1:BG-20" || n.subject_code == "erpl-edi:v1:BG-21";
+				const bool line_marker = n.subject_code == "erpl-edi:v1:BG-27";
+				std::map<std::string, std::string> f;
+				if (!(doc_marker || line_marker) || !Fields(n.text, f)) {
+					kept.push_back(n);
+					continue;
+				}
+				AllowanceCharge ac;
+				ac.is_charge = n.subject_code == "erpl-edi:v1:BG-21";
+				ac.reason = f["reason"];
+				ac.reason_code = f["code"];
+				ac.base_amount = f["base"];
+				ac.percent = f["percent"];
+				if (line_marker) {
+					ac.amount = f["amount"];
+					line_markers.push_back(ac);
+					continue;
+				}
+				// a document allowance or charge: quantity -1 (allowance) or 1 (charge), the amount as the price, the
+				// line amount their product, no line allowance, not a before line
+				Decimal q, p, net;
+				std::string why;
+				if (!Dec(l.quantity, q) || q != Decimal(ac.is_charge ? 1 : -1)) {
+					why = "P_8B is " + BoundedSnippet(l.quantity) + ", not " + (ac.is_charge ? "1" : "-1");
+				} else if (!Dec(l.price.net, p) || !Dec(l.net_amount, net) || q * p != net) {
+					why = "P_9A " + BoundedSnippet(l.price.net) + " is not the amount of P_11 " + BoundedSnippet(l.net_amount);
+				} else if (!l.allowances_charges.empty() || l.ksef.before_correction == "true" || l.vat.category.empty()) {
+					why = "the line has P_10, StanPrzed or no P_12";
+				}
+				if (!why.empty()) {
+					Warn(loc, "the line carries an erpl_edi " + std::string(ac.is_charge ? "charge" : "allowance") +
+					              " marker, but " + why + "; it is kept as a line",
+					     "map.converted_kept", Severity::Info);
+					kept.push_back(n);
+					continue;
+				}
+				ac.amount = l.price.net;
+				ac.vat_category = l.vat.category;
+				ac.vat_rate = l.vat.rate;
+				inv.allowances_charges.push_back(ac);
+				remove[i] = true;
+				removed_net = removed_net + net;
+				Warn(loc, std::string("line ") + std::to_string(i + 1) + " is the document " +
+				              (ac.is_charge ? "charge" : "allowance") + " erpl_edi wrote as a line (BG-" +
+				              (ac.is_charge ? "21" : "20") + "); it is read as one",
+				     "map.converted", Severity::Info);
+			}
+			if (!line_markers.empty() && !remove[i]) {
+				Decimal sum, p10;
+				bool ok = l.allowances_charges.size() == 1 && Dec(l.allowances_charges[0].amount, p10);
+				for (auto &m : line_markers) {
+					Decimal d;
+					ok = ok && Dec(m.amount, d);
+					sum = sum + d;
+				}
+				if (ok && sum == p10) {
+					l.allowances_charges = line_markers;
+				} else {
+					line_marker_bad = true;
+				}
+			}
+			if (line_marker_bad) {
+				Warn(loc + "/P_10", "the line carries erpl_edi line allowance markers that do not add up to P_10; P_10 is kept",
+				     "map.converted_kept", Severity::Info);
+				for (auto &n : l.notes) {
+					if (n.subject_code == "erpl-edi:v1:BG-27") {
+						kept.push_back(n);
+					}
+				}
+			}
+			l.notes = std::move(kept);
+		}
+		if (removed_net.IsZero() && std::none_of(remove.begin(), remove.end(), [](bool b) { return b; })) {
+			return;
+		}
+		std::vector<InvoiceLine> lines;
+		for (size_t i = 0; i < inv.lines.size(); i++) {
+			if (!remove[i]) {
+				lines.push_back(std::move(inv.lines[i]));
+			}
+		}
+		inv.lines = std::move(lines);
+		Decimal line_net, allowances, charges;
+		if (Dec(inv.totals.line_net, line_net)) {
+			inv.totals.line_net = (line_net - removed_net).ToString(2);
+		}
+		for (auto &ac : inv.allowances_charges) {
+			Decimal d;
+			Dec(ac.amount, d);
+			(ac.is_charge ? charges : allowances) = (ac.is_charge ? charges : allowances) + d;
+		}
+		if (!allowances.IsZero()) {
+			inv.totals.allowances = allowances.ToString(2);
+		}
+		if (!charges.IsZero()) {
+			inv.totals.charges = charges.ToString(2);
+		}
+	}
+
 	// ---- KOR signs (decision 3) ---------------------------------------------------------------------------------
 	void Signs(Invoice &inv) {
 		if (!kor_) {
@@ -985,6 +1131,11 @@ private:
 		}
 		for (auto &v : inv.ksef.vat_pln) {
 			v.tax = Neg(v.tax);
+		}
+		for (auto *list : {&inv.ksef.settlement.charges, &inv.ksef.settlement.deductions}) {
+			for (auto &e : *list) {
+				e.amount = Neg(e.amount);
+			}
 		}
 		auto &t = inv.totals;
 		for (auto *s : {&t.line_net, &t.tax_exclusive, &t.tax, &t.tax_in_tax_currency, &t.tax_inclusive, &t.prepaid, &t.payable}) {

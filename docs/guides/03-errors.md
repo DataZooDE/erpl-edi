@@ -141,9 +141,20 @@ What the KSeF reader reports besides the warnings above ([08 KSeF](08-ksef.md)):
 | Rule | Means | What to do |
 |---|---|---|
 | `map.ksef_rate` | a bucket's rate could not be found: no line, no `P_12Z` and no rate of the bucket fits `P_14`/`P_13`; `rate` is NULL | read the rate from the lines in `raw`, or ask the sender |
-| `map.totals` | as above; in KSeF also when `Rozliczenie/DoZaplaty` is not `P_15` minus the prepaid amount (other charges or deductions, which are in `ksef.settlement`) | check `ksef.settlement` before you pay |
+| `map.totals` | as above; in KSeF also when `Rozliczenie/DoZaplaty` is not `P_15` plus `Obciazenia` minus `Odliczenia` (the schema's own rule), or `SumaObciazen`/`SumaOdliczen` is not the sum of its entries | check `ksef.settlement` before you pay |
 | `map.assumed` | info: a line's `P_10` (discount) only adds up per unit, so it was taken as quantity × `P_10` | check the line |
 | `map.not_carried` | info: an element without a column (`Zalacznik`, `Zamowienie`, `Rejestry`, `Transport`, a GLN …), once per element path | read it from `raw` |
+| `map.converted` | info: a line erpl_edi wrote for a document allowance or charge (its `DodatkowyOpis` marker `erpl-edi:v1:BG-20` or `BG-21`) was read back as that allowance or charge | nothing to do |
+| `map.converted_kept` | info: a line carries such a marker, but its `P_8B`, `P_9A` or `P_11` no longer fit it (someone edited the file); it stays a line, and the marker stays a line note | check the line |
+
+When writing, FA(3) needs more than EN 16931 and has less room ([08 KSeF](08-ksef.md)):
+
+| Rule | Means | What to do |
+|---|---|---|
+| `write.converted` | info: a document allowance or charge became a line of its own (FA(3) has no document-level ones), with a marker that reads back as the allowance or charge | nothing to do; tell the buyer if their system shows lines only |
+| `write.defaulted` | info: an annotation (`P_16` … `P_PMarzyN`, `JST`, `GV`) that no fact, column or option decides was written as "no" | check it for the invoice: this is not tax advice. Set the `ksef.annotations` column or the COPY option |
+| `write.dropped` | info: a field FA(3) has no place for was left out because `drop` names it | nothing to do |
+| `write.not_carried` | a filled field FA(3) has no place for; the message names the `drop` entry that leaves it out | `drop := ['buyer_reference', …]`, `allow_lossy`, or leave the field NULL |
 
 ## EDIFACT and X12
 
@@ -231,7 +242,7 @@ first ten, each with invoice number, field (`location`), business term and remed
 | `write.template` | ZUGFeRD PDF: an own template exceeded its time, memory or stack, crashed, or the helper process cannot run | fix the template, or leave `template` out for the built-in one |
 | `write.usage` | an option that cannot work (unknown format, profile, language, an accent that is not `#RRGGBB`) | the message lists what is possible |
 | `write.envelope` | EDIFACT / X12: a control number that is NULL, malformed (X12: not a whole number from 1 to 999999999; EDIFACT: over 14 characters, a space or `+ : ' ?`) or used twice in one COPY; a bind error for a sender, receiver, scheme, version or `prepared_at` that UNB or ISA cannot hold | the message names the option or column; `control_column` with a sequence |
-| `write.internal` | the PDF renderer failed in a way it should not, or an EDI interchange would not read back as the invoice given | a defect of erpl_edi: please report it |
+| `write.internal` | the PDF renderer failed in a way it should not, or an EDI interchange or KSeF file would not read back as the invoice given | a defect of erpl_edi: please report it |
 
 A warning (`severity = 'warning'`) does not stop the write: BR-CO-25 (no due date or terms), Peppol-only rules in
 another format, `write.not_carried` with `allow_lossy`.

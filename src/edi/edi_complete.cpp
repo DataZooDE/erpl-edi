@@ -94,6 +94,86 @@ void VisitNotes(std::vector<Note> &notes, const std::string &at,
 	}
 }
 
+//! The KSeF fields (ADR 0009 decision 9): blank is absent, numbers and dates in canonical form, as for the rest.
+void VisitKsef(Invoice &v, const std::function<void(const std::string &, std::string &)> &f) {
+	using Fields = std::vector<std::pair<const char *, std::string *>>;
+	auto each = [&](const std::string &at, const Fields &fields) {
+		for (auto &x : fields) {
+			f(at + "." + x.first, *x.second);
+		}
+	};
+	auto vat = [&](const std::string &at, std::vector<KsefVatAmount> &list) {
+		for (size_t i = 0; i < list.size(); i++) {
+			auto &b = list[i];
+			each(Idx(at, i), {{"category", &b.category}, {"rate", &b.rate}, {"taxable", &b.taxable}, {"tax", &b.tax}});
+		}
+	};
+	for (size_t i = 0; i < v.preceding_invoices.size(); i++) {
+		f(Idx("preceding_invoices", i) + ".ksef_number", v.preceding_invoices[i].ksef_number);
+	}
+	for (size_t i = 0; i < v.other_parties.size(); i++) {
+		auto &k = v.other_parties[i].ksef;
+		each(Idx("other_parties", i) + ".ksef", {{"role_code", &k.role_code}, {"role_text", &k.role_text}, {"share", &k.share},
+		                                         {"customer_number", &k.customer_number}, {"buyer_id", &k.buyer_id}});
+	}
+	for (size_t i = 0; i < v.lines.size(); i++) {
+		auto &k = v.lines[i].ksef;
+		each(Idx("lines", i) + ".ksef",
+		     {{"gtu", &k.gtu}, {"procedure", &k.procedure}, {"annex15", &k.annex15}, {"supply", &k.supply}, {"oss", &k.oss},
+		      {"excise_amount", &k.excise_amount}, {"vat_amount", &k.vat_amount}, {"gross_price", &k.gross_price},
+		      {"gross_amount", &k.gross_amount}, {"exchange_rate", &k.exchange_rate},
+		      {"before_correction", &k.before_correction}});
+	}
+	auto &k = v.ksef;
+	auto &a = k.annotations;
+	each("ksef", {{"kind", &k.kind}, {"generated_at", &k.generated_at}, {"system_info", &k.system_info},
+	              {"issue_place", &k.issue_place}, {"buyer_jst", &k.buyer_jst}, {"buyer_vat_group", &k.buyer_vat_group},
+	              {"buyer_customer_number", &k.buyer_customer_number}, {"buyer_id", &k.buyer_id},
+	              {"seller_status", &k.seller_status}, {"seller_eori", &k.seller_eori}, {"buyer_eori", &k.buyer_eori},
+	              {"exchange_rate", &k.exchange_rate}, {"fiscal_receipt", &k.fiscal_receipt},
+	              {"related_parties", &k.related_parties}, {"excise_refund", &k.excise_refund}});
+	each("ksef.annotations", {{"cash_accounting", &a.cash_accounting}, {"self_billing", &a.self_billing},
+	                          {"reverse_charge", &a.reverse_charge}, {"split_payment", &a.split_payment},
+	                          {"triangular", &a.triangular}, {"new_transport", &a.new_transport},
+	                          {"margin_scheme", &a.margin_scheme}, {"exemption_basis_act", &a.exemption_basis_act},
+	                          {"exemption_basis_directive", &a.exemption_basis_directive},
+	                          {"exemption_basis_other", &a.exemption_basis_other}});
+	each("ksef.correction", {{"reason", &k.correction.reason}, {"type", &k.correction.type}, {"period", &k.correction.period}});
+	for (size_t i = 0; i < k.advance.invoices.size(); i++) {
+		auto &r = k.advance.invoices[i];
+		each(Idx("ksef.advance.invoices", i), {{"number", &r.number}, {"ksef_number", &r.ksef_number}});
+	}
+	for (size_t i = 0; i < k.advance.partial.size(); i++) {
+		auto &z = k.advance.partial[i];
+		each(Idx("ksef.advance.partial", i), {{"date", &z.date}, {"amount", &z.amount}, {"exchange_rate", &z.exchange_rate}});
+	}
+	vat("ksef.advance.vat", k.advance.vat);
+	vat("ksef.remaining", k.remaining);
+	auto &p = k.payment;
+	each("ksef.payment", {{"paid", &p.paid}, {"paid_date", &p.paid_date}, {"link", &p.link}, {"ipksef", &p.ipksef},
+	                      {"discount_terms", &p.discount_terms}, {"discount_amount", &p.discount_amount}});
+	for (size_t i = 0; i < p.partial.size(); i++) {
+		auto &z = p.partial[i];
+		each(Idx("ksef.payment.partial", i), {{"amount", &z.amount}, {"date", &z.date}, {"means", &z.means}});
+	}
+	for (size_t i = 0; i < p.factor_accounts.size(); i++) {
+		auto &acc = p.factor_accounts[i];
+		each(Idx("ksef.payment.factor_accounts", i),
+		     {{"iban", &acc.iban}, {"account_number", &acc.account_number}, {"bic", &acc.bic}, {"name", &acc.name}});
+	}
+	for (auto *list : {&k.settlement.charges, &k.settlement.deductions}) {
+		auto at = list == &k.settlement.charges ? "ksef.settlement.charges" : "ksef.settlement.deductions";
+		for (size_t i = 0; i < list->size(); i++) {
+			auto &e = (*list)[i];
+			each(Idx(at, i), {{"amount", &e.amount}, {"reason", &e.reason}});
+		}
+	}
+	for (size_t i = 0; i < k.vat_pln.size(); i++) {
+		auto &b = k.vat_pln[i];
+		each(Idx("ksef.vat_pln", i), {{"category", &b.category}, {"rate", &b.rate}, {"tax", &b.tax}});
+	}
+}
+
 void VisitStrings(Invoice &v, const std::function<void(const std::string &, std::string &)> &f) {
 	f("envelope.sender.scheme", v.envelope.sender.scheme);
 	f("envelope.sender.id", v.envelope.sender.id);
@@ -211,6 +291,7 @@ void VisitStrings(Invoice &v, const std::function<void(const std::string &, std:
 			f(at + "." + x.first, *x.second);
 		}
 	}
+	VisitKsef(v, f);
 }
 
 // ---- absent list entries (a LEFT JOIN phantom line, an all-NULL struct) -------------------------------------------
@@ -730,7 +811,8 @@ void SetSpecification(Invoice &v, const WriteRequest &r, Problems &pr) {
 		break;
 	case WriteFormat::Edifact:
 	case WriteFormat::X12:
-		break; // no specification identifier in EDI: routing metadata, reported by the writer (decision 15)
+	case WriteFormat::Ksef:
+		break; // no specification identifier in EDI or KSeF: routing metadata, reported by the writer (decision 15)
 	}
 }
 
@@ -760,10 +842,12 @@ struct CompletionPolicy {
 	bool peppol;         // Peppol BIS's own rules
 	bool strict_amounts; // PEPPOL-EN16931-R040..R042 are fatal (Peppol and XRechnung), else a warning
 	bool untdid_reasons; // allowance and charge reasons are UNTDID 5189 / 7161; X12 has its own 1300 codes
+	bool ksef;           // KSeF FA(3) (ADR 0009): Polish units and classifications, free note keys, settlement entries
 
 	static CompletionPolicy For(const WriteRequest &r) {
 		CompletionPolicy p;
-		p.en16931 = !IsEdi(r.format);
+		p.ksef = r.format == WriteFormat::Ksef;
+		p.en16931 = !IsEdi(r.format) && !p.ksef;
 		p.xrechnung = r.format == WriteFormat::XRechnung;
 		p.peppol = r.format == WriteFormat::Peppol;
 		p.strict_amounts = p.xrechnung || p.peppol;
@@ -815,6 +899,8 @@ const char *FormatName(WriteFormat f) {
 		return "edifact";
 	case WriteFormat::X12:
 		return "x12";
+	case WriteFormat::Ksef:
+		return "ksef";
 	}
 	return "";
 }
@@ -854,8 +940,8 @@ WriteRequest ParseWriteRequest(const std::string &format, const std::string &syn
 		r.format = WriteFormat::Ubl;
 	} else if (format == "cii") {
 		r.format = WriteFormat::Cii;
-	} else if (format == "edifact" || format == "x12") {
-		r.format = format == "edifact" ? WriteFormat::Edifact : WriteFormat::X12;
+	} else if (format == "edifact" || format == "x12" || format == "ksef") {
+		r.format = format == "edifact" ? WriteFormat::Edifact : format == "x12" ? WriteFormat::X12 : WriteFormat::Ksef;
 		if (!syntax.empty()) {
 			usage("syntax is an option of format xrechnung only, not of " + format);
 		}
@@ -886,7 +972,7 @@ WriteRequest ParseWriteRequest(const std::string &format, const std::string &syn
 		r.syntax = WriteSyntax::Cii;
 		return r;
 	} else {
-		usage("unknown format '" + format + "'; the formats are xrechnung, peppol, ubl, cii, zugferd, edifact and x12");
+		usage("unknown format '" + format + "'; the formats are xrechnung, peppol, ubl, cii, zugferd, edifact, x12 and ksef");
 	}
 	if (!profile.empty()) {
 		usage("profile is an option of format zugferd only, not of " + format);
@@ -953,6 +1039,8 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			Number(s, at, TermOf(at), Num::Percent, pr);
 		} else if (has("price.net") || has("price.gross") || has("price.discount")) {
 			Number(s, at, TermOf(at), Num::Price, pr);
+		} else if (has("discount_amount")) {
+			// KSeF Skonto/WysokoscSkonta: text as written ("2%")
 		} else if (has("totals.") || ends("amount") || ends("base_amount") || ends(".taxable") || ends(".tax")) {
 			Number(s, at, TermOf(at), Num::Amount, pr);
 		}
@@ -982,7 +1070,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		pr.Add("write.value", "tax_point_code", "tax_point_date (BT-7) and tax_point_code (BT-8) exclude each other (BR-CO-03); keep one");
 	}
 	Code(v.invoiced_object.scheme, CodeList::ReferenceScheme, "invoiced_object.scheme", "invoiced object scheme (BT-18-1)", pr);
-	for (size_t i = 0; i < v.notes.size(); i++) {
+	for (size_t i = 0; !policy.ksef && i < v.notes.size(); i++) { // KSeF: DodatkowyOpis/Klucz is free text
 		Code(v.notes[i].subject_code, CodeList::NoteSubject, Idx("notes", i) + ".subject_code", "note subject (BT-21)", pr);
 	}
 	for (size_t i = 0; i < v.preceding_invoices.size(); i++) {
@@ -1075,7 +1163,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		}
 	}
 	if (!v.buyer.empty()) {
-		if (v.buyer.name.empty()) {
+		if (v.buyer.name.empty() && !policy.ksef) { // FA(3) Podmiot2/DaneIdentyfikacyjne/Nazwa is optional
 			pr.Missing("buyer.name", "the buyer has no name (BT-44, BR-07)");
 		}
 		if (policy.en16931 && v.buyer.address.country.empty()) {
@@ -1205,15 +1293,19 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 	for (size_t i = 0; i < v.lines.size(); i++) {
 		auto &l = v.lines[i];
 		auto at = Idx("lines", i);
-		// a sub-line may be a group with only its amount (XRechnung extension); EN 16931 lines need all of these
-		if (l.quantity.empty() && !sub_line[i]) {
+		// a sub-line may be a group with only its amount (XRechnung extension), a KSeF line (FaWiersz) only its P_11;
+		// EN 16931 lines need all of these
+		const bool bare = sub_line[i] || policy.ksef;
+		if (l.quantity.empty() && !bare) {
 			pr.Missing(at + ".quantity", "a line needs its quantity (BT-129, BR-22)");
 		}
 		if (policy.en16931 && l.unit.empty() && !sub_line[i]) { // the extension samples have sub-lines without a unit
 			pr.Missing(at + ".unit", "a line needs its unit (BT-130, BR-23); pieces are H87 or C62, hours HUR");
 		}
-		Code(l.unit, CodeList::Unit, at + ".unit", "unit (BT-130)", pr);
-		Code(l.price.base_unit, CodeList::Unit, at + ".price.base_unit", "unit of the price base quantity (BT-150)", pr);
+		if (!policy.ksef) { // KSeF: P_8A is the unit as text ("szt.", "kpl.")
+			Code(l.unit, CodeList::Unit, at + ".unit", "unit (BT-130)", pr);
+			Code(l.price.base_unit, CodeList::Unit, at + ".price.base_unit", "unit of the price base quantity (BT-150)", pr);
+		}
 		if (!l.price.base_unit.empty() && !l.unit.empty() && l.price.base_unit != l.unit) {
 			pr.Add("write.value", at + ".price.base_unit", "the price's unit differs from the line's unit (PEPPOL-EN16931-R130)");
 		}
@@ -1229,13 +1321,16 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		}
 		for (size_t k = 0; k < l.item.classifications.size(); k++) {
 			auto c = Idx(at + ".item.classifications", k);
-			Code(l.item.classifications[k].scheme, CodeList::ItemClassification, c + ".scheme", "classification scheme (BT-158-1)", pr);
+			if (!policy.ksef) { // KSeF: PKWiU, CN, PKOB
+				Code(l.item.classifications[k].scheme, CodeList::ItemClassification, c + ".scheme",
+				     "classification scheme (BT-158-1)", pr);
+			}
 			if (l.item.classifications[k].scheme.empty()) {
 				pr.Missing(c + ".scheme", "a classification needs its scheme (BR-65)");
 			}
 		}
 		Code(l.invoiced_object.scheme, CodeList::ReferenceScheme, at + ".invoiced_object.scheme", "object scheme (BT-128-1)", pr);
-		for (size_t k = 0; k < l.notes.size(); k++) {
+		for (size_t k = 0; !policy.ksef && k < l.notes.size(); k++) {
 			Code(l.notes[k].subject_code, CodeList::NoteSubject, Idx(at + ".notes", k) + ".subject_code", "note subject", pr);
 		}
 		if (!l.period_start.empty() && !l.period_end.empty() && l.period_end < l.period_start) {
@@ -1251,7 +1346,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 				                                             net.ToString() + " (PEPPOL-EN16931-R046)");
 			}
 		}
-		if (l.price.net.empty() && !sub_line[i]) {
+		if (l.price.net.empty() && !bare) {
 			pr.Missing(at + ".price.net", "a line needs its net price (BT-146, BR-26): write {'net': price}");
 		} else if (Dec(l.price.net).IsNegative()) {
 			pr.Add("write.value", at + ".price.net", "a price cannot be negative (BR-27); make the quantity negative instead");
@@ -1320,8 +1415,9 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 				       Dec("0.02"), policy.peppol ? Severity::Error : Severity::Warning);
 			}
 		}
-		if (l.net_amount.empty() && sub_line[i] && (l.quantity.empty() || l.price.net.empty())) {
-			pr.Missing(at + ".net_amount", "a sub-line without quantity and price needs its net amount (BT-131)");
+		if (l.net_amount.empty() && bare && (l.quantity.empty() || l.price.net.empty())) {
+			pr.Missing(at + ".net_amount", std::string(sub_line[i] ? "a sub-line" : "a line") +
+			                                   " without quantity and price needs its net amount (BT-131)");
 		}
 		if (l.parent_line_id.empty() && !l.net_amount.empty()) {
 			line_sum = line_sum + Dec(l.net_amount);
@@ -1377,7 +1473,9 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			add(a.vat_category, a.vat_rate, a.is_charge ? Dec(a.amount) : -Dec(a.amount));
 		}
 	}
-	if (!pr.HasErrors()) {
+	// KSeF: an advance invoice (ZAL) may have no lines; its buckets are the given breakdown, as written
+	const bool given_breakdown = policy.ksef && v.lines.empty() && v.allowances_charges.empty();
+	if (!pr.HasErrors() && !given_breakdown) {
 		for (size_t i = 0; i < v.vat_breakdown.size(); i++) {
 			auto &b = v.vat_breakdown[i];
 			auto at = Idx("vat_breakdown", i);
@@ -1411,6 +1509,9 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		auto at = Idx("vat_breakdown", i);
 		auto it = groups.find(RateKey(b.category, b.rate));
 		if (it == groups.end()) {
+			if (given_breakdown) { // a KSeF advance invoice: its buckets as written
+				tax_sum = tax_sum + Dec(b.tax);
+			}
 			continue;
 		}
 		Settle(b.taxable, it->second.taxable, at + ".taxable", "the taxable amount of VAT " + b.category,
@@ -1460,13 +1561,36 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 	                                        [](const AllowanceCharge &a) { return a.is_charge; })) {
 		t.charges.clear();
 	}
-	Settle(t.tax_exclusive, Dec(t.line_net) - allowances + charges, "totals.tax_exclusive", "the total without VAT (BT-109)",
-	       "lines − allowances + charges", pr);
+	Decimal given_taxable;
+	for (auto &b : v.vat_breakdown) {
+		given_taxable = given_taxable + Dec(b.taxable);
+	}
+	if (given_breakdown) {
+		Settle(t.tax_exclusive, given_taxable, "totals.tax_exclusive", "the total without VAT (BT-109)",
+		       "adding the VAT breakdown (an advance invoice without lines)", pr);
+	} else {
+		Settle(t.tax_exclusive, Dec(t.line_net) - allowances + charges, "totals.tax_exclusive",
+		       "the total without VAT (BT-109)", "lines − allowances + charges", pr);
+	}
 	Settle(t.tax, tax_sum, "totals.tax", "the VAT total (BT-110)", "adding the VAT breakdown", pr);
 	Settle(t.tax_inclusive, Dec(t.tax_exclusive) + Dec(t.tax), "totals.tax_inclusive", "the total with VAT (BT-112)",
 	       "total without VAT + VAT", pr);
-	Settle(t.payable, Dec(t.tax_inclusive) - Dec(t.prepaid) + Dec(t.rounding), "totals.payable", "the amount due (BT-115)",
-	       "total with VAT − prepaid + rounding", pr);
+	// KSeF: Rozliczenie's other charges and deductions change the amount due (FA(3) DoZaplaty = P_15 + Obciazenia -
+	// Odliczenia); the prepaid amount is one of the Odliczenia
+	Decimal settlement;
+	if (policy.ksef) {
+		for (auto &c : v.ksef.settlement.charges) {
+			settlement = settlement + Dec(c.amount);
+		}
+		for (auto &d : v.ksef.settlement.deductions) {
+			settlement = settlement - Dec(d.amount);
+		}
+	}
+	Settle(t.payable, Dec(t.tax_inclusive) - Dec(t.prepaid) + Dec(t.rounding) + settlement, "totals.payable",
+	       "the amount due (BT-115)",
+	       policy.ksef ? "total with VAT − prepaid + rounding + ksef.settlement charges − deductions"
+	                   : "total with VAT − prepaid + rounding",
+	       pr);
 	if (!v.tax_currency.empty() && t.tax_in_tax_currency.empty()) {
 		pr.Missing("totals.tax_in_tax_currency", "with a tax currency the VAT total in that currency is needed (BT-111, BR-53); "
 		                                         "it cannot be computed, there is no exchange rate");
