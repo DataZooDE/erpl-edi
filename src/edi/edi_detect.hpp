@@ -31,7 +31,8 @@ struct Detection {
 	// The CII/UBL guideline or customization id as found (BT-24), "" if none.
 	std::string specification_id;
 	// The root element of an XML document as "{namespace-uri}LocalName", or "LocalName" without a
-	// namespace; bounded (at most ~100 characters, printable ASCII). "" for non-XML input.
+	// namespace; bounded (at most ~100 characters, printable ASCII). EDI: the message type (INVOIC, 810). "" for PDF
+	// and unknown input.
 	std::string root;
 };
 

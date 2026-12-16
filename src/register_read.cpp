@@ -36,7 +36,8 @@ namespace {
 enum class Col { Filename, DocumentIndex, Status, Format, Syntax, Container, Version, Profile, Class, SpecificationId,
 	             Document, Raw, Warnings, Error, InvoiceField };
 
-const char *const FORMATS[] = {"auto", "zugferd", "xrechnung", "peppol", "order-x", "ksef", "cii", "ubl", nullptr};
+const char *const FORMATS[] = {"auto", "zugferd", "xrechnung", "peppol", "order-x", "ksef",
+                               "cii",  "ubl",     "edifact",   "x12",    nullptr};
 
 constexpr idx_t DEFAULT_MAXIMUM_OBJECT_SIZE = 16 * 1024 * 1024;
 //! A chunk stops taking new files once its files read and its rows keep this many bytes (memory is bounded by
@@ -71,7 +72,7 @@ struct ReadGlobalState : public GlobalTableFunctionState {
 struct ReadRow {
 	string filename;
 	bool failed = false;
-	int64_t document_index = 0;
+	int64_t document_index = -1; // -1: the file failed as a whole (NULL); a failed EDI message keeps its index
 	edi::Detection detection;
 	string status;
 	Value invoice; // read_invoice: the edi_invoice struct (NULL when not an invoice)
@@ -293,7 +294,18 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 		auto docs = edi::ParseDocuments(edi::ByteView(bytes), ctx, options);
 		int64_t index = 0;
 		vector<ReadRow> parsed;
+		// format := 'edifact' / 'x12' filters the messages of an EDI file (ADR 0006, decision 9); a file without one
+		// matching message fails like any other format mismatch. document_index stays the position in the file.
+		bool filter_messages = (bind.format == "edifact" || bind.format == "x12") && !docs.empty() &&
+		                       docs[0].detection.container == "edi" &&
+		                       std::any_of(docs.begin(), docs.end(), [&](const edi::ParsedDocument &d) {
+			                       return FormatMatches(bind.format, d.detection);
+		                       });
 		for (auto &doc : docs) {
+			if (filter_messages && !FormatMatches(bind.format, doc.detection)) {
+				index++;
+				continue;
+			}
 			if (!FormatMatches(bind.format, doc.detection)) {
 				edi::Diagnostic d;
 				d.kind = edi::DiagKind::Parse;
@@ -304,6 +316,27 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 				d.message = "format := '" + bind.format + "' was requested, but the file holds " + found +
 				            "; format := insists on a format, to filter use WHERE format = '" + bind.format + "'";
 				throw edi::EdiError(std::move(d));
+			}
+			if (doc.failed) { // one EDI message (ADR 0006, decision 6): the others of the file are still read
+				if (!bind.ignore_errors) {
+					auto where = doc.error.location.empty() ? "" : " at " + doc.error.location;
+					throw InvalidInputException("%s: %s: message %d: %s [%s]%s (use ignore_errors := true to get an "
+					                            "error row instead)",
+					                            bind.caller, path, index, doc.error.message, doc.error.rule, where);
+				}
+				ReadRow row;
+				row.filename = path;
+				row.failed = true;
+				row.status = "error";
+				row.document_index = index++;
+				row.detection = std::move(doc.detection);
+				row.warnings = std::move(doc.warnings);
+				row.error = std::move(doc.error);
+				if (bind.invoice) {
+					row.invoice = Value(bind.invoice_type);
+				}
+				parsed.push_back(std::move(row));
+				continue;
 			}
 			ReadRow row;
 			row.filename = path;
@@ -443,7 +476,7 @@ void ReadFunction(ClientContext &context, TableFunctionInput &input, DataChunk &
 				v = Value(ValidUtf8(row.filename));
 				break;
 			case Col::DocumentIndex:
-				v = row.failed ? Value(LogicalType::BIGINT) : Value::BIGINT(row.document_index);
+				v = row.document_index < 0 ? Value(LogicalType::BIGINT) : Value::BIGINT(row.document_index);
 				break;
 			case Col::Status:
 				v = Value(row.status);

@@ -27,3 +27,10 @@ edi_complete	core source file name (src/edi/edi_complete.*)
 edi_decimal	core source file name (src/edi/edi_decimal.*)
 edi_write	core source file name (src/edi/edi_write.*)
 edi_codelists_gen	generated core source file (src/edi/edi_codelists_gen.cpp)
+edi_groups	core source file name (src/edi/edi_groups.*)
+document_class	a field of Detection (src/edi/edi_detect.hpp); the SQL column is class
+edi_edge	committed test data folder (test/data/edi_edge)
+edi_segment	part of the rule id limit.edi_segment
+edi_elements	part of the rule id limit.edi_elements
+edi_components	part of the rule id limit.edi_components
+edi_repetitions	part of the rule id limit.edi_repetitions

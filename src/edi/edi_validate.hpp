@@ -13,8 +13,8 @@
 namespace edi {
 
 struct ValidationRow {
-	std::string kind;     // "xsd", "syntax" (unreadable XML/PDF/unknown), "limit", "pdf"
-	std::string severity; // "error"
+	std::string kind;     // "xsd", "syntax" (unreadable XML/PDF/unknown), "limit", "pdf", "edi-syntax"
+	std::string severity; // "error"; EDI quirks read through: "warning"; not checked: "info"
 	std::string location; // XPath, or the parser's location
 	std::string rule;     // "xsd.*", or the parse rule ("xml.malformed", "limit.nodes", ...)
 	std::string message;
@@ -22,7 +22,8 @@ struct ValidationRow {
 
 struct DocumentValidation {
 	size_t document_index = 0;
-	bool file_level = false; // the file could not be read at all: no document, document_index is NULL in SQL
+	bool file_level = false; // a row without a document (document_index NULL in SQL): the file could not be read,
+	                         // or an EDI interchange's own findings (UNZ/IEA counts, charset), once per interchange
 	std::string schema; // schema id used, "" if none applied
 	std::vector<ValidationRow> rows;
 };

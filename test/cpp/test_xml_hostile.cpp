@@ -2,6 +2,7 @@
 // DOM-before-limits, UTF-8 and bounded diagnostics. Expected values come from how
 // each input is constructed, not from parser output.
 #include "catch.hpp"
+#include "test_timing.hpp"
 #include "edi_core.hpp"
 #include "edi_document.hpp"
 #include "edi_xml.hpp"
@@ -15,6 +16,8 @@
 using namespace edi;
 
 namespace {
+using edi_test::Budget;
+using edi_test::Seconds;
 
 std::string Slurp(const std::string &path) {
 	std::ifstream f(path, std::ios::binary);
@@ -45,9 +48,6 @@ std::string RootWithDecls(int n) {
 	return s + "/>";
 }
 
-double Seconds(std::chrono::steady_clock::time_point t0) {
-	return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-}
 
 } // namespace
 
@@ -63,7 +63,7 @@ TEST_CASE("namespace URIs are interned per document", "[xml][hostile][ns]") {
 	ParseContext ctx;
 	auto t0 = std::chrono::steady_clock::now();
 	auto doc = ParseXml(ByteView(xml), ctx);
-	CHECK(Seconds(t0) < 50.0);
+	CHECK(Seconds(t0) < Budget(50.0));
 	REQUIRE(doc.root.children.size() == 10000);
 	for (size_t i : {size_t(0), size_t(4999), size_t(9999)}) {
 		CHECK(doc.root.children[i].ns == uri);
@@ -150,7 +150,7 @@ TEST_CASE("many prefixes: lookup does not scan the chain", "[xml][hostile][ns]")
 	ParseContext ctx;
 	auto t0 = std::chrono::steady_clock::now();
 	auto doc = ParseXml(ByteView(xml), ctx);
-	CHECK(Seconds(t0) < 50.0);
+	CHECK(Seconds(t0) < Budget(50.0));
 	CHECK(doc.root.children.size() == 20000);
 	CHECK(doc.root.children[19999].ns == "urn:0");
 }
@@ -161,7 +161,7 @@ TEST_CASE("hostile fixtures: ns_flood and long_ns_uri", "[xml][hostile][ns]") {
 	ParseContext ctx;
 	auto t0 = std::chrono::steady_clock::now();
 	auto docs = ParseDocuments(ByteView(bytes), ctx, ParseOptions());
-	CHECK(Seconds(t0) < 50.0);
+	CHECK(Seconds(t0) < Budget(50.0));
 	CHECK(docs.size() == 1);
 	CHECK(docs[0].detection.syntax == "cii");
 }
@@ -178,7 +178,7 @@ TEST_CASE("markup is pre-counted: 5M+1 elements refused before the DOM", "[xml][
 	auto d = Refusal(xml);
 	CHECK(d.kind == DiagKind::Limit);
 	CHECK(d.rule == "limit.nodes");
-	CHECK(Seconds(t0) < 10.0); // hang guard only: the guarantee is limit.nodes above (a built DOM of 5M nodes would be ~1 GB)
+	CHECK(Seconds(t0) < Budget(10.0)); // hang guard only: the guarantee is limit.nodes above (a built DOM of 5M nodes would be ~1 GB)
 }
 
 TEST_CASE("pre-count does not refuse a document exactly at the limit", "[xml][limits]") {

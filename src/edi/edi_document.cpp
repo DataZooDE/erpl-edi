@@ -1,4 +1,8 @@
 #include "edi_document.hpp"
+#include "edi_groups.hpp"
+#include "edi_structure.hpp"
+#include "edi_tokenise.hpp"
+#include "edi_segments.hpp"
 
 #include "edi_map.hpp"
 #include "edi_pdf.hpp"
@@ -212,6 +216,103 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 	return out;
 }
 
+//! The canonical class of an EDI message type (UNH 0065 / ST01); "" for types without one.
+std::string EdiClass(const std::string &type) {
+	static const std::pair<const char *, const char *> CLASSES[] = {
+	    {"INVOIC", "invoice"},          {"810", "invoice"},           {"ORDERS", "order"},
+	    {"850", "order"},               {"ORDRSP", "order_response"}, {"855", "order_response"},
+	    {"ORDCHG", "order_change"},     {"860", "order_change"},      {"DESADV", "despatch_advice"},
+	    {"856", "despatch_advice"},     {"RECADV", "receiving_advice"}, {"861", "receiving_advice"},
+	    {"DELFOR", "delivery_schedule"}, {"DELJIT", "delivery_schedule"}, {"830", "delivery_schedule"},
+	    {"862", "delivery_schedule"}};
+	for (auto &c : CLASSES) {
+		if (type == c.first) {
+			return c.second;
+		}
+	}
+	return std::string();
+}
+
+//! One row per message, across all interchanges (ADR 0006, decisions 6 and 8). Interchange warnings (UNZ count,
+//! charset) go on every message of that interchange: each row is read on its own.
+std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const ParseOptions &options) {
+	auto interchanges = ParseEdiInterchanges(bytes, ctx); // a file may hold EDIFACT and X12 interchanges
+	std::vector<ParsedDocument> docs;
+	std::vector<Diagnostic> orphans; // findings of interchanges without a message
+	for (auto &ic : interchanges) {
+		bool x12 = ic.syntax == EdiSyntax::X12;
+		if (ic.messages.empty()) {
+			orphans.insert(orphans.end(), ic.warnings.begin(), ic.warnings.end());
+			continue;
+		}
+		for (auto &m : ic.messages) {
+			ParsedDocument doc;
+			doc.envelope_warnings = ic.warnings.size();
+			doc.first_of_interchange = &m == &ic.messages.front();
+			auto &d = doc.detection;
+			d.format = d.syntax = x12 ? "x12" : "edifact";
+			d.container = "edi";
+			d.version = m.version;
+			d.profile = m.association;
+			d.document_class = EdiClass(m.type);
+			d.root = m.type; // the message type (INVOIC, 810): what the root element is for XML
+			doc.warnings = ic.warnings;
+			doc.warnings.insert(doc.warnings.end(), m.warnings.begin(), m.warnings.end());
+			if (doc.first_of_interchange) {
+				doc.orphan_envelope_warnings = std::move(orphans);
+				orphans.clear();
+			}
+			if (!m.failed) { // its own capped list, like the mapper's: envelope noise must not crowd out a structure error
+				std::vector<Diagnostic> structure;
+				CheckEdiStructure(m, structure);
+				doc.warnings.insert(doc.warnings.end(), structure.begin(), structure.end());
+			}
+			if (m.failed) {
+				doc.failed = true;
+				doc.error = m.error;
+				docs.push_back(std::move(doc));
+				continue;
+			}
+			if (options.include_raw) {
+				doc.raw_json = EdiRawJson(ic, m);
+			}
+			if (options.map && d.document_class == "invoice") {
+				std::vector<Diagnostic> mapped; // its own capped list: tokeniser noise must not crowd out mapping findings
+				doc.invoice = std::make_shared<const Invoice>(x12 ? MapX12Invoice(ic, m, mapped)
+				                                                  : MapEdifactInvoic(ic, m, mapped));
+				doc.warnings.insert(doc.warnings.end(), mapped.begin(), mapped.end());
+				if (options.document_json) {
+					doc.document_json = InvoiceToJson(*doc.invoice);
+				}
+			} else if (options.map) {
+				Diagnostic w;
+				w.kind = DiagKind::Mapping;
+				w.severity = Severity::Info;
+				w.rule = "map.not_yet";
+				w.message = "no mapping for " + std::string(x12 ? "X12 " : "EDIFACT ") + m.type +
+				            (d.document_class.empty() ? std::string() : " (" + d.document_class + ")") +
+				            " yet; its segments are in the raw column and in edi_segments()";
+				doc.warnings.push_back(std::move(w));
+			}
+			docs.push_back(std::move(doc));
+		}
+	}
+	if (!docs.empty() && !orphans.empty()) { // empty interchanges after the last message
+		auto &last = docs.back().orphan_envelope_warnings;
+		last.insert(last.end(), orphans.begin(), orphans.end());
+	}
+	if (docs.empty()) { // an envelope without a message (UNB..UNZ, ISA..IEA): nothing to read
+		Diagnostic e;
+		e.kind = DiagKind::EdiSyntax;
+		e.rule = "edi.syntax.no_message";
+		bool x12 = !interchanges.empty() && interchanges.front().syntax == EdiSyntax::X12;
+		e.message = std::string("the ") + (x12 ? "X12 interchange has no transaction set (ST..SE)"
+		                                       : "EDIFACT interchange has no message (UNH..UNT)");
+		throw EdiError(std::move(e));
+	}
+	return docs;
+}
+
 } // namespace
 
 bool IsEinvoiceAttachmentName(const std::string &name) {
@@ -399,6 +500,9 @@ std::vector<ParsedDocument> ParseDocuments(ByteView bytes, ParseContext &ctx, co
 		}
 		docs.push_back(std::move(doc));
 		return docs;
+	}
+	if (LooksLikeEdifact(bytes) || LooksLikeX12(bytes)) {
+		return FromEdi(bytes, ctx, options);
 	}
 	if (LooksLikeXml(bytes) && !HtmlStart(bytes)) {
 		docs.push_back(FromXml(ParseXml(bytes, ctx), options, ctx));

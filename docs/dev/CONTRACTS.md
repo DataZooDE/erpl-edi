@@ -30,6 +30,10 @@ Every limit, its value and whether SQL can change it:
 | `limit.namespaces` | namespace declarations in scope on one element chain | 256 (`kMaxNamespaceDecls`) | no |
 | `limit.attachments` | PDF embedded files (filespecs with `/EF`) | 64 | no |
 | `limit.work` | PDF bytes scanned (strings, names, comments, failed parses) | 64 MiB + 4 × input | no |
+| `limit.edi_elements` | data elements in one EDIFACT segment, checked before allocating (X12: 999, as `limit.edi_segment`) | 99 | no |
+| `limit.edi_components` | components in one EDIFACT element | 99 | no |
+| `limit.edi_repetitions` | repetitions of one EDIFACT element | 999 | no |
+| `limit.edi_segment` | bytes in one EDI segment; X12 element, component and repetition caps | 1 MiB | no |
 | `limit.memory` | an allocation failed while parsing (safety net) | — | DuckDB `memory_limit` |
 | `limit.cancelled` | the query was interrupted; surfaces as DuckDB's interrupt, never a row | — | — |
 
@@ -66,6 +70,12 @@ the fetched XSDs (`make xsd_diff` checks it and compares every corpus file with 
 - `raw` is a grouped view of it (`edi_raw.hpp`), cast to VARIANT in SQL. Original bytes
   are kept only where signatures and byte round trips need them.
 - DOCTYPE is refused. pugixml never expands entities beyond the five predefined ones.
+- EDIFACT and X12 (ADR 0006) are tokenised into `EdiInterchange` / `EdiMessage` (`edi_segments.hpp`): one decoded
+  text buffer per message with flat value spans, read only through `EdiSegmentRef::Get(element, component,
+  repetition)`. Mappers and validation share one group tree (`edi_groups.hpp`). `raw` for EDI is
+  `{"envelope": [...], "segments": [{"tag", "elements"}]}`, elements as element → repetition → component.
+  Values are text as written; numbers are converted only where the mapper expects one (`EdiNumber`,
+  `ImpliedDecimal`).
 
 ## 4. Errors
 
@@ -81,7 +91,8 @@ The SQL surface has two shapes, nothing else:
   input, conversion, I/O, interrupt or out-of-memory errors, nor to any message with a dotted rule.
 - **Row**: `error` (read_*) is STRUCT(kind, severity, rule, location, message), the same shape as an
   element of `warnings`; `validate_document` has the same fields as columns. A file-level row has a
-  NULL `document_index`.
+  NULL `document_index`. An EDI message that cannot be read (`ParsedDocument::failed`) is an error row that
+  keeps its `document_index`; the file's other messages are rows of their own.
 
 `status` (read_*) is derived, in this order: `error` (the file failed) → `unrecognised` (no
 document class) → `not_an_invoice` (read_invoice, another class) → `unmapped` (no canonical model)

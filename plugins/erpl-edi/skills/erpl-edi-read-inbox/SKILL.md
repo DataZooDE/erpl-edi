@@ -1,12 +1,13 @@
 ---
 name: erpl-edi-read-inbox
 description: >
-  Read a folder of e-invoices (ZUGFeRD/Factur-X PDFs, XRechnung CII or UBL, Peppol BIS Billing 3) into
-  DuckDB with the erpl_edi extension: one typed row per file in the EN 16931 model with a status, format
+  Read a folder of e-invoices (ZUGFeRD/Factur-X PDFs, XRechnung CII or UBL, Peppol BIS Billing 3, EDIFACT
+  INVOIC, X12 810) into DuckDB with the erpl_edi extension: one typed row per invoice in the EN 16931 model
+  with a status, format
   and profile detection, line items, totals checks, error rows for files that do not read, a scheduled
   inbox job, and the raw source tree for fields outside the model. Use when the user wants to load,
   inspect, reconcile or export supplier invoices, build a daily inbox job, asks what format or profile an
-  e-invoice file is, or why an e-invoice will not read.
+  e-invoice file is, why an e-invoice will not read, or what is in an EDIFACT or X12 file.
 ---
 
 # Read an e-invoice inbox with erpl_edi
@@ -26,6 +27,7 @@ LOAD erpl_edi;
 | Invoices as typed rows: number, dates, parties, totals, lines | `read_invoice(files)` |
 | Any document, with what was detected, the canonical document and the raw tree as VARIANT | `read_document(files)` |
 | Bytes that are not files (BLOB columns, mail attachments) | `document_detect(content)`, `document_parse(content)`, `pdf_attachments(content)` |
+| EDIFACT or X12 segments as rows, for values the model has no column for | `edi_segments(files)` |
 | Which field holds what (path, type, EN 16931 terms, description) | `erpl_edi_model()`; search it before guessing a field name: `WHERE description ILIKE '%delivery note%'` |
 
 `files` takes a path, a glob or a list of paths; local files, `s3://` and `https://` all work. The format
@@ -92,14 +94,16 @@ The daily job: every file a row, nothing fails the job, then book `ok`, review `
 
 ```sql
 CREATE OR REPLACE TABLE inbox_run AS
-SELECT filename, status, format, number, issue_date, seller.name AS seller, totals.payable, warnings, error
+SELECT filename, document_index, status, format, number, issue_date, seller.name AS seller, totals.payable,
+       warnings, error
 FROM read_invoice('test/data/committed/kosit/**', ignore_errors := true, allow_empty := true);
 
 SELECT status, count(*) FROM inbox_run GROUP BY ALL ORDER BY ALL;
 ```
 
 `status = 'ok'` means read, not approved. Before booking, check per invoice (guide 01 §6 has the query):
-no `validate_document` finding with `severity = 'error'` (join on `filename`); lines, VAT and payable add
+no `validate_document` finding with `severity = 'error'` (join on `filename` and `document_index`, and hold every
+invoice of a file that has an error row with a NULL `document_index`: the file or an EDI envelope is broken); lines, VAT and payable add
 up (`payable = tax_inclusive - prepaid + rounding`); and no duplicate (same `coalesce(seller.vat_id,
 seller.name)`, `number`, `currency`: the same invoice often arrives as PDF and XML). A NULL check holds
 the invoice. Credit notes (`type_code` 381 and other credit codes) carry positive amounts: negate them
@@ -111,6 +115,35 @@ For a nightly job that reads only new files: `SET VARIABLE new_files = (SELECT l
 WHERE file NOT IN (SELECT filename FROM ingested))`, then `INSERT INTO ingested BY NAME SELECT * FROM
 read_invoice(getvariable('new_files'), ignore_errors := true, allow_empty := true)`; a NULL list with
 `allow_empty` reads nothing.
+
+## EDIFACT and X12
+
+`read_invoice` gives one row per message, so an EDI file with three invoices gives three rows (`document_index` 0,
+1, 2). A file may mix EDIFACT and X12; `format := 'x12'` keeps one syntax. INVOIC and 810 map into the same
+columns as XML; other messages are `not_an_invoice` in `read_invoice` (`unmapped` in `read_document`). Stated totals
+are kept and checked: a mismatch gives `map.totals`, a check that could not be made the info `map.totals_unchecked`.
+A message cut off before UNT/SE, or over a limit, is an error row that keeps its `document_index`, and the file's
+other messages are still read. An X12 810 without `CUR` is in USD (info `map.assumed`).
+
+```sql
+SELECT document_index, number, totals.payable, status,
+       [w.rule FOR w IN warnings] AS rules
+FROM read_invoice('test/data/committed/staedi/simple810.edi')
+ORDER BY document_index;
+```
+
+A value the model leaves out (reported as `map.not_carried`) is in `edi_segments()`. `elements` is element →
+repetition → component, 1-based in SQL:
+
+```sql
+SELECT tag, elements[1][1][1] AS qualifier, elements[1][1][2] AS value
+FROM edi_segments('test/data/committed/staedi/invoic_d97b.edi')
+WHERE tag = 'MOA';
+```
+
+`validate_document` on an EDI file reports envelope problems (`kind = 'edi-syntax'`): wrong counts and references
+are errors that a partner's translator would reject. Guide 06 (docs/guides/06-edi.md) has the mapping table and
+every partner quirk.
 
 ## Fields outside the model: `raw`
 

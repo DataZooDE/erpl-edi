@@ -147,6 +147,9 @@ void ParseJsonFun(DataChunk &args, ExpressionState &state, Vector &result) {
 			opt.include_raw = false;
 			auto docs = edi::ParseDocuments(edi::ByteView(bytes), ctx, opt);
 			auto &doc = docs.at(0);
+			if (doc.failed) { // the first message of an EDI file cannot be read
+				throw edi::EdiError(doc.error);
+			}
 			if (doc.document_json.empty()) {
 				auto &d = doc.detection;
 				if (d.format == "none") {

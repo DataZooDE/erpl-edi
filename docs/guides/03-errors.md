@@ -17,7 +17,7 @@ releases, rules stay.
 
 | Field | Content |
 |---|---|
-| `kind` | `io`, `parse`, `pdf`, `limit`, `mapping` |
+| `kind` | `io`, `parse`, `pdf`, `limit`, `mapping`, `edi-syntax`, `edi-structure` |
 | `severity` | `error`, `warning`, `info` (`info` is a note, not a problem; it does not make `status` a warning) |
 | `rule` | the stable id, listed below |
 | `location` | where: an XPath (`/rsm:CrossIndustryInvoice/…`), a column path (`totals.payable`, `lines[3].price.net`) or a PDF position (`pdf:obj 12`, `pdf:attachment factur-x.xml`) |
@@ -114,12 +114,12 @@ error row (`limit.cancelled` is the core's internal name for it).
 |---|---|---|
 | `map.missing` | the invoice has no number, issue date, currency or amount due (the core fields needed to book it); the `location` names the column | ask the sender; the row is `warning`, not `ok` |
 | `map.value` | a value does not fit its column (not a number, too many digits, an impossible date or a year outside 1900-2999, a CII date in another format than `102`); the column is NULL. One warning per value, `location` is the column. Also: more decimal places than the column has, rounded (trailing zeros such as `10.000000` are exact and give no warning) | the `location` names the column and the message the text found; fix the source, or read it from `raw` |
-| `map.repeated` | a value EN 16931 allows once (payment means code, payment reference, card, mandate, creditor identifier, tender, object of the invoice or a line …) occurs again with a different value; the first is kept, `location` is the XPath | check the others in `raw`; the sender's file breaks the standard |
+| `map.repeated` | a value EN 16931 allows once (payment means code, payment reference, card, mandate, creditor identifier, tender, object of the invoice or a line …) occurs again with a different value; the first is kept, `location` is the XPath (in EDI the segment, `segment 7 NAD+SU`; also a second party of one role. As info: an EDI summary `ALC` that repeats a header `ALC` and is counted once) | check the others in `raw`; the sender's file breaks the standard |
 | `map.due_date` | the payment terms name several dates (cash discount, instalments), and the first is in `due_date`; or the only dated term also grants a cash discount | read `payment.terms` before you schedule the payment |
 | `map.card_number` | the card number is not masked (more than ten plain digits, or characters that are not ASCII); `payment.card.masked_number` keeps the last four digits (`raw` still has the source text) | tell the sender: an invoice must not contain it |
 | `map.other_tax` | a tax that is not VAT, e.g. an excise duty. It is not in `vat_breakdown` or the VAT fields, because it must not look like VAT | read it from `raw`; check the totals by hand |
 | `map.base64` | an embedded attachment is not valid base64; its `content` is NULL | ask the sender |
-| `map.not_yet` | a format we detect but cannot map yet (ZUGFeRD 1.0, KSeF, orders); `status` is `unmapped`, the source tree is in `raw` | read the fields you need from `raw` |
+| `map.not_yet` | a format we detect but cannot map yet (ZUGFeRD 1.0, KSeF, orders); in `read_document` the `status` is `unmapped`, in `read_invoice` an order is `not_an_invoice`; the source tree is in `raw` | read the fields you need from `raw` |
 | `read.not_an_invoice` | `read_invoice` read a document that is not an invoice (a PDF without an e-invoice, an order) | nothing: it is in the inbox, but not an invoice |
 | `xml.encoding` | invalid bytes for the declared encoding were replaced by `�` (U+FFFD); or the file declares an encoding the reader does not decode (anything but UTF-8/16/32, ASCII, Latin-1 and Windows-1252), so it was read as UTF-8 | names may be garbled: ask the sender to fix the encoding declaration |
 | `pdf.damaged` | the PDF is truncated or damaged (or complete, with wrong cross-reference offsets: the message says which), but the embedded invoice was recovered | the invoice is complete; consider fetching the PDF again |
@@ -127,6 +127,42 @@ error row (`limit.cancelled` is the core's internal name for it).
 | `pdf.multiple_candidates` | the PDF carries more than one e-invoice attachment; the best-ranked one was read | `pdf_attachments()` lists them all |
 | `pdf.xmp_profile` | the PDF's XMP metadata names another profile than the XML | the XML wins; tell the sender their PDF metadata is inconsistent |
 | `pdf.hybrid_override` | a hybrid-reference PDF whose two cross-reference sections disagree; read as PDF 1.5 readers do | other readers may see a different file: treat with care |
+
+## EDIFACT and X12
+
+What the reader does with each case is in [06 EDIFACT and X12](06-edi.md#when-a-partners-file-is-not-quite-right).
+Warnings (`kind` `edi-syntax`; the message is read):
+
+| Rule | Means | What to do |
+|---|---|---|
+| `edi.syntax.count` | a UNT/SE, GE or UNZ/IEA count does not match what the file holds; also data after the last interchange | tell the partner; their translator counts wrong, and other receivers reject the file |
+| `edi.syntax.reference` | a UNT/SE, GE or UNZ/IEA control reference does not repeat its header | as for `count` |
+| `edi.syntax.charset_mismatch` | the bytes are UTF-8 although UNB declares another set (often UNOA with umlauts); read as UTF-8. Severity info on read (status stays `ok`), a warning in `validate_document` | nothing to do for reading; tell the partner to declare UNOW |
+| `edi.syntax.charset` | a character set that is not built in (UNOD..UNOK: read as ISO 8859-1), X12 bytes that are not UTF-8 (read as Windows-1252); a file error for UNOX | check names with accents in `raw` |
+| `edi.syntax.line_breaks` | line breaks inside segments (a file wrapped at a fixed width) were dropped | nothing; the values are complete |
+| `edi.syntax.no_envelope` | the file starts at UNH, without UNB: read with default separators | ask for the full interchange if you need sender and receiver |
+| `edi.syntax.group` | UNG names another message version than UNH; UNH wins | nothing |
+| `edi.syntax.separator` | X12 ISA11 equals another separator, so the file has no repetition separator | nothing |
+| `edi.syntax.structure` | a segment outside any message (between UNZ and UNB, or before UNH), once per tag | tell the partner |
+| `edi.structure.line_count` | X12 `CTT01` is not the number of line segments (810 `IT1`, 850/855 `PO1`, 856 `HL`, 830 `LIN`; kind `edi-structure`), also without mapping | tell the partner |
+| `edi.diagnostics_capped` | info: more than 99 findings for one message or interchange; the rest are not listed | look at the file with `edi_segments()` |
+| `edi.syntax.tag` | a segment tag outside a message is not 1-3 letters or digits | as above |
+| `map.not_carried` | a segment or qualifier the invoice model has no column for, once per tag and qualifier with a count | read it from `edi_segments()` or `raw` |
+| `map.totals` | the stated totals do not add up (lines vs line total, line total ± allowances, charges, tax vs total with tax, minus prepaid vs amount due); the stated values are kept | check the invoice before you pay it |
+| `map.totals_unchecked` | info: a totals check could not be made (a line or document allowance without an amount, a stated total or tax amount that is not a number) | check the totals by hand |
+| `map.assumed` | info: X12 810 without `CUR`; the amounts are taken as USD | nothing, unless the partner bills in another currency |
+
+An interchange's own findings (UNZ/IEA counts, charset) are on every message's row when reading, and one row with a
+NULL `document_index` in `validate_document`, where counts, references, tags, structure and line counts are errors.
+
+Error rows: `edi.syntax.truncated` (a message without UNT/SE: only that message), `edi.syntax.tag` inside a message
+(only that message), `edi.syntax.start` (not EDIFACT or X12, or no segment at all), `edi.syntax.separator` (a UNA or
+ISA that cannot be read), `edi.syntax.release` (a release character at the end of the file), `edi.syntax.charset`
+for UNOX, `edi.syntax.no_message` (an envelope without a message), and the limits `limit.edi_elements`,
+`limit.edi_components`, `limit.edi_repetitions`, `limit.edi_segment` (the same names for EDIFACT and X12; inside a
+message they fail only that message, in the envelope the file).
+
+`edi_segments()` on a file that is not EDIFACT or X12 fails with `edi.syntax.not_edi`.
 
 ## Structural validation (`validate_document` rows)
 

@@ -85,11 +85,12 @@ SELECT p.message LIKE '%4111%' FROM dirty_billing b, unnest(check_invoice(b, 'xr
 ----
 false
 
-# to_xrechnung fails with the first problems, invoice and field named, and the query that lists them all
+# to_xrechnung fails with the first problems, invoice and field named, and the query that lists them all. Which
+# invoices share the failing batch depends on the threads: several are grouped by kind before the examples.
 statement error
 SELECT to_xrechnung(b) FROM dirty_billing b;
 ----
-<REGEX>:[\s\S]*to_xrechnung: (an invoice|invoices) cannot be written as xrechnung:\n  invoice 'D0\d', [\s\S]*\[write\.[a-z_]+\][\s\S]*check_invoice\(b, 'xrechnung'\)[\s\S]*
+<REGEX>:[\s\S]*to_xrechnung: (an invoice|invoices) cannot be written as xrechnung:[\s\S]*\n  invoice 'D0\d', [\s\S]*\[write\.[a-z_]+\][\s\S]*check_invoice\(b, 'xrechnung'\)[\s\S]*
 
 # the good invoice: 3 x 10.00 = 30.00, VAT 19 % = 5.70, due 35.70
 statement ok
