@@ -90,8 +90,10 @@ COPY (SELECT * FROM billing) TO 'out/ksef' (FORMAT ksef,
 
 - Options: `drop`, `cash_accounting`, `self_billing`, `split_payment`, `triangular`, `prepared_at`
   (`DataWytworzeniaFa`; a TIMESTAMPTZ as is, a TIMESTAMP is session-local; written in UTC; default now),
-  `system_info` (default `erpl_edi <version>`), `allow_lossy`, `file_column`. `drop` with a path FA(3) can carry is a
-  binder error listing the valid paths. The KSeF options on another format are a binder error.
+  `system_info` (default `erpl_edi <version>`), `allow_lossy`, `file_column`. `drop` with a path FA(3) always carries is a
+  binder error listing the valid paths; one it carries in some cases (a KOR's `preceding_invoices`, an
+  `other_parties` role FA(3) has) is `write.usage` where the invoice writes it: remove it from the row instead.
+  `erpl_edi_model()` shows per field what FA(3) does (`ksef`) and its `drop` entry (`ksef_drop`). The KSeF options on another format are a binder error.
 - `to_ksef(b, drop := [...], cash_accounting := false, ...)` returns the XML; `check_invoice(b, 'ksef', drop := ...)`
   takes the same named options.
 - All or nothing: one bad invoice writes no file. Every file is checked against the FA(3) schema and read back first.
@@ -109,7 +111,9 @@ SELECT xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip
 - The secret: `pkcs12_path` (local) or `pkcs12_base64` with `password`, or `private_key` + `certificate` (PEM). Always
   `TEMPORARY` (a persistent secret stores the password in plain text). Never echo, log or put a key or password in
   a file you write; never paste one into a message. A literal password stays in DuckDB's query log while logging is on.
-- With two `ksef` secrets, name one: `secret := 'ksef_seal'`. The secret signs KSeF login requests only.
+- With two `ksef` secrets, name one: `secret := 'ksef_seal'`. The secret signs KSeF login requests only. It is
+  looked up each time a query runs; `pkcs12_path` is read once at `CREATE` (a replaced file changes nothing:
+  create the secret again). Sign right after asking for the challenge (it lives 10 minutes).
 - Anyone who can query the connection can sign with the secret: recommend a separate connection or process.
 - Errors end in `[xades.<code>]`: `key_invalid` (wrong password), `key_mismatch`, `key_too_small`,
   `root_not_allowed`, `bad_option` (a wrong NIP check digit, a challenge that is not 36 characters).
