@@ -12,7 +12,7 @@ require-env ERPL_EDI_REQUIRE_FIXTURES
 # UC1 <cbc:ID>101</cbc:ID>, OrderResponseCode CA, three OrderLines; UC2 101, CA, two; UC3 4552, RE, none;
 # UC4 4552, CA, one; UC5 101, AP, none
 query TTTTI
-SELECT parse_filename(filename), number, response_code, response, len(lines)
+SELECT parse_filename(filename), number, response_code, response, coalesce(len(lines), 0)
 FROM read_order_response('test/data/external/peppol-poacc/Order-response use cases/UC*_Order_response.xml')
 ORDER BY filename;
 ----

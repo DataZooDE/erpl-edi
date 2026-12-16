@@ -209,6 +209,184 @@ const FieldTable &DespatchLineFields() {
 	return t;
 }
 
+
+const FieldTable &LocationFields() {
+	static const FieldTable t = FieldsOf<Location>()
+	                                .Obj("id", &Location::id, SchemeIdFields(), "Identifier of the location, e.g. a GLN, with its scheme or qualifier")
+	                                .Str("name", &Location::name, "Name of the location")
+	                                .Obj("address", &Location::address, AddressFields(), "Postal address of the location")
+	                                .Build();
+	return t;
+}
+
+// The shared types of the invoice (decision 5): the same SQL type as in read_invoice (edi_types.cpp).
+const FieldTable &PriceFields() {
+	static const FieldTable t =
+	    FieldsOf<Price>()
+	        .Dec("net", &Price::net, "DECIMAL(28,10)", "Net price per base_quantity")
+	        .Dec("gross", &Price::gross, "DECIMAL(28,10)", "Gross price before the discount")
+	        .Dec("discount", &Price::discount, "DECIMAL(28,10)", "Price discount: gross minus net")
+	        .Dec("base_quantity", &Price::base_quantity, "DECIMAL(19,6)", "Quantity the price is for")
+	        .Str("base_unit", &Price::base_unit, "Unit of base_quantity")
+	        .Build();
+	return t;
+}
+
+const FieldTable &AllowanceChargeFields() {
+	static const FieldTable t =
+	    FieldsOf<AllowanceCharge>()
+	        .Bool("is_charge", [](const AllowanceCharge &a) { return std::string(a.is_charge ? "true" : "false"); }, "true for a charge, false for an allowance")
+	        .Dec("amount", &AllowanceCharge::amount, "DECIMAL(19,4)", "Amount")
+	        .Dec("base_amount", &AllowanceCharge::base_amount, "DECIMAL(19,4)", "Amount the percent applies to")
+	        .Dec("percent", &AllowanceCharge::percent, "DECIMAL(18,6)", "Percent of base_amount")
+	        .Str("reason", &AllowanceCharge::reason, "Reason as text")
+	        .Str("reason_code", &AllowanceCharge::reason_code, "Reason code: UNTDID 5189 (allowance) or 7161 (charge)")
+	        .Str("vat_category", &AllowanceCharge::vat_category, "VAT category code, UNTDID 5305")
+	        .Dec("vat_rate", &AllowanceCharge::vat_rate, "DECIMAL(7,4)", "VAT rate in percent")
+	        .Build();
+	return t;
+}
+
+const FieldTable &TotalsFields() {
+	static const FieldTable t =
+	    FieldsOf<Totals>()
+	        .Dec("line_net", &Totals::line_net, "DECIMAL(19,4)", "Sum of the line net amounts")
+	        .Dec("allowances", &Totals::allowances, "DECIMAL(19,4)", "Sum of the document allowances")
+	        .Dec("charges", &Totals::charges, "DECIMAL(19,4)", "Sum of the document charges")
+	        .Dec("tax_exclusive", &Totals::tax_exclusive, "DECIMAL(19,4)", "Total without tax")
+	        .Dec("tax", &Totals::tax, "DECIMAL(19,4)", "Total tax")
+	        .Dec("tax_in_tax_currency", &Totals::tax_in_tax_currency, "DECIMAL(19,4)", "Total tax in the tax currency")
+	        .Dec("tax_inclusive", &Totals::tax_inclusive, "DECIMAL(19,4)", "Total with tax")
+	        .Dec("prepaid", &Totals::prepaid, "DECIMAL(19,4)", "Amount paid in advance")
+	        .Dec("rounding", &Totals::rounding, "DECIMAL(19,4)", "Rounding amount")
+	        .Dec("payable", &Totals::payable, "DECIMAL(19,4)", "Amount the order is for as stated: UBL PayableAmount, X12 AMT TT")
+	        .Build();
+	return t;
+}
+
+// ---- order and order change -----------------------------------------------------------------------------------------
+
+FieldTable MakeOrderLineFields(bool change) {
+	FieldsOf<OrderLine> b;
+	b.Str("id", &OrderLine::id, "Line number", "1..1");
+	if (change) {
+		b.Str("status_code", &OrderLine::status_code, "What the change does to the line, UNCL1229 as written: 1 added, 2 deleted, 3 changed, 4 unchanged", "1..1");
+		b.Str("line_status", &OrderLine::line_status, "The word for status_code: added, deleted, changed, unchanged");
+	}
+	b.Dec("quantity", &OrderLine::quantity, "DECIMAL(19,6)", "Quantity ordered", "1..1")
+	    .Str("unit", &OrderLine::unit, "Unit of quantity, UN/ECE Rec 20. X12 units are mapped (EA to C62, PC to H87, CA to XCS); other codes are kept as written with a map.value warning")
+	    .Str("unit_source", &OrderLine::unit_source, "The unit as written in the file")
+	    .Dec("net_amount", &OrderLine::net_amount, "DECIMAL(19,4)", "Net amount of the line")
+	    .Str("accounting_reference", &OrderLine::accounting_reference, "Buyer's accounting reference for the line")
+	    .Bool("partial_delivery", [](const OrderLine &l) { return l.partial_delivery; }, "Whether the line may be delivered in parts")
+	    .Obj("price", &OrderLine::price, PriceFields(), "Price of the item")
+	    .Obj("item", &OrderLine::item, ItemFields(), "What is ordered")
+	    .List("instances", &OrderLine::instances, ItemInstanceFields(), "Lots or serial numbers asked for")
+	    .Obj("requested_delivery", &OrderLine::requested_delivery, PeriodFields(), "When the line should be delivered")
+	    .Obj("delivery_location", &OrderLine::delivery_location, LocationFields(), "Where the line should be delivered")
+	    .List("allowances_charges", &OrderLine::allowances_charges, AllowanceChargeFields(), "Allowances and charges of the line")
+	    .List("notes", &OrderLine::notes, NoteFields(), "Free text of the line");
+	return b.Build();
+}
+
+FieldTable MakeOrderFields(bool change) {
+	static const FieldTable order_lines = MakeOrderLineFields(false);
+	static const FieldTable change_lines = MakeOrderLineFields(true);
+	FieldsOf<Order> b;
+	b.Base<Header>(HeaderFields());
+	if (change) {
+		b.Str("sequence_number", &Order::sequence_number, "Number of the change within the order: 1 for the first change", "1..1");
+		b.Str("order_reference", &Order::order_reference, "Number of the order the change is for");
+	}
+	b.Str("buyer_reference", &Order::buyer_reference, "Reference of the buyer, e.g. a cost centre")
+	    .Str("sales_order_reference", &Order::sales_order_reference, "Seller's order number")
+	    .Str("contract_reference", &Order::contract_reference, "Number of the contract the order is under")
+	    .Obj("buyer", &Order::buyer, PartyFields(), "Who orders: UBL BuyerCustomerParty, EDIFACT NAD BY, X12 N1 BY")
+	    .Obj("seller", &Order::seller, PartyFields(), "Who sells: UBL SellerSupplierParty, EDIFACT NAD SU, X12 N1 SU")
+	    .Obj("invoicee", &Order::invoicee, PartyFields(), "Who is invoiced: UBL AccountingCustomerParty, EDIFACT NAD IV, X12 N1 BT")
+	    .Obj("delivery_party", &Order::delivery_party, PartyFields(), "Who receives the goods: UBL Delivery/DeliveryParty, EDIFACT NAD DP or ST, X12 N1 ST")
+	    .Obj("delivery_location", &Order::delivery_location, LocationFields(), "Where the goods should be delivered")
+	    .Obj("requested_delivery", &Order::requested_delivery, PeriodFields(), "When the goods should be delivered")
+	    .Str("delivery_terms", &Order::delivery_terms, "Delivery terms as written, e.g. an Incoterm or the X12 FOB code")
+	    .List("allowances_charges", &Order::allowances_charges, AllowanceChargeFields(), "Allowances and charges of the document")
+	    .Obj("totals", &Order::totals, TotalsFields(), "Totals as stated; not checked")
+	    .List("lines", &Order::lines, change ? change_lines : order_lines, change ? "Changed order lines, each with its status" : "Ordered articles", "1..n")
+	    .Base<Header>(HeaderEnvelopeFields());
+	return b.Build();
+}
+
+// ---- order response ---------------------------------------------------------------------------------------------------
+
+const FieldTable &ResponseLineFields() {
+	static const FieldTable t =
+	    FieldsOf<ResponseLine>()
+	        .Str("id", &ResponseLine::id, "Line number of the response")
+	        .Str("order_line_id", &ResponseLine::order_line_id, "Line of the order the response line answers")
+	        .Str("status_code", &ResponseLine::status_code, "UNCL1229 as written (UBL) or reduced from the X12 ACK01 codes: 2 deleted, 3 changed, 5 accepted, 7 rejected. NULL when the line has no status (silence is not acceptance) or an unknown ACK01 (map.value)")
+	        .Str("line_status", &ResponseLine::line_status, "The word for status_code: added, deleted, changed, unchanged, accepted, rejected")
+	        .Strs("status_detail", &ResponseLine::status_detail, "Every X12 ACK01 code of the line as written, e.g. [IP, DR, IQ, IS]")
+	        .Dec("quantity", &ResponseLine::quantity, "DECIMAL(19,6)", "Quantity confirmed: UBL Quantity, the first X12 ACK with a quantity")
+	        .Str("unit", &ResponseLine::unit, "Unit of quantity, UN/ECE Rec 20. X12 units are mapped (EA to C62, PC to H87, CA to XCS); other codes are kept as written with a map.value warning")
+	        .Str("unit_source", &ResponseLine::unit_source, "The unit as written in the file")
+	        .Dec("backorder_quantity", &ResponseLine::backorder_quantity, "DECIMAL(19,6)", "Quantity to be delivered later")
+	        .Obj("price", &ResponseLine::price, PriceFields(), "Price confirmed")
+	        .Obj("item", &ResponseLine::item, ItemFields(), "The item ordered")
+	        .Obj("substituted_item", &ResponseLine::substituted_item, ItemFields(), "The item the seller offers instead: UBL SellerSubstitutedLineItem, X12 ACK IS")
+	        .Obj("promised_delivery", &ResponseLine::promised_delivery, PeriodFields(), "When the seller promises to deliver the line")
+	        .List("notes", &ResponseLine::notes, NoteFields(), "Free text of the line")
+	        .Build();
+	return t;
+}
+
+// ---- delivery schedule ------------------------------------------------------------------------------------------------
+
+const FieldTable &ScheduleLineFields() {
+	static const FieldTable t =
+	    FieldsOf<ScheduleLine>()
+	        .Str("source", &ScheduleLine::source, "fst: the line is an FST quantity; sdq: one SDQ location of an FST, which then gives no fst line. The sum of quantity is the demand", "1..1")
+	        .Dec("period_total", &ScheduleLine::period_total, "DECIMAL(19,6)", "For sdq lines: FST01, the stated total of the period, on every line of it; map.totals when the SDQ quantities do not add up to it. Do not sum it")
+	        .Str("commitment", &ScheduleLine::commitment, "firm, planning, immediate or other, from FST02 C, D, A, Z")
+	        .Str("commitment_code", &ScheduleLine::commitment_code, "FST02 as written")
+	        .Dec("quantity", &ScheduleLine::quantity, "DECIMAL(19,6)", "Quantity as written: FST01, or the SDQ quantity of the location. Never spread over weeks or differenced", "1..1")
+	        .Str("unit", &ScheduleLine::unit, "Unit of quantity, UN/ECE Rec 20, from SDQ01, else UIT or PO4. X12 units are mapped (EA to C62, PC to H87, CA to XCS); other codes are kept as written with a map.value warning")
+	        .Str("unit_source", &ScheduleLine::unit_source, "The unit as written in the file")
+	        .Str("quantity_basis", &ScheduleLine::quantity_basis, "discrete or cumulative, from BFR05 A or C")
+	        .Str("date_kind", &ScheduleLine::date_kind, "delivery or ship, from BFR04 DL or SH; NULL with map.value for another code")
+	        .Str("period_type", &ScheduleLine::period_type, "day, week, month, flexible or other, from FST03; an unknown FST03 gives other, which period_type = 'week' would miss")
+	        .Str("period_code", &ScheduleLine::period_code, "FST03 as written")
+	        .Obj("period", &ScheduleLine::period, PeriodFields(), "The period: FST04 to FST05; equal dates for one day")
+	        .Obj("location", &ScheduleLine::location, LocationFields(), "For sdq lines: the location of the quantity, SDQ02 qualifier as scheme")
+	        .Build();
+	return t;
+}
+
+const FieldTable &ReceiptFields() {
+	static const FieldTable t = FieldsOf<Receipt>()
+	                                .Dec("quantity", &Receipt::quantity, "DECIMAL(19,6)", "Quantity received")
+	                                .Str("unit", &Receipt::unit, "Unit of quantity")
+	                                .Date("date", &Receipt::date, "Date of the receipt")
+	                                .Str("reference", &Receipt::reference, "Reference of the receipt, e.g. a shipment id")
+	                                .Build();
+	return t;
+}
+
+const FieldTable &ScheduleItemFields() {
+	static const FieldTable t =
+	    FieldsOf<ScheduleItem>()
+	        .Str("id", &ScheduleItem::id, "Line number of the item (LIN01), if given")
+	        .Obj("item", &ScheduleItem::item, ItemFields(), "The article the schedule is for", "1..1")
+	        .Str("unit", &ScheduleItem::unit, "Unit of the item (UIT or PO4), UN/ECE Rec 20 as mapped")
+	        .Str("order_reference", &ScheduleItem::order_reference, "Purchase order the schedule calls off")
+	        .Obj("ship_to", &ScheduleItem::ship_to, PartyFields(), "Who receives the goods of this item: X12 N1 ST in the LIN loop")
+	        .Obj("ship_from", &ScheduleItem::ship_from, PartyFields(), "Where the goods of this item are shipped from: X12 N1 SF in the LIN loop")
+	        .Dec("cumulative_quantity", &ScheduleItem::cumulative_quantity, "DECIMAL(19,6)", "Cumulative quantity as stated (SHP); never differenced")
+	        .Date("cumulative_since", &ScheduleItem::cumulative_since, "Date of the cumulative quantity")
+	        .List("last_receipts", &ScheduleItem::last_receipts, ReceiptFields(), "Last receipts the buyer reports")
+	        .List("schedule", &ScheduleItem::schedule, ScheduleLineFields(), "The schedule lines: one per FST, or one per SDQ location of an FST")
+	        .Build();
+	return t;
+}
+
 } // namespace
 
 const FieldTable &PartyFields() {
@@ -285,6 +463,52 @@ const FieldTable &DespatchAdviceFields() {
 	        .Obj("shipment", &DespatchAdvice::shipment, ShipmentFields(), "Carrier, transport and dates of the shipment")
 	        .List("packages", &DespatchAdvice::packages, PackageFields(), "Packages (pallets, cartons) as a flat list; parent_id links them into a tree")
 	        .List("lines", &DespatchAdvice::lines, DespatchLineFields(), "Despatched articles, one row per article and package where the split is known", "1..n")
+	        .Base<Header>(HeaderEnvelopeFields())
+	        .Build();
+	return t;
+}
+
+const FieldTable &OrderFields() {
+	static const FieldTable t = MakeOrderFields(false);
+	return t;
+}
+
+const FieldTable &OrderChangeFields() {
+	static const FieldTable t = MakeOrderFields(true);
+	return t;
+}
+
+const FieldTable &OrderResponseFields() {
+	static const FieldTable t =
+	    FieldsOf<OrderResponse>()
+	        .Base<Header>(HeaderFields())
+	        .Str("response_code", &OrderResponse::response_code, "UNCL1225: AP accepted, RE rejected, CA conditionally_accepted, AB acknowledged. X12 BAK02 is normalised: AD, AK, AT to AP, AC to CA, RD, RJ to RE; another code gives NULL with map.value", "1..1")
+	        .Str("response", &OrderResponse::response, "The word for response_code: accepted, rejected, conditionally_accepted, acknowledged")
+	        .Str("response_code_source", &OrderResponse::response_code_source, "The response code as written: UBL OrderResponseCode, X12 BAK02")
+	        .Str("order_reference", &OrderResponse::order_reference, "Number of the order the response answers", "1..1")
+	        .Date("order_issue_date", &OrderResponse::order_issue_date, "Date of the order")
+	        .Str("sales_order_reference", &OrderResponse::sales_order_reference, "Seller's order number")
+	        .Obj("buyer", &OrderResponse::buyer, PartyFields(), "Who ordered: UBL BuyerCustomerParty, X12 N1 BY")
+	        .Obj("seller", &OrderResponse::seller, PartyFields(), "Who answers: UBL SellerSupplierParty, X12 N1 SU")
+	        .Obj("promised_delivery", &OrderResponse::promised_delivery, PeriodFields(), "When the seller promises to deliver")
+	        .Obj("totals", &OrderResponse::totals, TotalsFields(), "Totals as stated; not checked")
+	        .List("lines", &OrderResponse::lines, ResponseLineFields(), "Answered order lines; none when the whole order is accepted or rejected")
+	        .Base<Header>(HeaderEnvelopeFields())
+	        .Build();
+	return t;
+}
+
+const FieldTable &DeliveryScheduleFields() {
+	static const FieldTable t =
+	    FieldsOf<DeliverySchedule>()
+	        .Base<Header>(HeaderFields())
+	        .Str("schedule_kind", &DeliverySchedule::schedule_kind, "forecast (X12 830, EDIFACT DELFOR) or jit (X12 862, EDIFACT DELJIT)", "1..1")
+	        .Str("purpose_code", &DeliverySchedule::purpose_code, "Purpose as written, X12 BFR01: 00 original, 05 replace")
+	        .Date("horizon_start", &DeliverySchedule::horizon_start, "First day the schedule covers")
+	        .Date("horizon_end", &DeliverySchedule::horizon_end, "Last day the schedule covers")
+	        .Obj("buyer", &DeliverySchedule::buyer, PartyFields(), "Who buys: X12 N1 BY (else BT or MI)")
+	        .Obj("supplier", &DeliverySchedule::supplier, PartyFields(), "Who supplies: X12 N1 SU (else SF)")
+	        .List("items", &DeliverySchedule::items, ScheduleItemFields(), "One entry per article (X12 LIN loop) with its schedule", "1..n")
 	        .Base<Header>(HeaderEnvelopeFields())
 	        .Build();
 	return t;

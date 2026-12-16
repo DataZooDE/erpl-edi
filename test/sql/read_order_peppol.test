@@ -59,6 +59,24 @@ GROUP BY ALL ORDER BY ALL;
 Order-1	1	unchanged
 Order-1	2	deleted
 
+# the same through read_document: both files are order changes, with the same status and warnings
+statement ok
+SET VARIABLE changes = ['test/data/external/peppol-poacc/OrderChange_Example.xml',
+    'test/data/external/peppol-poacc/Advanced Ordering scenarios/advanced_ordering_sc2/OrderChange_sc2.xml'];
+
+query TI
+SELECT list(DISTINCT class), count(*) FROM read_document(getvariable('changes'));
+----
+[order_change]	2
+
+query I
+SELECT count(*) FROM (
+  SELECT filename, status, warnings, document.sequence_number::VARCHAR FROM read_document(getvariable('changes'))
+  EXCEPT
+  SELECT filename, status, warnings, sequence_number FROM read_order_change(getvariable('changes')));
+----
+0
+
 # QuotationDocumentReference/ID QuoteID123 is a document reference
 query T
 SELECT list_contains([r.id FOR r IN document_references], 'QuoteID123')

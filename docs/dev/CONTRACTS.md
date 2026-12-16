@@ -95,8 +95,11 @@ The SQL surface has two shapes, nothing else:
   keeps its `document_index`; the file's other messages are rows of their own.
 
 `status` (read_*) is derived, in this order: `error` (the file failed) → `unrecognised` (no
-document class) → `not_an_invoice` (read_invoice, another class) → `unmapped` (no canonical model)
-→ `warning` (any warning that is not `info`) → `ok`.
+document class) → `not_a_<class>` (a class reader, another class: `not_an_invoice` in read_invoice,
+`not_an_order`, `not_an_order_change`, `not_an_order_response`, `not_a_despatch_advice`,
+`not_a_delivery_schedule`; with the warning `read.not_a_<class>` and NULL class columns) → `unmapped` (no canonical
+model) → `warning` (any warning that is not `info`) → `ok`. A class reader's `ok` needs the class minimum (ADR 0008,
+Surface), else `map.missing`.
 
 Values: read_invoice converts the model's exact decimal strings and ISO dates to DECIMAL/DATE in
 the DuckDB layer (`src/edi_invoice_value.cpp`). A value that does not convert or fit is NULL plus a

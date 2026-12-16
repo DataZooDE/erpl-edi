@@ -1,0 +1,30 @@
+-- 09: an ASN inbox, order confirmations and the weekly demand of an X12 830 forecast (ADR 0008, preview classes).
+-- Run: scripts/run_examples.sh examples/09_asn_and_forecast.sql   (from the repository root)
+-- Expected values are read by hand from the files (lailarallc, stupidedi, pyedi830); the segment is quoted.
+
+-- lailarallc 856: MAN*GM*000787420312340014 holds two lines, SN1 48 and 72 CS; MAN*GM*000787420312340021 holds 36 CS
+SELECT CASE WHEN count(*) = 3 AND sum(l.quantity) = 156 AND count(DISTINCT l.ssccs[1]) = 2
+            THEN 'PASS 856 three lines, 156 CS, two SSCCs' ELSE error('FAIL 856 lines') END
+FROM read_despatch_advice('test/data/committed/lailarallc/856_clean.edi'), unnest(lines) AS u(l);
+
+-- stupidedi X358: BAK*11*AC*XX-1234; line 1 ACK*IP, ACK*DR, ACK*IQ*20, ACK*IS (changed), line 3 ACK*IR (rejected)
+SELECT CASE WHEN list(l.order_line_id || ' ' || l.line_status ORDER BY l.order_line_id) = ['1 changed', '3 rejected']
+            THEN 'PASS 855 lines 1 changed and 3 rejected' ELSE error('FAIL 855 line status') END
+FROM read_order_response('test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi'), unnest(lines) AS u(l)
+WHERE l.line_status IS DISTINCT FROM 'accepted';
+
+-- pyedi830: LIN**UK*10060383117488 with FST*144*D*X*20230129*20230204 and FST*216*D*X*20230205*20230211 (SDQ*CA)
+CREATE TABLE demand AS
+WITH l AS (SELECT coalesce(it.item.standard_id.id, it.item.buyer_item_id) AS article, unnest(it.schedule) AS sl
+           FROM (SELECT unnest(items) AS it
+                 FROM read_delivery_schedule('test/data/committed/pyedi830/test_edi_830_forecast.edi')))
+SELECT article, strftime(sl.period.start_date + ((sl.period.end_date - sl.period.start_date) // 2)::INTEGER, '%G-W%V') AS week,
+       sl.unit, sum(sl.quantity) AS demand
+FROM l
+WHERE sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
+  AND sl.period.end_date >= sl.period.start_date AND sl.period.end_date - sl.period.start_date <= 7
+GROUP BY ALL;
+
+SELECT CASE WHEN list(week || ' ' || unit || ' ' || demand::INTEGER ORDER BY week) = ['2023-W05 XCS 144', '2023-W06 XCS 216']
+            THEN 'PASS 830 demand 144 in W05 and 216 in W06' ELSE error('FAIL 830 demand') END
+FROM demand WHERE article = '10060383117488';

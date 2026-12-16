@@ -72,6 +72,82 @@ idx_t DespatchRowBytes(const edi::ParsedDocument &doc) {
 	return 4096 + 1024 * (d.lines.size() + d.packages.size());
 }
 
+// ---- orders, order changes, order responses, delivery schedules ----------------------------------------------------
+
+LogicalType OrderSqlType() {
+	static const LogicalType type = ParseEdiType(edi::SqlType(edi::OrderFields()));
+	return type;
+}
+
+LogicalType OrderChangeType() {
+	static const LogicalType type = ParseEdiType(edi::SqlType(edi::OrderChangeFields()));
+	return type;
+}
+
+LogicalType OrderResponseType() {
+	static const LogicalType type = ParseEdiType(edi::SqlType(edi::OrderResponseFields()));
+	return type;
+}
+
+LogicalType DeliveryScheduleType() {
+	static const LogicalType type = ParseEdiType(edi::SqlType(edi::DeliveryScheduleFields()));
+	return type;
+}
+
+//! number, issue date and one line, for an order and an order change (ADR 0008, Surface).
+void OrderMinimum(const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings) {
+	auto &o = std::get<edi::Order>(*doc.model);
+	auto the = string("the ") + edi::FindClass(doc.detection.document_class)->noun;
+	if (o.number.empty()) {
+		MissingField(warnings, "number", the + " has no number");
+	}
+	if (o.issue_date.empty()) {
+		MissingField(warnings, "issue_date", the + " has no issue date");
+	}
+	if (o.lines.empty()) {
+		MissingField(warnings, "lines", the + " has no line");
+	}
+}
+
+idx_t OrderRowBytes(const edi::ParsedDocument &doc) {
+	return 4096 + 1024 * std::get<edi::Order>(*doc.model).lines.size();
+}
+
+//! order reference and response code (ADR 0008, Surface).
+void OrderResponseMinimum(const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings) {
+	auto &r = std::get<edi::OrderResponse>(*doc.model);
+	if (r.order_reference.empty()) {
+		MissingField(warnings, "order_reference", "the order response names no order");
+	}
+	if (r.response_code.empty()) {
+		MissingField(warnings, "response_code", "the order response has no response code the reader maps");
+	}
+}
+
+idx_t OrderResponseRowBytes(const edi::ParsedDocument &doc) {
+	return 4096 + 1024 * std::get<edi::OrderResponse>(*doc.model).lines.size();
+}
+
+//! number and one item (ADR 0008, Surface).
+void DeliveryScheduleMinimum(const edi::ParsedDocument &doc, std::vector<edi::Diagnostic> &warnings) {
+	auto &d = std::get<edi::DeliverySchedule>(*doc.model);
+	if (d.number.empty()) {
+		MissingField(warnings, "number", "the delivery schedule has no number");
+	}
+	if (d.items.empty()) {
+		MissingField(warnings, "items", "the delivery schedule has no item");
+	}
+}
+
+idx_t DeliveryScheduleRowBytes(const edi::ParsedDocument &doc) {
+	auto &d = std::get<edi::DeliverySchedule>(*doc.model);
+	idx_t n = d.items.size();
+	for (auto &it : d.items) {
+		n += it.schedule.size() / 4;
+	}
+	return 4096 + 1024 * n;
+}
+
 } // namespace
 
 const vector<ClassSpec> &ClassSpecs() {
@@ -94,6 +170,45 @@ const vector<ClassSpec> &ClassSpecs() {
 	     "Same arguments as read_document; include_raw := true adds the raw column.",
 	     "SELECT number, l.package_id, l.ssccs, l.quantity FROM read_despatch_advice('asn/**', ignore_errors := true), "
 	     "unnest(lines) AS u(l)"},
+	    {edi::FindClass("order"), "read_order", "not_an_order", "read.not_an_order", OrderSqlType, ModelValue, OrderMinimum,
+	     OrderRowBytes, false,
+	     "Read purchase orders (EDIFACT ORDERS, X12 850, Peppol BIS / UBL Order) into the order model (preview: "
+	     "fields may still be renamed): one row per document with status (ok, warning, unmapped, not_an_order, "
+	     "unrecognised, error) and typed columns (number, issue_date, buyer, seller, delivery_party, totals, lines "
+	     "with article, quantity, unit and price). Order changes have their own reader, read_order_change. Same "
+	     "arguments as read_document; include_raw := true adds the raw column.",
+	     "SELECT number, buyer.name, l.item.standard_id.id, l.quantity, l.unit FROM read_order('orders/**', "
+	     "ignore_errors := true), unnest(lines) AS u(l)"},
+	    {edi::FindClass("order_change"), "read_order_change", "not_an_order_change", "read.not_an_order_change",
+	     OrderChangeType, ModelValue, OrderMinimum, OrderRowBytes, false,
+	     "Read order changes (Peppol BIS / UBL OrderChange; EDIFACT ORDCHG and X12 860 are not mapped yet) into the "
+	     "order model plus the change fields (preview: fields may still be renamed): one row per document with "
+	     "status (ok, warning, unmapped, not_an_order_change, unrecognised, error), sequence_number, "
+	     "order_reference and lines with status_code and line_status (added, deleted, changed, unchanged). Same "
+	     "arguments as read_document; include_raw := true adds the raw column.",
+	     "SELECT order_reference, sequence_number, l.id, l.line_status, l.quantity FROM "
+	     "read_order_change('orders/**', ignore_errors := true), unnest(lines) AS u(l)"},
+	    {edi::FindClass("order_response"), "read_order_response", "not_an_order_response", "read.not_an_order_response",
+	     OrderResponseType, ModelValue, OrderResponseMinimum, OrderResponseRowBytes, false,
+	     "Read order responses (order confirmations, purchase order acknowledgements: X12 855, Peppol BIS / UBL "
+	     "OrderResponse; EDIFACT ORDRSP is not mapped yet) into the order response model (preview: fields may still "
+	     "be renamed): one row per document with status (ok, warning, unmapped, not_an_order_response, "
+	     "unrecognised, error), response_code and response (accepted, rejected, conditionally_accepted), "
+	     "order_reference and lines with line_status, status_detail (the X12 ACK codes) and quantity. Same "
+	     "arguments as read_document; include_raw := true adds the raw column.",
+	     "SELECT order_reference, response, l.order_line_id, l.line_status FROM read_order_response('inbox/**', "
+	     "ignore_errors := true), unnest(lines) AS u(l) WHERE l.line_status IS DISTINCT FROM 'accepted'"},
+	    {edi::FindClass("delivery_schedule"), "read_delivery_schedule", "not_a_delivery_schedule",
+	     "read.not_a_delivery_schedule", DeliveryScheduleType, ModelValue, DeliveryScheduleMinimum,
+	     DeliveryScheduleRowBytes, false,
+	     "Read delivery schedules (forecast, planning schedule, release: X12 830; X12 862, EDIFACT DELFOR and DELJIT "
+	     "are not mapped yet) into the delivery schedule model (preview: fields may still be renamed): one row per "
+	     "document with status (ok, warning, unmapped, not_a_delivery_schedule, unrecognised, error), horizon, "
+	     "buyer and items with their schedule lines (period, period_type, commitment, quantity and unit as written; "
+	     "never spread over weeks). Same arguments as read_document; include_raw := true adds the raw column.",
+	     "SELECT it.item.standard_id.id, sl.period.start_date, sl.quantity, sl.unit FROM "
+	     "read_delivery_schedule('forecast/**', ignore_errors := true), unnest(items) AS u(it), "
+	     "unnest(it.schedule) AS v(sl)"},
 	};
 	return SPECS;
 }

@@ -1,33 +1,114 @@
 # 08 Orders and despatch advices
 
-> **Preview.** The order and despatch classes (ADR 0008) are a preview until E2 writing lands: fields may
-> still be renamed. `erpl_edi_model()` marks their top-level fields so.
+> **Preview.** The order, order change, order response, despatch advice and delivery schedule classes
+> (ADR 0008) are a preview until E2 writing lands: fields may still be renamed. `erpl_edi_model()` marks
+> their top-level fields so.
 
-Buyers and suppliers who read invoices with `read_invoice` also exchange despatch advices (ASNs), in the
-same three syntaxes. Each class has its own reader, with the same arguments and fixed columns as
-`read_invoice`; `read_document` reads every class through one door.
+Buyers and suppliers who read invoices with `read_invoice` also exchange orders, order confirmations,
+despatch advices (ASNs) and forecasts, in the same syntaxes. Each class has its own reader, with the same
+arguments and fixed columns as `read_invoice`; `read_document` reads every class through one door.
 
 | Class | Reader | Reads |
 |---|---|---|
+| order | `read_order` | purchase order: Peppol BIS / UBL Order, EDIFACT ORDERS, X12 850 |
+| order change | `read_order_change` | change order: Peppol BIS / UBL OrderChange |
+| order response | `read_order_response` | order confirmation, purchase order acknowledgement: Peppol BIS / UBL OrderResponse, X12 855 |
 | despatch advice | `read_despatch_advice` | ASN, advance ship notice: Peppol BIS / UBL DespatchAdvice, EDIFACT DESADV, X12 856 |
+| delivery schedule | `read_delivery_schedule` | forecast, planning schedule, release: X12 830 |
 
-Parked until real files exist: EDIFACT RECADV and UBL ReceiptAdvice (no reader), EDIFACT ORDRSP, DELFOR and
-DELJIT. They keep `map.not_yet` and their raw tree in `read_document`.
+Parked until real files exist: EDIFACT ORDRSP, ORDCHG, DELFOR, DELJIT and RECADV, X12 860, 861 and 862, UBL
+ReceiptAdvice and CII Order-X. They keep `map.not_yet` and their raw tree in `read_document` (`unmapped`).
 
-A document of another class gives `status` `not_a_despatch_advice` and the warning
-`read.not_a_despatch_advice`, with NULL class columns, as `read_invoice` does for `not_an_invoice`.
-`status 'ok'` needs a number and one line; otherwise `map.missing`.
+Columns, in order: the fixed columns (`filename`, `document_index`, `status`, `format`, `syntax`,
+`container`, `version`, `profile`), the class fields with the shared header first (`specification_id`,
+`business_process`, `type_code`, `number`, `issue_date`, `issue_time`, `currency`, `notes`,
+`document_references`, `other_parties`) and `envelope` last, then `raw` (with `include_raw := true`),
+`warnings` and `error`. No column needs quoting.
+
+A document of another class gives `status` `not_an_order`, `not_an_order_change`, `not_an_order_response`,
+`not_a_despatch_advice` or `not_a_delivery_schedule`, with the warning `read.not_an_order` (and so on) and
+NULL class columns, as `read_invoice` does for `not_an_invoice`. `status 'ok'` needs a minimum per class,
+otherwise `map.missing` names the column:
+
+| Class | Minimum |
+|---|---|
+| order, order change | number, issue date, one line |
+| order response | order reference and response code |
+| despatch advice | number, one line |
+| delivery schedule | number, one item |
 
 ## Roles
 
-| Role | DespatchAdvice |
-|---|---|
-| buys | `buyer` |
-| supplies | `supplier` |
-| receives goods | `customer` |
-| ships from | `ship_from` |
+Each class keeps Peppol's names for its parties:
 
-## Packages and lines
+| Role | Order | OrderResponse | DespatchAdvice | DeliverySchedule |
+|---|---|---|---|---|
+| buys | `buyer` | `buyer` | `buyer` | `buyer` |
+| sells / supplies | `seller` | `seller` | `supplier` | `supplier` |
+| receives goods | `delivery_party` | — | `customer` | `items[].ship_to` |
+| is invoiced | `invoicee` | — | — | — |
+| ships from | — | — | `ship_from` | `items[].ship_from` |
+
+A party in a role the class has no column for is in `other_parties`, with its qualifier as `role`.
+
+## Orders
+
+The same SQL over ORDERS and 850, one row per line:
+
+```sql
+SELECT format, number, buyer.name, line.id, line.quantity, line.unit, line.unit_source,
+       coalesce(line.item.standard_id.id, line.item.seller_item_id, line.item.buyer_item_id) AS article
+FROM (SELECT format, number, buyer, unnest(lines) AS line
+      FROM read_order(['test/data/committed/staedi/orders-with-group.edi',
+                       'test/data/committed/stupidedi/004010__X357__basic-po.edi']))
+ORDER BY ALL;
+```
+
+An X12 date with six digits (`BEG05` `040317`) is no date: `issue_date` is NULL with a `map.value` warning
+at `issue_date`, and the text is in `raw`.
+
+## Order changes
+
+`read_order_change` has the order columns plus `sequence_number`, `order_reference` and, per line,
+`status_code` (UNCL1229) with its word in `line_status`: `added`, `deleted`, `changed`, `unchanged`. A
+change carries only the lines it is about. The latest status per order and line comes from the highest
+`sequence_number`:
+
+```text
+SELECT order_reference, l.id, arg_max(l.line_status, sequence_number::INTEGER) AS latest_status
+FROM read_order_change('orders/**'), unnest(lines) AS u(l)
+GROUP BY ALL ORDER BY ALL;
+```
+
+`read_order` on an order change gives `not_an_order`, and `read_order_change` on an order
+`not_an_order_change`.
+
+## Order confirmations
+
+`response_code` is UNCL1225 and `response` its word: `accepted` (AP), `rejected` (RE),
+`conditionally_accepted` (CA), `acknowledged` (AB). UBL OrderResponseCode is read as written. X12 BAK02 is
+normalised: AD, AK and AT give AP, AC gives CA, RD and RJ give RE; any other code gives NULL with
+`map.value`. `response_code_source` keeps the code as written.
+
+Lines: `status_code` (UNCL1229) and `line_status` its word. An X12 855 line may have several ACK segments;
+all their codes are in `status_detail`, and the line's code is 7 (`rejected`) if any ACK rejects, else 2
+(`deleted`), else 3 (`changed`), else 5 (`accepted`). An unknown ACK01 gives NULL with `map.value`. A line
+without ACK has `line_status` NULL with the info `map.missing`: silence is not acceptance. An 855 without
+`BAK09` takes the date of `GS04` (info `map.assumed`).
+
+Which lines did the supplier not simply accept?
+
+```sql
+SELECT number, order_reference, response, l.order_line_id, l.line_status, l.status_detail, l.quantity
+FROM read_order_response(['test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi',
+                          'test/data/committed/stupidedi/004010__PR855__pass__1.edi']), unnest(lines) AS u(l)
+WHERE l.line_status IS DISTINCT FROM 'accepted'
+ORDER BY ALL;
+```
+
+`IS DISTINCT FROM` keeps the lines without a status; `<> 'accepted'` would drop them.
+
+## Despatch advices: packages and lines
 
 `packages` is a flat list. Each package has `id`, `parent_id` and `depth` (1 is outermost). `level` is a
 position in the tree, not a package type: `outer` (nothing above), `inner` (nothing below), `intermediate`
@@ -57,9 +138,79 @@ two SSCCs would count twice.
 **PAC count.** `packages[].count` is EDIFACT PAC 7224 as written, and `lines[].quantity` is the QTY 12 of
 the line as written for its packaging group: it is never multiplied by `count`.
 
+## Forecasts: demand per article and week
+
+An X12 830 gives one `items` entry per article (`LIN`), each with its `schedule` lines. The reader keeps
+the schedule as written:
+- an FST without SDQ gives one line, `source 'fst'`, `quantity` = FST01;
+- an FST with SDQ gives one line per SDQ location, `source 'sdq'`, the location filled, and every line
+  carries the FST01 total in `period_total`. The sum of `quantity` is the demand; never sum
+  `period_total`. If the SDQ quantities do not add up to FST01, the lines count and `map.totals` says so;
+- `period_type` is `day`, `week`, `month`, `flexible` or `other` (FST03, with the code in `period_code`),
+  `quantity_basis` `discrete` or `cumulative` (BFR05), `commitment` `firm`, `planning`, `immediate` or
+  `other` (FST02 C, D, A, Z, with the code in `commitment_code`).
+
+Monthly or flexible quantities are never spread over weeks, and cumulative quantities are never
+differenced. Weeks are a recipe: the ISO week of the period's middle, for discrete periods of at most seven
+days that are neither `month` nor `flexible`, grouped by unit. The middle, because VICS forecasts use
+Sunday-to-Saturday windows (2023-01-29 to 2023-02-04), whose start date falls in the ISO week before.
+
+```sql
+WITH l AS (SELECT coalesce(it.item.standard_id.id, it.item.buyer_item_id) AS article, unnest(it.schedule) AS sl
+           FROM (SELECT unnest(items) AS it
+                 FROM read_delivery_schedule(['test/data/committed/pyedi830/test_edi_830_forecast.edi',
+                                              'test/data/committed/stupidedi/004010__PS830__pass__1.edi'])))
+SELECT article, strftime(sl.period.start_date + ((sl.period.end_date - sl.period.start_date) // 2)::INTEGER, '%G-W%V') AS week,
+       sl.unit, sum(sl.quantity) AS demand
+FROM l
+WHERE sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
+  AND sl.period.end_date >= sl.period.start_date AND sl.period.end_date - sl.period.start_date <= 7
+GROUP BY ALL ORDER BY ALL;
+```
+
+What the recipe left out: the same FROM, `NOT` the WHERE. Here: the seven flexible periods of the
+stupidedi 830.
+
+```sql
+WITH l AS (SELECT unnest(it.schedule) AS sl
+           FROM (SELECT unnest(items) AS it
+                 FROM read_delivery_schedule(['test/data/committed/pyedi830/test_edi_830_forecast.edi',
+                                              'test/data/committed/stupidedi/004010__PS830__pass__1.edi'])))
+SELECT sl.period_type, sl.quantity_basis, sl.unit, count(*) AS lines, sum(sl.quantity) AS quantity
+FROM l
+WHERE NOT (sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
+           AND sl.period.end_date >= sl.period.start_date AND sl.period.end_date - sl.period.start_date <= 7)
+GROUP BY ALL ORDER BY ALL;
+```
+
+**The `other` trap.** An FST03 the reader does not know gives `period_type 'other'` (pyedi830 writes `X`
+for its weekly windows). `WHERE period_type = 'week'` would miss those lines; the recipe filters on the
+length of the period instead.
+
 ## Units
 
 `unit` is UN/ECE Rec 20. X12 units go through a closed map (EA to C62, PC to H87, CA to XCS); any other code
 is kept as written with a `map.value` warning. UBL and EDIFACT units are kept as written. `unit_source` is
-always the code as written. Rec 20 synonyms are not merged: C62 and EA both mean one piece, so compare with
-`CASE WHEN unit IN ('C62', 'EA') THEN 'piece' ELSE unit END` where both occur.
+always the code as written. Rec 20 synonyms are not merged: C62 and EA both mean one piece.
+
+The reader never converts units, so a week with two units gives two rows in the recipe above. With a pack
+size you know (here: a case holds 12 pieces, as the 830's `PO4*12` says), one CASE gives one unit:
+
+```sql
+WITH l AS (SELECT coalesce(it.item.standard_id.id, it.item.buyer_item_id) AS article, unnest(it.schedule) AS sl
+           FROM (SELECT unnest(items) AS it
+                 FROM read_delivery_schedule('test/data/committed/pyedi830/830_mixed_units.x12')))
+SELECT article, strftime(sl.period.start_date + ((sl.period.end_date - sl.period.start_date) // 2)::INTEGER, '%G-W%V') AS week,
+       sum(CASE WHEN sl.unit = 'XCS' THEN sl.quantity * 12
+                WHEN sl.unit IN ('C62', 'EA') THEN sl.quantity END) AS pieces
+FROM l
+WHERE sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
+  AND sl.period.end_date >= sl.period.start_date AND sl.period.end_date - sl.period.start_date <= 7
+GROUP BY ALL ORDER BY ALL;
+```
+
+A unit the CASE does not know gives NULL, which `sum` skips: list the units first
+(`SELECT DISTINCT sl.unit`) so nothing is dropped unseen.
+
+The ASN, confirmation and forecast checks above run as
+[`examples/09_asn_and_forecast.sql`](../../examples/09_asn_and_forecast.sql).

@@ -39,7 +39,7 @@ WITH l AS (SELECT coalesce(it.item.standard_id.id, it.item.buyer_item_id) AS art
            FROM (SELECT unnest(items) AS it
                  FROM read_delivery_schedule(['test/data/committed/pyedi830/test_edi_830_forecast.edi',
                                               'test/data/committed/stupidedi/004010__PS830__pass__1.edi'])))
-SELECT article, strftime(sl.period.start_date + (sl.period.end_date - sl.period.start_date) // 2, '%G-W%V') AS week,
+SELECT article, strftime(sl.period.start_date + ((sl.period.end_date - sl.period.start_date) // 2)::INTEGER, '%G-W%V') AS week,
        sl.unit, sum(sl.quantity) AS demand
 FROM l
 WHERE sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
@@ -92,14 +92,14 @@ FROM read_delivery_schedule('test/data/committed/stupidedi/004010__PS830__pass__
 # FST*100*D*X*20230129*20230204 with SDQ*CA*9*2471916380028*40 and SDQ*CA*9*2471916380022*50: the lines count (90),
 # period_total keeps the stated 100, and map.totals says so
 query TTTT
-SELECT status, list_transform(items[1].schedule, x -> x.quantity::VARCHAR), items[1].schedule[1].period_total,
+SELECT status, [x.quantity::VARCHAR FOR x IN items[1].schedule], items[1].schedule[1].period_total,
        [w.rule FOR w IN warnings IF w.message LIKE '%100%' AND w.message LIKE '%90%']
 FROM read_delivery_schedule('test/data/committed/pyedi830/830_sdq_mismatch.x12');
 ----
 warning	[40.000000, 50.000000]	100.000000	[map.totals]
 
 query TTT
-SELECT strftime(sl.period.start_date + (sl.period.end_date - sl.period.start_date) // 2, '%G-W%V'), sl.unit,
+SELECT strftime(sl.period.start_date + ((sl.period.end_date - sl.period.start_date) // 2)::INTEGER, '%G-W%V'), sl.unit,
        sum(sl.quantity)
 FROM (SELECT unnest(it.schedule) AS sl FROM (SELECT unnest(items) AS it
       FROM read_delivery_schedule('test/data/committed/pyedi830/830_sdq_mismatch.x12')))
@@ -114,7 +114,7 @@ query TTTT
 WITH l AS (SELECT coalesce(it.item.standard_id.id, it.item.buyer_item_id) AS article, unnest(it.schedule) AS sl
            FROM (SELECT unnest(items) AS it
                  FROM read_delivery_schedule('test/data/committed/pyedi830/830_mixed_units.x12')))
-SELECT article, strftime(sl.period.start_date + (sl.period.end_date - sl.period.start_date) // 2, '%G-W%V') AS week,
+SELECT article, strftime(sl.period.start_date + ((sl.period.end_date - sl.period.start_date) // 2)::INTEGER, '%G-W%V') AS week,
        sl.unit, sum(sl.quantity) AS demand
 FROM l
 WHERE article = '10060383117488' AND sl.period.start_date = DATE '2023-01-29'
@@ -129,7 +129,7 @@ query TTT
 WITH l AS (SELECT coalesce(it.item.standard_id.id, it.item.buyer_item_id) AS article, unnest(it.schedule) AS sl
            FROM (SELECT unnest(items) AS it
                  FROM read_delivery_schedule('test/data/committed/pyedi830/830_mixed_units.x12')))
-SELECT article, strftime(sl.period.start_date + (sl.period.end_date - sl.period.start_date) // 2, '%G-W%V') AS week,
+SELECT article, strftime(sl.period.start_date + ((sl.period.end_date - sl.period.start_date) // 2)::INTEGER, '%G-W%V') AS week,
        sum(CASE WHEN sl.unit = 'XCS' THEN sl.quantity * 12 WHEN sl.unit IN ('C62', 'EA') THEN sl.quantity END) AS pieces
 FROM l
 WHERE article = '10060383117488' AND sl.period.start_date = DATE '2023-01-29'

@@ -137,10 +137,11 @@ TEST_CASE("Class list: every class has a reader or is parked (ADR 0008, Scope)",
 			continue;
 		}
 		CHECK(any_mapper);
-		// every message type and root of a class with a reader is mapped, or parked by name
+		// every message type and root of a class with a reader is mapped, or parked by name (a parked type wins over
+		// the mapper of its syntax: X12 862 is parked although 830 is mapped)
 		auto covered = [&](const char *type, const char *syntax) {
 			INFO(type);
-			CHECK((FindMapper(c.name, syntax) != nullptr) != Contains(c.parked_types, type));
+			CHECK((FindMapper(c.name, syntax) != nullptr || Contains(c.parked_types, type)));
 		};
 		for (auto t : c.edifact_types) {
 			covered(t, "edifact");

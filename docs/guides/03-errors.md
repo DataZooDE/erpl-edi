@@ -112,7 +112,7 @@ error row (`limit.cancelled` is the core's internal name for it).
 
 | Rule | Means | What to do |
 |---|---|---|
-| `map.missing` | the invoice has no number, issue date, currency or amount due (the core fields needed to book it); the `location` names the column | ask the sender; the row is `warning`, not `ok` |
+| `map.missing` | the invoice has no number, issue date, currency or amount due (the core fields needed to book it); for the classes of [guide 08](08-orders-and-despatch.md): an order or order change without number, issue date or line, an order response without order reference or response code, a despatch advice without number or line, a delivery schedule without number or item. The `location` names the column. As info: an X12 855 line without `ACK` (its status is NULL: silence is not acceptance) | ask the sender; the row is `warning`, not `ok` |
 | `map.value` | a value does not fit its column (not a number, too many digits, an impossible date or a year outside 1900-2999, a CII date in another format than `102`); the column is NULL. One warning per value, `location` is the column. Also: more decimal places than the column has, rounded (trailing zeros such as `10.000000` are exact and give no warning) | the `location` names the column and the message the text found; fix the source, or read it from `raw` |
 | `map.code` | an X12 unit has no UN/ECE Rec 20 code in the closed unit map (ADR 0006): `unit` is left empty | the X12 code is in `raw`; ask the partner for a unit of the map, or map it in SQL |
 | `map.repeated` | a value EN 16931 allows once (payment means code, payment reference, card, mandate, creditor identifier, tender, object of the invoice or a line …) occurs again with a different value; the first is kept, `location` is the XPath (in EDI the segment, `segment 7 NAD+SU`; also a second party of one role. As info: an EDI summary `ALC` that repeats a header `ALC` and is counted once) | check the others in `raw`; the sender's file breaks the standard |
@@ -120,9 +120,13 @@ error row (`limit.cancelled` is the core's internal name for it).
 | `map.card_number` | the card number is not masked (more than ten plain digits, or characters that are not ASCII); `payment.card.masked_number` keeps the last four digits (`raw` still has the source text) | tell the sender: an invoice must not contain it |
 | `map.other_tax` | a tax that is not VAT, e.g. an excise duty. It is not in `vat_breakdown` or the VAT fields, because it must not look like VAT | read it from `raw`; check the totals by hand |
 | `map.base64` | an embedded attachment is not valid base64; its `content` is NULL | ask the sender |
-| `map.not_yet` | a format we detect but cannot map yet (ZUGFeRD 1.0, KSeF, orders); in `read_document` the `status` is `unmapped`, in `read_invoice` an order is `not_an_invoice`; the source tree is in `raw` | read the fields you need from `raw` |
+| `map.not_yet` | a format we detect but cannot map yet (ZUGFeRD 1.0, KSeF, CII Order-X, the parked EDIFACT ORDRSP, ORDCHG, DELFOR, DELJIT, RECADV and X12 860, 861, 862); in `read_document` the `status` is `unmapped`; the source tree is in `raw` | read the fields you need from `raw` |
 | `read.not_an_invoice` | `read_invoice` read a document that is not an invoice (a PDF without an e-invoice, an order) | nothing: it is in the inbox, but not an invoice |
 | `read.not_a_despatch_advice` | `read_despatch_advice` read a document that is not a despatch advice (an invoice, an order) | nothing: read it with the reader of its class (`read_document` shows the class) |
+| `read.not_an_order` | `read_order` read a document that is not an order (an invoice, an order change, an ASN) | nothing: read it with the reader of its class (`read_document` shows the class) |
+| `read.not_an_order_change` | `read_order_change` read a document that is not an order change (an order, an invoice) | nothing: read it with the reader of its class |
+| `read.not_an_order_response` | `read_order_response` read a document that is not an order response (an order, an invoice) | nothing: read it with the reader of its class |
+| `read.not_a_delivery_schedule` | `read_delivery_schedule` read a document that is not a delivery schedule (an order, an invoice) | nothing: read it with the reader of its class |
 | `xml.encoding` | invalid bytes for the declared encoding were replaced by `�` (U+FFFD); or the file declares an encoding the reader does not decode (anything but UTF-8/16/32, ASCII, Latin-1 and Windows-1252), so it was read as UTF-8 | names may be garbled: ask the sender to fix the encoding declaration |
 | `pdf.damaged` | the PDF is truncated or damaged (or complete, with wrong cross-reference offsets: the message says which), but the embedded invoice was recovered | the invoice is complete; consider fetching the PDF again |
 | `pdf.attachment_skipped` | an e-invoice attachment could not be decoded; another one was used | check which was used (`pdf_attachments()`) |
@@ -150,9 +154,9 @@ Warnings (`kind` `edi-syntax`; the message is read):
 | `edi.diagnostics_capped` | info: more than 99 findings for one message or interchange; the rest are not listed | look at the file with `edi_segments()` |
 | `edi.syntax.tag` | a segment tag outside a message is not 1-3 letters or digits | as above |
 | `map.not_carried` | a segment or qualifier the invoice model has no column for, once per tag and qualifier with a count | read it from `edi_segments()` or `raw` |
-| `map.totals` | the stated totals do not add up (lines vs line total, line total ± allowances, charges, tax vs total with tax, minus prepaid vs amount due); the stated values are kept | check the invoice before you pay it |
+| `map.totals` | the stated totals do not add up (lines vs line total, line total ± allowances, charges, tax vs total with tax, minus prepaid vs amount due); in an X12 830, the SDQ quantities of an FST do not add up to its FST01 (the SDQ lines count, `period_total` keeps the stated total); the stated values are kept | check the invoice before you pay it; for a schedule, ask the buyer which figure is meant |
 | `map.totals_unchecked` | info: a totals check could not be made (a line or document allowance without an amount, a stated total or tax amount that is not a number) | check the totals by hand |
-| `map.assumed` | info: X12 810 without `CUR`; the amounts are taken as USD | nothing, unless the partner bills in another currency |
+| `map.assumed` | info: X12 810 without `CUR`; the amounts are taken as USD. X12 855 without `BAK09`: the date of `GS04` is the acknowledgement date | nothing, unless the partner bills in another currency |
 
 An interchange's own findings (UNZ/IEA counts, charset) are on every message's row when reading, and one row with a
 NULL `document_index` in `validate_document`, where counts, references, tags, structure and line counts are errors.

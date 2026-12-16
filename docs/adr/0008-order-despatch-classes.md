@@ -75,7 +75,7 @@ ORDER BY ALL;
 -- the done-when query: demand per article, ISO week and unit from X12 830 forecasts
 WITH l AS (SELECT coalesce(it.item.standard_id.id, it.item.buyer_item_id) AS article, unnest(it.schedule) AS sl
            FROM (SELECT unnest(items) AS it FROM read_delivery_schedule('forecast/*.x12')))
-SELECT article, strftime(sl.period.start_date + (sl.period.end_date - sl.period.start_date) // 2, '%G-W%V') AS week,
+SELECT article, strftime(sl.period.start_date + ((sl.period.end_date - sl.period.start_date) // 2)::INTEGER, '%G-W%V') AS week,
        sl.unit, sum(sl.quantity) AS demand
 FROM l
 WHERE sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')

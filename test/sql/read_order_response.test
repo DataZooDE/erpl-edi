@@ -17,17 +17,19 @@ SET VARIABLE acks = ['test/data/committed/stupidedi/004010__X358__po-ack-minor-c
 
 # --- the header: BAK02 is normalised (decision 12), the code as written stays -------------------------------------
 # minor-changes BAK*11*AC*XX-1234*20170406***AE123; ship-details BAK*11*AD*XX-1234...; rejected BAK*11*RJ*XX-1234...;
-# accepted BAK*11*AT*XX-1234...; PR855 BAK*00*AT*1D711419*20170502****338093*20170425*CJ
+# accepted BAK*11*AT*XX-1234...; PR855 BAK*00*AT*1D711419*20170502****338093*20170425*CJ. The X358 files have
+# PER*SU*XYZ AIRCRAFT PARTS, which the model has no column for (map.not_carried: warning); a response without lines
+# has lines NULL, as read_invoice has for an empty list.
 query TTTTTTTTI
 SELECT parse_filename(filename), status, number, order_reference, order_issue_date, response_code, response,
        response_code_source, len(lines)
 FROM read_order_response(getvariable('acks')) ORDER BY filename;
 ----
 004010__PR855__pass__1.edi	ok	338093	1D711419	2017-05-02	AP	accepted	AT	1
-004010__X358__basic-po-ack-accepted.edi	ok	NULL	XX-1234	2017-04-06	AP	accepted	AT	0
-004010__X358__basic-po-ack-rejected.edi	ok	NULL	XX-1234	2017-04-06	RE	rejected	RJ	0
-004010__X358__po-ack-minor-changes.edi	ok	NULL	XX-1234	2017-04-06	CA	conditionally_accepted	AC	3
-004010__X358__po-ack-ship-details.edi	ok	NULL	XX-1234	2017-04-06	AP	accepted	AD	3
+004010__X358__basic-po-ack-accepted.edi	warning	NULL	XX-1234	2017-04-06	AP	accepted	AT	NULL
+004010__X358__basic-po-ack-rejected.edi	warning	NULL	XX-1234	2017-04-06	RE	rejected	RJ	NULL
+004010__X358__po-ack-minor-changes.edi	warning	NULL	XX-1234	2017-04-06	CA	conditionally_accepted	AC	3
+004010__X358__po-ack-ship-details.edi	warning	NULL	XX-1234	2017-04-06	AP	accepted	AD	3
 
 # no BAK09 in the X358 files: the date of GS*SC*1234567890*1234567899*20131001 stands in, and map.assumed says so;
 # PR855 has BAK09 20170425 and N1*SU*SHRADER CANADA

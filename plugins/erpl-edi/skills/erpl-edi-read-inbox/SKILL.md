@@ -26,6 +26,10 @@ LOAD erpl_edi;
 |---|---|
 | Invoices as typed rows: number, dates, parties, totals, lines | `read_invoice(files)` |
 | Despatch advices (ASN, DESADV, 856): packages, SSCCs and lines (preview) | `read_despatch_advice(files)`, see guide 08 |
+| Purchase orders (ORDERS, 850, UBL Order): buyer, seller, lines (preview) | `read_order(files)`, see guide 08 |
+| Order changes (UBL OrderChange): sequence number, line status (preview) | `read_order_change(files)` |
+| Order confirmations (855, UBL OrderResponse): response and line status (preview) | `read_order_response(files)` |
+| Forecasts and schedules (X12 830): demand per article and period (preview) | `read_delivery_schedule(files)`, week recipe in guide 08 |
 | Any document, with what was detected, the canonical document and the raw tree as VARIANT | `read_document(files)` |
 | Bytes that are not files (BLOB columns, mail attachments) | `document_detect(content)`, `document_parse(content)`, `pdf_attachments(content)` |
 | EDIFACT or X12 segments as rows, for values the model has no column for | `edi_segments(files)` |
@@ -46,6 +50,7 @@ is detected from the content, never from the file name. Three habits for real in
 | `warning` | read and mapped, with warnings (a value that did not fit its column is NULL; see `warnings`) |
 | `unmapped` | recognised but not mapped yet (ZUGFeRD 1.0, KSeF; in `read_document` also orders); use `raw` |
 | `not_an_invoice` | `read_invoice` only: another document class (an Order-X order) |
+| `not_a_<class>` | the other class readers: `not_an_order`, `not_an_order_change`, `not_an_order_response`, `not_a_despatch_advice`, `not_a_delivery_schedule` |
 | `unrecognised` | readable, but no business document: a PDF without an e-invoice, other XML |
 | `error` | the file could not be read; `error.rule` and `error.message` say why |
 
@@ -116,6 +121,20 @@ For a nightly job that reads only new files: `SET VARIABLE new_files = (SELECT l
 WHERE file NOT IN (SELECT filename FROM ingested))`, then `INSERT INTO ingested BY NAME SELECT * FROM
 read_invoice(getvariable('new_files'), ignore_errors := true, allow_empty := true)`; a NULL list with
 `allow_empty` reads nothing.
+
+## Orders, ASNs and forecasts (preview)
+
+Each class has its own reader with the arguments and fixed columns of `read_invoice`. Units are UN/ECE Rec 20,
+with the code as written in `unit_source` (X12 EA becomes C62, CA becomes XCS). Order confirmations: `response`
+is accepted, rejected or conditionally_accepted; an X12 855 line without ACK has `line_status` NULL (silence is
+not acceptance), so filter with `IS DISTINCT FROM 'accepted'`. Forecasts keep quantities as written: never sum
+`period_total`, and use guide 08's week recipe, which leaves monthly, flexible and cumulative periods out.
+
+```sql
+SELECT order_reference, response, l.order_line_id, l.line_status, l.status_detail
+FROM read_order_response('test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi'), unnest(lines) AS u(l)
+WHERE l.line_status IS DISTINCT FROM 'accepted';
+```
 
 ## EDIFACT and X12
 
@@ -218,6 +237,7 @@ Warnings (the file reads; `status = 'warning'` unless the note is `info`):
 | `map.base64` | an attachment is not valid base64: its content is NULL |
 | `map.not_yet` | recognised, no mapping yet: use `raw` |
 | `read.not_an_invoice` | `read_invoice` got a non-invoice: invoice columns NULL |
+| `read.not_a_<class>` | `read_order`, `read_despatch_advice`, … got another class: class columns NULL; `read_document` shows the class |
 | `xml.encoding` | bytes invalid for the declared encoding replaced by U+FFFD (Latin-1 declared as UTF-8) |
 | `pdf.damaged` | truncated PDF, but the invoice was recovered |
 | `pdf.multiple_candidates` | more than one e-invoice attachment; the best-ranked one was read |

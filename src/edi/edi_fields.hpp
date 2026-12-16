@@ -177,5 +177,9 @@ const FieldTable &OtherPartyFields();
 const FieldTable &ItemFields();
 const FieldTable &EnvelopeFields();
 const FieldTable &DespatchAdviceFields();
+const FieldTable &OrderFields();       // read_order: no change-only fields
+const FieldTable &OrderChangeFields(); // read_order_change: the same struct with sequence_number, order_reference, line status
+const FieldTable &OrderResponseFields();
+const FieldTable &DeliveryScheduleFields();
 
 } // namespace edi
