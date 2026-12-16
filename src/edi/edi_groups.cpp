@@ -81,6 +81,11 @@ EdiGroup BuildGroups(const EdiMessage &message, const EdiGroupSpec &root, std::v
 	return tree;
 }
 
+PointerTree BuildPointerTree(const std::vector<const EdiGroup *> &, const std::function<std::string(const EdiGroup &)> &,
+                             const std::function<std::string(const EdiGroup &)> &, const PointerLimits &) {
+	return PointerTree();
+}
+
 // ---- tables -------------------------------------------------------------------------------------------------------
 // INVOIC: the groups the mapper reads, with the members that are stable from D93A to D20B and in EANCOM 2002. The
 // summary section starts at UNS; its MOA, TAX and ALC groups are children of UNS so that they are not mistaken for the

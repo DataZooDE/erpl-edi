@@ -7,6 +7,8 @@
 
 #include "edi_segments.hpp"
 
+#include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -37,6 +39,40 @@ struct EdiGroup {
 //! placed in the group open at that point and listed in `unplaced` (the edi-structure rules report them). The service
 //! segments UNH/UNT and ST/SE are skipped.
 EdiGroup BuildGroups(const EdiMessage &message, const EdiGroupSpec &root, std::vector<size_t> *unplaced = nullptr);
+
+// ---- pointer trees: X12 HL (HL01/HL02) and EDIFACT CPS (7164/7166) (ADR 0008, decision 10) -----------------------------
+
+//! Where a node without a usable parent hangs.
+constexpr size_t kPointerRoot = static_cast<size_t>(-1);
+
+struct PointerLimits {
+	uint32_t max_depth = 99;            // the outermost node is depth 1; a node at max_depth + 1 is refused
+	uint64_t max_nodes = 5'000'000;     // ADR 0006, decision 2 (Limits::max_nodes)
+	const char *rule = "edi.structure.hl_parent"; // "edi.structure.cps_parent" for CPS
+};
+
+struct PointerNode {
+	const EdiGroup *group = nullptr;
+	size_t parent = kPointerRoot; // index into PointerTree::nodes
+	uint32_t depth = 1;
+	std::vector<size_t> children; // indices, in input order
+};
+
+struct PointerTree {
+	std::vector<PointerNode> nodes; // one per input group, in input order (fewer if `truncated`)
+	std::vector<size_t> roots;      // nodes without a parent, in input order
+	std::vector<Diagnostic> diagnostics; // capped like every diagnostic list; one per refused link
+	bool truncated = false;         // the node budget stopped the tree
+};
+
+//! Links the groups that BuildGroups left as siblings (every HL, every CPS) into the tree their ids say. `id_of` and
+//! `parent_of` read the node's own id and its parent's id ("" for none). The parent must already have appeared: an
+//! unknown or later parent, a duplicate id, a node that is its own ancestor, or a depth over `limits.max_depth` gives
+//! a diagnostic (`limits.rule`) and the node hangs from the root. Never throws on bad input; one pass, no recursion.
+PointerTree BuildPointerTree(const std::vector<const EdiGroup *> &groups,
+                             const std::function<std::string(const EdiGroup &)> &id_of,
+                             const std::function<std::string(const EdiGroup &)> &parent_of,
+                             const PointerLimits &limits = PointerLimits());
 
 //! The tables: EDIFACT INVOIC (D93A..D20B, EANCOM) and X12 810 (003010..008010).
 const EdiGroupSpec &InvoicGroups();
