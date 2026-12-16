@@ -23,6 +23,8 @@ roxmltree = "0.21"
 # renderer will, and decodes data: URLs with the same code.
 usvg = { version = "=0.47.0", default-features = false }
 data-url = "=0.3.2"
+# Already in the tree through typst-layout: the word cap finds line-break opportunities as Typst does.
+icu_segmenter = "=2.4.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

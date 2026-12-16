@@ -120,3 +120,38 @@
 - F12: neg() negates the decimal string (10.00 -> -10.00, -10.00 -> 10.00, zero unchanged), before formatting.
 - Cross-checks: cargo clippy for x86_64-pc-windows-msvc and aarch64-apple-darwin (no helper, fake cc) clean.
 - Header contract unchanged. Gate: 83 tests (40 unit, 43 integration incl. oracles).
+
+2026-12-16 (follow-up crew: N1, N2, N3, N5, N8, N9, N10)
+- N1: the word cap moved from every invoice string to the page text (view.sources, after view::build); the memory
+  caps (64 KB field, 2 MB text, 20 000 entries) stay on the input. A word = a run without a UAX #14 line-break
+  opportunity, found with icu_segmenter 2.4 new_lstm (the segmenter typst-layout uses; already in the tree):
+  CJK/kana/Hangul break per character, NBSP/NNBSP/FIGURE SPACE/WORD JOINER do not break. Run (not reasoned): at the
+  previous commit both a 40k-char note of "x " and one of "x<NBSP>" RENDERED (OK, 162 KB / 141 KB PDF) - the crew's
+  "NBSP reaches write.internal" did not reproduce; "X" x 40000 (no separator at all) was the write.internal case.
+  Now: "x " x 20000 renders; "x" + NBSP/NNBSP/FIGURE SPACE/WJ x 10000 -> write.limit notes[1].text; 1200 CJK chars
+  in a note and a 1200-char attachment uri render.
+- N2/N8: remove_stale only after a new helper was written; deletes other-version helpers and .erpl-edi-render-*.tmp
+  only when not modified for 7 days. install is serialised per process (Mutex); temp names carry an atomic
+  counter. Found by the new test (8 parallel first installs into one fresh dir, before the Mutex): one install
+  failed "does not match its SHA-256 right after it was written" - a sibling's rename unlinked the inode being
+  verified, which changes its ctime. Now: one write; the final verification is also retried 3 times, for the same
+  race between processes.
+- N3: Unix: every ancestor of helper_dir, as written and canonicalised, must be owned by root or the euid and not
+  group/other-writable unless sticky (/tmp passes); symlinks on the way must be owned by root or the euid. Test:
+  0700 leaf under a 0777 parent -> write.template naming the parent; the parent with 1777 -> renders. Windows: no
+  verified-stamp cache any more (hash before every start; std has no file index there); the reparse-point check stays.
+  The real noexec test had to change: inside an unprivileged user namespace root-owned directories show as the
+  overflow uid 65534, which the ancestor check refuses, so the inner run now chroots into a namespace-owned tmpfs
+  (bind-mounting /usr, /etc, /dev, /proc and the workspace) with /h as the noexec helper_dir. Runs here.
+- N9: the cloexec fallback loop goes up to the HARD NOFILE limit (capped at 2^20); unit test: an fd at 4000 with the
+  soft limit lowered to 64 is marked. Note: on macOS the hard limit is often unlimited, so the fallback (no
+  close_range there) makes up to 2^20 fcntl calls per helper start (not measured on a Mac).
+- N10: seeds under test/fuzz/corpus/svg (the two hostile fixtures, a 20000 x 20000 data: PNG bomb (100 KB),
+  nested <use> in a data: SVG used 10 times, nested markers, a recursive <use> pair, a legitimate SVG with
+  gradient/pattern/clipPath/marker/symbol/text/embedded PNG). tests/fuzz_svg.rs: deterministic mutations (bit
+  flips, SVG token splices, deletions, range duplication, truncation); logo::check must return Ok or write.value /
+  write.limit at "logo", never panic, each call < 2 s; a failure is saved to test/fuzz/crashes/svg/. Default 3000
+  mutations (0.5 s, in the gate); ran 200 000 here: 34 s, no failure (1036 ok, 16 672 limit, 182 301 value;
+  slowest 50 ms). ERPL_EDI_FUZZ_ITERS sets the count.
+- The SVG cost estimator mirrors what usvg 0.47 instantiates (<use>, markers per vertex and nested, patterns,
+  nested data: SVGs, its own 1M-node limit): it must be re-audited on every usvg (or typst/krilla-svg) bump.

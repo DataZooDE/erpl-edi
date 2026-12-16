@@ -77,16 +77,18 @@ pub fn render_pdf(xml: &[u8], invoice_json: &[u8], options_json: &[u8], template
     if opts.test_panic {
         panic!("test_panic: a panic forced inside erpl_edi_render_pdf");
     }
+    // The checks below are the C++ side's contract (it writes the XML, the logo type and the dropped paths): a
+    // violation is a bug, write.internal. write.usage is only for the options a user chose.
     if xml.is_empty() {
-        return Err(Failure::usage("xml is empty: the CII invoice to embed is required"));
+        return Err(Failure::internal("xml is empty: the CII invoice to embed is required"));
     }
     if std::str::from_utf8(xml).is_err() {
-        return Err(Failure::usage("xml is not UTF-8"));
+        return Err(Failure::internal("xml is not UTF-8"));
     }
     // The C++ side writes the XML for the profile; a GuidelineID of another profile is a bug (backstop, decision 2).
     package::guideline(xml, opts.profile).map_err(|e| Failure::internal(format!("package check: {e}")))?;
     if !logo.is_empty() && opts.logo_type.is_none() {
-        return Err(Failure::usage("logo_type (png, jpeg or svg) is required when a logo is given"));
+        return Err(Failure::internal("logo_type (png, jpeg or svg) is required when a logo is given"));
     }
     if !template.is_empty() && opts.helper_dir.as_deref().unwrap_or("").is_empty() {
         // The C++ side always passes one (erpl_edi_helper_dir or the per-user cache directory).
@@ -106,7 +108,7 @@ pub fn render_pdf(xml: &[u8], invoice_json: &[u8], options_json: &[u8], template
     }
     let bad = model::remove_dropped(&mut inv, &opts.dropped);
     if !bad.is_empty() {
-        return Err(Failure::usage(format!("dropped holds paths that are not model paths: {}", bad.join(", "))));
+        return Err(Failure::internal(format!("dropped holds paths that are not model paths: {}", bad.join(", "))));
     }
 
     let logo_file = match (opts.logo_type, logo.is_empty()) {
@@ -138,6 +140,7 @@ pub fn render_pdf(xml: &[u8], invoice_json: &[u8], options_json: &[u8], template
     let date = view.issue_date.ok_or_else(|| {
         Failure::value("issue_date", "the invoice has no valid issue date (YYYY-MM-DD); the PDF is dated with it")
     })?;
+    bounds::check_words(&view.sources)?;
     let mut need = fonts::precheck(&view.sources)?;
     let template_src = if template.is_empty() {
         None

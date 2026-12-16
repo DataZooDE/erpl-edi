@@ -8,8 +8,9 @@ use crate::Failure;
 
 /// One text field (a description, a note).
 pub const MAX_FIELD_BYTES: usize = 64 * 1024;
-/// One word (a run without whitespace): Typst does not break it, and krilla writes a line's text as one PDF string,
-/// which PDF/A limits to 32 767 bytes. 1000 characters is far beyond a page width already.
+/// One word on the page: a run without a line-break opportunity (UAX #14, the segmenter Typst breaks lines with).
+/// Typst does not break it, and krilla writes a line's text as one PDF string, which PDF/A limits to 32 767 bytes.
+/// 1000 characters is far beyond a page width already.
 pub const MAX_WORD_CHARS: usize = 1000;
 /// All text of the invoice together.
 pub const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
@@ -49,15 +50,6 @@ pub fn check(inv: &Value) -> Result<(), Failure> {
                     return Err(Failure::limit(
                         path.clone(),
                         format!("{path} has {} bytes of text, more than the limit of 64 KB for one field", s.len()),
-                    ));
-                }
-                if let Some(w) = s.split(char::is_whitespace).map(|w| w.chars().count()).max().filter(|&n| n > MAX_WORD_CHARS) {
-                    return Err(Failure::limit(
-                        path.clone(),
-                        format!(
-                            "{path} has a word of {w} characters without a space, more than the limit of \
-                             {MAX_WORD_CHARS}; a page cannot show it"
-                        ),
                     ));
                 }
                 text += s.len();
@@ -102,6 +94,43 @@ pub fn check(inv: &Value) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The longest run of `s` without a line-break opportunity, in characters. CJK, kana and Hangul break between
+/// characters; NBSP, NNBSP, FIGURE SPACE and WORD JOINER do not break (UAX #14 classes GL/WJ).
+pub fn longest_word(s: &str) -> usize {
+    use icu_segmenter::options::LineBreakOptions;
+    use icu_segmenter::LineSegmenter;
+    static SEGMENTER: std::sync::LazyLock<icu_segmenter::LineSegmenterBorrowed<'static>> =
+        std::sync::LazyLock::new(|| LineSegmenter::new_lstm(LineBreakOptions::default()));
+    let mut longest = 0;
+    let mut prev = 0;
+    for b in SEGMENTER.segment_str(s) {
+        longest = longest.max(s[prev..b].chars().count());
+        prev = b;
+    }
+    longest
+}
+
+/// The word cap over the text that reaches the page (the view's sources, with their model paths).
+pub fn check_words(sources: &[(String, String)]) -> Result<(), Failure> {
+    for (path, text) in sources {
+        // A word longer than the cap needs at least that many bytes: skip the segmenter for short texts.
+        if text.len() <= MAX_WORD_CHARS {
+            continue;
+        }
+        let w = longest_word(text);
+        if w > MAX_WORD_CHARS {
+            return Err(Failure::limit(
+                path.clone(),
+                format!(
+                    "{path} has a word of {w} characters without a line break opportunity (a space, or between CJK \
+                     characters), more than the limit of {MAX_WORD_CHARS}; a page cannot show it"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The view model as JSON, bounded.
 pub fn check_view(view_json: &str) -> Result<(), Failure> {
     if view_json.len() > MAX_VIEW_BYTES {
@@ -123,13 +152,23 @@ mod tests {
         let e = check(&json!({"lines": [{"id": "1"}, {"item": {"name": "x".repeat(MAX_FIELD_BYTES + 1)}}]})).unwrap_err();
         assert_eq!(e.location, "lines[2].item.name");
         check(&json!({"lines": [{"item": {"name": "xxxx ".repeat(MAX_FIELD_BYTES / 5)}}]})).unwrap();
-        let e = check(&json!({"seller": {"name": "y".repeat(MAX_WORD_CHARS + 1)}})).unwrap_err();
-        assert_eq!(e.location, "seller.name");
-        check(&json!({"seller": {"name": "ü".repeat(MAX_WORD_CHARS)}})).unwrap();
         let e = check(&json!({"lines": [{"notes": vec![json!({}); 9_000]}, {"notes": vec![json!({}); 11_000]}]})).unwrap_err();
         assert_eq!(e.location, "lines[2].notes", "{}", e.message);
         assert!(e.message.contains("20002"), "{}", e.message);
         check(&json!({"lines": [{"notes": vec![json!({}); 9_999]}, {"notes": vec![json!({}); 9_999]}]})).unwrap();
+    }
+
+    #[test]
+    fn words_follow_line_break_opportunities() {
+        assert_eq!(longest_word("abc defgh"), 5); // segments "abc " and "defgh"
+        assert_eq!(longest_word("株式会社"), 1);
+        assert_eq!(longest_word("한국어"), 1);
+        assert_eq!(longest_word("a\u{00A0}b\u{202F}c\u{2007}d\u{2060}e"), 9);
+        let src = |t: &str| vec![("seller.name".to_string(), t.to_string())];
+        let e = check_words(&src(&"y".repeat(MAX_WORD_CHARS + 1))).unwrap_err();
+        assert_eq!((e.rule, e.location.as_str()), ("write.limit", "seller.name"));
+        check_words(&src(&"ü".repeat(MAX_WORD_CHARS))).unwrap();
+        check_words(&src(&"株".repeat(5000))).unwrap();
     }
 
     #[test]
