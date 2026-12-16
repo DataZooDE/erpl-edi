@@ -213,8 +213,7 @@ void ReadLine(const EdiGroup &lin, EdiCtx &ctx, InvoiceLine &l) {
 		}
 	}
 	for (auto i : lin.Segments(ctx.msg, "FTX")) {
-		auto f = ctx.Use(i);
-		l.notes.push_back({std::string(f.Get(0)), Join({f.Get(3, 0), f.Get(3, 1), f.Get(3, 2), f.Get(3, 3), f.Get(3, 4)})});
+		l.notes.push_back(EdiNote(ctx.Use(i)));
 	}
 }
 
@@ -413,13 +412,12 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 		Take(v.payment.means_code, std::string(ctx.Use(i).Get(0, 2)), ctx, i, "the payment means");
 	}
 	for (auto i : tree.Segments(m, "FTX")) {
-		auto f = ctx.Use(i);
-		auto text = Join({f.Get(3, 0), f.Get(3, 1), f.Get(3, 2), f.Get(3, 3), f.Get(3, 4)});
-		if (f.Get(0) == "AAB") { // terms of payments: free text has no place in PAT before D01B (4277 is a code list)
-			v.payment.terms = Join({v.payment.terms, text});
+		auto note = EdiNote(ctx.Use(i));
+		if (note.subject_code == "AAB") { // terms of payments: free text has no place in PAT before D01B (4277 is a code list)
+			v.payment.terms = Join({v.payment.terms, note.text});
 			continue;
 		}
-		v.notes.push_back({std::string(f.Get(0)), text});
+		v.notes.push_back(std::move(note));
 	}
 	for (auto *r : tree.Children("RFF")) {
 		auto s = m.Seg(r->trigger());

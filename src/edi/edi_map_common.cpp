@@ -214,6 +214,46 @@ std::string X12Time(std::string_view v) {
 	return std::string(v);
 }
 
+bool RoleParties::Take(std::initializer_list<const char *> codes, Party &into) {
+	for (auto code : codes) {
+		for (auto &f : found) {
+			if (f.first == code && !f.second.empty()) {
+				into = std::move(f.second);
+				f.second = Party();
+				f.first.clear();
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+const Party *RoleParties::Peek(const char *code) const {
+	for (auto &f : found) {
+		if (f.first == code && !f.second.empty()) {
+			return &f.second;
+		}
+	}
+	return nullptr;
+}
+
+void RoleParties::Rest(std::vector<OtherParty> &other) {
+	for (auto &f : found) {
+		if (!f.first.empty() && !f.second.empty()) {
+			other.push_back({f.first, std::move(f.second)});
+		}
+	}
+	found.clear();
+}
+
+std::string EdiSpecificationId(const EdiMessage &m) {
+	return m.type + (m.version.empty() ? "" : ":" + m.version) + (m.association.empty() ? "" : ":" + m.association);
+}
+
+Note EdiNote(const EdiSegmentRef &f) {
+	return {std::string(f.Get(0)), Join({f.Get(3, 0), f.Get(3, 1), f.Get(3, 2), f.Get(3, 3), f.Get(3, 4)})};
+}
+
 void X12MappedUnit(EdiCtx &ctx, size_t at, const std::string &code, std::string &unit, std::string &source,
                    std::unordered_set<std::string> &warned) {
 	source = code;

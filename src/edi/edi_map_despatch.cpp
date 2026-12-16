@@ -15,9 +15,6 @@ namespace edi {
 // ---- SSCC ---------------------------------------------------------------------------------------------------------
 
 namespace {
-bool AllDigits(std::string_view s) {
-	return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; });
-}
 //! The GS1 mod-10 check digit of the first 17 digits (weights 3, 1, 3, ... from the right).
 char CheckDigit(std::string_view first17) {
 	int sum = 0;
@@ -27,22 +24,12 @@ char CheckDigit(std::string_view first17) {
 	}
 	return static_cast<char>('0' + (10 - sum % 10) % 10);
 }
-std::string TrimBlanks(std::string_view s) {
-	size_t b = 0, e = s.size();
-	while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) {
-		b++;
-	}
-	while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) {
-		e--;
-	}
-	return std::string(s.substr(b, e - b));
-}
 } // namespace
 
 SsccResult NormaliseSscc(std::string_view value) {
 	SsccResult r;
-	auto v = TrimBlanks(value);
-	if (!AllDigits(v)) {
+	auto v = ubl::Trim(std::string(value));
+	if (!Digits(v)) {
 		return r;
 	}
 	if (v.size() == 20 && v.compare(0, 2, "00") == 0) {
@@ -224,39 +211,6 @@ void AddMark(Package &p, const std::string &scheme, const std::string &value, bo
 	p.other_marks.push_back({scheme, value});
 }
 
-void FinishHeader(DespatchAdvice &d, const EdiMessage &m) {
-	d.specification_id = m.type + (m.version.empty() ? "" : ":" + m.version) +
-	                     (m.association.empty() ? "" : ":" + m.association);
-}
-
-// Parties by role code: the first of each role fills its column, the others are other_parties.
-struct Roles {
-	std::vector<std::pair<std::string, Party>> found;
-	void Add(const std::string &role, Party p) {
-		found.emplace_back(role, std::move(p));
-	}
-	//! The first party with one of `codes` (in order of preference), removed from the list.
-	bool Take(std::initializer_list<const char *> codes, Party &into) {
-		for (auto code : codes) {
-			for (auto &f : found) {
-				if (f.first == code && !f.second.empty()) {
-					into = std::move(f.second);
-					f.second = Party();
-					f.first.clear();
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-	void Rest(std::vector<OtherParty> &other) {
-		for (auto &f : found) {
-			if (!f.first.empty() && !f.second.empty()) {
-				other.push_back({f.first, std::move(f.second)});
-			}
-		}
-	}
-};
 
 } // namespace
 
@@ -274,7 +228,7 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 	EdiCtx ctx(m, '.', true, warnings);
 	DespatchAdvice d;
 	FillEnvelope(ic, d.envelope);
-	FinishHeader(d, m);
+	d.specification_id = EdiSpecificationId(m);
 	auto tree = BuildGroups(m, X12ShipNoticeGroups());
 
 	for (auto i : tree.Segments(m, "BSN")) {
@@ -287,7 +241,7 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 	}
 
 	// the shipment and order levels carry the header; the segments before the first HL are read the same way
-	Roles roles;
+	RoleParties roles;
 	auto read_header = [&](const EdiGroup &g) {
 		for (auto i : g.Segments(m, "DTM")) {
 			auto s = ctx.Use(i);
@@ -422,11 +376,8 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 	// parties: the first of each role; the supplier is the ship-from party when no N1 SU is sent
 	roles.Take({"SU", "SE", "MF"}, d.supplier);
 	if (d.supplier.empty()) { // no N1 SU: the ship-from party supplies (lailarallc sends only N1 SF)
-		for (auto &f : roles.found) {
-			if (f.first == "SF" && !f.second.empty()) {
-				d.supplier = f.second;
-				break;
-			}
+		if (auto *sf = roles.Peek("SF")) {
+			d.supplier = *sf;
 		}
 	}
 	roles.Take({"SF"}, d.ship_from);
@@ -617,7 +568,7 @@ DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, s
 	EdiCtx ctx(m, ic.separators.decimal_mark, false, warnings);
 	DespatchAdvice d;
 	FillEnvelope(ic, d.envelope);
-	FinishHeader(d, m);
+	d.specification_id = EdiSpecificationId(m);
 	auto tree = BuildGroups(m, DesadvGroups());
 
 	for (auto i : tree.Segments(m, "BGM")) {
@@ -649,8 +600,7 @@ DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, s
 		d.shipment.estimated_delivery.start_date = d.shipment.estimated_delivery.end_date;
 	}
 	for (auto i : tree.Segments(m, "FTX")) {
-		auto f = ctx.Use(i);
-		d.notes.push_back({std::string(f.Get(0)), Join({f.Get(3, 0), f.Get(3, 1), f.Get(3, 2), f.Get(3, 3), f.Get(3, 4)})});
+		d.notes.push_back(EdiNote(ctx.Use(i)));
 	}
 	for (auto i : tree.Segments(m, "MEA")) {
 		auto s = ctx.msg.Seg(i);
@@ -690,7 +640,7 @@ DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, s
 			d.document_references.push_back(std::move(ref));
 		}
 	}
-	Roles roles;
+	RoleParties roles;
 	for (auto *n : tree.Children("NAD")) {
 		Party p;
 		ReadParty(*n, ctx, p);
@@ -773,8 +723,7 @@ DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, s
 			l.instances.push_back(inst);
 		}
 		for (auto i : lin.Segments(m, "FTX")) {
-			auto f = ctx.Use(i);
-			l.notes.push_back({std::string(f.Get(0)), Join({f.Get(3, 0), f.Get(3, 1), f.Get(3, 2), f.Get(3, 3), f.Get(3, 4)})});
+			l.notes.push_back(EdiNote(ctx.Use(i)));
 		}
 		if (l.id.empty()) {
 			l.id = std::to_string(d.lines.size() + 1);

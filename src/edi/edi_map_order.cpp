@@ -35,37 +35,6 @@ namespace {
 
 using namespace ubl;
 
-struct PartyList {
-	std::vector<std::pair<std::string, Party>> found;
-	void Add(const std::string &role, Party p) {
-		found.emplace_back(role, std::move(p));
-	}
-	bool Take(std::initializer_list<const char *> codes, Party &into) {
-		for (auto code : codes) {
-			for (auto &f : found) {
-				if (f.first == code && !f.second.empty()) {
-					into = std::move(f.second);
-					f.second = Party();
-					f.first.clear();
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-	void Rest(std::vector<OtherParty> &other) {
-		for (auto &f : found) {
-			if (!f.first.empty() && !f.second.empty()) {
-				other.push_back({f.first, std::move(f.second)});
-			}
-		}
-	}
-};
-
-void SpecificationId(Header &h, const EdiMessage &m) {
-	h.specification_id = m.type + (m.version.empty() ? "" : ":" + m.version) +
-	                     (m.association.empty() ? "" : ":" + m.association);
-}
 
 Period OneDay(const std::string &date) {
 	return {date, date};
@@ -135,8 +104,7 @@ void ReadOrdersLine(const EdiGroup &lin, EdiCtx &ctx, OrderLine &l) {
 		}
 	}
 	for (auto i : lin.Segments(ctx.msg, "FTX")) {
-		auto f = ctx.Use(i);
-		l.notes.push_back({std::string(f.Get(0)), Join({f.Get(3, 0), f.Get(3, 1), f.Get(3, 2), f.Get(3, 3), f.Get(3, 4)})});
+		l.notes.push_back(EdiNote(ctx.Use(i)));
 	}
 }
 
@@ -146,7 +114,7 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 	EdiCtx ctx(m, ic.separators.decimal_mark, false, warnings);
 	Order o;
 	FillEnvelope(ic, o.envelope);
-	SpecificationId(o, m);
+	o.specification_id = EdiSpecificationId(m);
 	auto tree = BuildGroups(m, OrdersGroups());
 	for (auto i : tree.Segments(m, "BGM")) {
 		auto s = ctx.Use(i);
@@ -173,8 +141,7 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 	}
 	o.requested_delivery = !d2.start_date.empty() ? d2 : !d64.start_date.empty() ? d64 : d63;
 	for (auto i : tree.Segments(m, "FTX")) {
-		auto f = ctx.Use(i);
-		o.notes.push_back({std::string(f.Get(0)), Join({f.Get(3, 0), f.Get(3, 1), f.Get(3, 2), f.Get(3, 3), f.Get(3, 4)})});
+		o.notes.push_back(EdiNote(ctx.Use(i)));
 	}
 	for (auto *r : tree.Children("RFF")) {
 		auto s = ctx.Use(r->trigger());
@@ -202,7 +169,7 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 		auto terms = s.Has(1, 0) ? s.Get(1, 0) : s.Get(2, 0);
 		Take(o.delivery_terms, std::string(terms), ctx, t->trigger(), "the delivery terms");
 	}
-	PartyList parties;
+	RoleParties parties;
 	for (auto *n : tree.Children("NAD")) {
 		Party p;
 		ReadParty(*n, ctx, p);
@@ -265,7 +232,7 @@ namespace {
 //! DTM 002 (delivery requested) goes to `requested`, DTM 067/068 (promised) to `promised`; a null target keeps the
 //! date in document_references (an 855 echoes the buyer's requested date, which is not the seller's promise).
 void ReadX12OrderHeader(const EdiGroup &tree, EdiCtx &ctx, Header &h, std::string &contract, std::string &delivery_terms,
-                        Period *requested, Period *promised, PartyList &parties) {
+                        Period *requested, Period *promised, RoleParties &parties) {
 	const EdiMessage &m = ctx.msg;
 	for (auto i : tree.Segments(m, "CUR")) {
 		Take(h.currency, std::string(ctx.Use(i).Get(1)), ctx, i, "the currency");
@@ -313,7 +280,7 @@ Order MapX12Order850(const EdiInterchange &ic, const EdiMessage &m, std::vector<
 	EdiCtx ctx(m, '.', true, warnings);
 	Order o;
 	FillEnvelope(ic, o.envelope);
-	SpecificationId(o, m);
+	o.specification_id = EdiSpecificationId(m);
 	auto tree = BuildGroups(m, X12PurchaseOrderGroups());
 	for (auto i : tree.Segments(m, "BEG")) {
 		auto s = ctx.Use(i);
@@ -324,7 +291,7 @@ Order MapX12Order850(const EdiInterchange &ic, const EdiMessage &m, std::vector<
 			o.document_references.push_back({"RL", std::string(s.Get(3)), std::string()}); // the release number
 		}
 	}
-	PartyList parties;
+	RoleParties parties;
 	ReadX12OrderHeader(tree, ctx, o, o.contract_reference, o.delivery_terms, &o.requested_delivery, nullptr, parties);
 	for (auto i : tree.Segments(m, "AMT")) {
 		auto s = ctx.msg.Seg(i);
@@ -399,7 +366,7 @@ OrderResponse MapX12OrderResponse855(const EdiInterchange &ic, const EdiMessage 
 	EdiCtx ctx(m, '.', true, warnings);
 	OrderResponse o;
 	FillEnvelope(ic, o.envelope);
-	SpecificationId(o, m);
+	o.specification_id = EdiSpecificationId(m);
 	auto tree = BuildGroups(m, X12OrderAckGroups());
 	size_t bak_at = 0;
 	for (auto i : tree.Segments(m, "BAK")) {
@@ -436,7 +403,7 @@ OrderResponse MapX12OrderResponse855(const EdiInterchange &ic, const EdiMessage 
 		}
 	}
 	std::string unused_contract, unused_terms;
-	PartyList parties;
+	RoleParties parties;
 	ReadX12OrderHeader(tree, ctx, o, unused_contract, unused_terms, nullptr, &o.promised_delivery, parties);
 	for (auto *po1 : tree.Children("PO1")) {
 		auto at = po1->trigger();

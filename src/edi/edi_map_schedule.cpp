@@ -25,8 +25,7 @@ DeliverySchedule MapX12Schedule830(const EdiInterchange &ic, const EdiMessage &m
 	EdiCtx ctx(m, '.', true, warnings);
 	DeliverySchedule d;
 	FillEnvelope(ic, d.envelope);
-	d.specification_id = m.type + (m.version.empty() ? "" : ":" + m.version) +
-	                     (m.association.empty() ? "" : ":" + m.association);
+	d.specification_id = EdiSpecificationId(m);
 	d.schedule_kind = "forecast";
 	auto tree = BuildGroups(m, X12ScheduleGroups());
 
@@ -57,30 +56,15 @@ DeliverySchedule MapX12Schedule830(const EdiInterchange &ic, const EdiMessage &m
 		d.horizon_end = X12Date(s.Get(6));
 		d.issue_date = X12Date(s.Get(7));
 	}
-	std::vector<std::pair<std::string, Party>> parties;
+	RoleParties parties;
 	for (auto *n1 : tree.Children("N1")) {
 		Party p;
 		ReadX12Party(*n1, ctx, p);
-		parties.emplace_back(std::string(m.Seg(n1->trigger()).Get(0)), std::move(p));
+		parties.Add(std::string(m.Seg(n1->trigger()).Get(0)), std::move(p));
 	}
-	auto take = [&](std::initializer_list<const char *> codes, Party &into) {
-		for (auto code : codes) {
-			for (auto &f : parties) {
-				if (f.first == code && !f.second.empty()) {
-					into = std::move(f.second);
-					f.first.clear();
-					return;
-				}
-			}
-		}
-	};
-	take({"BY", "BT"}, d.buyer);
-	take({"SU", "SE"}, d.supplier);
-	for (auto &f : parties) {
-		if (!f.first.empty() && !f.second.empty()) {
-			d.other_parties.push_back({f.first, std::move(f.second)});
-		}
-	}
+	parties.Take({"BY", "BT"}, d.buyer);
+	parties.Take({"SU", "SE"}, d.supplier);
+	parties.Rest(d.other_parties);
 
 	std::unordered_set<std::string> warned;
 	for (auto *lin : tree.Children("LIN")) {

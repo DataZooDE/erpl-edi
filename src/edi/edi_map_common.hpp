@@ -162,6 +162,25 @@ void ReadX12ItemPairs(const EdiSegmentRef &s, size_t first, Item &item, std::str
 void X12MappedUnit(EdiCtx &ctx, size_t at, const std::string &code, std::string &unit, std::string &source,
                    std::unordered_set<std::string> &warned);
 
+//! Parties by role code: the first party of each role a column wants fills it (Take, in order of preference), the
+//! others are other_parties (Rest).
+struct RoleParties {
+	std::vector<std::pair<std::string, Party>> found;
+	void Add(const std::string &role, Party p) {
+		found.emplace_back(role, std::move(p));
+	}
+	//! The first party with one of `codes` (in order of preference), removed from the list.
+	bool Take(std::initializer_list<const char *> codes, Party &into);
+	//! The first party with `code`, left in the list ("" if none).
+	const Party *Peek(const char *code) const;
+	void Rest(std::vector<OtherParty> &other);
+};
+
+//! "ORDERS:D:96A:EAN008", "850:004010": the message type, version and association of an EDI message.
+std::string EdiSpecificationId(const EdiMessage &m);
+//! An EDIFACT FTX: subject code (4451) and the five texts of C108 joined.
+Note EdiNote(const EdiSegmentRef &ftx);
+
 //! UBL helpers shared by the class mappers: text of cbc/cac children, parties, addresses and items.
 namespace ubl {
 std::string Trim(const std::string &s);
