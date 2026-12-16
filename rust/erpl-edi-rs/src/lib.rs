@@ -5,6 +5,7 @@
 //! model (labels and formatting in Rust) → glyph pre-check over every invoice string → render (bundled template
 //! in-process, own template in the guarded helper) → package (XML attachment + Factur-X XMP) → package check.
 
+pub mod bounds;
 pub mod fmt;
 pub mod fonts;
 pub mod helper;
@@ -117,6 +118,8 @@ pub fn render_pdf(xml: &[u8], invoice_json: &[u8], options_json: &[u8], template
         ));
     }
 
+    bounds::check(&inv)?;
+
     let vo = view::ViewOptions {
         lang: opts.lang,
         profile: opts.profile,
@@ -155,6 +158,7 @@ pub fn render_pdf(xml: &[u8], invoice_json: &[u8], options_json: &[u8], template
         m.insert("fonts".into(), json!(fonts::families(need.cjk)));
     }
     let view_json = view.json.to_string();
+    bounds::check_view(&view_json)?;
     let ident = helper::sha256_hex(xml)[..32].to_string();
 
     let page_pdf = match template_src {

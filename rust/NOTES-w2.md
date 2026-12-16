@@ -54,3 +54,44 @@
 - rlimits now only ever lower the host's hard limit (macOS hard RLIMIT_STACK 64 MiB would otherwise fail the start).
   macOS does not enforce RLIMIT_AS: there the memory class is bounded only by CPU 10 s + wall 15 s (open).
 - Gate: rust/check.sh = cargo test --workspace (64 tests: 33 unit, 31 integration incl. oracles).
+
+2026-12-16 (crew review fixes, Rust side: F2, F3, F4, F7, F9, F12, F15)
+- F3, measured before the fix (release probe, in-process bundled template, own process under RLIMIT_AS 8 GB):
+  - SVG with a data: PNG 40000 x 40000 (1-bit grey, 281 KB): rendered, 5.3 s, 1.55 GB RSS. typst/usvg/krilla do
+    NOT bound embedded raster decode. Same inside a data: SVG: same result.
+  - 10 levels x 10 <use> (10^10): usvg's own svgtree limit (1 000 000 nodes) stops it at parse, 0.2 s / 117 MB, but
+    reported as write.internal "the bundled template failed". 10^5 rects via <use>: renders, 0.8 s / 161 MB.
+  - Nested data: SVG of 10^5 nodes used 20 times through <use>: renders, 16 s / 2.3 GB (each <image> use parses the
+    nested SVG again; every nested document has its own 1M limit: multiplicative).
+  - NEW (not in the crew report): a 17 KB SVG with a marker of 10^4 nodes on a 2000-vertex path: process aborted
+    ("memory allocation of 240 bytes failed") at 6 GB after 35 s. usvg instantiates marker content per vertex
+    and allows nested markers (only the same marker is not repeated in its own chain).
+  - Deep nesting (100 000 / 2 000 nested <g>): usvg's roxmltree rejects (nodes limit), no stack overflow.
+  - Billion laughs (DTD entities): roxmltree refuses ("entity reference loop"), write.value.
+- F3 fix (logo.rs): own expansion estimate over roxmltree, iterative (no recursion on document depth): <use>/href
+  and url(#id) references with multiplicity, style-sheet url() targets on every rendered element, every <marker>
+  charged per vertex (numbers + commands of d/points) to every shape and every <pattern> once per shape, computed
+  in levels (markers nest; a chain cannot be longer than the number of markers + patterns, at most 8 allowed),
+  text characters, nested data: SVGs (max 3 deep) recursively with every check. data: rasters: PNG/JPEG only
+  (decoded with the data-url crate usvg uses; anything else, GIF/WebP/garbage, write.value), the raster logo checks
+  (4096 px, decodable, JPEG complete), pixels summed per use against 4096 x 4096. Caps: 50 000 elements; at
+  49 000 rects the render takes 0.4 s / 80 MB RSS. Then usvg parses it (usvg/data-url added as direct deps at the
+  versions already in the tree, no new crates): a usvg error is write.value at logo.
+  After the fix every bomb above is write.limit in < 20 ms.
+- F4, measured before the fix: 200 000 notes rendered in-process (debug test build) in 20 s with 3.0 GB RSS.
+- F4 caps (bounds.rs, before view::build; attachments[].content is not counted, it never reaches the page):
+  one field 64 KB, one word (run without whitespace) 1000 characters, all text 2 MB, all list entries 20 000,
+  view JSON 8 MB (backstop; 3.1 MB is the most measured at the caps). Measured at the caps (release probe, in-process,
+  peak RSS of the whole process incl. fonts):
+    5000 rich lines (15 016 list entries, 0.8 MB text)          4.8 s  718 MB  view 1.9 MB  8.8 MB PDF
+    5000 lines + 2 MB text (descriptions)                       5.5 s  829 MB  view 3.1 MB  10.5 MB PDF
+    1 line + 19 970 notes (20 000 entries)                      2.0 s  359 MB  view 0.9 MB
+    31 notes x 64 KB words                                      2.1 s  432 MB
+    31 line descriptions x 64 KB                                3.9 s  579 MB
+    31 x 64 KB of 1000-character words (notes / descriptions)   1.5 / 1.9 s  370 / 358 MB
+  So the bundled template is bounded by about 6 s and 0.85 GB per call (the 5000-line cap dominates).
+- NEW (found while measuring): a word over 32 767 characters (e.g. a 64 KB field without a space) made krilla's
+  PDF/A check fail ("a PDF string is longer than 32767 characters") -> was write.internal. Now the word cap
+  (1000 characters) makes it write.limit naming the field.
+- Hostile tests: 200 000 notes -> write.limit "notes"; 50 MB description -> "lines[1].item.description" (64 KB);
+  20 001 allowances -> "allowances_charges"; 40 x 60 KB notes -> the note where 2 MB is crossed; each < 5 s.

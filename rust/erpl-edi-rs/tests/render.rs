@@ -547,3 +547,61 @@ fn svg_logo_bombs_are_limits_and_the_process_carries_on() {
     with_logo(ok.as_bytes(), "svg").unwrap_or_else(|e| panic!("{e:?}"));
     render(&xml_for("en16931"), &json("full.json"), "{}");
 }
+
+// ------------------------------------------------------------------------------------------- invoice bounds ----
+
+/// The bundled template renders in-process, so the invoice is bounded before the view is built (crew finding F4):
+/// a field, all text, all list entries. Each case names the field or list.
+#[test]
+fn oversized_invoices_are_limits_naming_the_field_or_list() {
+    let xml = xml_for("en16931");
+    let base = json("full.json");
+    let limit = |inv: &Value, ctx: &str| {
+        let t0 = std::time::Instant::now();
+        let e = render_err(&xml, inv, "{}");
+        assert_eq!((e.status, e.rule.as_str()), (1, "write.limit"), "{ctx}: {e:?}");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5), "{ctx}: took {:?}", t0.elapsed());
+        e
+    };
+
+    let mut inv = base.clone();
+    inv["notes"] = json!(vec![json!({"text": "Bitte beachten Sie unsere AGB."}); 200_000]);
+    let e = limit(&inv, "200 000 notes");
+    assert_eq!(e.location, "notes", "{e:?}");
+    assert!(e.message.contains("20000") && e.message.contains("200000"), "{}", e.message);
+
+    let mut inv = base.clone();
+    inv["lines"][0]["item"]["description"] = json!("Wort ".repeat(10 * 1024 * 1024)); // 50 MB
+    let e = limit(&inv, "50 MB description");
+    assert_eq!(e.location, "lines[1].item.description", "{e:?}");
+    assert!(e.message.contains("64 KB"), "{}", e.message);
+
+    let mut inv = base.clone();
+    inv["allowances_charges"] = json!(vec![base["allowances_charges"][0].clone(); 20_001]);
+    let e = limit(&inv, "20 001 allowances");
+    assert_eq!(e.location, "allowances_charges", "{e:?}");
+
+    // 40 notes of 60 KB: each field is fine, all text together (2.4 MB) is not; named where it crosses 2 MB.
+    let mut inv = base.clone();
+    inv["notes"] = json!((0..40).map(|_| json!({"text": "Lorem ipsum ".repeat(5000)})).collect::<Vec<_>>());
+    let e = limit(&inv, "2.4 MB of notes");
+    assert!(e.location.starts_with("notes[") && e.location.ends_with("].text"), "{e:?}");
+    assert!(e.message.contains("2 MB"), "{}", e.message);
+
+    // A word of 32 768 characters without a space: krilla would refuse the PDF string (PDF/A limit 32 767) as an
+    // internal error; it is a limit of this field (measured, rust/NOTES-w2.md).
+    let mut inv = base.clone();
+    inv["notes"][0]["text"] = json!("X".repeat(40_000));
+    let e = limit(&inv, "unbreakable word");
+    assert_eq!(e.location, "notes[1].text", "{e:?}");
+    assert!(e.message.contains("without a space"), "{}", e.message);
+    // 64 KB in words of 1000 characters renders.
+    let mut inv = base.clone();
+    inv["notes"][0]["text"] = json!(format!("{} ", "Y".repeat(999)).repeat(65));
+    render(&xml, &inv, "{}");
+
+    // Attachment content never reaches the page and is not counted.
+    let mut inv = base.clone();
+    inv["attachments"][0]["content"] = json!("x".repeat(3 * 1024 * 1024));
+    render(&xml, &inv, "{}");
+}
