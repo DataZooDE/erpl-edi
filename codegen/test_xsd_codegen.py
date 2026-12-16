@@ -224,19 +224,116 @@ class TestTypes(Case):
     def test_unsupported_constructs_name_the_construct(self):
         for body, word in [
             ('<xs:group name="g"><xs:sequence/></xs:group><xs:element name="R"><xs:complexType><xs:group ref="t:g"/></xs:complexType></xs:element>', "group"),
-            ('<xs:simpleType name="U"><xs:union memberTypes="xs:string xs:int"/></xs:simpleType><xs:element name="R" type="t:U"/>', "union"),
+            ('<xs:simpleType name="L"><xs:list itemType="xs:string"/></xs:simpleType><xs:element name="R" type="t:L"/>', "list"),
         ]:
             with self.assertRaises(G.XsdError) as cm:
                 self.model(schema(body))
             self.assertIn(word, str(cm.exception))
             self.assertIn("main.xsd", str(cm.exception))
 
-    def test_unsupported_pattern_is_skipped_and_reported(self):
-        m = self.model(schema("""
-<xs:simpleType name="P"><xs:restriction base="xs:string"><xs:pattern value="[A-Z]+"/><xs:maxLength value="3"/></xs:restriction></xs:simpleType>
-<xs:element name="R" type="t:P"/>"""))
-        self.assertTrue(any("pattern" in s for s in m.skipped))
-        self.assertEqual(m.simple_types[0][:3], ("String", -1, 3))
+    def root_simple(self, m, name="v"):
+        (v,) = [k for k in self.kids(m, m.particles[self.root_content(m).content]) if m.strings[k.name] == name]
+        return m.simple_types[v.type_index]
+
+    def wrap(self, types, elem_type, extra_attrs=""):
+        return schema(types + '<xs:element name="R"><xs:complexType><xs:sequence><xs:element name="v" type="%s"%s/>'
+                      '</xs:sequence></xs:complexType></xs:element>' % (elem_type, extra_attrs))
+
+    def test_pattern_compiled_into_a_program(self):
+        m = self.model(self.wrap('<xs:simpleType name="P"><xs:restriction base="xs:string"><xs:pattern value="[A-Z]+"/>'
+                                 '<xs:maxLength value="3"/></xs:restriction></xs:simpleType>', "t:P"))
+        st = self.root_simple(m)
+        self.assertEqual(st[:3], ("String", -1, 3))
+        f = m.facets[st[5]]
+        self.assertEqual((f[1], f[2]), (0, 1))  # one derivation step
+        self.assertEqual(m.strings[m.regexes[m.facet_lists[f[1]]][0]], "[A-Z]+")
+        self.assertEqual(m.skipped, [])
+
+    def test_patterns_of_one_step_are_alternatives_steps_all_match(self):
+        m = self.model(self.wrap(
+            '<xs:simpleType name="A"><xs:restriction base="xs:string"><xs:pattern value="[A-Z]{2}"/></xs:restriction></xs:simpleType>'
+            '<xs:simpleType name="B"><xs:restriction base="t:A"><xs:pattern value="P[A-K]"/><xs:pattern value="[Q-Z]."/>'
+            '</xs:restriction></xs:simpleType>', "t:B"))
+        f = m.facets[self.root_simple(m)[5]]
+        self.assertEqual(f[2], 2)  # two steps
+        progs = [m.regexes[m.facet_lists[f[1] + k]] for k in range(2)]
+        self.assertEqual([m.strings[p[0]] for p in progs], ["[A-Z]{2}", "P[A-K] | [Q-Z]."])
+
+        def matches(p, text):
+            insts = [(o, x, y) for o, x, y in m.regex_insts[p[1]:p[1] + p[2]]]
+            return G.regex_match((insts, m.regex_ranges), text)
+        self.assertTrue(matches(progs[1], "PA") and matches(progs[1], "QX"))
+        self.assertFalse(matches(progs[1], "PL"))
+
+    def test_value_facets_whitespace_digits(self):
+        m = self.model(self.wrap(
+            '<xs:simpleType name="D"><xs:restriction base="xs:decimal"><xs:totalDigits value="5"/>'
+            '<xs:fractionDigits value="2"/><xs:minInclusive value="0"/><xs:maxExclusive value="100"/>'
+            '<xs:whiteSpace value="collapse"/></xs:restriction></xs:simpleType>', "t:D"))
+        st = self.root_simple(m)
+        ws, pf, pc, mi, ma, me, mx, td, fd, mf, mc, fixed = m.facets[st[5]]
+        self.assertEqual((ws, pc, td, fd, mc), ("Collapse", 0, 5, 2, 0))
+        self.assertEqual((m.strings[mi], m.strings[mx]), ("0", "100"))
+        self.assertEqual((ma, me, fixed), (G.NONE, G.NONE, G.NONE))
+
+    def test_value_facet_on_a_string_fails(self):
+        with self.assertRaises(G.XsdError) as cm:
+            self.model(self.wrap('<xs:simpleType name="S"><xs:restriction base="xs:string"><xs:minInclusive value="a"/>'
+                                 '</xs:restriction></xs:simpleType>', "t:S"))
+        self.assertIn("minInclusive", str(cm.exception))
+
+    def test_union_members(self):
+        m = self.model(self.wrap(
+            '<xs:simpleType name="U"><xs:union memberTypes="xs:date"><xs:simpleType><xs:restriction base="xs:string">'
+            '<xs:pattern value="\\d{9}"/></xs:restriction></xs:simpleType></xs:union></xs:simpleType>', "t:U"))
+        st = self.root_simple(m)
+        f = m.facets[st[5]]
+        self.assertEqual(st[0], "String")
+        self.assertEqual(f[10], 2)
+        members = [m.simple_types[m.facet_lists[f[9] + k]] for k in range(2)]
+        self.assertEqual([x[0] for x in members], ["Date", "String"])
+
+    def test_fixed_on_element_and_attribute(self):
+        m = self.model(schema('<xs:element name="R"><xs:complexType><xs:sequence>'
+                              '<xs:element name="v" type="xs:string" fixed="PL"/></xs:sequence>'
+                              '<xs:attribute name="a" type="xs:string" fixed="1-0E"/></xs:complexType></xs:element>'))
+        f = m.facets[self.root_simple(m)[5]]
+        self.assertEqual(m.strings[f[11]], "PL")
+        ct = self.root_content(m)
+        (a,) = m.attrs[ct.attr_first:ct.attr_first + ct.attr_count]
+        self.assertEqual(m.strings[m.facets[m.simple_types[a[2]][5]][11]], "1-0E")
+
+    def test_new_builtins(self):
+        for xs, b in [("byte", "Byte"), ("int", "Int"), ("nonNegativeInteger", "NonNegativeInteger"), ("gYear", "GYear")]:
+            m = self.model(self.wrap("", "xs:" + xs))
+            self.assertEqual(self.root_simple(m), (b, -1, -1, G.NONE, 0))
+
+    def test_regex_subset(self):
+        cases = [(r"[1-9]((\d[1-9])|([1-9]\d))\d{7}", ["1111111111"], ["0111111111", "1001111111", "11111111111"]),
+                 (r"-?([1-9]\d{0,15}|0)(\.\d{1,2})?", ["0", "-43.60"], ["043.60", "43.", "+1"]),
+                 (r"(.)+@(.)+", ["\u017c@\u017a"], ["@a", "a@"]),
+                 (r"[^\s?#]{2,}", ["ab"], ["a", "a b", "a?"]),
+                 (r"\d", ["7"], ["\u0661"]),  # ASCII digits only (libxml2 2.15 agrees)
+                 (r"^a$", ["^a$"], ["a"]),       # anchors are ordinary characters in XSD regex
+                 (r"(a*)*", ["", "aaa"], ["b"])]
+        for pat, yes, no in cases:
+            prog = G.compile_regex(pat)
+            for y in yes:
+                self.assertTrue(G.regex_match(prog, y), (pat, y))
+            for n in no:
+                self.assertFalse(G.regex_match(prog, n), (pat, n))
+        for bad in [r"\w", r"[a-z-[aeiou]]", r"\p{L}", r"(?:a)", r"a{3,1}", "(a", "a)", "*a", "[a", "\\"]:
+            with self.assertRaises(G.XsdError, msg=bad):
+                G.compile_regex(bad)
+        with self.assertRaises(G.XsdError) as cm:
+            G.compile_regex("(a{1,99}){1,99}")
+        self.assertIn("4096", str(cm.exception))
+
+    def test_unsupported_pattern_fails_naming_file_and_line(self):
+        with self.assertRaises(G.XsdError) as cm:
+            self.model(self.wrap('<xs:simpleType name="P"><xs:restriction base="xs:string"><xs:pattern value="\\p{L}+"/>'
+                                 '</xs:restriction></xs:simpleType>', "t:P"))
+        self.assertIn("main.xsd:", str(cm.exception))
 
 
 class TestImportsAndOutput(Case):
@@ -249,6 +346,33 @@ class TestImportsAndOutput(Case):
                               '<xs:element name="R" type="l:L"/>', 'xmlns:l="urn:test:lib"'))
         (x,) = self.kids(m, m.particles[self.root_content(m).content])
         self.assertEqual(m.strings[x.ns], "urn:test:lib")
+
+    def test_absolute_import_mapped_to_a_local_directory(self):
+        os.makedirs(os.path.join(self.dir, "lib"))
+        with open(os.path.join(self.dir, "lib", "lib.xsd"), "w", encoding="utf-8") as f:
+            f.write('<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:test:lib">'
+                    '<xs:simpleType name="N"><xs:restriction base="xs:string"><xs:pattern value="\\d{10}"/>'
+                    '</xs:restriction></xs:simpleType></xs:schema>')
+        main = self.write(schema('<xs:import namespace="urn:test:lib" schemaLocation="http://example.org/x/lib.xsd"/>'
+                                 '<xs:element name="R"><xs:complexType><xs:sequence><xs:element name="v" type="l:N"/>'
+                                 '</xs:sequence></xs:complexType></xs:element>', 'xmlns:l="urn:test:lib"'))
+        with self.assertRaises(G.XsdError) as cm:  # never fetched
+            G.build_model(main)
+        self.assertIn("not mapped to a local directory", str(cm.exception))
+        m = G.build_model(main, {"http://example.org/x/": os.path.join(self.dir, "lib")})
+        self.assertEqual(len(m.regexes), 1)
+        with self.assertRaises(G.XsdError):  # a mapped prefix does not reach out of its directory
+            G.build_model(self.write(schema('<xs:import namespace="urn:test:lib" '
+                                            'schemaLocation="http://example.org/x/../lib.xsd"/>'), name="m2.xsd"),
+                          {"http://example.org/x/": os.path.join(self.dir, "lib")})
+
+    def test_rows_without_new_facets_are_emitted_as_before(self):
+        p = self.write(schema('<xs:element name="R"><xs:complexType><xs:sequence><xs:element name="a" type="xs:token"/>'
+                              '</xs:sequence></xs:complexType></xs:element>'))
+        out = G.emit_cpp("cii-minimum", G.build_model(p), "main.xsd", ["main.xsd"])
+        self.assertIn("{Builtin::Token, -1, -1, kNone, 0},", out)
+        self.assertNotIn("kFacets", out)
+        self.assertIn("kRoots, 1, kGlobals, 0};", out)
 
     def test_deterministic_output(self):
         p = self.write(schema("""

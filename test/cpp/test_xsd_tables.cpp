@@ -44,13 +44,14 @@ const Particle *FindChild(const Schema &s, const Particle &seq, const std::strin
 
 TEST_CASE("generated XSD tables: registry", "[xsd][tables]") {
 	REQUIRE(FindSchema("nope") == nullptr);
-	const char *ids[] = {"cii-minimum", "cii-basic-wl", "cii-basic",  "cii-en16931",
-	                     "cii-extended", "ubl-invoice",  "ubl-creditnote"};
-	REQUIRE(AllSchemas().size() == 7);
-	for (size_t i = 0; i < 7; i++) {
+	const char *ids[] = {"cii-minimum",  "cii-basic-wl", "cii-basic",      "cii-en16931",
+	                     "cii-extended", "ubl-invoice",  "ubl-creditnote", "ksef-fa3"};
+	REQUIRE(AllSchemas().size() == 8);
+	for (size_t i = 0; i < 8; i++) {
 		REQUIRE(std::string(AllSchemas()[i]->id) == ids[i]);
 		REQUIRE(FindSchema(ids[i]) == AllSchemas()[i]);
-		REQUIRE(std::string(AllSchemas()[i]->source).find("Mustang 9728e23 ") == 0);
+		// Mustang for CII/UBL (fetched), CIRFMF/ksef-api for FA(3) (committed, test/data/MANIFEST.toml)
+		REQUIRE(std::string(AllSchemas()[i]->source).find(i < 7 ? "Mustang 9728e23 " : "ksef-api 5e35900 ") == 0);
 	}
 }
 

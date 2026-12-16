@@ -31,6 +31,12 @@ TEST_CASE("validate: every schema the profile mapping chooses exists", "[validat
 	u.syntax = "ubl";
 	chosen.push_back(SchemaFor(u, inv));
 	chosen.push_back(SchemaFor(u, cn));
+	// KSeF FA(3) by its root element and namespace, whatever the detection says (ADR 0009 decision 10)
+	auto fa3 = ParseXml(ByteView(std::string("<Faktura xmlns=\"http://crd.gov.pl/wzor/2025/06/25/13775/\"/>")), ctx);
+	auto fa2 = ParseXml(ByteView(std::string("<Faktura xmlns=\"http://crd.gov.pl/wzor/2023/06/29/12648/\"/>")), ctx);
+	CHECK(SchemaFor(Detection(), fa3) == "ksef-fa3");
+	CHECK(SchemaFor(Detection(), fa2) == ""); // FA(2) is not covered
+	chosen.push_back(SchemaFor(Detection(), fa3));
 	for (auto &id : chosen) {
 		INFO(id);
 		CHECK(xsd::FindSchema(id) != nullptr);
