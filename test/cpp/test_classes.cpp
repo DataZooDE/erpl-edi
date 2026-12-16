@@ -196,17 +196,18 @@ TEST_CASE("Descriptors: every path has a type, a description and an accessor", "
 	CHECK(FindClass("invoice")->fields == nullptr); // hand-written
 }
 
-TEST_CASE("Descriptors: the SQL type of the despatch advice, the shared header first", "[classes][fields]") {
+TEST_CASE("Descriptors: the SQL type of the despatch advice, the shared header first and the envelope last", "[classes][fields]") {
 	CHECK(SqlType(SchemeIdFields()) == "STRUCT(scheme VARCHAR, id VARCHAR)");
 	CHECK(SqlType(NoteFields()) == "STRUCT(subject_code VARCHAR, text VARCHAR)");
 	std::vector<std::string> names;
 	for (auto &f : DespatchAdviceFields().fields) {
 		names.push_back(f.name);
 	}
-	CHECK(names == std::vector<std::string> {"envelope", "specification_id", "business_process", "type_code", "number",
-	                                         "issue_date", "issue_time", "currency", "notes", "references",
-	                                         "other_parties", "order_reference", "supplier", "customer", "buyer",
-	                                         "ship_from", "shipment", "packages", "lines"});
+	// envelope last, as in read_invoice; document_references, not the reserved word references
+	CHECK(names == std::vector<std::string> {"specification_id", "business_process", "type_code", "number", "issue_date",
+	                                         "issue_time", "currency", "notes", "document_references", "other_parties",
+	                                         "order_reference", "supplier", "customer", "buyer", "ship_from", "shipment",
+	                                         "packages", "lines", "envelope"});
 	auto sql = SqlType(DespatchAdviceFields());
 	CHECK(sql.find("issue_date DATE") != std::string::npos);
 	CHECK(sql.find("ssccs VARCHAR[]") != std::string::npos);

@@ -168,6 +168,13 @@ FROM (DESCRIBE SELECT * FROM read_despatch_advice([]::VARCHAR[], allow_empty := 
 ----
 true
 
+# envelope is the last class column, as in read_invoice; no column needs quoting (document_references, not references)
+query TT
+SELECT list(column_name)[-3], list_contains(list(column_name), 'document_references') AND NOT list_contains(list(column_name), 'references')
+FROM (DESCRIBE SELECT * FROM read_despatch_advice([]::VARCHAR[], allow_empty := true));
+----
+envelope	true
+
 # shared types have the invoice's type (decision 5)
 query I
 SELECT count(*) FROM (
