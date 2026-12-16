@@ -1,5 +1,6 @@
 // CII (UN/CEFACT CrossIndustryInvoice) -> canonical EN 16931 invoice.
-// ZUGFeRD 2.x / Factur-X (MINIMUM .. EXTENDED) and XRechnung CII.
+// ZUGFeRD 2.x / Factur-X (MINIMUM .. EXTENDED) and XRechnung CII, and ZUGFeRD 1.0 (rsm:CrossIndustryDocument) through a
+// dialect: the mapper asks for the D16B names, the dialect says what the document calls them (ADR 0009, decision 11).
 
 #include "edi_map.hpp"
 
@@ -10,32 +11,97 @@ namespace edi {
 namespace {
 
 // ---------------------------------------------------------------------------
+// Dialects: namespaces, and the renames of ZUGFeRD 1.0, keyed by the parent's and the child's local name.
+// ---------------------------------------------------------------------------
+bool EndsWith(const std::string &s, const char *suffix) {
+	std::string x = suffix;
+	return s.size() >= x.size() && s.compare(s.size() - x.size(), x.size(), x) == 0;
+}
+
+bool StartsWith(const std::string &s, const char *prefix) {
+	return s.rfind(prefix, 0) == 0;
+}
+
+struct Dialect {
+	const char *rsm, *ram, *udt;
+	bool zf1;
+
+	//! The name in this document of the D16B child `local` under an element called `parent`.
+	std::string Ram(const std::string &parent, const char *local) const {
+		const std::string L = local;
+		if (!zf1)
+			return L;
+		if (L == "IssuerAssignedID" && EndsWith(parent, "ReferencedDocument"))
+			return "ID";
+		if (L == "FormattedIssueDateTime" && parent == "InvoiceReferencedDocument")
+			return "IssueDateTime";
+		if (L == "RateApplicablePercent" &&
+		    (parent == "ApplicableTradeTax" || parent == "CategoryTradeTax" || parent == "AppliedTradeTax"))
+			return "ApplicablePercent";
+		if (parent == "SpecifiedSupplyChainTradeTransaction" && StartsWith(L, "ApplicableHeaderTrade"))
+			return "ApplicableSupplyChainTrade" + L.substr(std::string("ApplicableHeaderTrade").size());
+		if (parent == "IncludedSupplyChainTradeLineItem" && StartsWith(L, "SpecifiedLineTrade"))
+			return "SpecifiedSupplyChainTrade" + L.substr(std::string("SpecifiedLineTrade").size());
+		if (parent == "ApplicableSupplyChainTradeSettlement" && L == "SpecifiedTradeSettlementHeaderMonetarySummation")
+			return "SpecifiedTradeSettlementMonetarySummation";
+		if (parent == "SpecifiedSupplyChainTradeSettlement") {
+			if (L == "SpecifiedTradeSettlementLineMonetarySummation")
+				return "SpecifiedTradeSettlementMonetarySummation";
+			if (L == "ReceivableSpecifiedTradeAccountingAccount")
+				return "SpecifiedTradeAccountingAccount";
+		}
+		return L;
+	}
+	//! The root's children
+	std::string Rsm(const char *local) const {
+		const std::string L = local;
+		if (!zf1)
+			return L;
+		if (L == "ExchangedDocumentContext")
+			return "SpecifiedExchangedDocumentContext";
+		if (L == "ExchangedDocument")
+			return "HeaderExchangedDocument";
+		if (L == "SupplyChainTradeTransaction")
+			return "SpecifiedSupplyChainTradeTransaction";
+		return L;
+	}
+};
+
+const Dialect D16B = {ns::CII_RSM, ns::CII_RAM, ns::CII_UDT, false};
+const Dialect ZUGFERD1 = {"urn:ferd:CrossIndustryDocument:invoice:1p0",
+                          "urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:12",
+                          "urn:un:unece:uncefact:data:standard:UnqualifiedDataType:15", true};
+
+// ---------------------------------------------------------------------------
 // Null-safe cursor over the XML tree. A V with a null node answers "" / empty.
 // ---------------------------------------------------------------------------
 struct V {
 	const XmlNode *n = nullptr;
+	const Dialect *d = &D16B;
 	V() = default;
-	explicit V(const XmlNode *node) : n(node) {}
+	explicit V(const XmlNode *node, const Dialect *dialect = &D16B) : n(node), d(dialect) {}
 
 	explicit operator bool() const { return n != nullptr; }
 
-	V in(const char *ns_uri, const char *local) const { return V(n ? n->child(ns_uri, local) : nullptr); }
-	V ram(const char *local) const { return in(ns::CII_RAM, local); }
-	V rsm(const char *local) const { return in(ns::CII_RSM, local); }
-	V udt(const char *local) const { return in(ns::CII_UDT, local); }
+	V in(const char *ns_uri, const char *local) const { return V(n ? n->child(ns_uri, local) : nullptr, d); }
+	V ram(const char *local) const {
+		return n ? in(d->ram, d->Ram(n->name, local).c_str()) : V(nullptr, d);
+	}
+	V rsm(const char *local) const { return in(d->rsm, d->Rsm(local).c_str()); }
+	V udt(const char *local) const { return in(d->udt, local); }
 	//! Child by local name in any namespace (udt:DateTimeString vs qdt:DateTimeString).
 	V any(const char *local) const {
 		if (n)
 			for (auto &c : n->children)
 				if (c.name == local)
-					return V(&c);
-		return V();
+					return V(&c, d);
+		return V(nullptr, d);
 	}
 	std::vector<V> all_ram(const char *local) const {
 		std::vector<V> out;
 		if (n)
-			for (auto *c : n->children_named(ns::CII_RAM, local))
-				out.push_back(V(c));
+			for (auto *c : n->children_named(d->ram, d->Ram(n->name, local).c_str()))
+				out.push_back(V(c, d));
 		return out;
 	}
 	V ram(std::initializer_list<const char *> steps) const {
@@ -139,6 +205,14 @@ std::string ParseDate(V holder, const std::string &location, Ctx &ctx) {
 			return val.substr(0, 10);
 		return val;
 	}
+	// ZUGFeRD 1.0 reference documents: ram:IssueDateTime is plain ISO text
+	if (holder.d->zf1 && holder.n->children.empty()) {
+		std::string val = holder.text();
+		if (val.size() >= 10 && val[4] == '-' && val[7] == '-' && AllDigits(val.substr(0, 4)) &&
+		    AllDigits(val.substr(5, 2)) && AllDigits(val.substr(8, 2)))
+			return val.substr(0, 10);
+		return val;
+	}
 	return std::string();
 }
 
@@ -155,16 +229,12 @@ Party MapParty(V p) {
 	party.legal_id.id = legal.ram("ID").text();
 	party.legal_id.scheme = legal.ram("ID").attr("schemeID");
 	for (auto &c : p.n->children) {
-		if (c.ns != ns::CII_RAM)
+		if (c.ns != p.d->ram)
 			continue;
-		if (c.name == "ID") {
-			std::string id = V(&c).text();
+		if (c.name == "ID" || c.name == "GlobalID") {
+			std::string id = V(&c, p.d).text();
 			if (!id.empty())
-				party.ids.push_back({V(&c).attr("schemeID"), id});
-		} else if (c.name == "GlobalID") {
-			std::string id = V(&c).text();
-			if (!id.empty())
-				party.ids.push_back({V(&c).attr("schemeID"), id});
+				party.ids.push_back({V(&c, p.d).attr("schemeID"), id});
 		}
 	}
 	for (auto reg : p.all_ram("SpecifiedTaxRegistration")) {
@@ -317,28 +387,41 @@ std::string TaxPointCode(const std::string &code) {
 	return code == "5" ? "3" : code == "29" ? "35" : code == "72" ? "432" : code;
 }
 
-const char *const ROOT = "/rsm:CrossIndustryInvoice";
+//! SpecifiedLogisticsServiceCharge (ZUGFeRD 1.0): a description, an amount and its tax; a header charge.
+AllowanceCharge MapLogisticsCharge(V lc, const std::string &loc, Ctx &ctx) {
+	AllowanceCharge out;
+	out.is_charge = true;
+	out.reason = lc.ram("Description").text();
+	out.amount = lc.ram("AppliedAmount").text();
+	V tax = lc.ram("AppliedTradeTax");
+	if (ctx.Vat(tax.ram("TypeCode").text(), loc + "/ram:AppliedTradeTax/ram:TypeCode")) {
+		out.vat_category = tax.ram("CategoryCode").text();
+		out.vat_rate = tax.ram("RateApplicablePercent").text();
+	}
+	return out;
+}
 
 } // namespace
 
-Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings, const ParseContext *cancel) {
+Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings, const ParseContext *cancel,
+                      CiiDialect dialect) {
 	const XmlNode &root = doc.root;
-	if (root.name != "CrossIndustryInvoice" || root.ns != ns::CII_RSM) {
+	const bool is_d16b = root.name == "CrossIndustryInvoice" && root.ns == ns::CII_RSM;
+	const bool is_zf1 = root.name == "CrossIndustryDocument" && root.ns == ZUGFERD1.rsm;
+	if (!((is_d16b && dialect != CiiDialect::ZUGFeRD1) || (is_zf1 && dialect != CiiDialect::D16B))) {
 		Diagnostic d;
 		d.kind = DiagKind::Mapping;
 		d.severity = Severity::Error;
 		d.location = "/";
 		d.rule = "map.root";
-		if (root.name == "CrossIndustryDocument" || root.ns.find("CrossIndustryDocument") != std::string::npos)
-			d.message = "ZUGFeRD 1.0 (rsm:CrossIndustryDocument, urn:ferd:CrossIndustryDocument:invoice:1p0) is not "
-			            "supported; expected rsm:CrossIndustryInvoice";
-		else
-			d.message = "root element is not rsm:CrossIndustryInvoice";
+		d.message = "root element is not rsm:CrossIndustryInvoice (CII D16B) or rsm:CrossIndustryDocument "
+		            "(ZUGFeRD 1.0, urn:ferd:CrossIndustryDocument:invoice:1p0)";
 		throw EdiError(d);
 	}
+	const Dialect &DL = is_zf1 ? ZUGFERD1 : D16B;
 	Ctx ctx {warnings};
-	const std::string R = ROOT;
-	V rv(&root);
+	const std::string R = is_zf1 ? "/rsm:CrossIndustryDocument" : "/rsm:CrossIndustryInvoice";
+	V rv(&root, &DL);
 	Invoice inv;
 
 	// ---- context
@@ -358,7 +441,7 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 	V agr = tx.ram("ApplicableHeaderTradeAgreement");
 	V dlv = tx.ram("ApplicableHeaderTradeDelivery");
 	V set = tx.ram("ApplicableHeaderTradeSettlement");
-	const std::string TX = R + "/rsm:SupplyChainTradeTransaction";
+	const std::string TX = R + (is_zf1 ? "/rsm:SpecifiedSupplyChainTradeTransaction" : "/rsm:SupplyChainTradeTransaction");
 
 	// ---- agreement
 	inv.buyer_reference = agr.ram("BuyerReference").text();
@@ -374,6 +457,18 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 	for (auto ref : agr.all_ram("AdditionalReferencedDocument")) {
 		auto type = ref.ram("TypeCode").text();
 		const std::string REF = TX + "/ram:ApplicableHeaderTradeAgreement/ram:AdditionalReferencedDocument";
+		if (is_zf1 && type != "50" && type != "130" && type != "916") {
+			// UNTDID 1153 qualifiers: ON the buyer's order, VN the seller's order; the rest has no field
+			const std::string id = ref.ram("IssuerAssignedID").text();
+			if (type == "ON")
+				ctx.Once(inv.purchase_order_reference, id, "purchase order reference (BT-13)", REF);
+			else if (type == "VN")
+				ctx.Once(inv.sales_order_reference, id, "sales order reference (BT-14)", REF);
+			else
+				ctx.Warn(REF, "map.not_carried",
+				         "referenced document of type '" + type + "' (UNTDID 1153) has no field; read it from raw");
+			continue;
+		}
 		if (type == "50")
 			ctx.Once(inv.tender_reference, ref.ram("IssuerAssignedID").text(), "tender reference (BT-17)", REF);
 		if (type == "130")
@@ -498,6 +593,10 @@ Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings,
 
 	for (auto ac : set.all_ram("SpecifiedTradeAllowanceCharge"))
 		inv.allowances_charges.push_back(MapAllowanceCharge(ac, SET + "/ram:SpecifiedTradeAllowanceCharge", ctx));
+	if (is_zf1)
+		for (auto lc : set.all_ram("SpecifiedLogisticsServiceCharge"))
+			inv.allowances_charges.push_back(
+			    MapLogisticsCharge(lc, SET + "/ram:SpecifiedLogisticsServiceCharge", ctx));
 
 	for (auto t : set.all_ram("ApplicableTradeTax")) {
 		if (!ctx.Vat(t.ram("TypeCode").text(), SET + "/ram:ApplicableTradeTax/ram:TypeCode"))

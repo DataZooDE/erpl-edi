@@ -82,10 +82,14 @@ constexpr const char *OTHER_TAX = " is a tax other than VAT and is left out of t
 //! Strict base64: alphabet, padding only at the end, complete groups of four. Whitespace is skipped.
 bool DecodeBase64(const std::string &in, std::string &out);
 
-//! CII (rsm:CrossIndustryInvoice; ZUGFeRD 2.x / Factur-X / XRechnung CII, all profiles)
+//! CII (rsm:CrossIndustryInvoice; ZUGFeRD 2.x / Factur-X / XRechnung CII, all profiles; ZUGFeRD 1.0 read only)
 //! -> Invoice. Fields absent in a profile stay empty. Non-fatal issues (e.g. an
 //! unparseable date) go to `warnings` with an XPath location, not an exception.
-Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings, const ParseContext *cancel = nullptr);
+//! The dialect is chosen by the root (rsm:CrossIndustryInvoice D16B, rsm:CrossIndustryDocument ZUGFeRD 1.0, ADR 0009
+//! decision 11); naming one that the root does not match is map.root.
+enum class CiiDialect { Auto, D16B, ZUGFeRD1 };
+Invoice MapCiiInvoice(const XmlDocument &doc, std::vector<Diagnostic> &warnings, const ParseContext *cancel = nullptr,
+                      CiiDialect dialect = CiiDialect::Auto);
 
 //! UBL 2.1 Invoice or CreditNote (XRechnung UBL, Peppol BIS Billing 3) -> Invoice.
 //! A CreditNote's lines are cac:CreditNoteLine with cbc:CreditedQuantity.

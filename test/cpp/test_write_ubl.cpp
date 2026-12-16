@@ -619,7 +619,10 @@ TEST_CASE("UBL writer: every sample reads back as written, without a schema viol
 		try {
 			src = ParseXml(ByteView(bytes), ctx);
 			det = DetectXml(src);
-			if (det.document_class != "invoice" || (det.syntax != "cii" && det.syntax != "ubl")) {
+			// ZUGFeRD 1.0 is read only (ADR 0009, decision 11), and its BASIC/EXTENDED samples lack what the UBL schema
+			// requires (line ids, DuePayableAmount): not input for the writer.
+			if (det.document_class != "invoice" || (det.syntax != "cii" && det.syntax != "ubl") ||
+			    src.root.name == "CrossIndustryDocument") {
 				skipped++;
 				continue;
 			}

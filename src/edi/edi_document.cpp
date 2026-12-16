@@ -197,8 +197,8 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 	if (!wanted) {
 		// another class than the reader's: not mapped; the note only when nothing could map it
 	} else if (d.document_class == "invoice") {
-		// CII D16B+ only: ZUGFeRD 1.0 (root CrossIndustryDocument, ram :12) is another schema.
-		if (d.syntax == "cii" && doc.root.name == "CrossIndustryInvoice") {
+		// CII D16B, and ZUGFeRD 1.0 (root CrossIndustryDocument, ram :12) through the reader's dialect.
+		if (d.syntax == "cii" && (doc.root.name == "CrossIndustryInvoice" || doc.root.name == "CrossIndustryDocument")) {
 			out.invoice = std::make_shared<const Invoice>(MapCiiInvoice(doc, out.warnings, &ctx));
 		} else if (d.syntax == "ubl") {
 			out.invoice = std::make_shared<const Invoice>(MapUblInvoice(doc, out.warnings, &ctx));
@@ -214,7 +214,8 @@ ParsedDocument FromXml(XmlDocument &&parsed, const ParseOptions &options, const 
 			}
 		}
 	}
-	bool can_map = d.document_class == "invoice" ? (d.syntax == "ubl" || (d.syntax == "cii" && doc.root.name == "CrossIndustryInvoice"))
+	bool can_map = d.document_class == "invoice" ? (d.syntax == "ubl" || (d.syntax == "cii" && (doc.root.name == "CrossIndustryInvoice" ||
+	                                                                                     doc.root.name == "CrossIndustryDocument")))
 	                                             : FindMapper(d.document_class, d.syntax) != nullptr &&
 	                                                   FindMapper(d.document_class, d.syntax)->xml != nullptr;
 	if (!out.invoice && !out.model && !d.document_class.empty() && (wanted || !can_map)) {

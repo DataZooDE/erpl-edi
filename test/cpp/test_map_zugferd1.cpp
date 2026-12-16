@@ -337,7 +337,10 @@ TEST_CASE("ZUGFeRD 1.0 corpus PDFs are read (fetched, skipped when absent)", "[z
 		WARN("test/data/external/corpus-zf1 absent: run make fixtures");
 		return;
 	}
-	size_t n = 0;
+	// Two Mustang files (RE-20140519_499, RE-20140522_501) carry a pre-release draft, rsm:Invoice in
+	// urn:un:unece:uncefact:data:standard:CBFBUY:5, not ZUGFeRD 1.0 (rsm:CrossIndustryDocument): detected as unknown.
+	const std::vector<std::string> draft = {"20140519_499", "20140522_501"};
+	size_t n = 0, drafts = 0;
 	for (auto &e : fs::recursive_directory_iterator(dir)) {
 		if (!e.is_regular_file() || e.path().extension() != ".pdf")
 			continue;
@@ -347,6 +350,13 @@ TEST_CASE("ZUGFeRD 1.0 corpus PDFs are read (fetched, skipped when absent)", "[z
 		ParseContext ctx;
 		auto docs = ParseDocuments(ByteView(bytes), ctx, ParseOptions());
 		REQUIRE(docs.size() == 1);
+		const std::string name = e.path().filename().string();
+		if (std::any_of(draft.begin(), draft.end(), [&](const std::string &d) { return name.find(d) != std::string::npos; })) {
+			drafts++;
+			CHECK(docs[0].detection.format == "unknown");
+			CHECK(!docs[0].invoice);
+			continue;
+		}
 		CHECK(docs[0].detection.format == "zugferd");
 		CHECK(docs[0].detection.version == "1.0");
 		REQUIRE(docs[0].invoice);
@@ -356,4 +366,5 @@ TEST_CASE("ZUGFeRD 1.0 corpus PDFs are read (fetched, skipped when absent)", "[z
 		CHECK(!docs[0].invoice->lines.empty());
 	}
 	CHECK(n == 21);
+	CHECK(drafts == 2);
 }
