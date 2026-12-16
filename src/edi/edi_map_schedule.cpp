@@ -198,7 +198,7 @@ DeliverySchedule MapX12Schedule830(const EdiInterchange &ic, const EdiMessage &m
 		d.items.push_back(std::move(item));
 	}
 	ctx.ReportBadDates();
-	ctx.ReportNotCarried();
+	ctx.ReportNotCarried("delivery schedule");
 	return d;
 }
 

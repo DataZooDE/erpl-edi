@@ -545,7 +545,7 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 	}
 	packages.Finish();
 	ctx.ReportBadDates();
-	ctx.ReportNotCarried();
+	ctx.ReportNotCarried("despatch advice");
 	return d;
 }
 
@@ -782,7 +782,7 @@ DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, s
 	}
 	packages.Finish();
 	ctx.ReportBadDates();
-	ctx.ReportNotCarried();
+	ctx.ReportNotCarried("despatch advice");
 	return d;
 }
 

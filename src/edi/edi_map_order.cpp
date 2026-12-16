@@ -252,7 +252,7 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 		o.totals.tax_inclusive = first({"128", "86", "77"});
 	}
 	ctx.ReportBadDates();
-	ctx.ReportNotCarried();
+	ctx.ReportNotCarried("order");
 	return o;
 }
 
@@ -361,7 +361,7 @@ Order MapX12Order850(const EdiInterchange &ic, const EdiMessage &m, std::vector<
 	parties.Take({"ST"}, o.delivery_party);
 	parties.Rest(o.other_parties);
 	ctx.ReportBadDates();
-	ctx.ReportNotCarried();
+	ctx.ReportNotCarried("order");
 	return o;
 }
 
@@ -498,7 +498,7 @@ OrderResponse MapX12OrderResponse855(const EdiInterchange &ic, const EdiMessage 
 	parties.Take({"SU", "SE", "VN"}, o.seller);
 	parties.Rest(o.other_parties);
 	ctx.ReportBadDates();
-	ctx.ReportNotCarried();
+	ctx.ReportNotCarried("order response");
 	return o;
 }
 

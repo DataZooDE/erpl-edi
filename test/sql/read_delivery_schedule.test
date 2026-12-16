@@ -27,10 +27,10 @@ test_edi_830_forecast.edi	forecast	00	107917420230130161236	2023-01-29	2023-07-2
 # PS830 has SDP*Y*Y twice (the ship/delivery pattern of each LIN), which the model has no column for: the warning names
 # the delivery schedule columns
 query T
-SELECT [w.message FOR w IN warnings IF w.rule = 'map.not_carried']
+SELECT array_to_string([w.message FOR w IN warnings IF w.rule = 'map.not_carried'], ' | ')
 FROM read_delivery_schedule('test/data/committed/stupidedi/004010__PS830__pass__1.edi');
 ----
-[SDP (2×) has no place in the delivery schedule columns; it is in raw and in edi_segments()]
+SDP (2×) has no place in the delivery schedule columns; it is in raw and in edi_segments()
 
 query T
 SELECT [w.rule FOR w IN warnings IF w.message LIKE '%BB%']

@@ -76,10 +76,10 @@ true
 
 # PER*SU is not carried, and the warning names the order response columns
 query T
-SELECT [w.message FOR w IN warnings IF w.rule = 'map.not_carried']
+SELECT array_to_string([w.message FOR w IN warnings IF w.rule = 'map.not_carried'], ' | ')
 FROM read_order_response('test/data/committed/stupidedi/004010__X358__basic-po-ack-accepted.edi');
 ----
-[PER+SU has no place in the order response columns; it is in raw and in edi_segments()]
+PER+SU has no place in the order response columns; it is in raw and in edi_segments()
 
 # --- the wrong class -----------------------------------------------------------------------------------------------
 # the 850 of stupidedi X357 (BEG*00*RL*508517) is an order

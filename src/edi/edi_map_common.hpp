@@ -95,8 +95,9 @@ public:
 			}
 		}
 	}
-	//! Every segment present and not read, as one warning per tag and qualifier.
-	void ReportNotCarried() {
+	//! Every segment present and not read, as one warning per tag and qualifier; `model` names the class whose columns
+	//! have no place for it.
+	void ReportNotCarried(const char *model = "invoice") {
 		static const std::set<std::string> structural {"UNH", "UNT", "UNS", "CNT", "ST", "SE", "CTT"};
 		std::map<std::string, std::pair<size_t, size_t>> seen; // key -> (first index, count)
 		for (size_t i = 0; i < msg.SegmentCount(); i++) {
@@ -110,7 +111,7 @@ public:
 			auto n = k.second.second;
 			Warn(k.second.first,
 			     k.first + (n > 1 ? " (" + std::to_string(n) + "×)" : std::string()) +
-			         " has no place in the invoice columns; it is in raw and in edi_segments()",
+			         " has no place in the " + std::string(model) + " columns; it is in raw and in edi_segments()",
 			     "map.not_carried");
 		}
 	}
