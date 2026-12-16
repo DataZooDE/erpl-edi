@@ -137,6 +137,15 @@ pub fn render_pdf(xml: &[u8], invoice_json: &[u8], options_json: &[u8], template
             ));
         }
         let s = std::str::from_utf8(template).map_err(|_| Failure::template("the template is not UTF-8"))?;
+        if let Some((c, line)) = fonts::first_uncovered(s) {
+            return Err(Failure::value(
+                "template",
+                format!(
+                    "the template contains U+{:04X} '{c}' (line {line}), which none of the bundled fonts can display",
+                    c as u32
+                ),
+            ));
+        }
         need.cjk |= fonts::needs_cjk(s);
         Some(s)
     };

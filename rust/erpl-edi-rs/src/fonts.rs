@@ -144,6 +144,17 @@ pub fn precheck(sources: &[(String, String)]) -> Result<Need, Failure> {
     Ok(need)
 }
 
+/// The first character of an own template's source that no bundled font covers, with its 1-based line. Typst drops
+/// such text silently when the template's font family is not bundled, so it is refused up front.
+pub fn first_uncovered(s: &str) -> Option<(char, usize)> {
+    for (i, line) in s.lines().enumerate() {
+        if let Err(c) = scan(line) {
+            return Some((c, i + 1));
+        }
+    }
+    None
+}
+
 /// Whether a template source uses characters only the CJK font has (own templates: send that font to the helper).
 pub fn needs_cjk(s: &str) -> bool {
     s.chars().any(|c| !c.is_ascii() && !ignorable(c) && !covered(base(), c) && covered(cjk(), c))
