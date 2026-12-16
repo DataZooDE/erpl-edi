@@ -275,6 +275,11 @@ descriptor table.
     with the groups. `validate_document` reports its rules from there; the mapper only reads it and reports nothing
     about it (F9).
 
+    **As built (2026-12-16, coordinator decision after the hands-on crew review, F2):** the DESADV and 856 mappers
+    build the tree themselves and report its diagnostics (`edi.structure.hl_parent`, `edi.structure.cps_parent`,
+    `limit.nodes`) in the reader's `warnings`, so a broken parent link is never silent. Building it in the structure
+    pass and reporting it from `validate_document` follows later.
+
     From tree to packages:
     - X12: T and P are packages. S and O are not; O gives `order_reference` to the lines below it.
     - EDIFACT: a CPS with one PAC is a package with the CPS id. A CPS without PAC is structure only: its children's

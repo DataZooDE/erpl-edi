@@ -177,6 +177,20 @@ std::string Listed(const std::vector<std::string> &ids) {
 	return ids.size() > 5 ? out + ", ... (" + std::to_string(ids.size()) + " in all)" : out;
 }
 
+//! The tree's diagnostics (decision 10: unknown, later or duplicate parents, cycles, the depth cap, limit.nodes) go
+//! into the document's warnings, with the segment as every mapper warning has it. validate_document does not build the
+//! tree yet (ADR 0008, decision 10).
+void ReportTree(EdiCtx &ctx, const PointerTree &tree, std::vector<Diagnostic> &warnings) {
+	for (auto &d : tree.diagnostics) {
+		static const std::string prefix = "segment ";
+		if (d.location.compare(0, prefix.size(), prefix) == 0) {
+			ctx.Warn(std::stoul(d.location.substr(prefix.size())), d.message, d.rule.c_str(), d.severity, d.kind);
+		} else {
+			AddEdiDiagnostic(warnings, d);
+		}
+	}
+}
+
 std::string SplitText(const DespatchLine &l, const std::string &what, const std::string &source = std::string()) {
 	auto qty = l.quantity.empty() ? std::string("line ") + l.id + " has no quantity and"
 	                              : "the quantity " + l.quantity + source + " of line " + l.id;
@@ -297,8 +311,8 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 	std::vector<const EdiGroup *> hls = tree.Children("HL");
 	auto id_of = [&](const EdiGroup &g) { return std::string(m.Seg(g.trigger()).Get(0)); };
 	auto parent_of = [&](const EdiGroup &g) { return std::string(m.Seg(g.trigger()).Get(1)); };
-	PointerLimits limits; // rule: nobody reports the tree here; validate_document does (decision 10)
-	auto ptree = BuildPointerTree(hls, id_of, parent_of, limits);
+	auto ptree = BuildPointerTree(hls, id_of, parent_of, PointerLimits());
+	ReportTree(ctx, ptree, warnings);
 	const size_t n = ptree.nodes.size();
 
 	PackageSet packages(d.packages);
@@ -708,6 +722,7 @@ DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, s
 		    l.rule = "edi.structure.cps_parent";
 		    return l;
 	    }());
+	ReportTree(ctx, ptree, warnings);
 	PackageSet packages(d.packages);
 	std::vector<std::vector<std::string>> effective(ptree.nodes.size()); // the packages a CPS stands for
 	auto read_line = [&](const EdiGroup &lin, const std::vector<std::string> &candidates) {
