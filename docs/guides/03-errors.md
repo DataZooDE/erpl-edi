@@ -122,6 +122,7 @@ error row (`limit.cancelled` is the core's internal name for it).
 | `map.base64` | an embedded attachment is not valid base64; its `content` is NULL | ask the sender |
 | `map.not_yet` | a format we detect but cannot map yet (ZUGFeRD 1.0, KSeF, orders); in `read_document` the `status` is `unmapped`, in `read_invoice` an order is `not_an_invoice`; the source tree is in `raw` | read the fields you need from `raw` |
 | `read.not_an_invoice` | `read_invoice` read a document that is not an invoice (a PDF without an e-invoice, an order) | nothing: it is in the inbox, but not an invoice |
+| `read.not_a_despatch_advice` | `read_despatch_advice` read a document that is not a despatch advice (an invoice, an order) | nothing: read it with the reader of its class (`read_document` shows the class) |
 | `xml.encoding` | invalid bytes for the declared encoding were replaced by `�` (U+FFFD); or the file declares an encoding the reader does not decode (anything but UTF-8/16/32, ASCII, Latin-1 and Windows-1252), so it was read as UTF-8 | names may be garbled: ask the sender to fix the encoding declaration |
 | `pdf.damaged` | the PDF is truncated or damaged (or complete, with wrong cross-reference offsets: the message says which), but the embedded invoice was recovered | the invoice is complete; consider fetching the PDF again |
 | `pdf.attachment_skipped` | an e-invoice attachment could not be decoded; another one was used | check which was used (`pdf_attachments()`) |

@@ -25,6 +25,7 @@ LOAD erpl_edi;
 | Need | Use |
 |---|---|
 | Invoices as typed rows: number, dates, parties, totals, lines | `read_invoice(files)` |
+| Despatch advices (ASN, DESADV, 856): packages, SSCCs and lines (preview) | `read_despatch_advice(files)`, see guide 08 |
 | Any document, with what was detected, the canonical document and the raw tree as VARIANT | `read_document(files)` |
 | Bytes that are not files (BLOB columns, mail attachments) | `document_detect(content)`, `document_parse(content)`, `pdf_attachments(content)` |
 | EDIFACT or X12 segments as rows, for values the model has no column for | `edi_segments(files)` |

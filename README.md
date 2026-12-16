@@ -267,6 +267,7 @@ documented and which are still assumptions.
 | [05 Writing e-invoices](docs/guides/05-writing-invoices.md) | billing tables to XRechnung, Peppol, UBL and CII: the row shape, `check_invoice`, `COPY … (FORMAT xrechnung)`, `to_xrechnung`, what is computed and checked |
 | [06 EDIFACT and X12](docs/guides/06-edi.md) | INVOIC and 810 in `read_invoice`, how values are found, `edi_segments()`, partner quirks, envelope checks; writing INVOIC and 810 with `COPY` |
 | [07 ZUGFeRD PDFs](docs/guides/07-zugferd-pdf.md) | billing tables to ZUGFeRD / Factur-X PDF/A-3: profiles, language, logo, fonts, `to_zugferd_pdf`, own Typst templates and their limits |
+| [08 Orders and despatch advices](docs/guides/08-orders-and-despatch.md) | `read_despatch_advice` (ASN, DESADV, 856; preview): packages, SSCCs per line, units, the parked messages |
 | [Contracts (developers)](docs/dev/CONTRACTS.md) | layers, limits, the raw view, errors, network policy |
 | [Fixture sources](docs/dev/FIXTURE-SOURCES.md) | where every test file comes from, and its licence |
 
@@ -295,6 +296,7 @@ results.
 |---|---|
 | `read_document(files, format := 'auto', ignore_errors := false, allow_empty := false, maximum_object_size := 16777216, include_raw := true)` | one row per business document. Columns: `filename`, `document_index`, `status`, `format`, `syntax`, `container`, `version`, `profile`, `class`, `specification_id`, `document` (VARIANT), `raw` (VARIANT; no such column with `include_raw := false`), `warnings`, `error`. `document` and `raw` are only built when the query selects them, and they are the expensive columns (about three times the parse time): select them only where you need them. `status` and `warnings` include the same value checks as `read_invoice`. |
 | `read_invoice(files, …)` | the same arguments; `include_raw` defaults to false, so `SELECT *` stays narrow. One row per document: `filename`, `document_index`, `status`, `format`, `syntax`, `container`, `version`, `profile`, every field of `edi_invoice`, then `raw` (only with `include_raw := true`), `warnings` and `error`. A file that is not an invoice (a PDF without embedded XML, an order) is still a row, with NULL invoice columns and the warning `read.not_an_invoice`. |
+| `read_despatch_advice(files, …)` | despatch advices (ASN, advance ship notice: EDIFACT DESADV, X12 856, Peppol / UBL DespatchAdvice), a preview: the same arguments and fixed columns as `read_invoice`, then every field of the class (`number`, `supplier`, `customer`, `shipment`, `packages`, `lines`, …). A document of another class is a row with `status` `not_a_despatch_advice` and NULL class columns. [Guide 08](docs/guides/08-orders-and-despatch.md). |
 | `document_detect(content)` | what a BLOB or XML text is: STRUCT(format, syntax, container, version, profile, class, specification_id, error). Unknown or hostile input never fails it; it gives `format = 'unknown'` and the reason in `error` (`[detect.unknown]` and others). |
 | `document_parse(content)` | the canonical document of a BLOB or XML text as VARIANT. Fails with the rule: `[detect.unknown]` for input that is not a supported document, `[map.not_yet]` for a document without a model yet; wrap it in `try()` to get NULL instead. It returns the document only: no `status`, no warnings and no column checks (an invalid date stays text). For those, use `read_document` / `read_invoice` on files. The `document_*` and `pdf_*` functions take at most 64 MiB. |
 | `edi_segments(files, allow_empty := false, maximum_object_size := 16777216)` | the segments of EDIFACT and X12 files, one row each in file order: `filename`, `document_index` (NULL for envelope segments such as UNB or ISA), `segment_index`, `byte_offset`, `tag`, `elements` (LIST of element → repetition → component, empty positions `''`). A file that is not EDI fails with `edi.syntax.not_edi`. |
@@ -326,7 +328,7 @@ results.
   detection and is not a filter. To filter, use `WHERE format = '…'`. A PDF with an XRechnung-profile
   CII invoice reports `format = 'zugferd'` and `profile = 'XRECHNUNG'`.
 - **`status`**: `ok`, `warning` (see `warnings`), `unmapped` (recognised, not mapped yet; read it
-  from `raw`), `not_an_invoice` (read_invoice), `unrecognised` (no business document in the file), `error`.
+  from `raw`), `not_an_invoice` (read_invoice) or `not_a_despatch_advice` (read_despatch_advice), `unrecognised` (no business document in the file), `error`.
 - **`error` and `warnings`** are STRUCT(kind, severity, rule, location, message) and a list of them.
 - **Types.** `edi_invoice`, `edi_party` and `edi_allowance_charge` are registered types.
   `DESCRIBE SELECT * FROM read_invoice(...)` shows the full shape.
