@@ -787,15 +787,20 @@ private:
 		if (!r) {
 			return;
 		}
-		Decimal prepaid;
-		bool has_prepaid = false;
+		Decimal prepaid, charges, deductions;
+		bool has_prepaid = false, sums_ok = true;
 		for (auto *o : All(r, "Obciazenia")) {
 			inv.ksef.settlement.charges.push_back({T(o, "Kwota"), T(o, "Powod")});
+			Decimal d;
+			sums_ok &= Dec(T(o, "Kwota"), d);
+			charges = charges + d;
 		}
 		for (auto *o : All(r, "Odliczenia")) {
 			auto amount = T(o, "Kwota"), reason = T(o, "Powod");
 			Decimal d;
-			if (reason == PREPAID_REASON && !has_prepaid && Dec(amount, d)) {
+			sums_ok &= Dec(amount, d);
+			deductions = deductions + d;
+			if (reason == PREPAID_REASON && !has_prepaid && sums_ok) {
 				inv.totals.prepaid = amount;
 				prepaid = d;
 				has_prepaid = true;
@@ -809,12 +814,35 @@ private:
 		} else if (!settle.empty()) {
 			inv.totals.payable = Neg(settle);
 		}
+		if (!sums_ok) {
+			return; // a Kwota that is not a number: nothing to check against
+		}
+		// SumaObciazen / SumaOdliczen are the sums of their entries
+		auto sum_check = [&](const char *name, const Decimal &sum) {
+			Decimal stated;
+			auto text = T(r, name);
+			if (!text.empty() && Dec(text, stated) && stated != sum) {
+				Warn(std::string("/Fa/Rozliczenie/") + name,
+				     std::string(name) + " (" + BoundedSnippet(text) + ") is not the sum of its entries (" + sum.ToString(2) +
+				         "); the entries are kept",
+				     "map.totals");
+			}
+		};
+		sum_check("SumaObciazen", charges);
+		sum_check("SumaOdliczen", deductions);
+		// schemat_FA(3), DoZaplaty: "Kwota należności do zapłaty równa polu P_15 powiększonemu o Obciazenia i
+		// pomniejszonemu o Odliczenia"; DoRozliczenia is the overpaid amount, the same sum negated. Not for ROZ, whose
+		// P_15 is the remainder and whose tax_inclusive is the full value.
 		Decimal inclusive, payable;
-		if (!roz_ && Dec(inv.totals.tax_inclusive, inclusive) && Dec(inv.totals.payable, payable) &&
-		    inclusive - prepaid != payable) {
-			Warn("/Fa/Rozliczenie",
-			     "the amount due (" + BoundedSnippet(inv.totals.payable) + ") differs from P_15 minus the prepaid amount (" +
-			         (inclusive - prepaid).ToString(2) + "): Rozliczenie adds charges or deductions; both values are kept",
+		if (roz_ || !Dec(inv.totals.tax_inclusive, inclusive) || !Dec(inv.totals.payable, payable)) {
+			return;
+		}
+		// (Signs() runs after this, so the amounts are still as written)
+		auto expected = inclusive + charges - deductions;
+		if (expected != payable) {
+			Warn(due.empty() ? "/Fa/Rozliczenie/DoRozliczenia" : "/Fa/Rozliczenie/DoZaplaty",
+			     "the amount due (" + BoundedSnippet(due.empty() ? Neg(settle) : due) + ") is not P_15 plus Obciazenia minus Odliczenia (" +
+			         expected.ToString(2) + "); both values are kept",
 			     "map.totals");
 		}
 	}
