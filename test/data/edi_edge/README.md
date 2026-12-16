@@ -12,3 +12,4 @@ Each file's purpose, with the segment counts checked by hand:
 | `hl_late_parent.x12` | One X12 856 (`LATE-1`, SE 10): the item `HL*2*3*I` names HL 3 as its parent, which only comes later (`HL*3*1*O`): `edi.structure.hl_parent`; the item's `SN1**5*EA` is still read. |
 | `hl_duplicate.x12` | One X12 856 (`DUP-1`, SE 10): two packs `HL*2*1*P` with the same id; the second gives `edi.structure.hl_parent`. |
 | `cps_duplicate.edi` | One EDIFACT DESADV D.01B (`DUP-2`, UNT 14): two `CPS+2+1`; the second gives `edi.structure.cps_parent`, its line `B-2` (QTY 7) is still read. |
+| `830_unknown_basis.x12` | One X12 830 (`NB-1`, SE 8) whose `BFR05` is `Z` (neither A nor C: `quantity_basis` NULL with `map.value`); article `ART-9` with `FST*10*C*W*20260105*20260111` and `FST*20*C*W*20260112` (no end date). Neither line is in the week recipe; both must be in what it left out. |

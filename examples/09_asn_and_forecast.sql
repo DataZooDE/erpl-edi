@@ -28,3 +28,29 @@ GROUP BY ALL;
 SELECT CASE WHEN list(week || ' ' || unit || ' ' || demand::INTEGER ORDER BY week) = ['2023-W05 XCS 144', '2023-W06 XCS 216']
             THEN 'PASS 830 demand 144 in W05 and 216 in W06' ELSE error('FAIL 830 demand') END
 FROM demand WHERE article = '10060383117488';
+
+-- what the week recipe left out must be its complement: included + left out = every schedule line. The edge 830
+-- (BFR05 Z: quantity_basis NULL; FST*20*C*W*20260112 has no end date) makes the predicate NULL for both its lines.
+CREATE TABLE forecast_lines AS
+SELECT sl FROM (SELECT unnest(it.schedule) AS sl
+                FROM (SELECT unnest(items) AS it
+                      FROM read_delivery_schedule(['test/data/committed/pyedi830/test_edi_830_forecast.edi',
+                                                   'test/data/committed/stupidedi/004010__PS830__pass__1.edi',
+                                                   'test/data/edi_edge/830_unknown_basis.x12'])));
+
+SELECT CASE WHEN (SELECT count(*) FROM forecast_lines
+                  WHERE sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
+                    AND sl.period.end_date >= sl.period.start_date AND sl.period.end_date - sl.period.start_date <= 7)
+                 + (SELECT count(*) FROM forecast_lines
+                    WHERE NOT (sl.quantity_basis = 'discrete' AND sl.period_type NOT IN ('month', 'flexible')
+                               AND sl.period.end_date >= sl.period.start_date
+                               AND sl.period.end_date - sl.period.start_date <= 7))
+                 = (SELECT count(*) FROM forecast_lines)
+            THEN 'PASS 830 included + left out = every line' ELSE error('FAIL 830 left out is no complement') END;
+
+-- stupidedi X358 rejected: BAK*11*RJ*XX-1234 has no PO1 line, so only a header-level query finds it
+SELECT CASE WHEN list(order_reference || ' ' || coalesce(response, 'NULL')) = ['XX-1234 rejected']
+            THEN 'PASS 855 a rejected order without lines is found' ELSE error('FAIL 855 header rejection') END
+FROM read_order_response(['test/data/committed/stupidedi/004010__X358__basic-po-ack-rejected.edi',
+                          'test/data/committed/stupidedi/004010__X358__basic-po-ack-accepted.edi'])
+WHERE response IS DISTINCT FROM 'accepted';
