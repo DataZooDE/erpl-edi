@@ -278,7 +278,7 @@ private:
 	//! X12), or a write.value error: characters are never replaced (decision 13).
 	bool Encode(const std::string &path, const std::string &value, std::string &out) {
 		std::vector<uint32_t> cps;
-		std::string why;
+		std::string why, remedy = "fix the text at the source";
 		if (!DecodeUtf8(value, cps)) {
 			why = "is not valid UTF-8";
 		}
@@ -290,6 +290,8 @@ private:
 			if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp < 0xA0)) {
 				why = "holds the control character " + CodePoint(cp) + (cp == '\n' || cp == '\r' ? " (a line break)" : "") +
 				      ", which " + name_ + " cannot carry";
+				remedy = "fix the text at the source, or in the query: regexp_replace(<text>, '\\s+', ' ', 'g') turns "
+				         "line breaks and tabs into spaces";
 			} else if (target_ == EdiTarget::X12 && cp > 0x7E) {
 				why = "holds " + CodePoint(cp) + ", which is not ASCII; X12 carries printable ASCII only";
 			} else if (target_ == EdiTarget::X12 && (cp == '*' || cp == '~' || cp == '>' || cp == '^')) {
@@ -312,7 +314,7 @@ private:
 			return true;
 		}
 		out.clear();
-		Value(path, path + " " + why + "; fix the text at the source");
+		Value(path, path + " " + why + "; " + remedy);
 		return false;
 	}
 

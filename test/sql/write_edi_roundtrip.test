@@ -1,0 +1,185 @@
+# name: test/sql/write_edi_roundtrip.test
+# description: E1b (ADR 0006, proof) read -> write -> read for EDIFACT INVOIC and X12 810.
+#   1. The hand-made golden files read and written again give the same bytes.
+#   2. The committed EDI invoices: the three D97B variants come back equal; every other one is rejected for a reason
+#      found in the file itself (a unit outside Rec 20, totals that do not add up, no seller, ...).
+#   3. The committed XML invoices written as EDIFACT with allow_lossy: what comes back differs only where check_invoice
+#      named a value that EDIFACT has no place for, or by the documented normalisation (ADR 0006, decision 14):
+#      price.discount is gross - net and is not repeated, and totals that are 0 (allowances, charges, prepaid) are left
+#      out.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+# ---- 1. golden files -----------------------------------------------------------------------------------------------
+
+statement ok
+COPY (FROM read_invoice('test/data/edi_golden/billing_RE-2026-0101.edi')) TO '{TEST_DIR}/golden_edi' (FORMAT edifact,
+      sender '4012345000009', sender_scheme '14', receiver '4098765000002', receiver_scheme '14',
+      prepared_at TIMESTAMP '2026-12-16 08:30');
+
+query I
+SELECT a.content = b.content FROM read_blob('{TEST_DIR}/golden_edi/RE-2026-0101.edi') a,
+       read_blob('test/data/edi_golden/billing_RE-2026-0101.edi') b;
+----
+true
+
+# the X12 control number as read is zero-padded (ISA13); the column takes it as a number
+statement ok
+COPY (SELECT *, envelope.control_reference::INTEGER AS ctl FROM read_invoice('test/data/edi_golden/us_billing_INV-2026-0042.x12'))
+TO '{TEST_DIR}/golden_x12' (FORMAT x12, sender 'ACMEPUMPS', sender_scheme 'ZZ', receiver '123456789', receiver_scheme '01',
+      control_column 'ctl', prepared_at TIMESTAMP '2026-12-16 08:30');
+
+query I
+SELECT a.content = b.content FROM read_blob('{TEST_DIR}/golden_x12/INV-2026-0042.x12') a,
+       read_blob('test/data/edi_golden/us_billing_INV-2026-0042.x12') b;
+----
+true
+
+# ---- 2. the committed EDI invoices ---------------------------------------------------------------------------------
+
+statement ok
+CREATE TABLE edi AS SELECT * FROM read_invoice(['test/data/committed/staedi/*', 'test/data/committed/smooks/*',
+    'test/data/committed/stupidedi/*', 'test/data/committed/edinet/*'], ignore_errors := true)
+WHERE format IN ('edifact', 'x12') AND status <> 'not_an_invoice';
+
+statement ok
+CREATE TABLE edi_check AS
+SELECT parse_filename(filename) AS f, document_index AS i, format, list_distinct(list_transform(list_filter(p,
+       lambda d: d.severity = 'error'), lambda d: d.rule)) AS rules
+FROM (SELECT *, check_invoice(e, 'edifact') AS p FROM edi e WHERE format = 'edifact'
+      UNION ALL BY NAME SELECT *, check_invoice(e, 'x12') AS p FROM edi e WHERE format = 'x12');
+
+# why each one cannot be written, from the file:
+#   - smooks invoic: unit PCE (not Rec 20), country UK (ISO 3166 says GB), MOA+77 362.00 vs 99.15 + 0, no CUX;
+#   - D01B Issue288: no NAD at all, MOA+86 9999.99 with no lines;
+#   - D93A: unit PCE, no CUX, DTM+4 '19999715' (month 97, the reader already lost it);
+#   - D97B bad: QTY '1020A' and PRI '$1.179' (the reader already lost them), no NAD+BY;
+#   - stupidedi 810: N1 BT/ST only, no seller or buyer;
+#   - staedi 810: unit CS has no Rec 20 counterpart in the closed map; the second 810's TDS does not add up;
+#   - edinet 810a: TDS 365.96, the lines and SAC give 371.96
+query IIII
+SELECT f, i, format, list_has_any(rules, ['write.code', 'write.total', 'write.missing', 'write.not_carried']) FROM edi_check
+WHERE len(rules) > 0 ORDER BY f, i;
+----
+004010__IN810__pass__1.edi	0	x12	true
+INVOIC_D.03B_Interchange_with_UNA.txt	0	edifact	true
+edifact.Issue288.D01B.INVOIC.edi	0	edifact	true
+invoic.txt	0	edifact	true
+invoic_d93a_una.edi	0	edifact	true
+invoic_d97b_bad.edi	0	edifact	true
+invoice810_po850_dual.edi	0	x12	true
+invoice810_po850_dual.edi	1	x12	true
+simple810.edi	0	x12	true
+simple810.edi	1	x12	true
+x12.810a.edi	0	x12	true
+
+# the exact rule for the cases above whose cause is a single fact
+query III
+SELECT f, i, list_sort(rules) FROM edi_check
+WHERE f IN ('004010__IN810__pass__1.edi', 'simple810.edi', 'x12.810a.edi', 'invoic_d97b_bad.edi') ORDER BY f, i;
+----
+004010__IN810__pass__1.edi	0	[write.missing]
+invoic_d97b_bad.edi	0	[write.missing, write.not_carried]
+simple810.edi	0	[write.code]
+simple810.edi	1	[write.code, write.total]
+x12.810a.edi	0	[write.total]
+
+# the rest is written and comes back equal; the totals the file left out are filled in, the stated ones stay
+statement ok
+CREATE TABLE edi_ok AS SELECT *, parse_filename(filename) AS target, row_number() OVER (ORDER BY filename) AS ctl FROM edi
+WHERE (parse_filename(filename), document_index) IN (SELECT (f, i) FROM edi_check WHERE len(rules) = 0);
+
+query I
+SELECT target FROM edi_ok ORDER BY 1;
+----
+invoic_d97b.edi
+invoic_d97b_una.edi
+wrapped_invoic_d97b.edi
+
+statement ok
+COPY (FROM edi_ok) TO '{TEST_DIR}/edi_rt' (FORMAT edifact, sender 'A', receiver 'B', control_column 'ctl', file_column 'target');
+
+statement ok
+CREATE TABLE edi_back AS SELECT * FROM read_invoice('{TEST_DIR}/edi_rt/*.edi');
+
+# every stated total stays; none of them is invented where the file had one
+query I
+SELECT count(*) FROM edi_ok a JOIN edi_back b ON a.target = parse_filename(b.filename)
+WHERE a.totals.tax_inclusive IS DISTINCT FROM b.totals.tax_inclusive OR a.totals.payable IS DISTINCT FROM b.totals.payable;
+----
+0
+
+# 1020 × 1.179 + 20 × 20.50 = 1612.58 lines, + 525.00 charge = 2137.58, no VAT
+query IIIII
+SELECT DISTINCT b.totals.line_net, b.totals.charges, b.totals.tax_exclusive, b.totals.tax, b.totals.tax_inclusive FROM edi_back b;
+----
+1612.5800	525.0000	2137.5800	0.0000	2137.5800
+
+query II
+SELECT
+  (SELECT count(*) FROM (SELECT target k, * EXCLUDE (target, ctl, filename, status, version, envelope, warnings, error, totals) FROM edi_ok
+                         EXCEPT SELECT parse_filename(filename), * EXCLUDE (filename, status, version, envelope, warnings, error, totals) FROM edi_back)),
+  (SELECT count(*) FROM edi_back);
+----
+0	3
+
+# ---- 3. the committed XML invoices as EDIFACT ----------------------------------------------------------------------
+
+statement ok
+CREATE TABLE xml AS SELECT * FROM read_invoice('test/data/committed/**/*.xml', ignore_errors := true) WHERE status IN ('ok', 'warning');
+
+statement ok
+CREATE MACRO tgt(f) AS regexp_replace(replace(f, 'test/data/committed/', ''), '[^A-Za-z0-9._-]', '_', 'g');
+
+statement ok
+CREATE TABLE xml_ok AS SELECT * FROM (SELECT x.*, check_invoice(x, 'edifact', allow_lossy := true) AS problems FROM xml x)
+WHERE len(list_filter(problems, lambda p: p.severity = 'error')) = 0;
+
+statement ok
+COPY (SELECT * EXCLUDE (problems), tgt(filename) AS target, row_number() OVER (ORDER BY filename) AS ctl FROM xml_ok)
+TO '{TEST_DIR}/xml_rt' (FORMAT edifact, sender 'A', receiver 'B', allow_lossy true, file_column 'target', control_column 'ctl');
+
+statement ok
+CREATE TABLE xml_back AS SELECT * FROM read_invoice('{TEST_DIR}/xml_rt/*.edi');
+
+# the documented normalisation, applied to what was written
+statement ok
+CREATE MACRO normal(inv) AS struct_update(inv,
+    lines := list_transform(inv.lines, lambda l: struct_update(l, price := struct_update(l.price,
+             discount := CASE WHEN l.price.gross IS NOT NULL AND l.price.net IS NOT NULL THEN NULL ELSE l.price.discount END))),
+    totals := struct_update(inv.totals, allowances := nullif(inv.totals.allowances, 0), charges := nullif(inv.totals.charges, 0),
+                            prepaid := nullif(inv.totals.prepaid, 0), rounding := nullif(inv.totals.rounding, 0)));
+
+statement ok
+CREATE TABLE xml_pairs AS
+SELECT to_json(normal(a)) AS was, to_json(b) AS now, a.problems, a.filename
+FROM (SELECT * EXCLUDE (problems), problems FROM xml_ok) a JOIN xml_back b ON tgt(a.filename) || '.edi' = parse_filename(b.filename);
+
+# all written, all read back as invoices, and enough of them to mean something
+query III
+SELECT (SELECT count(*) FROM xml_ok) = count(*), count(*) FILTER (now->>'status' NOT IN ('ok', 'warning')), count(*) >= 30
+FROM xml_pairs;
+----
+true	0	true
+
+# each column that changed was named by check_invoice (an error-free check under allow_lossy names it as a warning,
+# routing metadata as an info), so a lossy COPY drops nothing it did not report
+query I
+SELECT count(*) FROM xml_pairs, unnest(json_keys(now)) AS t(k)
+WHERE k NOT IN ('filename', 'document_index', 'status', 'format', 'syntax', 'container', 'version', 'profile', 'envelope',
+                'warnings', 'error')
+  AND (was->k) IS DISTINCT FROM (now->k)
+  AND NOT list_contains(list_transform(problems, lambda p: regexp_extract(p.location, '^[a-z_]+')), k);
+----
+0
+
+# and the derived values hold: the discount is gross - net, so nothing a reader needs is gone
+query I
+SELECT count(*) FROM xml_ok, unnest(lines) AS u(l)
+WHERE l.price.discount IS NOT NULL AND l.price.gross IS NOT NULL AND l.price.net IS NOT NULL
+  AND l.price.gross - l.price.discount <> l.price.net;
+----
+0

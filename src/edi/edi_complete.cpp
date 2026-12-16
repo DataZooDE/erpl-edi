@@ -755,7 +755,8 @@ void Settle(std::string &field, const Decimal &computed, const std::string &at, 
 //! PEPPOL-EN16931-R040/R041/R042: amount = base * percent / 100, and base and percent come together. Peppol and
 //! XRechnung enforce them (fatal in both Schematrons); plain EN 16931 does not, so there a mismatch is a warning.
 //! `untdid`: the reason code is UNTDID 5189 / 7161; X12 takes its own 1300 codes, which the 810 writer checks.
-void AllowanceAmount(AllowanceCharge &a, const std::string &at, Problems &pr, bool peppol, bool untdid) {
+//! `en`: EN 16931's rules apply (not for EDI, which needs neither a reason nor a code: ALC and SAC carry none).
+void AllowanceAmount(AllowanceCharge &a, const std::string &at, Problems &pr, bool peppol, bool untdid, bool en) {
 	if (!a.base_amount.empty() && !a.percent.empty()) {
 		Settle(a.amount, Div(Dec(a.base_amount) * Dec(a.percent), HUNDRED), at + ".amount",
 		       a.is_charge ? "the charge" : "the allowance", "base_amount × percent / 100 (PEPPOL-EN16931-R040)", pr,
@@ -767,7 +768,7 @@ void AllowanceAmount(AllowanceCharge &a, const std::string &at, Problems &pr, bo
 	if (a.amount.empty()) {
 		pr.Missing(at + ".amount", "an allowance or charge needs its amount (BR-31, BR-36, BR-41, BR-43)");
 	}
-	if (a.reason.empty() && a.reason_code.empty()) {
+	if (en && a.reason.empty() && a.reason_code.empty()) {
 		pr.Missing(at + ".reason", std::string("an ") + (a.is_charge ? "charge" : "allowance") +
 		                               " needs a reason or a reason_code (BR-33, BR-38, BR-42, BR-44)");
 	}
@@ -1010,13 +1011,15 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			return;
 		}
 		Code(p.address.country, CodeList::Country, at + ".address.country", "country", pr);
-		for (size_t i = 0; i < p.ids.size(); i++) {
+		for (size_t i = 0; en && i < p.ids.size(); i++) {
 			if (p.ids[i].scheme != "SEPA" && !(xr && Diga(p.ids[i].scheme))) {
 				Code(p.ids[i].scheme, CodeList::Icd, Idx(at + ".ids", i) + ".scheme", "identifier scheme (ISO 6523 ICD)", pr);
 			}
 		}
-		Code(p.legal_id.scheme, CodeList::Icd, at + ".legal_id.scheme", "legal registration scheme (ISO 6523 ICD)", pr);
-		if (!p.vat_id.empty() && (p.vat_id.size() < 3 || !InCodeList(CodeList::VatPrefix, p.vat_id.substr(0, 2)))) {
+		if (en) { // EDI writes the scheme as given, or names it as not carried
+			Code(p.legal_id.scheme, CodeList::Icd, at + ".legal_id.scheme", "legal registration scheme (ISO 6523 ICD)", pr);
+		}
+		if (en && !p.vat_id.empty() && (p.vat_id.size() < 3 || !InCodeList(CodeList::VatPrefix, p.vat_id.substr(0, 2)))) {
 			pr.Add("write.value", at + ".vat_id", "a VAT identifier starts with its country code, in capitals: DE123456789, "
 			                                      "ATU12345678, EL for Greece (BT-31, BT-48, BT-63, BR-CO-09)");
 		}
@@ -1276,7 +1279,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 		for (size_t k = 0; k < l.allowances_charges.size(); k++) {
 			auto &a = l.allowances_charges[k];
 			auto where = Idx(at + ".allowances_charges", k);
-			AllowanceAmount(a, where, pr, peppol || xr, r.format != WriteFormat::X12);
+			AllowanceAmount(a, where, pr, peppol || xr, r.format != WriteFormat::X12, en);
 			adjust = adjust + (a.is_charge ? Dec(a.amount) : -Dec(a.amount));
 			// a line allowance has no VAT of its own in EN 16931: one that is given must be the line's
 			if (Code(a.vat_category, CodeList::VatCategory, where + ".vat_category", "VAT category", pr) &&
@@ -1312,7 +1315,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 	for (size_t i = 0; i < v.allowances_charges.size(); i++) {
 		auto &a = v.allowances_charges[i];
 		auto at = Idx("allowances_charges", i);
-		AllowanceAmount(a, at, pr, peppol || xr, r.format != WriteFormat::X12);
+		AllowanceAmount(a, at, pr, peppol || xr, r.format != WriteFormat::X12, en);
 		(a.is_charge ? charges : allowances) = (a.is_charge ? charges : allowances) + Dec(a.amount);
 		if (en && a.vat_category.empty()) {
 			pr.Missing(at + ".vat_category", "a document allowance or charge needs its VAT category (BT-95, BT-102, BR-32, BR-37)");
@@ -1569,7 +1572,7 @@ std::vector<Diagnostic> CompleteInvoice(Invoice &v, const WriteRequest &r) {
 			       "write e.g. right(number, 4)");
 		}
 	}
-	if (!t.payable.empty() && ZERO < Dec(t.payable) && v.due_date.empty() && p.terms.empty()) {
+	if (en && !t.payable.empty() && ZERO < Dec(t.payable) && v.due_date.empty() && p.terms.empty()) {
 		// EN 16931 BR-CO-25, which the pinned Schematron does not test: a warning, a recipient may still ask for it
 		pr.Add("write.missing", "due_date", "with an amount due, the invoice should have a due date or payment terms (BT-9, "
 		                                    "BT-20, BR-CO-25)",

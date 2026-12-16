@@ -203,6 +203,40 @@ TEST_CASE("EDI: content without a place fails the row unless allow_lossy; then i
 	CHECK(std::find(lossy.dropped.begin(), lossy.dropped.end(), "buyer_reference") != lossy.dropped.end());
 }
 
+TEST_CASE("EDI: EN 16931's business rules do not apply (partner files: a charge without reason, a bare VAT number, "
+          "a ZZ id, no due date)", "[write_edi]") {
+	// as the staedi INVOIC D97B (ALC+C without a reason) and the stupidedi 810 (N104 under qualifier ZZ) are read
+	auto v = Billing();
+	v.due_date.clear();
+	v.payment.terms.clear();
+	v.seller.vat_id = "123456789";
+	AllowanceCharge freight;
+	freight.is_charge = true;
+	freight.amount = "10.00";
+	v.allowances_charges.push_back(freight);
+	SchemeId zz;
+	zz.scheme = "ZZ";
+	zz.id = "STORE-0042";
+	v.buyer.ids.push_back(zz);
+	auto o = WriteEdiInvoice(v, Edifact(true), EdifactEnvelope());
+	INFO(Problems(o, Severity::Info));
+	CHECK(o.ok());
+	CHECK_FALSE(Has(o, "write.missing", "allowances_charges[1].reason"));
+	CHECK_FALSE(Has(o, "write.missing", "due_date", Severity::Warning));
+	CHECK_FALSE(Has(o, "write.value", "seller.vat_id"));
+	CHECK_FALSE(Has(o, "write.code", "buyer.ids[1].scheme"));
+	// what EDIFACT has no place for is still named: C082 carries agencies 9 and 16 only
+	CHECK(Has(o, "write.not_carried", "buyer.ids[1].scheme", Severity::Warning));
+	CHECK(o.payload.find("ALC+C'MOA+8:10.00'") != std::string::npos);
+	CHECK(o.payload.find("RFF+VA:123456789'") != std::string::npos);
+	Keep("en_rules_off.edi", o);
+	// and the same for X12 (ZZZZ: SAC02 with no code)
+	auto us = WriteEdiInvoice(v, X12(true), X12Envelope());
+	INFO(Problems(us, Severity::Info));
+	CHECK_FALSE(Has(us, "write.missing", "allowances_charges[1].reason"));
+	CHECK_FALSE(Has(us, "write.value", "seller.vat_id"));
+}
+
 TEST_CASE("EDIFACT: characters outside ISO 8859-1, or Latin-1 that reads as UTF-8, fail the row", "[write_edi]") {
 	auto euro = Billing();
 	euro.lines[0].item.name = "Pumpe 249 €";
@@ -219,7 +253,11 @@ TEST_CASE("EDIFACT: characters outside ISO 8859-1, or Latin-1 that reads as UTF-
 
 	auto newline = Billing();
 	newline.seller.contact.name = "Erika\nMuster";
-	CHECK(Has(WriteEdiInvoice(newline, Edifact(), EdifactEnvelope()), "write.value", "seller.contact.name"));
+	auto n = WriteEdiInvoice(newline, Edifact(), EdifactEnvelope());
+	CHECK(Has(n, "write.value", "seller.contact.name"));
+	// line breaks and tabs are the common case (XML notes and addresses): the message shows the repair in SQL
+	CHECK(Problems(n).find("regexp_replace(") != std::string::npos);
+	CHECK(Problems(o).find("regexp_replace(") == std::string::npos); // a € has no generic repair
 }
 
 TEST_CASE("EDIFACT: service characters in text are released with ?", "[write_edi]") {
