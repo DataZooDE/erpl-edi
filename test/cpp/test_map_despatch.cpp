@@ -440,6 +440,29 @@ TEST_CASE("856 item and packs without any SN1: no quantity, and the message says
 	CHECK(split->message.find("no quantity") != std::string::npos);
 }
 
+TEST_CASE("HL and CPS trees: an unknown, a later or a duplicate parent is reported, the lines are still read (crew F2)",
+          "[despatch]") {
+	// stupidedi 004010: the N1 swallows HL*2, so HL*3*2*I names a parent that does not exist
+	auto unknown = MapFile("stupidedi/004010__SH856__fail__2.edi", true);
+	REQUIRE(unknown.advices.size() == 1);
+	CHECK(Find(unknown.warnings[0], "edi.structure.hl_parent", "'2' does not exist") != nullptr);
+	CHECK(unknown.advices[0].lines.size() == 1);
+	// the hand-written edge files (test/data/edi_edge/README.md)
+	auto late = MapBytes(Slurp("test/data/edi_edge/hl_late_parent.x12"), true);
+	REQUIRE(late.advices.size() == 1);
+	CHECK(Find(late.warnings[0], "edi.structure.hl_parent", "'3' comes later") != nullptr);
+	REQUIRE(late.advices[0].lines.size() == 1);
+	CHECK(late.advices[0].lines[0].quantity == "5");
+	auto dup = MapBytes(Slurp("test/data/edi_edge/hl_duplicate.x12"), true);
+	REQUIRE(dup.advices.size() == 1);
+	CHECK(Find(dup.warnings[0], "edi.structure.hl_parent", "'2' was used before") != nullptr);
+	auto cps = MapBytes(Slurp("test/data/edi_edge/cps_duplicate.edi"), false);
+	REQUIRE(cps.advices.size() == 1);
+	CHECK(Find(cps.warnings[0], "edi.structure.cps_parent", "'2' was used before") != nullptr);
+	REQUIRE(cps.advices[0].lines.size() == 2);
+	CHECK(cps.advices[0].lines[1].quantity == "7");
+}
+
 TEST_CASE("856 stupidedi 004010 (S/O/I; its N1 swallows the O HL): the line is read, nothing crashes", "[despatch][x12]") {
 	// N1*SU*...~ ends with '~' not '$': N3, N4 and HL*2 are part of the N1 segment, HL*3*2*I has an unknown parent
 	auto r = MapFile("stupidedi/004010__SH856__fail__2.edi", true);

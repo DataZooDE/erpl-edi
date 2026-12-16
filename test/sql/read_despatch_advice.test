@@ -110,6 +110,22 @@ WHERE l.item.buyer_item_id = '6500012G00';
 ----
 76.000000	NULL	6,7
 
+# --- HL and CPS trees (ADR 0008 decision 10, crew F2): a broken parent link is reported, the lines are still read ------
+# stupidedi 004010: N1*SU*...~ swallows HL*2, so HL*3*2*I names parent 2, which does not exist;
+# hl_late_parent.x12: HL*2*3*I before HL*3*1*O; hl_duplicate.x12: HL*2*1*P twice; cps_duplicate.edi: CPS+2+1 twice
+query TTI
+SELECT parse_filename(filename),
+       array_to_string([w.rule || ': ' || w.message FOR w IN warnings IF w.rule LIKE 'edi.structure.%_parent'], ' | '),
+       len(lines)
+FROM read_despatch_advice(['test/data/committed/stupidedi/004010__SH856__fail__2.edi', 'test/data/edi_edge/hl_late_parent.x12',
+                           'test/data/edi_edge/hl_duplicate.x12', 'test/data/edi_edge/cps_duplicate.edi'])
+ORDER BY 1;
+----
+004010__SH856__fail__2.edi	edi.structure.hl_parent: its parent '2' does not exist; the node hangs from the root	1
+cps_duplicate.edi	edi.structure.cps_parent: the id '2' was used before; the node hangs from the root	2
+hl_duplicate.x12	edi.structure.hl_parent: the id '2' was used before; the node hangs from the root	1
+hl_late_parent.x12	edi.structure.hl_parent: its parent '3' comes later; the node hangs from the root	1
+
 # --- Story 8: the wrong class --------------------------------------------------------------------------------------
 query TTTT
 SELECT status, number, [w.rule FOR w IN warnings], [w.message FOR w IN warnings IF w.rule = 'read.not_a_despatch_advice'][1]
