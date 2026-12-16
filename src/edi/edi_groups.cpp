@@ -229,4 +229,40 @@ const EdiGroupSpec &X12InvoiceGroups() {
 	return spec;
 }
 
+// DESADV: the header groups (RFF, NAD, TDT), then CPS with its PAC (packaging, marks and weights below it) and LIN
+// (the article with its RFF, QVR and GIN) groups. LIN also stands at the root for messages without CPS. PCI and GIN
+// are members of PAC and of LIN, whichever comes first owns them.
+const EdiGroupSpec &DesadvGroups() {
+	static const EdiGroupSpec spec = [] {
+		EdiGroupSpec rff {"RFF", "RFF", {"DTM"}, {}};
+		EdiGroupSpec nad {"NAD", "NAD", {"LOC", "FII"},
+		                  {{"RFF", "RFF", {"DTM"}, {}}, {"DOC", "DOC", {"DTM"}, {}}, {"CTA", "CTA", {"COM"}, {}}}};
+		EdiGroupSpec lin {"LIN", "LIN",
+		                  {"PIA", "IMD", "MEA", "QTY", "ALI", "GIN", "GIR", "DLM", "DTM", "FTX", "QVR", "PCI", "DGS"},
+		                  {rff, {"LOC", "LOC", {"QTY", "DTM"}, {}}, nad}};
+		EdiGroupSpec pac {"PAC", "PAC", {"MEA", "QTY", "DTM", "PCI", "RFF", "GIN"}, {}};
+		EdiGroupSpec cps {"CPS", "CPS", {"FTX"}, {pac, lin}};
+		EdiGroupSpec root {"DESADV", "",
+		                   {"BGM", "DTM", "ALI", "MEA", "FTX", "CNT", "UNS", "LOC"},
+		                   {rff, nad, {"TDT", "TDT", {"LOC", "DTM", "RFF"}, {}}, {"TOD", "TOD", {"LOC"}, {}}, cps, lin}};
+		return root;
+	}();
+	return spec;
+}
+
+// X12 856: BSN and the header DTM at the root; every HL (shipment, order, tare, pack, item) is one group with the
+// segments up to the next HL, and its N1 loops. CTT closes the last HL because the root lists it.
+const EdiGroupSpec &X12ShipNoticeGroups() {
+	static const EdiGroupSpec spec = [] {
+		EdiGroupSpec n1 {"N1", "N1", {"N2", "N3", "N4", "REF", "PER", "FOB", "DMG"}, {}};
+		EdiGroupSpec hl {"HL", "HL",
+		                 {"LIN", "SN1", "SLN", "PRF", "PO4", "PID", "MEA", "PWK", "PKG", "TD1", "TD3", "TD4", "TD5", "REF",
+		                  "DTM", "FOB", "CLD", "SDQ", "MAN", "TMD", "ITA", "PAL", "LDT"},
+		                 {n1}};
+		EdiGroupSpec root {"856", "", {"BSN", "DTM", "CTT"}, {hl}};
+		return root;
+	}();
+	return spec;
+}
+
 } // namespace edi

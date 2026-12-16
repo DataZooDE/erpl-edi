@@ -135,7 +135,21 @@ void Take(std::string &field, const std::string &value, EdiCtx &ctx, size_t seg,
 void ReadParty(const EdiGroup &nad, EdiCtx &ctx, Party &p);
 void ReadX12Party(const EdiGroup &n1, EdiCtx &ctx, Party &p);
 //! The interchange envelope of any document type.
+void FillEnvelope(const EdiInterchange &ic, Envelope &envelope);
 void FillEnvelope(const EdiInterchange &ic, Invoice &v);
+
+//! Time of day from EDIFACT 2379 format 203/204 ("202608160700" -> "07:00") or an X12 HHMM / HHMMSS element; text that
+//! is not a time stays as written.
+std::string EdiTime(std::string_view value, std::string_view format);
+std::string X12Time(std::string_view value);
+
+//! LIN 7140 (C212: number and type), PIA and IMD of an EDIFACT line group into `item`: EN and SRV are GTINs
+//! (scheme 0160), IN and BP the buyer's number, SA the seller's.
+void ReadEdifactItem(const EdiGroup &lin, EdiCtx &ctx, Item &item);
+//! The id pairs of an X12 LIN/IT1/PO1 from element `first` on: BP, IN buyer; VP, VN, SK seller; UP, EN, UK, UA GTIN
+//! (scheme 0160). ON (customer order number) goes to `customer_order`, LT (lot) to `lot`, when those are given.
+void ReadX12ItemPairs(const EdiSegmentRef &s, size_t first, Item &item, std::string *customer_order = nullptr,
+                      std::string *lot = nullptr);
 
 //! UN/ECE Rec 20 <-> X12 355, both ways (closed map); "" where there is no entry.
 std::string X12UnitFor(const std::string &rec20);

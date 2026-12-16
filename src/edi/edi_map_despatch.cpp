@@ -1,19 +1,1089 @@
-// Despatch advice mappers (ADR 0008). Red stub: the tests come first.
+// Despatch advice mappers (ADR 0008): UBL DespatchAdvice, EDIFACT DESADV and X12 856 onto DespatchAdvice. Values are
+// found by segment group and qualifier, as for INVOIC and 810 (ADR 0006, decision 8). A quantity is never split by the
+// reader (decision 8): a line whose packages cannot be told keeps its full quantity once, with the candidates.
 #include "edi_map_despatch.hpp"
+
+#include "edi_groups.hpp"
+#include "edi_map_common.hpp"
+
+#include <algorithm>
+#include <unordered_map>
 
 namespace edi {
 
-SsccResult NormaliseSscc(std::string_view) {
-	return SsccResult();
+// ---- SSCC ---------------------------------------------------------------------------------------------------------
+
+namespace {
+bool AllDigits(std::string_view s) {
+	return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; });
 }
-DespatchAdvice MapEdifactDesadv(const EdiInterchange &, const EdiMessage &, std::vector<Diagnostic> &) {
-	return DespatchAdvice();
+//! The GS1 mod-10 check digit of the first 17 digits (weights 3, 1, 3, ... from the right).
+char CheckDigit(std::string_view first17) {
+	int sum = 0;
+	for (size_t i = 0; i < first17.size(); i++) {
+		int d = first17[first17.size() - 1 - i] - '0';
+		sum += d * (i % 2 == 0 ? 3 : 1);
+	}
+	return static_cast<char>('0' + (10 - sum % 10) % 10);
 }
-DespatchAdvice MapX12Ship856(const EdiInterchange &, const EdiMessage &, std::vector<Diagnostic> &) {
-	return DespatchAdvice();
+std::string TrimBlanks(std::string_view s) {
+	size_t b = 0, e = s.size();
+	while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) {
+		b++;
+	}
+	while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) {
+		e--;
+	}
+	return std::string(s.substr(b, e - b));
 }
-DespatchAdvice MapUblDespatchAdvice(const XmlDocument &, std::vector<Diagnostic> &) {
-	return DespatchAdvice();
+} // namespace
+
+SsccResult NormaliseSscc(std::string_view value) {
+	SsccResult r;
+	auto v = TrimBlanks(value);
+	if (!AllDigits(v)) {
+		return r;
+	}
+	if (v.size() == 20 && v.compare(0, 2, "00") == 0) {
+		v = v.substr(2);
+		r.stripped_ai = true;
+	}
+	if (v.size() != 18) {
+		r.stripped_ai = false;
+		return r;
+	}
+	r.is_sscc = true;
+	r.sscc = v;
+	r.check_ok = CheckDigit(std::string_view(v).substr(0, 17)) == v[17];
+	return r;
+}
+
+// ---- the package list, shared by the three syntaxes ---------------------------------------------------------------
+
+namespace {
+
+constexpr size_t kNone = static_cast<size_t>(-1);
+
+class PackageSet {
+public:
+	explicit PackageSet(std::vector<Package> &out) : packs_(out) {
+	}
+	bool Has(const std::string &id) const {
+		return index_.count(id) != 0;
+	}
+	//! Adds `p` (its parent_id names a package already added, or is empty); a known id is not added twice.
+	size_t Add(Package p) {
+		auto found = index_.find(p.id);
+		if (found != index_.end()) {
+			return found->second;
+		}
+		size_t parent = p.parent_id.empty() ? kNone : Find(p.parent_id);
+		if (parent == kNone) {
+			p.parent_id.clear();
+		}
+		size_t depth = parent == kNone ? 1 : depth_[parent] + 1;
+		p.depth = std::to_string(depth);
+		index_.emplace(p.id, packs_.size());
+		parent_.push_back(parent);
+		depth_.push_back(depth);
+		has_child_.push_back(0);
+		if (parent != kNone) {
+			has_child_[parent] = 1;
+		}
+		packs_.push_back(std::move(p));
+		return packs_.size() - 1;
+	}
+	Package &At(size_t i) {
+		return packs_[i];
+	}
+	//! outer: no package above (also when alone); inner: none below; intermediate: both.
+	void Finish() {
+		for (size_t i = 0; i < packs_.size(); i++) {
+			packs_[i].level = parent_[i] == kNone ? "outer" : has_child_[i] ? "intermediate" : "inner";
+		}
+	}
+	//! Puts the line into the innermost of `candidates` when there is one; with several, the quantity is not split: the
+	//! package is NULL, the candidates are listed, and the path and SSCCs are those of their lowest common ancestor.
+	//! True when the split is unknown.
+	bool Assign(DespatchLine &l, const std::vector<std::string> &candidates) const {
+		std::vector<size_t> at;
+		for (auto &c : candidates) {
+			auto i = Find(c);
+			if (i != kNone) {
+				at.push_back(i);
+			}
+		}
+		if (at.empty()) {
+			return false;
+		}
+		size_t node = at[0];
+		if (at.size() == 1) {
+			l.package_id = packs_[node].id;
+		} else {
+			for (auto i : at) {
+				l.package_ids.push_back(packs_[i].id);
+			}
+			for (size_t k = 1; k < at.size() && node != kNone; k++) {
+				node = Lca(node, at[k]);
+			}
+		}
+		for (size_t k = node; k != kNone; k = parent_[k]) {
+			l.package_path.push_back(packs_[k].id);
+		}
+		for (size_t k = node; k != kNone; k = parent_[k]) {
+			if (!packs_[k].ssccs.empty()) {
+				l.ssccs = packs_[k].ssccs;
+				break;
+			}
+		}
+		return at.size() > 1;
+	}
+	std::string Id(size_t i) const {
+		return packs_[i].id;
+	}
+
+private:
+	size_t Find(const std::string &id) const {
+		auto f = index_.find(id);
+		return f == index_.end() ? kNone : f->second;
+	}
+	size_t Lca(size_t a, size_t b) const {
+		while (a != kNone && b != kNone && a != b) {
+			if (depth_[a] > depth_[b]) {
+				a = parent_[a];
+			} else if (depth_[b] > depth_[a]) {
+				b = parent_[b];
+			} else {
+				a = parent_[a];
+				b = parent_[b];
+			}
+		}
+		return a == b ? a : kNone;
+	}
+
+	std::vector<Package> &packs_;
+	std::unordered_map<std::string, size_t> index_;
+	std::vector<size_t> parent_, depth_;
+	std::vector<char> has_child_;
+};
+
+//! At most the first few candidates in a message: a hostile file must not make the diagnostic the problem.
+std::string Listed(const std::vector<std::string> &ids) {
+	std::string out;
+	for (size_t i = 0; i < ids.size() && i < 5; i++) {
+		out += (i ? ", " : "") + ids[i];
+	}
+	return ids.size() > 5 ? out + ", ... (" + std::to_string(ids.size()) + " in all)" : out;
+}
+
+std::string SplitText(const DespatchLine &l, const std::string &what) {
+	return "the quantity " + l.quantity + " of line " + l.id + " cannot be split over " + what + " " +
+	       Listed(l.package_ids) + ": package_id is empty and package_ids lists them, the quantity is kept once";
+}
+
+//! A mark of a package: an SSCC (when the qualifier says so and the value is one) or another mark. `warn(severity,
+//! text)` reports what was changed or is wrong.
+template <class Warn>
+void AddMark(Package &p, const std::string &scheme, const std::string &value, bool sscc, Warn warn) {
+	if (value.empty()) {
+		return;
+	}
+	if (sscc) {
+		auto r = NormaliseSscc(value);
+		if (r.is_sscc) {
+			if (r.stripped_ai) {
+				warn(Severity::Info, "'" + value + "' has 20 digits and starts with the application identifier 00: read as "
+				                                    "the SSCC " + r.sscc);
+			}
+			if (!r.check_ok) {
+				warn(Severity::Warning, "the SSCC " + r.sscc + " has a wrong GS1 check digit (it should be " +
+				                            std::string(1, CheckDigit(std::string_view(r.sscc).substr(0, 17))) +
+				                            "); it is kept as written");
+			}
+			p.ssccs.push_back(r.sscc);
+			return;
+		}
+	}
+	p.other_marks.push_back({scheme, value});
+}
+
+void FinishHeader(DespatchAdvice &d, const EdiMessage &m) {
+	d.specification_id = m.type + (m.version.empty() ? "" : ":" + m.version) +
+	                     (m.association.empty() ? "" : ":" + m.association);
+}
+
+// Parties by role code: the first of each role fills its column, the others are other_parties.
+struct Roles {
+	std::vector<std::pair<std::string, Party>> found;
+	void Add(const std::string &role, Party p) {
+		found.emplace_back(role, std::move(p));
+	}
+	//! The first party with one of `codes` (in order of preference), removed from the list.
+	bool Take(std::initializer_list<const char *> codes, Party &into) {
+		for (auto code : codes) {
+			for (auto &f : found) {
+				if (f.first == code && !f.second.empty()) {
+					into = std::move(f.second);
+					f.second = Party();
+					f.first.clear();
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	void Rest(std::vector<OtherParty> &other) {
+		for (auto &f : found) {
+			if (!f.first.empty() && !f.second.empty()) {
+				other.push_back({f.first, std::move(f.second)});
+			}
+		}
+	}
+};
+
+} // namespace
+
+// ---- X12 856 ------------------------------------------------------------------------------------------------------
+
+namespace {
+
+bool IsPack(std::string_view level) {
+	return level == "T" || level == "P";
+}
+
+//! SN103 etc. into unit and unit_source: Rec 20 through the closed map; a code outside it is kept as written, with one
+//! map.value per code and message.
+void X12Unit(EdiCtx &ctx, size_t at, const std::string &code, std::string &unit, std::string &source,
+             std::vector<std::string> &warned) {
+	source = code;
+	if (code.empty()) {
+		unit.clear();
+		return;
+	}
+	unit = Rec20ForX12Unit(code);
+	if (unit.empty()) {
+		unit = code;
+		if (std::find(warned.begin(), warned.end(), code) == warned.end()) {
+			warned.push_back(code);
+			ctx.Warn(at, "X12 unit '" + code + "' is not in the closed UN/ECE Rec 20 map: it is kept as written, and "
+			             "unit_source says so");
+		}
+	}
+}
+
+} // namespace
+
+DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std::vector<Diagnostic> &warnings) {
+	EdiCtx ctx(m, '.', true, warnings);
+	DespatchAdvice d;
+	FillEnvelope(ic, d.envelope);
+	FinishHeader(d, m);
+	auto tree = BuildGroups(m, X12ShipNoticeGroups());
+
+	for (auto i : tree.Segments(m, "BSN")) {
+		auto s = ctx.Use(i);
+		Take(d.type_code, std::string(s.Get(0)), ctx, i, "the purpose code");
+		Take(d.number, std::string(s.Get(1)), ctx, i, "the shipment identification");
+		Take(d.issue_date, X12Date(s.Get(2)), ctx, i, "the shipment date");
+		Take(d.issue_time, X12Time(s.Get(3)), ctx, i, "the shipment time");
+		d.shipment.id = d.number;
+	}
+
+	// the shipment and order levels carry the header; the segments before the first HL are read the same way
+	Roles roles;
+	auto read_header = [&](const EdiGroup &g) {
+		for (auto i : g.Segments(m, "DTM")) {
+			auto s = ctx.Use(i);
+			auto q = s.Get(0);
+			if (q == "011") {
+				Take(d.shipment.despatch_date, X12Date(s.Get(1)), ctx, i, "the despatch date");
+			} else if (q == "017") {
+				auto date = X12Date(s.Get(1));
+				Take(d.shipment.estimated_delivery.start_date, date, ctx, i, "the estimated delivery date");
+				d.shipment.estimated_delivery.end_date = d.shipment.estimated_delivery.start_date;
+			} else if (q == "036") {
+				// an expiry date belongs to the item level
+				ctx.Use(i);
+			} else {
+				d.references.push_back({std::string(q), std::string(), X12Date(s.Get(1))});
+			}
+		}
+	};
+	read_header(tree);
+
+	std::vector<const EdiGroup *> hls = tree.Children("HL");
+	auto id_of = [&](const EdiGroup &g) { return std::string(m.Seg(g.trigger()).Get(0)); };
+	auto parent_of = [&](const EdiGroup &g) { return std::string(m.Seg(g.trigger()).Get(1)); };
+	PointerLimits limits; // rule: nobody reports the tree here; validate_document does (decision 10)
+	auto ptree = BuildPointerTree(hls, id_of, parent_of, limits);
+	const size_t n = ptree.nodes.size();
+
+	PackageSet packages(d.packages);
+	std::vector<std::string> level(n);
+	std::vector<size_t> pack_above(n, kNone); // nearest package strictly above, as a node index
+	std::vector<std::string> package_id(n);
+	std::vector<std::string> order_ref(n); // PRF01 of the node or of its nearest ancestor that has one
+	std::vector<std::string> distinct_orders;
+	std::vector<std::string> warned_units;
+
+	// pass 1: the shipment and order headers, the packages, the order references
+	for (size_t i = 0; i < n; i++) {
+		auto &node = ptree.nodes[i];
+		auto &g = *node.group;
+		auto hl = ctx.Use(g.trigger());
+		level[i] = std::string(hl.Get(2));
+		package_id[i] = std::string(hl.Get(0));
+		if (node.parent != kNone) {
+			order_ref[i] = order_ref[node.parent];
+			pack_above[i] = IsPack(level[node.parent]) ? node.parent : pack_above[node.parent];
+		}
+		for (auto p : g.Segments(m, "PRF")) {
+			auto s = ctx.Use(p);
+			order_ref[i] = std::string(s.Get(0));
+			if (!order_ref[i].empty() &&
+			    std::find(distinct_orders.begin(), distinct_orders.end(), order_ref[i]) == distinct_orders.end()) {
+				distinct_orders.push_back(order_ref[i]);
+			}
+		}
+		if (level[i] == "S" || level[i] == "O") {
+			read_header(g);
+			for (auto t : g.Segments(m, "TD1")) {
+				auto s = ctx.Use(t);
+				Take(d.shipment.handling_unit_count, std::string(s.Get(1)), ctx, t, "the lading quantity");
+				if (s.Get(5) == "G") {
+					Take(d.shipment.gross_weight, ctx.Number(t, s.Get(6)), ctx, t, "the gross weight");
+					Take(d.shipment.gross_weight_unit, std::string(s.Get(7)), ctx, t, "the weight unit");
+				}
+			}
+			for (auto t : g.Segments(m, "TD3")) {
+				Take(d.shipment.transport_id, std::string(ctx.Use(t).Get(2)), ctx, t, "the equipment number");
+			}
+			for (auto t : g.Segments(m, "TD5")) {
+				auto s = ctx.Use(t);
+				Take(d.shipment.carrier_id, std::string(s.Get(2)), ctx, t, "the carrier");
+				Take(d.shipment.transport_mode, std::string(s.Get(3)), ctx, t, "the transport mode");
+				Take(d.shipment.carrier_name, std::string(s.Get(4)), ctx, t, "the routing");
+			}
+			for (auto t : g.Segments(m, "MEA")) {
+				auto s = ctx.msg.Seg(t);
+				if (s.Get(0) == "PD" && s.Get(1) == "G") {
+					ctx.Use(t);
+					Take(d.shipment.gross_weight, ctx.Number(t, s.Get(2)), ctx, t, "the gross weight");
+					Take(d.shipment.gross_weight_unit, std::string(s.Get(3)), ctx, t, "the weight unit");
+				}
+			}
+			for (auto t : g.Segments(m, "REF")) {
+				auto s = ctx.msg.Seg(t);
+				if (s.Get(0) == "BM") {
+					ctx.Use(t);
+					Take(d.shipment.bill_of_lading, std::string(s.Get(1)), ctx, t, "the bill of lading");
+				} else if (s.Get(0) == "CN") {
+					ctx.Use(t);
+					Take(d.shipment.tracking_id, std::string(s.Get(1)), ctx, t, "the carrier's reference");
+				}
+			}
+			for (auto *n1 : g.Children("N1")) {
+				Party p;
+				ReadX12Party(*n1, ctx, p);
+				roles.Add(std::string(m.Seg(n1->trigger()).Get(0)), std::move(p));
+			}
+		} else if (IsPack(level[i])) {
+			Package pk;
+			pk.id = package_id[i];
+			pk.level_code = level[i];
+			if (pack_above[i] != kNone) {
+				pk.parent_id = package_id[pack_above[i]];
+			}
+			for (auto t : g.Segments(m, "TD1")) {
+				auto s = ctx.Use(t);
+				if (pk.type_code.empty()) {
+					pk.type_code = std::string(s.Get(0));
+					pk.count = std::string(s.Get(1));
+				}
+				if (s.Get(5) == "G" && pk.gross_weight.empty()) {
+					pk.gross_weight = ctx.Number(t, s.Get(6));
+					pk.gross_weight_unit = std::string(s.Get(7));
+				}
+			}
+			for (auto t : g.Segments(m, "MEA")) {
+				auto s = ctx.msg.Seg(t);
+				if (s.Get(0) == "PD" && s.Get(1) == "G" && pk.gross_weight.empty()) {
+					ctx.Use(t);
+					pk.gross_weight = ctx.Number(t, s.Get(2));
+					pk.gross_weight_unit = std::string(s.Get(3));
+				}
+			}
+			for (auto t : g.Segments(m, "MAN")) {
+				auto s = ctx.Use(t);
+				std::string q(s.Get(0));
+				AddMark(pk, q, std::string(s.Get(1)), q == "GM",
+				        [&](Severity sev, const std::string &text) { ctx.Warn(t, text, "map.value", sev); });
+			}
+			packages.Add(std::move(pk));
+		}
+	}
+
+	// parties: the first of each role; the supplier is the ship-from party when no N1 SU is sent
+	roles.Take({"SU", "SE", "MF"}, d.supplier);
+	if (d.supplier.empty()) { // no N1 SU: the ship-from party supplies (lailarallc sends only N1 SF)
+		for (auto &f : roles.found) {
+			if (f.first == "SF" && !f.second.empty()) {
+				d.supplier = f.second;
+				break;
+			}
+		}
+	}
+	roles.Take({"SF"}, d.ship_from);
+	roles.Take({"ST"}, d.customer);
+	roles.Take({"BY"}, d.buyer);
+	roles.Rest(d.other_parties);
+	if (distinct_orders.size() == 1) {
+		d.order_reference = distinct_orders[0];
+	}
+
+	// pass 2: the item HLs
+	for (size_t i = 0; i < n; i++) {
+		if (level[i] != "I") {
+			continue;
+		}
+		auto &g = *ptree.nodes[i].group;
+		DespatchLine base;
+		std::string lin_order;
+		size_t qty_at = g.trigger();
+		auto lins = g.Segments(m, "LIN");
+		if (!lins.empty()) {
+			auto s = ctx.Use(lins[0]);
+			base.order_line_id = std::string(s.Get(0));
+			ReadX12ItemPairs(s, 1, base.item, &lin_order);
+		}
+		for (auto t : g.Segments(m, "PID")) {
+			auto s = ctx.Use(t);
+			auto text = std::string(s.Get(4));
+			if (std::string(s.Get(0)) != "F") {
+				continue;
+			}
+			if (base.item.name.empty()) {
+				base.item.name = text;
+			} else {
+				base.item.description = Join({base.item.description, text});
+			}
+		}
+		base.order_reference = !order_ref[i].empty() ? order_ref[i] : lin_order;
+		ItemInstance inst;
+		for (auto t : g.Segments(m, "REF")) {
+			auto s = ctx.msg.Seg(t);
+			if (s.Get(0) == "LT") {
+				ctx.Use(t);
+				inst.lot = std::string(s.Get(1));
+			}
+		}
+		for (auto t : g.Segments(m, "DTM")) {
+			auto s = ctx.msg.Seg(t);
+			if (s.Get(0) == "036") {
+				ctx.Use(t);
+				inst.expiry_date = X12Date(s.Get(1));
+			}
+		}
+		for (size_t e = 1; lins.size() > 0 && e + 1 < ctx.msg.Seg(lins[0]).ElementCount() + 1; e += 2) {
+			if (ctx.msg.Seg(lins[0]).Get(e) == "LT") {
+				inst.lot = std::string(ctx.msg.Seg(lins[0]).Get(e + 1));
+			}
+		}
+		if (!inst.lot.empty() || !inst.expiry_date.empty()) {
+			base.instances.push_back(inst);
+		}
+
+		auto sn1 = g.Segments(m, "SN1");
+		auto read_sn1 = [&](size_t t, DespatchLine &l) {
+			auto s = ctx.Use(t);
+			qty_at = t;
+			l.quantity = ctx.Number(t, s.Get(1));
+			X12Unit(ctx, t, std::string(s.Get(2)), l.unit, l.unit_source, warned_units);
+			l.ordered_quantity = ctx.Number(t, s.Get(4));
+			if (l.id.empty()) {
+				l.id = std::string(s.Get(0));
+			}
+		};
+		if (!sn1.empty()) {
+			read_sn1(sn1[0], base);
+		}
+
+		// the packs below this item: the first pack on every branch
+		std::vector<size_t> below, stack(ptree.nodes[i].children.rbegin(), ptree.nodes[i].children.rend());
+		while (!stack.empty()) {
+			auto k = stack.back();
+			stack.pop_back();
+			if (IsPack(level[k])) {
+				below.push_back(k);
+			} else {
+				for (auto it = ptree.nodes[k].children.rbegin(); it != ptree.nodes[k].children.rend(); it++) {
+					stack.push_back(*it);
+				}
+			}
+		}
+		auto add_line = [&](DespatchLine l, const std::vector<std::string> &candidates, size_t at) {
+			if (l.id.empty()) {
+				l.id = std::to_string(d.lines.size() + 1);
+			}
+			if (packages.Assign(l, candidates)) {
+				ctx.Warn(at, SplitText(l, "the packages"), "map.value");
+			}
+			d.lines.push_back(std::move(l));
+		};
+		bool split_known = !below.empty();
+		for (auto k : below) {
+			auto pack_sn1 = ptree.nodes[k].group->Segments(m, "SN1");
+			split_known = split_known && !pack_sn1.empty() && ctx.msg.Seg(pack_sn1[0]).Has(1);
+		}
+		if (split_known) {
+			for (auto k : below) {
+				DespatchLine l = base;
+				l.id.clear();
+				auto pack_sn1 = ptree.nodes[k].group->Segments(m, "SN1");
+				std::string item_unit = l.unit, item_source = l.unit_source;
+				read_sn1(pack_sn1[0], l);
+				if (l.unit.empty()) {
+					l.unit = item_unit;
+					l.unit_source = item_source;
+				}
+				l.ordered_quantity.clear();
+				add_line(std::move(l), {package_id[k]}, pack_sn1[0]);
+			}
+		} else if (!below.empty()) {
+			std::vector<std::string> candidates;
+			for (auto k : below) {
+				candidates.push_back(package_id[k]);
+			}
+			add_line(base, candidates, qty_at);
+		} else {
+			std::vector<std::string> candidates;
+			if (pack_above[i] != kNone) {
+				candidates.push_back(package_id[pack_above[i]]);
+			}
+			add_line(base, candidates, qty_at);
+		}
+	}
+	packages.Finish();
+	ctx.ReportBadDates();
+	ctx.ReportNotCarried();
+	return d;
+}
+
+// ---- EDIFACT DESADV -----------------------------------------------------------------------------------------------
+
+DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, std::vector<Diagnostic> &warnings) {
+	EdiCtx ctx(m, ic.separators.decimal_mark, false, warnings);
+	DespatchAdvice d;
+	FillEnvelope(ic, d.envelope);
+	FinishHeader(d, m);
+	auto tree = BuildGroups(m, DesadvGroups());
+
+	for (auto i : tree.Segments(m, "BGM")) {
+		auto s = ctx.Use(i);
+		Take(d.type_code, std::string(s.Get(0, 0)), ctx, i, "the document type");
+		Take(d.number, std::string(s.Get(1, 0)), ctx, i, "the despatch advice number");
+		d.shipment.id = d.number;
+	}
+	for (auto i : tree.Segments(m, "DTM")) {
+		auto s = ctx.Use(i);
+		auto q = s.Get(0, 0), value = s.Get(0, 1), format = s.Get(0, 2);
+		auto date = EdiDate(value, format);
+		if (q == "137") {
+			Take(d.issue_date, date, ctx, i, "the document date");
+			Take(d.issue_time, EdiTime(value, format), ctx, i, "the document time");
+		} else if (q == "11") {
+			Take(d.shipment.despatch_date, date, ctx, i, "the despatch date");
+		} else if (q == "17") {
+			Take(d.shipment.estimated_delivery.start_date, date, ctx, i, "the estimated delivery date");
+		} else if (q == "132") {
+			Take(d.shipment.estimated_delivery.end_date, date, ctx, i, "the estimated arrival date");
+		} else {
+			d.references.push_back({std::string(q), std::string(), date});
+		}
+	}
+	if (d.shipment.estimated_delivery.end_date.empty()) {
+		d.shipment.estimated_delivery.end_date = d.shipment.estimated_delivery.start_date;
+	} else if (d.shipment.estimated_delivery.start_date.empty()) {
+		d.shipment.estimated_delivery.start_date = d.shipment.estimated_delivery.end_date;
+	}
+	for (auto i : tree.Segments(m, "FTX")) {
+		auto f = ctx.Use(i);
+		d.notes.push_back({std::string(f.Get(0)), Join({f.Get(3, 0), f.Get(3, 1), f.Get(3, 2), f.Get(3, 3), f.Get(3, 4)})});
+	}
+	for (auto i : tree.Segments(m, "MEA")) {
+		auto s = ctx.msg.Seg(i);
+		if (s.Get(1, 0) == "AAB") {
+			ctx.Use(i);
+			Take(d.shipment.gross_weight, ctx.Number(i, s.Get(2, 1)), ctx, i, "the gross weight");
+			Take(d.shipment.gross_weight_unit, std::string(s.Get(2, 0)), ctx, i, "the weight unit");
+		}
+	}
+	for (auto i : tree.Segments(m, "CNT")) {
+		auto s = ctx.msg.Seg(i);
+		if (s.Get(0, 0) == "11") { // total number of packages
+			ctx.Use(i);
+			Take(d.shipment.handling_unit_count, std::string(s.Get(0, 1)), ctx, i, "the number of packages");
+		}
+	}
+	for (auto *r : tree.Children("RFF")) {
+		auto s = ctx.msg.Seg(r->trigger());
+		auto q = s.Get(0, 0);
+		std::string v(s.Get(0, 1));
+		if (q == "ON") {
+			ctx.Use(r->trigger());
+			Take(d.order_reference, v, ctx, r->trigger(), "the order reference");
+		} else if (q == "BM") {
+			ctx.Use(r->trigger());
+			Take(d.shipment.bill_of_lading, v, ctx, r->trigger(), "the bill of lading");
+		} else if (q == "CN") {
+			ctx.Use(r->trigger());
+			Take(d.shipment.tracking_id, v, ctx, r->trigger(), "the carrier's reference");
+		} else {
+			ctx.Use(r->trigger());
+			Reference ref {std::string(q), v, std::string()};
+			for (auto t : r->Segments(m, "DTM")) {
+				auto ds = ctx.Use(t);
+				ref.date = EdiDate(ds.Get(0, 1), ds.Get(0, 2));
+			}
+			d.references.push_back(std::move(ref));
+		}
+	}
+	Roles roles;
+	for (auto *n : tree.Children("NAD")) {
+		Party p;
+		ReadParty(*n, ctx, p);
+		roles.Add(std::string(m.Seg(n->trigger()).Get(0, 0)), std::move(p));
+	}
+	roles.Take({"SU", "CZ"}, d.supplier);
+	roles.Take({"DP", "CN", "ST"}, d.customer);
+	roles.Take({"BY"}, d.buyer);
+	roles.Take({"SF"}, d.ship_from);
+	roles.Rest(d.other_parties);
+	for (auto *t : tree.Children("TDT")) {
+		auto s = ctx.Use(t->trigger());
+		if (s.Get(0, 0) != "20" && !d.shipment.transport_id.empty()) {
+			continue;
+		}
+		Take(d.shipment.transport_id, std::string(s.Get(1, 0)), ctx, t->trigger(), "the conveyance reference");
+		Take(d.shipment.transport_mode, std::string(s.Get(2, 0)), ctx, t->trigger(), "the transport mode");
+		Take(d.shipment.carrier_id, std::string(s.Get(4, 0)), ctx, t->trigger(), "the carrier");
+		Take(d.shipment.carrier_name, std::string(s.Get(4, 3)), ctx, t->trigger(), "the carrier name");
+	}
+
+	// the CPS tree
+	auto cps = tree.Children("CPS");
+	auto ptree = BuildPointerTree(
+	    cps, [&](const EdiGroup &g) { return std::string(m.Seg(g.trigger()).Get(0)); },
+	    [&](const EdiGroup &g) { return std::string(m.Seg(g.trigger()).Get(1)); }, [] {
+		    PointerLimits l;
+		    l.rule = "edi.structure.cps_parent";
+		    return l;
+	    }());
+	PackageSet packages(d.packages);
+	std::vector<std::vector<std::string>> effective(ptree.nodes.size()); // the packages a CPS stands for
+	auto read_line = [&](const EdiGroup &lin, const std::vector<std::string> &candidates) {
+		DespatchLine l;
+		ReadEdifactItem(lin, ctx, l.item);
+		l.id = std::string(ctx.msg.Seg(lin.trigger()).Get(0));
+		ItemInstance inst;
+		for (auto i : lin.Segments(m, "QTY")) {
+			auto q = ctx.msg.Seg(i);
+			if (q.Get(0, 0) == "12" && l.quantity.empty()) {
+				ctx.Use(i);
+				l.quantity = ctx.Number(i, q.Get(0, 1));
+				l.unit = std::string(q.Get(0, 2));
+				l.unit_source = l.unit;
+			} else if (q.Get(0, 0) == "21" && l.ordered_quantity.empty()) {
+				ctx.Use(i);
+				l.ordered_quantity = ctx.Number(i, q.Get(0, 1));
+			}
+		}
+		for (auto i : lin.Segments(m, "QVR")) {
+			auto q = ctx.Use(i);
+			l.outstanding_quantity = ctx.Number(i, q.Get(0, 0));
+			l.outstanding_reason = std::string(q.Get(1, 0));
+		}
+		for (auto *r : lin.Children("RFF")) {
+			auto rs = ctx.msg.Seg(r->trigger());
+			if (rs.Get(0, 0) == "ON") {
+				ctx.Use(r->trigger());
+				l.order_reference = std::string(rs.Get(0, 1));
+				l.order_line_id = std::string(rs.Get(0, 2));
+			}
+		}
+		for (auto i : lin.Segments(m, "GIN")) {
+			auto gs = ctx.msg.Seg(i);
+			auto q = gs.Get(0);
+			if (q == "BX" || q == "BN") {
+				ctx.Use(i);
+				(q == "BX" ? inst.lot : inst.serial) = std::string(gs.Get(1, 0));
+			}
+		}
+		for (auto i : lin.Segments(m, "DTM")) {
+			auto ds = ctx.msg.Seg(i);
+			if (ds.Get(0, 0) == "36" || ds.Get(0, 0) == "361") {
+				ctx.Use(i);
+				(ds.Get(0, 0) == "36" ? inst.expiry_date : inst.best_before_date) = EdiDate(ds.Get(0, 1), ds.Get(0, 2));
+			}
+		}
+		if (!inst.lot.empty() || !inst.serial.empty() || !inst.expiry_date.empty() || !inst.best_before_date.empty()) {
+			l.instances.push_back(inst);
+		}
+		for (auto i : lin.Segments(m, "FTX")) {
+			auto f = ctx.Use(i);
+			l.notes.push_back({std::string(f.Get(0)), Join({f.Get(3, 0), f.Get(3, 1), f.Get(3, 2), f.Get(3, 3), f.Get(3, 4)})});
+		}
+		if (l.id.empty()) {
+			l.id = std::to_string(d.lines.size() + 1);
+		}
+		if (packages.Assign(l, candidates)) {
+			ctx.Warn(lin.trigger(), SplitText(l, "the packages of its CPS"), "map.value");
+		}
+		d.lines.push_back(std::move(l));
+	};
+	for (size_t i = 0; i < ptree.nodes.size(); i++) {
+		auto &node = ptree.nodes[i];
+		auto &g = *node.group;
+		auto cs = ctx.Use(g.trigger());
+		std::string cps_id(cs.Get(0));
+		std::vector<std::string> parent_candidates;
+		if (node.parent != kPointerRoot) {
+			parent_candidates = effective[node.parent];
+		}
+		std::string parent_package;
+		if (parent_candidates.size() == 1) {
+			parent_package = parent_candidates[0];
+		} else if (parent_candidates.size() > 1) {
+			ctx.Warn(g.trigger(), "its parent CPS holds several packages, so the parent of CPS " + cps_id +
+			                          " is not known: parent_id is empty");
+		}
+		auto pacs = g.Children("PAC");
+		size_t k = 0;
+		for (auto *pac : pacs) {
+			k++;
+			Package pk;
+			pk.id = pacs.size() == 1 ? cps_id : cps_id + "." + std::to_string(k);
+			pk.parent_id = parent_package;
+			pk.level_code = std::string(cs.Get(2));
+			auto ps = ctx.Use(pac->trigger());
+			pk.count = std::string(ps.Get(0));
+			pk.type_code = std::string(ps.Get(2, 0));
+			for (auto t : pac->Segments(m, "MEA")) {
+				auto s = ctx.msg.Seg(t);
+				if (s.Get(1, 0) == "AAB" && pk.gross_weight.empty()) {
+					ctx.Use(t);
+					pk.gross_weight = ctx.Number(t, s.Get(2, 1));
+					pk.gross_weight_unit = std::string(s.Get(2, 0));
+				}
+			}
+			for (auto t : pac->Segments(m, "PCI")) {
+				ctx.Use(t);
+			}
+			for (auto t : pac->Segments(m, "GIN")) {
+				auto s = ctx.Use(t);
+				std::string q(s.Get(0));
+				for (size_t e = 1; e < s.ElementCount() && e <= 5; e++) {
+					AddMark(pk, q, std::string(s.Get(e, 0)), q == "BJ",
+					        [&](Severity sev, const std::string &text) { ctx.Warn(t, text, "map.value", sev); });
+				}
+			}
+			effective[i].push_back(pk.id);
+			packages.Add(std::move(pk));
+		}
+		if (pacs.empty()) {
+			effective[i] = parent_candidates; // structure only: the packages above stand for it
+		}
+		for (auto *lin : g.Children("LIN")) {
+			read_line(*lin, effective[i]);
+		}
+	}
+	for (auto *lin : tree.Children("LIN")) {
+		read_line(*lin, {});
+	}
+	packages.Finish();
+	ctx.ReportBadDates();
+	ctx.ReportNotCarried();
+	return d;
+}
+
+// ---- UBL DespatchAdvice -------------------------------------------------------------------------------------------
+
+namespace {
+
+std::string Trim(const std::string &s) {
+	return TrimBlanks(s);
+}
+std::string Txt(const XmlNode *n) {
+	return n ? Trim(n->text) : std::string();
+}
+std::string Cbc(const XmlNode *p, const char *local) {
+	return p ? Txt(p->child(ns::UBL_CBC, local)) : std::string();
+}
+const XmlNode *Cac(const XmlNode *p, const char *local) {
+	return p ? p->child(ns::UBL_CAC, local) : nullptr;
+}
+std::vector<const XmlNode *> CacAll(const XmlNode *p, const char *local) {
+	return p ? p->children_named(ns::UBL_CAC, local) : std::vector<const XmlNode *>();
+}
+std::string Attr(const XmlNode *n, const char *name) {
+	if (n == nullptr) {
+		return std::string();
+	}
+	auto *a = n->attr(name);
+	return a ? Trim(*a) : std::string();
+}
+
+class UblDespatch {
+public:
+	UblDespatch(const XmlNode &root, std::vector<Diagnostic> &warnings)
+	    : root_(root), warnings_(warnings), packages_(out_.packages) {
+	}
+
+	DespatchAdvice Run() {
+		auto &d = out_;
+		d.specification_id = Cbc(&root_, "CustomizationID");
+		d.business_process = Cbc(&root_, "ProfileID");
+		d.number = Cbc(&root_, "ID");
+		d.issue_date = Cbc(&root_, "IssueDate");
+		d.issue_time = Cbc(&root_, "IssueTime");
+		d.type_code = Cbc(&root_, "DespatchAdviceTypeCode");
+		for (auto *n : root_.children_named(ns::UBL_CBC, "Note")) {
+			d.notes.push_back({std::string(), Txt(n)});
+		}
+		d.order_reference = Cbc(Cac(&root_, "OrderReference"), "ID");
+		for (auto *r : CacAll(&root_, "AdditionalDocumentReference")) {
+			d.references.push_back({Cbc(r, "DocumentTypeCode"), Cbc(r, "ID"), std::string()});
+		}
+		d.supplier = PartyOf(Cac(Cac(&root_, "DespatchSupplierParty"), "Party"));
+		auto *customer = Cac(&root_, "DeliveryCustomerParty");
+		d.customer = PartyOf(Cac(customer, "Party"));
+		if (d.customer.contact.name.empty()) {
+			auto *c = Cac(customer, "DeliveryContact");
+			d.customer.contact = {Cbc(c, "Name"), Cbc(c, "Telephone"), Cbc(c, "ElectronicMail")};
+		}
+		d.buyer = PartyOf(Cac(Cac(&root_, "BuyerCustomerParty"), "Party"));
+		auto originator = PartyOf(Cac(Cac(&root_, "OriginatorCustomerParty"), "Party"));
+		if (!originator.empty()) {
+			d.other_parties.push_back({"originator", originator});
+		}
+		auto seller = PartyOf(Cac(Cac(&root_, "SellerSupplierParty"), "Party"));
+		if (!seller.empty()) {
+			d.other_parties.push_back({"seller", seller});
+		}
+		auto *sh = Cac(&root_, "Shipment");
+		if (sh != nullptr) {
+			d.shipment.id = Cbc(sh, "ID");
+			auto *gw = sh->child(ns::UBL_CBC, "GrossWeightMeasure");
+			d.shipment.gross_weight = Txt(gw);
+			d.shipment.gross_weight_unit = Attr(gw, "unitCode");
+			d.shipment.handling_unit_count = Cbc(sh, "TotalTransportHandlingUnitQuantity");
+			auto *cons = Cac(sh, "Consignment");
+			if (cons != nullptr && !Cbc(cons, "ID").empty()) {
+				d.references.push_back({"CN", Cbc(cons, "ID"), std::string()});
+			}
+			auto *carrier = Cac(cons, "CarrierParty");
+			d.shipment.carrier_name = Cbc(Cac(carrier, "PartyName"), "Name");
+			d.shipment.carrier_id = Cbc(Cac(carrier, "PartyIdentification"), "ID");
+			d.shipment.transport_mode = Cbc(Cac(sh, "ShipmentStage"), "TransportModeCode");
+			auto *del = Cac(sh, "Delivery");
+			d.shipment.tracking_id = Cbc(del, "TrackingID");
+			auto *period = Cac(del, "EstimatedDeliveryPeriod");
+			d.shipment.estimated_delivery = {Cbc(period, "StartDate"), Cbc(period, "EndDate")};
+			d.shipment.despatch_date = Cbc(Cac(del, "Despatch"), "ActualDespatchDate");
+			auto *from = Cac(Cac(del, "Despatch"), "DespatchAddress");
+			if (from != nullptr) {
+				d.ship_from.address = AddressOf(from);
+			}
+			for (auto *thu : CacAll(sh, "TransportHandlingUnit")) {
+				AddThu(thu);
+			}
+		}
+		for (auto *dl : CacAll(&root_, "DespatchLine")) {
+			Line(dl);
+		}
+		packages_.Finish();
+		return std::move(out_);
+	}
+
+private:
+	const XmlNode &root_;
+	std::vector<Diagnostic> &warnings_;
+	DespatchAdvice out_;
+	PackageSet packages_;
+	size_t no_id_ = 0;
+	size_t line_no_ = 0;
+
+	void Warn(const std::string &where, Severity severity, const std::string &text) {
+		Diagnostic w;
+		w.kind = DiagKind::Mapping;
+		w.severity = severity;
+		w.rule = "map.value";
+		w.location = "/DespatchAdvice" + where;
+		w.message = text;
+		AddEdiDiagnostic(warnings_, std::move(w));
+	}
+
+	static Address AddressOf(const XmlNode *a) {
+		Address out;
+		for (auto *n : {"StreetName", "AdditionalStreetName"}) {
+			auto v = Cbc(a, n);
+			if (!v.empty()) {
+				out.lines.push_back(v);
+			}
+		}
+		for (auto *l : CacAll(a, "AddressLine")) {
+			auto v = Cbc(l, "Line");
+			if (!v.empty()) {
+				out.lines.push_back(v);
+			}
+		}
+		out.city = Cbc(a, "CityName");
+		out.postcode = Cbc(a, "PostalZone");
+		out.subdivision = Cbc(a, "CountrySubentity");
+		out.country = Cbc(Cac(a, "Country"), "IdentificationCode");
+		return out;
+	}
+
+	static Party PartyOf(const XmlNode *p) {
+		Party out;
+		if (p == nullptr) {
+			return out;
+		}
+		out.name = Cbc(Cac(p, "PartyName"), "Name");
+		for (auto *pi : CacAll(p, "PartyIdentification")) {
+			auto *id = pi->child(ns::UBL_CBC, "ID");
+			if (!Txt(id).empty()) {
+				out.ids.push_back({Attr(id, "schemeID"), Txt(id)});
+			}
+		}
+		auto *ep = p->child(ns::UBL_CBC, "EndpointID");
+		out.electronic_address = {Attr(ep, "schemeID"), Txt(ep)};
+		auto *le = Cac(p, "PartyLegalEntity");
+		if (out.name.empty()) {
+			out.name = Cbc(le, "RegistrationName");
+		}
+		auto *cid = le ? le->child(ns::UBL_CBC, "CompanyID") : nullptr;
+		out.legal_id = {Attr(cid, "schemeID"), Txt(cid)};
+		out.vat_id = Cbc(Cac(p, "PartyTaxScheme"), "CompanyID");
+		out.address = AddressOf(Cac(p, "PostalAddress"));
+		auto *c = Cac(p, "Contact");
+		out.contact = {Cbc(c, "Name"), Cbc(c, "Telephone"), Cbc(c, "ElectronicMail")};
+		return out;
+	}
+
+	//! A THU, once per distinct ID (decision 9); a THU without an ID is THU<n> in document order. Nested packages are
+	//! its child packages. Returns the package id.
+	std::string AddThu(const XmlNode *thu) {
+		auto *idn = thu->child(ns::UBL_CBC, "ID");
+		std::string id = Txt(idn);
+		if (id.empty()) {
+			id = "THU" + std::to_string(++no_id_);
+		} else if (packages_.Has(id)) {
+			return id;
+		}
+		Package p;
+		p.id = id;
+		p.level_code = "THU";
+		p.type_code = Cbc(thu, "TransportHandlingUnitTypeCode");
+		if (p.type_code.empty()) {
+			p.type_code = Cbc(thu, "PackagingTypeCode");
+		}
+		AddMark(p, Attr(idn, "schemeID"), Txt(idn), true,
+		        [&](Severity s, const std::string &text) { Warn("/cac:TransportHandlingUnit/cbc:ID", s, text); });
+		auto *gw = thu->child(ns::UBL_CBC, "GrossWeightMeasure");
+		p.gross_weight = Txt(gw);
+		p.gross_weight_unit = Attr(gw, "unitCode");
+		for (auto *md : CacAll(thu, "MeasurementDimension")) {
+			if (p.gross_weight.empty() && Cbc(md, "AttributeID") == "AAB") {
+				auto *meas = md->child(ns::UBL_CBC, "Measure");
+				p.gross_weight = Txt(meas);
+				p.gross_weight_unit = Attr(meas, "unitCode");
+			}
+		}
+		packages_.Add(std::move(p));
+		for (auto *pkg : CacAll(thu, "ActualPackage")) {
+			AddPackage(pkg, id, 1);
+		}
+		return id;
+	}
+
+	void AddPackage(const XmlNode *pkg, const std::string &parent, int depth) {
+		std::string id = Cbc(pkg, "ID");
+		if (id.empty()) {
+			id = parent + "." + std::to_string(++no_id_);
+		}
+		Package p;
+		p.id = id;
+		p.parent_id = parent;
+		p.level_code = "Package";
+		p.type_code = Cbc(pkg, "PackagingTypeCode");
+		p.count = Cbc(pkg, "Quantity");
+		packages_.Add(std::move(p));
+		if (depth < 99) {
+			for (auto *c : CacAll(pkg, "ContainedPackage")) {
+				AddPackage(c, id, depth + 1);
+			}
+		}
+	}
+
+	void Line(const XmlNode *dl) {
+		line_no_++;
+		DespatchLine l;
+		l.id = Cbc(dl, "ID");
+		for (auto *n : dl->children_named(ns::UBL_CBC, "Note")) {
+			l.notes.push_back({std::string(), Txt(n)});
+		}
+		auto *q = dl->child(ns::UBL_CBC, "DeliveredQuantity");
+		l.quantity = Txt(q);
+		l.unit = Attr(q, "unitCode");
+		l.unit_source = l.unit;
+		l.outstanding_quantity = Cbc(dl, "OutstandingQuantity");
+		l.outstanding_reason = Cbc(dl, "OutstandingReason");
+		auto *olr = Cac(dl, "OrderLineReference");
+		l.order_line_id = Cbc(olr, "LineID");
+		l.order_reference = Cbc(Cac(olr, "OrderReference"), "ID");
+		auto *item = Cac(dl, "Item");
+		l.item.name = Cbc(item, "Name");
+		l.item.description = Cbc(item, "Description");
+		l.item.seller_item_id = Cbc(Cac(item, "SellersItemIdentification"), "ID");
+		l.item.buyer_item_id = Cbc(Cac(item, "BuyersItemIdentification"), "ID");
+		auto *std_id = Cac(item, "StandardItemIdentification");
+		auto *sid = std_id ? std_id->child(ns::UBL_CBC, "ID") : nullptr;
+		l.item.standard_id = {Attr(sid, "schemeID"), Txt(sid)};
+		for (auto *ii : CacAll(item, "ItemInstance")) {
+			ItemInstance inst;
+			inst.serial = Cbc(ii, "SerialID");
+			auto *lot = Cac(ii, "LotIdentification");
+			inst.lot = Cbc(lot, "LotNumberID");
+			inst.expiry_date = Cbc(lot, "ExpiryDate");
+			inst.best_before_date = Cbc(ii, "BestBeforeDate");
+			l.instances.push_back(inst);
+		}
+		std::vector<std::string> candidates;
+		for (auto *sh : CacAll(dl, "Shipment")) {
+			for (auto *thu : CacAll(sh, "TransportHandlingUnit")) {
+				if (thu->children.empty() && thu->text.empty()) {
+					// an empty element has no ID and no content: still a THU without an ID (THU<n>)
+				}
+				auto id = AddThu(thu);
+				if (std::find(candidates.begin(), candidates.end(), id) == candidates.end()) {
+					candidates.push_back(id);
+				}
+			}
+		}
+		if (packages_.Assign(l, candidates)) {
+			Warn("/cac:DespatchLine[" + std::to_string(line_no_) + "]", Severity::Warning,
+			     SplitText(l, "the transport handling units"));
+		}
+		out_.lines.push_back(std::move(l));
+	}
+};
+
+} // namespace
+
+DespatchAdvice MapUblDespatchAdvice(const XmlDocument &doc, std::vector<Diagnostic> &warnings) {
+	UblDespatch mapper(doc.root, warnings);
+	return mapper.Run();
 }
 
 } // namespace edi

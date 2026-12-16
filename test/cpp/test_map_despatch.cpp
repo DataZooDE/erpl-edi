@@ -435,7 +435,7 @@ TEST_CASE("856 hostile: a broad shallow ASN and a deep HL chain", "[despatch][x1
 	CHECK(big < std::max(small, 1e-5) * 3); // no growth with the size: the time per HL stays within a factor of 3
 	(void)mid;
 
-	// a chain of 100 T HLs: the 99th is the deepest that is read, the 100th is refused and hangs from the root
+	// S and a chain of T HLs 2..101: an HL tree is 99 levels deep at most, so HL 100 is refused and hangs from the root
 	std::string chain = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00501*000000001*0*P*>~"
 	                    "GS*SH*S*R*20260101*0000*1*X*005010~ST*856*0001~BSN*00*N2*20260101*0000~HL*1**S~";
 	for (int i = 2; i <= 101; i++) {
@@ -447,9 +447,13 @@ TEST_CASE("856 hostile: a broad shallow ASN and a deep HL chain", "[despatch][x1
 	auto &d = r.advices[0];
 	REQUIRE(d.packages.size() == 100);
 	CHECK(d.packages[0].depth == "1"); // T 2 under the S HL is the outermost package
-	CHECK(d.packages[98].depth == "99");
-	CHECK(d.packages[99].depth == "1"); // HL 101 would be level 100 of the HL tree: refused, so it has no parent
-	CHECK(d.packages[99].parent_id.empty());
+	CHECK(d.packages[97].id == "99");
+	CHECK(d.packages[97].depth == "98"); // HL 99 is the 99th level of the HL tree: the last one allowed
+	CHECK(d.packages[98].id == "100");
+	CHECK(d.packages[98].depth == "1"); // HL 100 would be level 100: refused, it has no parent
+	CHECK(d.packages[98].parent_id.empty());
+	CHECK(d.packages[99].parent_id == "100"); // HL 101 still finds it
+	CHECK(d.packages[99].depth == "2");
 }
 
 // ---- EDIFACT DESADV ------------------------------------------------------------------------------------------------
@@ -628,7 +632,7 @@ TEST_CASE("DESADV: a CPS with two PACs does not split the quantity", "[despatch]
 
 TEST_CASE("DESADV: a CPS without PAC is structure only; lines under it use the package above", "[despatch][edifact]") {
 	auto r = MapBytes(Desadv({"BGM+351+D2+9", "CPS+1", "PAC+1++201", "PCI+33E", "GIN+BJ+340123456789012340", "CPS+2+1",
-	                          "LIN+1++A:BP", "QTY+12:5", "CPS+3+2", "PAC++CT", "LIN+2++B:BP", "QTY+12:6"}),
+	                          "LIN+1++A:BP", "QTY+12:5", "CPS+3+2", "PAC+1++CT", "LIN+2++B:BP", "QTY+12:6"}),
 	                  false);
 	REQUIRE(r.advices.size() == 1);
 	auto &d = r.advices[0];

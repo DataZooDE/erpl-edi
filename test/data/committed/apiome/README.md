@@ -6,5 +6,5 @@
   `00` + SSCC value.
 - `desadv_pallet_carton.edi`: **hand-edited synthetic**, derived from the file above for ERPL (ADR 0008, E2), also
   Apache-2.0. CPS 1 is a pallet (`PAC+1++201`, `GIN+BJ` with a valid SSCC `340123456789012340`); CPS 2 and 3 (parent
-  1) are cartons (`PAC++CT`, no GIN) that hold the LINs. The same article is split over the two cartons (60 + 40).
+  1) are cartons (`PAC+++CT`: no count, no GIN) that hold the LINs. The same article is split over the two cartons (60 + 40).
   No SSCC exists on the cartons, which is the case no real sample covers.

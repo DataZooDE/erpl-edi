@@ -179,14 +179,96 @@ void ReadX12Party(const EdiGroup &n1, EdiCtx &ctx, Party &p) {
 	}
 }
 
-void FillEnvelope(const EdiInterchange &ic, Invoice &v) {
+void FillEnvelope(const EdiInterchange &ic, Envelope &envelope) {
 	auto &e = ic.envelope;
-	v.envelope.sender = {e.sender_qualifier, e.sender};
-	v.envelope.receiver = {e.receiver_qualifier, e.receiver};
-	v.envelope.control_reference = e.control_reference;
-	v.envelope.prepared_at = e.prepared_date.empty() ? std::string()
-	                                                 : e.prepared_date + (e.prepared_time.empty() ? "" : " " + e.prepared_time);
-	v.envelope.test = e.test;
+	envelope.sender = {e.sender_qualifier, e.sender};
+	envelope.receiver = {e.receiver_qualifier, e.receiver};
+	envelope.control_reference = e.control_reference;
+	envelope.prepared_at = e.prepared_date.empty() ? std::string()
+	                                                : e.prepared_date + (e.prepared_time.empty() ? "" : " " + e.prepared_time);
+	envelope.test = e.test;
+}
+
+void FillEnvelope(const EdiInterchange &ic, Invoice &v) {
+	FillEnvelope(ic, v.envelope);
+}
+
+std::string EdiTime(std::string_view value, std::string_view format) {
+	if ((format == "203" || format == "204") && value.size() >= 12 && Digits(value)) {
+		auto t = value.substr(8);
+		return std::string(t.substr(0, 2)) + ":" + std::string(t.substr(2, 2)) +
+		       (t.size() >= 6 ? ":" + std::string(t.substr(4, 2)) : std::string());
+	}
+	return std::string(value);
+}
+
+std::string X12Time(std::string_view v) {
+	if ((v.size() == 4 || v.size() == 6) && Digits(v)) {
+		return std::string(v.substr(0, 2)) + ":" + std::string(v.substr(2, 2)) +
+		       (v.size() == 6 ? ":" + std::string(v.substr(4, 2)) : std::string());
+	}
+	return std::string(v);
+}
+
+void ReadEdifactItem(const EdiGroup &lin, EdiCtx &ctx, Item &item) {
+	auto s = ctx.Use(lin.trigger());
+	std::string number(s.Get(2, 0)), type(s.Get(2, 1));
+	if (!number.empty()) {
+		if (type == "EN" || type == "SRV") {
+			item.standard_id = {"0160", number};
+		} else if (type == "IN" || type == "BP") {
+			item.buyer_item_id = number;
+		} else {
+			item.seller_item_id = number;
+		}
+	}
+	for (auto i : lin.Segments(ctx.msg, "PIA")) {
+		auto p = ctx.Use(i);
+		for (size_t e = 1; e < p.ElementCount(); e++) {
+			auto code = p.Get(e, 1);
+			std::string id(p.Get(e, 0));
+			if (id.empty()) {
+				continue;
+			}
+			if (code == "SA") {
+				item.seller_item_id = id;
+			} else if (code == "BP" || code == "IN") {
+				item.buyer_item_id = id;
+			} else if ((code == "EN" || code == "SRV") && item.standard_id.id.empty()) {
+				item.standard_id = {"0160", id};
+			}
+		}
+	}
+	for (auto i : lin.Segments(ctx.msg, "IMD")) {
+		auto d = ctx.Use(i);
+		auto text = Join({d.Get(2, 3), d.Get(2, 4)});
+		if (item.name.empty()) {
+			item.name = text;
+		} else if (!text.empty()) {
+			item.description = Join({item.description, text});
+		}
+	}
+}
+
+void ReadX12ItemPairs(const EdiSegmentRef &s, size_t first, Item &item, std::string *customer_order, std::string *lot) {
+	for (size_t e = first; e + 1 < s.ElementCount() + 1; e += 2) {
+		auto q = s.Get(e);
+		std::string id(s.Get(e + 1));
+		if (id.empty()) {
+			continue;
+		}
+		if (q == "VP" || q == "VN" || q == "SK") {
+			item.seller_item_id = id;
+		} else if (q == "BP" || q == "IN") {
+			item.buyer_item_id = id;
+		} else if (q == "UP" || q == "EN" || q == "UK" || q == "UA") {
+			item.standard_id = {"0160", id};
+		} else if (q == "ON" && customer_order != nullptr) {
+			*customer_order = id;
+		} else if (q == "LT" && lot != nullptr) {
+			*lot = id;
+		}
+	}
 }
 
 struct UnitPair {
