@@ -51,7 +51,7 @@ SELECT count(*) FROM glob('{TEST_DIR}/own_loop/*');
 
 # the helper directory is a setting
 statement ok
-SET erpl_edi_helper_dir = '/tmp/erpl_edi_sqltest_helper2';
+SET erpl_edi_helper_dir = '{TEST_DIR}/helper2';
 
 statement ok
 COPY (SELECT to_zugferd_pdf(b, template := 'test/data/assets/minimal.typ') AS content FROM billing b
@@ -63,6 +63,6 @@ SELECT number FROM read_invoice('{TEST_DIR}/own_blob.pdf');
 RE-2026-002
 
 query I
-SELECT count(*) FROM glob('/tmp/erpl_edi_sqltest_helper2/erpl-edi-render-*');
+SELECT count(*) FROM glob('{TEST_DIR}/helper2/erpl-edi-render-*');
 ----
 1

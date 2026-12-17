@@ -14,6 +14,8 @@ and runs every ```sql fence against the built shell with erpl_edi loaded:
   file that passed, so a page builds on itself the way a reader follows it.
 - LIVE blocks are marked "-- requires: secret" (an LLM or signing key). They are skipped unless
   --live is given.
+- SKIP-IDOC-R1: a block calling invoic02_to_invoice(_fields) when no erpl_idoc with R1/R2 is at hand
+  (ERPL_EDI_IDOC_R1_EXT_DIR or build/erpl_idoc_local; until that erpl_idoc release exists).
 - SKIP-NETWORK: INSTALL, s3://, gs://, http(s)://, az:// -- never run. The exception is the IDoc pages'
   "INSTALL erpl_idoc FROM community; LOAD erpl_idoc;": with erpl_idoc in build/erpl_idoc_ext (make idoc_extension)
   the block runs against that copy.
@@ -49,7 +51,15 @@ SUPPORT_DIR = os.path.join(SCRIPT_DIR, "doc_snippets")
 FENCE_RE = re.compile(r"^```[ \t]*([A-Za-z0-9_+-]*)[ \t]*$")
 NETWORK_RE = re.compile(r"\bINSTALL\b|https?://|s3://|gs://|az://", re.IGNORECASE)
 IDOC_INSTALL = "INSTALL erpl_idoc FROM community; LOAD erpl_idoc;"
-IDOC_EXT_DIR = os.environ.get("ERPL_EDI_IDOC_EXT_DIR") or os.path.join(REPO_ROOT, "build", "erpl_idoc_ext")
+# The reverse (invoic02_to_invoice, ADR 0011) needs erpl_idoc with R1/R2, not yet in a community release: with a local
+# build in ERPL_EDI_IDOC_R1_EXT_DIR (make/edi.mk) every IDoc block runs against it; without one, the blocks that call
+# the reverse are SKIP-IDOC-R1.
+IDOC_R1_EXT_DIR = os.environ.get("ERPL_EDI_IDOC_R1_EXT_DIR") or ""
+if not IDOC_R1_EXT_DIR and os.path.isdir(os.path.join(REPO_ROOT, "build", "erpl_idoc_local")):
+    IDOC_R1_EXT_DIR = os.path.join(REPO_ROOT, "build", "erpl_idoc_local")
+IDOC_EXT_DIR = (IDOC_R1_EXT_DIR or os.environ.get("ERPL_EDI_IDOC_EXT_DIR")
+                or os.path.join(REPO_ROOT, "build", "erpl_idoc_ext"))
+IDOC_REVERSE_RE = re.compile(r"\binvoic02_to_invoice(_fields)?\s*\(")
 # A block that needs a secret (an LLM key, a signing key) says so: "-- requires: secret".
 LIVE_RE = re.compile(r"--\s*requires:\s*secret", re.IGNORECASE)
 NAME_RE = re.compile(
@@ -273,6 +283,8 @@ def main():
                 add("SYNOPSIS", f, line, first_line(block))
             elif NETWORK_RE.search(block):
                 add("SKIP-NETWORK", f, line, first_line(block))
+            elif IDOC_REVERSE_RE.search(block) and not IDOC_R1_EXT_DIR:
+                add("SKIP-IDOC-R1", f, line, first_line(block), "needs erpl_idoc with R1/R2 (ERPL_EDI_IDOC_R1_EXT_DIR)")
             elif (LIVE_RE.search(block) or any_live) and not a.live:
                 any_live = True
                 add("LIVE-SKIP", f, line, first_line(block))
@@ -327,7 +339,7 @@ def main():
     for r in rows:
         if r[0] in ("FAIL", "BLOCKED"):
             print("FAIL\t" + "\t".join(r[1:]))
-    order = ["PASS", "FAIL", "BLOCKED", "LIVE-SKIP", "EXPECTED-ERROR", "SYNOPSIS", "SKIP-NETWORK"]
+    order = ["PASS", "FAIL", "BLOCKED", "LIVE-SKIP", "EXPECTED-ERROR", "SYNOPSIS", "SKIP-NETWORK", "SKIP-IDOC-R1"]
     print("check_doc_snippets: " + ", ".join(f"{counts.get(s, 0)} {s}" for s in order) + f"  [report: {a.out}]")
     return 1 if counts.get("FAIL") or counts.get("BLOCKED") else 0
 

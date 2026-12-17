@@ -149,6 +149,7 @@ as written, segment type, field, value.
 | 000022 | E1EDP02 | QUALF | `016` |
 | 000022 | E1EDP02 | BELNR | `0080012345` |
 | 000022 | E1EDP02 | ZEILE | `000010` |
+| 000022 | E1EDP02 | DATUM | `20261210` |
 | 000023 | E1EDP19 | QUALF | `002` |
 | 000023 | E1EDP19 | IDTNR | `KP-40-STD` |
 | 000023 | E1EDP19 | KTEXT | `Kreiselpumpe KP-40` |
@@ -168,8 +169,11 @@ as written, segment type, field, value.
 | 000028 | E1EDP02 | QUALF | `001` |
 | 000028 | E1EDP02 | BELNR | `PO-4711-2026` |
 | 000028 | E1EDP02 | ZEILE | `000020` |
+| 000028 | E1EDP02 | DATUM | `20261201` |
 | 000029 | E1EDP02 | QUALF | `016` |
+| 000029 | E1EDP02 | BELNR | `0080012345` |
 | 000029 | E1EDP02 | ZEILE | `000020` |
+| 000029 | E1EDP02 | DATUM | `20261210` |
 | 000030 | E1EDP19 | QUALF | `002` |
 | 000030 | E1EDP19 | IDTNR | `HB-PUMP-DE` |
 | 000030 | E1EDP19 | KTEXT | `Wartungshandbuch Pumpen` |

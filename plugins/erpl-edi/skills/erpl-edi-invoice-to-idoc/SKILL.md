@@ -7,7 +7,9 @@ description: >
   list rejections with their reasons, build records with invoice_to_invoic02, validate with
   sap_idoc_validate and write the file with COPY (FORMAT sap_idoc). Use when the user wants to post
   supplier e-invoices into SAP, map partner roles, qualifiers, units or tax codes for INVOIC02, or asks why
-  an invoice was rejected or what "needs the erpl_idoc extension" means.
+  an invoice was rejected or what "needs the erpl_idoc extension" means. Also the other way: read INVOIC02
+  IDocs that SAP writes (SD billing output) back into invoices with invoic02_to_invoice (SAP billing to XRechnung),
+  field by field with invoic02_to_invoice_fields.
 ---
 
 # E-invoices into SAP as INVOIC02 IDocs
@@ -35,6 +37,9 @@ erpl-idoc-setup for dictionaries, erpl-idoc-send-and-monitor for sending and sta
 | What the IDoc leaves out (bank accounts, notes, accepted content) | `invoice_to_invoic02_omitted(invoices, mapping := NULL)` | no |
 | Why invoices cannot be encoded | `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL)` | yes |
 | The IDoc records | `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | yes |
+| SAP's INVOIC02 IDocs (SD billing) as invoices | `invoic02_to_invoice(idocs, dict, mapping := NULL, encoding := 'utf-8', ignore_errors := false, allow_empty := false)` | yes (v2026.12.18+) |
+| ... field by field, with what is not read | `invoic02_to_invoice_fields(idocs, dict, mapping := NULL, …)` | yes (v2026.12.18+) |
+| The fields both directions know | `invoic02_field_contract()` | no |
 
 `invoices` is a table or view of `read_invoice` rows (or e-invoice paths). `dict` and `structure` are the
 INVOIC02 segment dictionary and segment tree, ideally read from the target system with erpl_idoc's
@@ -99,6 +104,30 @@ SELECT DISTINCT document_key, filename, number FROM recs ORDER BY document_key;
 Convert a night's invoices in one call: planning costs seconds per call, 10,000 invoices about ten. One mapping and
 one call per company code. Never build the `invoices`, `mapping`, `dict` or `structure` arguments from untrusted
 text: a query in parentheses runs as SQL.
+
+## The other way: SAP's INVOIC02 back into invoices
+
+```sql
+INSTALL erpl_idoc FROM community; LOAD erpl_idoc;
+-- one row per IDoc, read_invoice's columns: check_invoice and COPY (FORMAT xrechnung) work on it
+CREATE TABLE billed AS FROM invoic02_to_invoice('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
+                                                'test/data/committed/idoc/invoic02.dict.csv');
+SELECT number, buyer.name, totals.tax_inclusive, status FROM billed;
+-- what was not read, by record (segnum N SEG+QUAL FIELD)
+SELECT w.severity, w.rule, w.location FROM billed, unnest(warnings) AS t(w) ORDER BY ALL;
+```
+
+- `idocs`: files (path, glob, list), a records table or view (`sap_idoc_read_raw` columns), or a query in
+  parentheses. A bare name is a file if one exists, else a table (`'./name'` forces the file).
+- The mapping is read backwards: only `in` and `both` rows. Use a separate SD mapping (customers, output tax codes),
+  not the receiving one. Seller RS else LF, buyer RE else AG, WE = `delivery.party`.
+- A tax code without an `in`/`both` `tax_code` row is category `S` from its rate (`map.assumed`), at 0 % unknown
+  (`mapping.missing`: add `('tax_code', '<category>/0', '<MWSKZ>', 'in')`). An E1EDK05 condition needs a `condition`
+  row (`charge:<code>`, `allowance:<code>`, `skip`), else it is a `map.not_carried` warning.
+- `map.totals`, `map.other_tax` (US jurisdiction tax), `map.missing` (a cut file) make the status `warning`; another
+  IDoc type is `not_an_invoice`. Every rule: guide 03, "IDocs read back".
+- `invoic02_to_invoice needs erpl_idoc >= v2026.12.18 (loaded: …)`: `FORCE INSTALL erpl_idoc FROM community;` and
+  restart DuckDB.
 
 ## The mapping table
 

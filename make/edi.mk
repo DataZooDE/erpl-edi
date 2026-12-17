@@ -48,6 +48,16 @@ ifneq ($(wildcard $(IDOC_EXT_DIR)/*/*/erpl_idoc.duckdb_extension),)
 export ERPL_EDI_IDOC_EXT_DIR ?= $(IDOC_EXT_DIR)
 endif
 
+# ADR 0011 (invoic02_to_invoice): the reverse needs erpl_idoc with R1/R2 (erpl-idoc #103), which no community release
+# has yet. Its tests (invoic02_read*, invoic02_to_invoice_fields: require-env ERPL_EDI_IDOC_R1_EXT_DIR) run against a
+# local release build of erpl_idoc copied to build/erpl_idoc_local/v2.0.1/linux_amd64/, and are skipped without one.
+# Once the release is out, point ERPL_EDI_IDOC_R1_EXT_DIR at $(IDOC_EXT_DIR). invoic02_version_guard.test needs an
+# older community build by file (ERPL_EDI_IDOC_OLD_EXT=<path>/erpl_idoc.duckdb_extension).
+IDOC_R1_EXT_DIR ?= $(abspath build/erpl_idoc_local)
+ifneq ($(wildcard $(IDOC_R1_EXT_DIR)/*/*/erpl_idoc.duckdb_extension),)
+export ERPL_EDI_IDOC_R1_EXT_DIR ?= $(IDOC_R1_EXT_DIR)
+endif
+
 # ADR 0011 decision 11: invoice_to_invoic02 still writes the frozen records (test/data/golden/invoic02_records) byte
 # for byte. Needs erpl_idoc like invoic02_records.test (ERPL_EDI_IDOC_EXT_DIR, or ERPL_EDI_IDOC_EXT for a local build).
 .PHONY: invoic02_golden_check
@@ -72,6 +82,7 @@ process_tests:
 	scripts/test_copy_permissions.sh
 	uv run --script scripts/test_interrupt.py
 	python3 scripts/test_golden_idoc.py
+	python3 scripts/gen_hostile_idoc.py --check
 
 .PHONY: fixtures fixtures_verify
 fixtures:
@@ -163,6 +174,12 @@ goldens:
 	uv run --script codegen/golden_xpath.py --detail --out test/data/golden/invoic02_detail_po.csv \
 	    test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml
 	uv run --script codegen/golden_xpath.py --detail --out test/data/golden/invoic02_detail_wide.csv $(INVOIC02_WIDE)
+	# ADR 0011: the e-invoices whose INVOIC02 records are frozen (invoic02_records/INDEX.csv), for invoic02_read.test;
+	# golden_xpath.py has no KSeF reader, so the two frozen KSeF files are left out
+	awk -F, 'NR > 1 && $$3 == "frozen" {print $$1}' test/data/golden/invoic02_records/INDEX.csv | grep -v '/ksef/' \
+	    > build/invoic02_derived.lst
+	uv run --script codegen/golden_xpath.py --detail --out test/data/golden/invoic02_derived_detail.csv \
+	    --list build/invoic02_derived.lst
 	uv run --script codegen/golden_payment.py > test/data/golden/invoic02_payment.csv
 	uv run --script codegen/golden_terms.py --model --out test/data/golden/en16931_model.csv
 	uv run --script codegen/golden_terms.py --out test/data/golden/en16931_terms.csv \

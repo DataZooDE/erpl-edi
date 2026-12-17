@@ -17,6 +17,14 @@ the version you have.
   qualifier kinds always did. New mapping kinds `condition`, `text_id`, `payment_means` (read only), and the message
   codes `[mapping.invalid]` and `[mapping.ambiguous]` ([guide 03](docs/guides/03-errors.md#rejections-an-invoice-that-cannot-become-an-idoc)).
 
+- **SAP's INVOIC02 IDocs are read back into invoices:** `invoic02_to_invoice(idocs, dict)` gives `read_invoice`'s
+  columns for SD billing output, so `check_invoice` and the writers work on it (SAP billing to XRechnung);
+  `invoic02_to_invoice_fields` shows every field with the column it fills or why it does not, and
+  `invoic02_field_contract()` the fields both directions know
+  ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#6-from-sap-invoic02-idocs-back-into-invoices)). Warnings name
+  the IDoc record (`segnum 83 E1EDP26+003 BETRG`). Needs erpl_idoc v2026.12.18 or later (an older one stops the query
+  and says so).
+
 ## v2026.12.17
 
 New since v2026.12.15:

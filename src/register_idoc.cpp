@@ -11,15 +11,36 @@
 #include "erpl_edi_functions.hpp"
 #include "edi_doc.hpp"
 
+#include "edi_idoc_macros.hpp"
+
+#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/default/default_functions.hpp"
 #include "duckdb/catalog/default/default_table_functions.hpp"
+#include "duckdb/catalog/entry_lookup_info.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_manager.hpp"
 
 namespace duckdb {
 
 namespace {
 
-// --- __erpl_edi_require_extension(name, caller) ------------------------------------------------------------
+// --- __erpl_edi_require_extension(name, caller, min_version := NULL) ----------------------------------------
+// One row when the extension is loaded, else an error naming the calling macro. With min_version (ADR 0011
+// decision 2) a loaded release older than it is an error too. Only a release version (vYYYY.MM.DD) is compared: a
+// local build reports a commit hash and passes.
+
+bool IsReleaseVersion(const string &v) {
+	if (v.size() != 11 || v[0] != 'v' || v[5] != '.' || v[8] != '.') {
+		return false;
+	}
+	for (idx_t i = 1; i < v.size(); i++) {
+		if (i != 5 && i != 8 && (v[i] < '0' || v[i] > '9')) {
+			return false;
+		}
+	}
+	return true;
+}
 
 struct RequireData : public TableFunctionData {
 	bool done = false;
@@ -36,6 +57,19 @@ unique_ptr<FunctionData> RequireBind(ClientContext &context, TableFunctionBindIn
 	if (!DatabaseInstance::GetDatabase(context).ExtensionIsLoaded(name)) {
 		throw BinderException("%s needs the %s extension: INSTALL %s FROM community; LOAD %s;", caller, name, name,
 		                      name);
+	}
+	for (auto &kv : input.named_parameters) {
+		if (!StringUtil::CIEquals(kv.first.GetIdentifierName(), "min_version") || kv.second.IsNull()) {
+			continue;
+		}
+		auto info = ExtensionManager::Get(context).GetExtensionInfo(name);
+		string loaded = info && info->install_info ? info->install_info->version : string();
+		auto wanted = kv.second.ToString();
+		// the dates compare as text: vYYYY.MM.DD
+		if (IsReleaseVersion(loaded) && IsReleaseVersion(wanted) && loaded < wanted) {
+			throw BinderException("%s needs %s >= %s (loaded: %s): FORCE INSTALL %s FROM community; then restart DuckDB",
+			                      caller, name, wanted, loaded, name);
+		}
 	}
 	return_types.push_back(LogicalType::BOOLEAN);
 	names.emplace_back(Identifier("__erpl_edi_guard"));
@@ -117,7 +151,98 @@ string QuotedName(const string &s) {
 	}
 }
 
+// Role 'idocs' (ADR 0011): IDoc files are read with sap_idoc_read_raw (a list, a path, a glob, or a name with an IDoc
+// extension); a query in parentheses is used as is; a bare name is a file when one exists, else a table or view.
+// With allow_empty a pattern that matches nothing gives no rows instead of erpl_idoc's error.
+struct IdocReadOptions {
+	string encoding = "utf-8";
+	bool lenient = false;
+	bool allow_empty = false;
+};
+
+string EmptyIdocRecords() {
+	return "SELECT NULL::BIGINT AS document_key, NULL::BIGINT AS record_index, NULL::VARCHAR AS record_type, "
+	       "NULL::BLOB AS raw_record, NULL::VARCHAR AS filename WHERE false";
+}
+
+string ReadRawSql(const string &files, const IdocReadOptions &o) {
+	return "SELECT * FROM sap_idoc_read_raw(" + files + ", filename := true, encoding := " + SqlQuote(o.encoding) +
+	       ", lenient := " + (o.lenient ? "true" : "false") + ")";
+}
+
+bool MatchesNothing(ClientContext *context, const vector<string> &patterns) {
+	if (!context) {
+		return false;
+	}
+	auto &fs = FileSystem::GetFileSystem(*context);
+	for (auto &p : patterns) {
+		if (FileSystem::HasGlob(p) ? !fs.GlobFiles(p, FileGlobOptions::ALLOW_EMPTY).empty() : fs.FileExists(p)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool TableExists(ClientContext &context, const string &name) {
+	for (auto type : {CatalogType::TABLE_ENTRY, CatalogType::VIEW_ENTRY}) {
+		EntryLookupInfo lookup(type, QualifiedName(Identifier(name)));
+		if (Catalog::GetEntry(context, lookup, OnEntryNotFound::RETURN_NULL)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+string IdocRelationSql(ClientContext *context, const Value &arg, const IdocReadOptions &o) {
+	if (arg.IsNull()) {
+		throw InvalidInputException("erpl_edi: the idocs argument is NULL");
+	}
+	if (arg.type().id() == LogicalTypeId::LIST) {
+		auto list = arg.DefaultCastAs(LogicalType::LIST(LogicalType::VARCHAR));
+		vector<string> files;
+		for (auto &v : ListValue::GetChildren(list)) {
+			if (!v.IsNull()) {
+				files.push_back(v.ToString());
+			}
+		}
+		if (o.allow_empty && MatchesNothing(context, files)) {
+			return EmptyIdocRecords();
+		}
+		return ReadRawSql(list.ToSQLString(), o);
+	}
+	auto s = arg.ToString();
+	auto trimmed = s;
+	StringUtil::Trim(trimmed);
+	if (trimmed.size() > 2 && trimmed.front() == '(' && trimmed.back() == ')') {
+		return "SELECT * FROM " + trimmed; // a query the caller wrote: trusted SQL, as in erpl_idoc
+	}
+	auto name = QuotedName(s);
+	bool file = s.find('/') != string::npos || s.find('\\') != string::npos || s.find('*') != string::npos ||
+	            s.find('?') != string::npos || EndsWithCI(s, ".idoc") || EndsWithCI(s, ".txt") || EndsWithCI(s, ".dat") ||
+	            EndsWithCI(s, ".edi");
+	if (!file && context && !s.empty() && s.front() != '"') {
+		// a bare name: a file in the working directory when one is there, else a table or view
+		if (FileSystem::GetFileSystem(*context).FileExists(s)) {
+			file = true;
+		} else if (name.empty() || !TableExists(*context, s)) {
+			throw InvalidInputException("erpl_edi: '%s' is neither a file nor a table or view: for a file in the "
+			                            "working directory write './%s'",
+			                            s, s);
+		}
+	}
+	if (file || name.empty()) {
+		if (o.allow_empty && MatchesNothing(context, {s})) {
+			return EmptyIdocRecords();
+		}
+		return ReadRawSql(SqlQuote(s), o);
+	}
+	return "SELECT * FROM " + name;
+}
+
 string RelationSql(const Value &arg, const string &role) {
+	if (role == "idocs") {
+		return IdocRelationSql(nullptr, arg, IdocReadOptions());
+	}
 	if (arg.IsNull()) {
 		if (role == "mapping") {
 			return "SELECT * FROM invoic02_default_mapping()";
@@ -174,9 +299,21 @@ string RelationSql(const Value &arg, const string &role) {
 	return "SELECT * FROM " + name;
 }
 
-void RelationSqlFun(DataChunk &args, ExpressionState &, Vector &result) {
+void RelationSqlFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	for (idx_t row = 0; row < args.size(); row++) {
 		auto role = args.data[1].GetValue(row);
+		if (args.ColumnCount() == 5) {
+			// (arg, 'idocs', encoding, lenient, allow_empty)
+			IdocReadOptions o;
+			auto enc = args.data[2].GetValue(row);
+			o.encoding = enc.IsNull() ? "utf-8" : enc.ToString();
+			auto len = args.data[3].GetValue(row);
+			o.lenient = !len.IsNull() && BooleanValue::Get(len.DefaultCastAs(LogicalType::BOOLEAN));
+			auto emp = args.data[4].GetValue(row);
+			o.allow_empty = !emp.IsNull() && BooleanValue::Get(emp.DefaultCastAs(LogicalType::BOOLEAN));
+			result.SetValue(row, Value(IdocRelationSql(&state.GetContext(), args.data[0].GetValue(row), o)));
+			continue;
+		}
 		result.SetValue(row, Value(RelationSql(args.data[0].GetValue(row), role.IsNull() ? "" : role.ToString())));
 	}
 	if (args.size() == 1) {
@@ -990,9 +1127,11 @@ FunctionDescription MacroDoc(string description, string example, vector<string> 
 	return d;
 }
 
-void RegisterTableMacro(ExtensionLoader &loader, const char *name, std::initializer_list<const char *> params,
-                        std::initializer_list<std::pair<const char *, const char *>> named, const char *sql,
-                        const string &description, const string &example) {
+} // namespace
+
+void RegisterIdocTableMacro(ExtensionLoader &loader, const char *name, std::initializer_list<const char *> params,
+                            std::initializer_list<std::pair<const char *, const char *>> named, const char *sql,
+                            const string &description, const string &example) {
 	DefaultTableMacro def {};
 	def.schema = DEFAULT_SCHEMA;
 	def.name = name;
@@ -1015,24 +1154,33 @@ void RegisterTableMacro(ExtensionLoader &loader, const char *name, std::initiali
 	loader.RegisterFunction(*info);
 }
 
-} // namespace
-
 void RegisterIdocFunctions(ExtensionLoader &loader) {
 	TableFunction require(Identifier("__erpl_edi_require_extension"), {LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                      RequireFunction, RequireBind, RequireInit);
+	require.GetSignature().WithTypedKwargs(Identifier("options"), [](auto &kwargs) {
+		kwargs.Add(Identifier("min_version"), LogicalType::VARCHAR);
+	});
 	RegisterDocTableFunction(loader, require,
 	                         "Internal to the IDoc macros; may change without notice. One row when the named "
 	                         "extension is loaded, otherwise an error naming the calling macro.",
 	                         {"SELECT * FROM __erpl_edi_require_extension('erpl_idoc', 'invoice_to_invoic02')"},
 	                         {"name", "caller"});
 	// NULL is an argument here (the default mapping), not "no result": special NULL handling
-	ScalarFunction relation_sql("__erpl_edi_relation_sql", {LogicalType::ANY, LogicalType::VARCHAR},
-	                            LogicalType::VARCHAR, RelationSqlFun);
-	relation_sql.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
-	RegisterDocScalarFunction(loader, relation_sql,
-	                          "Internal to the IDoc macros; may change without notice. The SQL that reads a relation "
-	                          "argument: a file by its extension, a query in parentheses, or a table or view name.",
-	                          {"SELECT __erpl_edi_relation_sql('my_map', 'mapping')"}, {"arg", "role"});
+	ScalarFunction relation_sql2("__erpl_edi_relation_sql", {LogicalType::ANY, LogicalType::VARCHAR},
+	                             LogicalType::VARCHAR, RelationSqlFun);
+	relation_sql2.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	// role 'idocs': (arg, 'idocs', encoding, lenient, allow_empty); a bare name is looked up as a file and a table
+	ScalarFunction relation_sql5("__erpl_edi_relation_sql",
+	                             {LogicalType::ANY, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BOOLEAN,
+	                              LogicalType::BOOLEAN},
+	                             LogicalType::VARCHAR, RelationSqlFun);
+	relation_sql5.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	RegisterDocScalarFunctionSet(loader, "__erpl_edi_relation_sql", {relation_sql2, relation_sql5},
+	                             "Internal to the IDoc macros; may change without notice. The SQL that reads a relation "
+	                             "argument: a file by its extension, a query in parentheses, or a table or view name; "
+	                             "role idocs also takes the read options (encoding, lenient, allow_empty).",
+	                             {"SELECT __erpl_edi_relation_sql('my_map', 'mapping')"},
+	                             {"arg", "role", "encoding", "lenient", "allow_empty"});
 	ScalarFunction literal("__erpl_edi_literal", {LogicalType::ANY}, LogicalType::VARCHAR, LiteralFun);
 	literal.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	RegisterDocScalarFunction(loader, literal,
@@ -1043,7 +1191,7 @@ void RegisterIdocFunctions(ExtensionLoader &loader) {
 		loader.RegisterFunction(*info);
 	}
 
-	RegisterTableMacro(loader, "invoic02_default_mapping", {}, {}, DEFAULT_MAPPING_SQL,
+	RegisterIdocTableMacro(loader, "invoic02_default_mapping", {}, {}, DEFAULT_MAPPING_SQL,
 	                   "The mapping table invoice_to_invoic02 uses by default: one row per qualifier or code "
 	                   "conversion (kind, source, target, direction, note). Your own table (mapping := 'name') needs only "
 	                   "your rows: each replaces the shipped row of the same kind and source. A source of * is the "
@@ -1051,43 +1199,43 @@ void RegisterIdocFunctions(ExtensionLoader &loader) {
 	                   "a value without a row rejects the invoice. direction is both, out (only written) or in (only read "
 	                   "back from an IDoc); a row without one takes the shipped row's, else out.",
 	                   "SELECT kind, source, target, direction, note FROM invoic02_default_mapping()");
-	RegisterTableMacro(loader, "__erpl_edi_invoic02_mapping", {"mapping"}, {}, MAPPING_SQL,
+	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_mapping", {"mapping"}, {}, MAPPING_SQL,
 	                   "Internal to the INVOIC02 macros; may change without notice. The checked mapping of both "
 	                   "directions: one row per side (out, in) with the caller's rows over the shipped ones.",
 	                   "SELECT * FROM __erpl_edi_invoic02_mapping(NULL)");
-	RegisterTableMacro(loader, "__erpl_edi_invoic02_reverse_mapping", {"mapping"}, {}, REVERSE_MAPPING_SQL,
+	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_reverse_mapping", {"mapping"}, {}, REVERSE_MAPPING_SQL,
 	                   "Internal to the INVOIC02 macros; may change without notice. The reverse side of the mapping "
 	                   "(INVOIC02 to invoice): the rows that can be inverted, mapping.ambiguous on open-kind codes that "
 	                   "invert to two rows; two rows for one code of a closed kind stop the query.",
 	                   "SELECT * FROM __erpl_edi_invoic02_reverse_mapping(NULL)");
-	RegisterTableMacro(loader, "__erpl_edi_invoic02_content", {"invoices", "mapping"}, {}, FIELDS_SQL,
+	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_content", {"invoices", "mapping"}, {}, FIELDS_SQL,
 	                   "Internal to invoice_to_invoic02; may change without notice. The segment fields, the rejections "
 	                   "and the omitted content (code invoice.omitted) of invoices.",
 	                   "SELECT * FROM __erpl_edi_invoic02_content('inv', NULL)");
-	RegisterTableMacro(loader, "invoice_to_invoic02_omitted", {"invoices"}, {{"mapping", "NULL"}}, OMITTED_SQL,
+	RegisterIdocTableMacro(loader, "invoice_to_invoic02_omitted", {"invoices"}, {{"mapping", "NULL"}}, OMITTED_SQL,
 	                   "What an invoice says and its INVOIC02 does not: one row per piece of content the IDoc leaves out "
 	                   "(bank accounts, notes, preceding invoices, attachments, delivery, references, and everything the "
 	                   "mapping accepts as not_carried), with the line it belongs to. Needs no erpl_idoc.",
 	                   "SELECT number, line, kind, content FROM invoice_to_invoic02_omitted('inv')");
-	RegisterTableMacro(loader, "invoice_to_invoic02_fields", {"invoices"}, {{"mapping", "NULL"}}, PUBLIC_FIELDS_SQL,
+	RegisterIdocTableMacro(loader, "invoice_to_invoic02_fields", {"invoices"}, {{"mapping", "NULL"}}, PUBLIC_FIELDS_SQL,
 	                   "What invoice_to_invoic02 will write, before encoding: one row per INVOIC02 segment field "
 	                   "(segment, qualifier, field name, value) for every invoice of a table, view or file list of "
 	                   "read_invoice rows. A row with a rejection says why the invoice cannot be sent: a stable code, the "
 	                   "mapping row (kind, source) that would settle it, and the reason. Needs no erpl_idoc.",
 	                   "SELECT segnam, qualifier, field_name, value FROM invoice_to_invoic02_fields('inv')");
-	RegisterTableMacro(loader, "__erpl_edi_invoic02_segments", {"invoices", "dict", "structure", "mapping"}, {},
+	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_segments", {"invoices", "dict", "structure", "mapping"}, {},
 	                   SEGMENTS_SQL,
 	                   "Internal to invoice_to_invoic02; may change without notice. Encoded INVOIC02 segments with "
 	                   "their order, or the encoder's rejection.",
 	                   "SELECT * FROM __erpl_edi_invoic02_segments('inv', 'invoic02.dict.csv', NULL, NULL)");
-	RegisterTableMacro(loader, "invoice_to_invoic02_rejections", {"invoices", "dict"}, {{"mapping", "NULL"}},
+	RegisterIdocTableMacro(loader, "invoice_to_invoic02_rejections", {"invoices", "dict"}, {{"mapping", "NULL"}},
 	                   REJECTIONS_SQL,
 	                   "Why invoices cannot become INVOIC02 IDocs: one row per problem (a missing mapping, an incomplete "
 	                   "invoice, a value the segment field cannot hold, a file that is not an invoice), with a stable "
 	                   "code and the reason. No rows means every invoice encodes, not that it is approved for posting. "
 	                   "Needs the erpl_idoc extension.",
 	                   "SELECT * FROM invoice_to_invoic02_rejections('inv', 'invoic02.dict.csv')");
-	RegisterTableMacro(loader, "invoice_to_invoic02", {"invoices", "dict", "structure"},
+	RegisterIdocTableMacro(loader, "invoice_to_invoic02", {"invoices", "dict", "structure"},
 	                   {{"mapping", "NULL"}, {"control", "NULL"}, {"skip_rejected", "false"}}, RECORDS_SQL,
 	                   "E-invoices as INVOIC02 IDoc records (document_key, filename, document_index, number, record_index, "
 	                   "record_type, raw_record): "
@@ -1095,6 +1243,7 @@ void RegisterIdocFunctions(ExtensionLoader &loader) {
 	                   "sap_idoc_validate and COPY ... (FORMAT sap_idoc). Fails when an invoice is rejected unless "
 	                   "skip_rejected := true. Needs the erpl_idoc extension.",
 	                   "SELECT * FROM invoice_to_invoic02('inv', 'invoic02.dict.csv', 'invoic02.structure.csv')");
+	RegisterIdocReverseFunctions(loader);
 }
 
 } // namespace duckdb

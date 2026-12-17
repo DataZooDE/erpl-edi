@@ -124,7 +124,13 @@ Samples (ADR 0011, committed under `test/data/committed/idoc/samples/`, MANIFEST
 | id | File | Licence | What it is |
 |---|---|---|---|
 | X5 | `samples/blueseer/ACME_IDOC_INVOIC02out.txt` (SHA-256 `cffa28d1…4b72`), with `samples/blueseer/LICENSE`, from blueseerERP/blueseer at `17a891d1857df02f868f64ae8fc769531beff47a` (`sf/edi/sampledata/`) | MIT | A real SD billing output (direction 1, DOCREL 750, CIMTYP `ZINVOIC02_EXT`), an excerpt: SEGNUM gaps, 2 of 11 items, lines do not add up to the totals. USD, US jurisdiction tax. Hand-read values: `samples/blueseer/HAND-READ.md` |
+| X9 | `samples/blueseer/ACME_IDOC_ORDERS05.txt` (SHA-256 `574f5fa3…0135`), same repository, commit and licence as X5 | MIT | A real ORDERS05 (MESTYP ORDERS, 1 control and 24 data records): the IDoc that is not an invoice (test/sql/invoic02_read_mistakes.test, status `not_an_invoice`) |
 | S1 | `samples/synthetic/invoic02_de_sd_billing.idoc` (SHA-256 `978fae82…71c8`) | written for erpl_edi | **SYNTHETIC** (ADR 0011 decision 14): a German SD billing INVOIC02 hand-made from X5's record sequence, EUR, VAT 19 % and 7 %, RS/AG/RE/WE, E1EDK28 IBAN, consistent totals (arithmetic in `samples/synthetic/README.md`). Written by `scripts/gen_invoic02_de_sample.py`; `sap_idoc_validate` returns no rows. A real German SD billing IDoc replaces it when one exists |
+
+Hostile IDoc files (`test/data/hostile/idoc/`, written by `scripts/gen_hostile_idoc.py` from X5; `--check` compares):
+`short_500.idoc`, X5's first 500 bytes (too short to detect the framing: erpl_idoc's error), and
+`blueseer_cut_3000.txt`, X5's first 3000 bytes (a file cut inside a record, which erpl_idoc reads without an error:
+ADR 0011 decision 10).
 
 `codegen/golden_idoc.py` is the independent slicer over these files (ADR 0011 step 1); the golden records of
 `invoice_to_invoic02` before the ADR 0011 refactor are under `test/data/golden/invoic02_records/`

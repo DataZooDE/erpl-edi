@@ -4782,6 +4782,14 @@ bytes = 22667
 
 [[file]]
 source = "idoc"
+path = "samples/blueseer/ACME_IDOC_ORDERS05.txt"
+url = "https://raw.githubusercontent.com/blueseerERP/blueseer/17a891d1857df02f868f64ae8fc769531beff47a/sf/edi/sampledata/ACME_IDOC_ORDERS05.txt"
+note = "an ORDERS05 (MESTYP ORDERS): invoic02_to_invoice gives status not_an_invoice (ADR 0011 Tests 4)"
+sha256 = "574f5fa315c41f76c24b78edcbbd02e614acac58f1e96e10f9d0ac4d1e7e0135"
+bytes = 8171
+
+[[file]]
+source = "idoc"
 path = "samples/synthetic/invoic02_de_sd_billing.idoc"
 synthetic = true
 licence = "same as erpl_edi (written for it)"

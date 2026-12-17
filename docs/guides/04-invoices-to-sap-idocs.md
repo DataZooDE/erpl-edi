@@ -393,3 +393,89 @@ which are assumptions). On the target system, check:
 - the tax code: empty by default, so SAP must derive it from the rate, or map `tax_code` rows;
 - that SAP takes the baseline date and E1EDK18 days as sent, and what it does with 0 net days;
 - the partner profile (WE20) and port (WE21) for the sender in `control`.
+
+## 6. From SAP: INVOIC02 IDocs back into invoices
+
+SAP's SD billing writes the invoices it sends as INVOIC02 IDocs. `invoic02_to_invoice` reads them into the same
+columns as `read_invoice`, so `check_invoice`, the writers (`COPY … (FORMAT xrechnung)`) and your stored tables work
+on them unchanged. It needs erpl_idoc (as section 4), the dictionary of the type, and the mapping, now read backwards:
+the `in` and `both` rows.
+
+```sql
+SELECT number, issue_date, type_code, currency, seller.name AS seller, buyer.name AS buyer,
+       len(lines) AS lines, totals.tax_inclusive, status
+FROM invoic02_to_invoice('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
+                         'test/data/committed/idoc/invoic02.dict.csv');
+```
+
+- **What it reads.** `idocs` is a file, a glob or a list of files (read with `sap_idoc_read_raw`), a table or view of
+  records in `sap_idoc_read_raw`'s columns, or a query in parentheses. A bare name is a file when one of that name
+  exists, else a table or view; write `'./name'` to mean the file. `allow_empty := true` gives no rows for an empty
+  inbox, and `ignore_errors := true` reads damaged files leniently (erpl_idoc's `lenient`). One row per IDoc, with
+  `filename` and `document_index` (the IDoc's place in its file), `format` `idoc`, `syntax` the IDoc type, `version`
+  DOCREL, `profile` the extension type (CIMTYP), and the control record in `envelope` (sender, receiver, DOCNUM as
+  `control_reference`, creation time, test flag).
+- **Which partner is which.** The seller is the RS (invoicing party), else the LF; the buyer the RE (bill-to party),
+  else the AG; the WE is `delivery.party`. The RG (payer) and an AG next to an RE are notes. To read the AG as the
+  buyer, overlay `('partner_role', 'buyer', 'AG', 'in')` and `('partner_role', 'buyer_alt', 'RE', 'in')`.
+- **Amounts and dates as written.** SAP's `12-` is −12, blanks are absent, nothing is rounded. A line's amount is its
+  E1EDP26 003, else 005, else NETWR. The due date is E1EDK03 028, else the baseline date (024, else the issue date)
+  plus the net days of the E1EDK18 term without a discount; the terms with a discount become `payment.terms` as
+  `#SKONTO#TAGE=14#PROZENT=2.00#` lines.
+- **VAT.** A tax code (MWSKZ) is read through your `tax_code` rows (`('tax_code', 'S/19', 'A1', 'in')`). Without a row
+  the category is `S` when the rate is above 0, with a `map.assumed` note; at 0 % it stays NULL with
+  `mapping.missing`, because the rate does not tell exempt from reverse charge. A tax with a jurisdiction code (US
+  sales tax) is not VAT: `map.other_tax`, and the VAT columns stay empty.
+- **Nothing is lost silently.** Whatever the columns cannot hold is a `map.not_carried` warning or note that names
+  the record (`segnum 24 E1EDK05+ZFHF`), and the totals are checked against E1EDS01 (`map.totals`). Every rule:
+  [guide 03](03-errors.md#idocs-read-back-invoic02-into-invoices).
+
+The warnings of an IDoc, and what the totals say:
+
+```sql
+SELECT w.severity, w.rule, w.location
+FROM invoic02_to_invoice('test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt',
+                         'test/data/committed/idoc/invoic02.dict.csv'), unnest(warnings) AS t(w)
+WHERE w.severity <> 'info'
+ORDER BY ALL;
+```
+
+That file is an excerpt of a real SD billing IDoc (two of eleven items), so its lines do not add up to E1EDS01 010,
+its extension segments (`ZE1EDK81…`) are not in the dictionary, its US jurisdiction tax is no VAT, and its freight
+condition ZFHF has no `condition` row. With the separate SD mapping of section 2 (`sd_map`: ZFHF is freight, AG the
+buyer) the freight becomes a charge:
+
+```sql
+SELECT buyer.name AS buyer, a.is_charge, a.reason_code, a.amount
+FROM invoic02_to_invoice('test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt',
+                         'test/data/committed/idoc/invoic02.dict.csv', mapping := 'sd_map'),
+     unnest(allowances_charges) AS t(a);
+```
+
+**Field by field.** `invoic02_to_invoice_fields` is the seam under it: one row per non-blank field of every record
+(and one per record of a segment the dictionary does not know, its SDATA in `value`), with the invoice column it
+fills (`target`) or why it does not (`code`, `severity`, `message`), and the mapping row it was read through (`kind`,
+`source`). It answers "where did this value come from" and "what did the invoice leave out":
+
+```sql
+SELECT segnum, segnam, qualifier, field_name, value, target, code
+FROM invoic02_to_invoice_fields('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
+                                'test/data/committed/idoc/invoic02.dict.csv')
+WHERE segnam = 'E1EDKA1' AND qualifier = 'RE'
+ORDER BY segnum, field_name;
+```
+
+`invoic02_field_contract()` lists every field both directions know: the column it fills, the EN 16931 term, whether
+`invoice_to_invoic02` writes it (`both`, `out`) or only the reading uses it (`in`), and its value rule.
+
+```sql
+SELECT segnam, qualifier_source, field_name, target, bt, direction
+FROM invoic02_field_contract()
+WHERE segnam = 'E1EDS01' AND field_name = 'SUMME';
+```
+
+- **Only INVOIC02.** Another IDoc type (an ORDERS05) is a row with status `not_an_invoice` and the rule
+  `read.not_an_invoice`. ORDERS, ORDRSP and DESADV IDocs are not read yet.
+- **Version.** The reverse needs erpl_idoc v2026.12.18 or later; an older one stops the query with
+  `invoic02_to_invoice needs erpl_idoc >= v2026.12.18 (loaded: …): FORCE INSTALL erpl_idoc FROM community; then
+  restart DuckDB`.
