@@ -20,3 +20,6 @@ duckdb -unsigned -cmd "LOAD erpl_edi" < examples/01_ap_inbox.sql
 | [08_billing_to_edi.sql](08_billing_to_edi.sql) | write EDIFACT INVOIC and X12 810 interchanges with control numbers | [06](../docs/guides/06-edi.md#write-edifact-and-x12) |
 | [09_asn_and_forecast.sql](09_asn_and_forecast.sql) | read ASNs, order confirmations and an 830 forecast as weekly demand | [08](../docs/guides/08-orders-and-despatch.md) |
 | [10_billing_to_ksef.sql](10_billing_to_ksef.sql) | write Polish KSeF FA(3) invoices, corrections included | [09](../docs/guides/09-ksef.md#5-writing-fa3) |
+| [11_order_to_asn.sql](11_order_to_asn.sql) | follow one purchase order through its confirmation and despatch advice, with the open quantity per line | [08](../docs/guides/08-orders-and-despatch.md) |
+| [12_ksef_login.sql](12_ksef_login.sql) | sign the KSeF login request, verify it, and see what a changed request gives | [09](../docs/guides/09-ksef.md#6-the-ksef-login-xades) |
+| [13_invoices_to_idoc_file.sql](13_invoices_to_idoc_file.sql) | write an INVOIC02 IDoc file from invoices with erpl_idoc, and read it back | [04](../docs/guides/04-invoices-to-sap-idocs.md#4-records-validation-and-the-file) |
