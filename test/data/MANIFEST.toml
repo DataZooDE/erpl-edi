@@ -4755,3 +4755,36 @@ sha256 = "09b79f790b4928d89e17e350494c5fe4584308b9c0530228c3a3f81215eebfa7"
 bytes = 4640
 fill = "ksef"
 template_sha256 = "e269201ca70318fe90fa35d6ded95f3583708f3dacbaa41f157d8978a86cb2d6"
+
+# ADR 0011 (I1) SAP IDoc samples, under test/data/committed/idoc/samples/ (the dictionary CSVs next to them are
+# docs-derived, FIXTURE-SOURCES §9). blueseer: a real SD billing INVOIC02 (X5 of §9), an excerpt; hand-read values
+# in samples/blueseer/HAND-READ.md. The synthetic file has no upstream: hand-made from the blueseer sample (ADR 0011
+# decision 14), written by scripts/gen_invoic02_de_sample.py; fixtures.py never downloads it.
+[source.idoc]
+repo = "blueseerERP/blueseer"
+commit = "17a891d1857df02f868f64ae8fc769531beff47a"
+licence = "MIT"
+mode = "commit"
+
+[[file]]
+source = "idoc"
+path = "samples/blueseer/LICENSE"
+url = "https://raw.githubusercontent.com/blueseerERP/blueseer/17a891d1857df02f868f64ae8fc769531beff47a/LICENSE"
+sha256 = "7a33f708a3d6e90265efcecde94f78cb03218a86fc86d70b77b1d6961b019ce7"
+bytes = 1126
+
+[[file]]
+source = "idoc"
+path = "samples/blueseer/ACME_IDOC_INVOIC02out.txt"
+url = "https://raw.githubusercontent.com/blueseerERP/blueseer/17a891d1857df02f868f64ae8fc769531beff47a/sf/edi/sampledata/ACME_IDOC_INVOIC02out.txt"
+sha256 = "cffa28d13410b59aa5caf7b04e9adff500dc00f8635d2271653a0cde24444b72"
+bytes = 22667
+
+[[file]]
+source = "idoc"
+path = "samples/synthetic/invoic02_de_sd_billing.idoc"
+synthetic = true
+licence = "same as erpl_edi (written for it)"
+note = "SYNTHETIC German SD billing INVOIC02: EUR, VAT 19 % and 7 %, RS/AG/RE/WE; arithmetic in samples/synthetic/README.md"
+sha256 = "978fae82737850780a931a93a5107602bbc0e8441634e73486229b0f235771c8"
+bytes = 11650

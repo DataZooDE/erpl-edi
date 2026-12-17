@@ -57,13 +57,15 @@ sql_tests:
 
 # Story checks that need a process around DuckDB: the hostile battery under ulimit -v, the remote read
 # over loopback http (INSTALL httpfs needs network once; SKIP offline unless ERPL_EDI_REQUIRE_REMOTE=1)
-# the telemetry sentinel (loopback recorder, no network) and Connection.interrupt() end to end.
+# the telemetry sentinel (loopback recorder, no network), Connection.interrupt() end to end, and the IDoc
+# oracle (codegen/golden_idoc.py) against the hand-read INVOIC02 samples and SAP's documented E1EDK01 offset.
 process_tests:
 	scripts/test_hostile_ulimit.sh
 	scripts/test_remote.sh
 	scripts/test_telemetry_optout.sh
 	scripts/test_copy_permissions.sh
 	uv run --script scripts/test_interrupt.py
+	python3 scripts/test_golden_idoc.py
 
 .PHONY: fixtures fixtures_verify
 fixtures:
