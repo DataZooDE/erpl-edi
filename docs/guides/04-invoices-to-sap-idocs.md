@@ -479,3 +479,84 @@ WHERE segnam = 'E1EDS01' AND field_name = 'SUMME';
 - **Version.** The reverse needs erpl_idoc v2026.12.18 or later; an older one stops the query with
   `invoic02_to_invoice needs erpl_idoc >= v2026.12.18 (loaded: …): FORCE INSTALL erpl_idoc FROM community; then
   restart DuckDB`.
+
+### SAP billing to XRechnung
+
+A German public customer wants your SD invoices as XRechnung. SAP sends them as INVOIC02 IDocs; read them, add what
+an IDoc does not carry, check and write. First the mapping of your SD output: what your output tax codes mean, and
+how the customer pays (the bank accounts of E1EDK28 are read; the payment means is not in the IDoc):
+
+```sql
+CREATE TABLE sd_billing_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR, note VARCHAR);
+INSERT INTO sd_billing_map VALUES
+  ('tax_code', 'S/19', 'A1', 'in', 'output tax, 19 %'),
+  ('tax_code', 'S/7', 'A2', 'in', 'output tax, 7 %'),
+  ('payment_means', '*', '58', NULL, 'SEPA credit transfer to the accounts in E1EDK28');
+
+CREATE TABLE idoc AS
+FROM invoic02_to_invoice('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
+                         'test/data/committed/idoc/invoic02.dict.csv', mapping := 'sd_billing_map');
+
+SELECT p.rule, p.location FROM idoc i, unnest(check_invoice(i, 'xrechnung')) AS t(p) ORDER BY ALL;
+```
+
+`check_invoice` names what XRechnung needs and INVOIC02 does not have: the buyer reference (BT-10, for a public
+customer the Leitweg-ID), both parties' electronic addresses (BT-34, BT-49) and a contact at the seller (BT-41, BT-43).
+They come from your master data. Here a customer table, joined by the customer number (the RE partner's PARTN, an id
+without a scheme), and your own billing contact:
+
+```sql
+CREATE TABLE customers (kunnr VARCHAR, leitweg_id VARCHAR, einvoice_mail VARCHAR);
+INSERT INTO customers VALUES ('0000200100', '04011000-12345-03', 'eingangsrechnungen@stadtwerke.example');
+
+CREATE TABLE completed AS
+SELECT i.* REPLACE (
+         c.leitweg_id AS buyer_reference,
+         struct_update(i.buyer, electronic_address := {'scheme': 'EM', 'id': c.einvoice_mail}) AS buyer,
+         struct_update(i.seller, electronic_address := {'scheme': 'EM', 'id': 'rechnung@pumpenwerk.example'},
+                       contact := {'name': 'Debitorenbuchhaltung', 'phone': i.seller.contact.phone,
+                                   'email': 'rechnung@pumpenwerk.example'}) AS seller)
+FROM idoc i
+LEFT JOIN customers c ON c.kunnr = list_filter(i.buyer.ids, lambda x: x.scheme IS NULL)[1].id;
+
+SELECT p.rule, p.location FROM completed i, unnest(check_invoice(i, 'xrechnung')) AS t(p) ORDER BY ALL;
+```
+
+A customer without a row in `customers` keeps its BT-10 and BT-49 errors, so it is never written half done. Then
+`check_invoice` names what XRechnung cannot hold (`write.not_carried`): the IDoc's control record (`envelope`, SAP's
+transport data) and the delivery note per line (XRechnung has one per invoice, BT-16, which E1EDK02 012 fills).
+Leave them out, check again, and write:
+
+```sql
+CREATE TABLE billing AS
+SELECT * REPLACE (NULL AS envelope,
+                  list_transform(lines, lambda l: struct_update(l, despatch_advice_reference := NULL)) AS lines)
+FROM completed;
+
+SELECT number, len(check_invoice(b, 'xrechnung')) AS problems FROM billing b;
+
+COPY (FROM billing) TO 'xrechnung' (FORMAT xrechnung, OVERWRITE);
+
+SELECT number, buyer_reference, buyer.name AS buyer, totals.payable, payment.means_code, payment.accounts[1].iban, status
+FROM read_invoice('xrechnung/0090012345.xml');
+```
+
+Or keep them in the table and pass `allow_lossy true` to the `COPY`, which leaves them out of the file. The file passes
+the KoSIT validator (XRechnung 3.0.2; `make oracle` checks it) and reads back with the IDoc's values. For CII (`syntax 'cii'`), clear the
+lines' `purchase_order_reference` as well: CII has the PO line but not the PO number per line.
+
+### What a round trip keeps
+
+Read an IDoc and write it again with the same mapping, and every field both directions know comes back
+(`invoic02_field_contract()`, direction `both`), compared by value (`68.000` is `68`). Six things do not, by design:
+- **POSEX** is written 1, 2, …: `000010` comes back as `1`.
+- **The net term** E1EDK18 `002` (SD billing) is written as `003` (the invoice inbound's); the days are the same.
+- **The due date** E1EDK03 028 is written as the baseline date 024 plus the net days; the date is the same.
+- **A tax code without an `in` or `both` row** (`A1` read as category `S` assumed from the rate) is written empty.
+- **A line without a price** (VPREI) is read with the net amount as its price, and written back with VPREI.
+- **An SD seller has no PARTN** (RS carries LIFNR, which is only read); the writer puts your `vendor` row's number in
+  PARTN, as the invoice inbound expects.
+
+Writing an invoice as an IDoc and reading it back keeps every IDoc field as well (`invoice_to_invoic02_fields` of
+both are equal), but for the price above. In the invoice, a 0 % VAT category whose tax code your mapping leaves empty
+comes back NULL with `mapping.missing`: give it an `in` or `both` `tax_code` row.

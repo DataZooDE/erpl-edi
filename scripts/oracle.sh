@@ -15,6 +15,9 @@
 #      test/data/edi_oracle_mutants must be rejected, or the checks prove nothing.
 #   6. KSeF (ADR 0009): the FA(3) samples written back, example 10 and the core writer tests' files go to xmllint
 #      against the official FA(3) schema (scripts/oracle_ksef.sh).
+#   7. SAP billing IDoc -> XRechnung (ADR 0011): the synthetic German SD billing INVOIC02 read with
+#      invoic02_to_invoice, completed from master data as guide 04 section 6 shows, written as XRechnung; KoSIT checks
+#      it. Needs an erpl_idoc with R1/R2 (skipped without one).
 # Plain UBL has no official validator outside XRechnung and Peppol; it is checked against the XSD when written.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -187,6 +190,54 @@ x12=("$RUN"/x12/*.x12 build/example-out/x12/*.x12 test/data/edi_golden/*.x12 "$R
 edi_check "stupidedi (004010 810)" OK stupidedi "${x12[@]}"
 edi_check "smooks mutants" FAIL smooks d96a test/data/edi_oracle_mutants/edifact_*
 edi_check "stupidedi mutants" FAIL stupidedi test/data/edi_oracle_mutants/x12_*
+
+# ---- SAP billing IDoc -> XRechnung (ADR 0011, Tests 2 b) ----
+# The story of guide 04 section 6 on the synthetic German SD billing sample: invoic02_to_invoice with the SD mapping,
+# the terms INVOIC02 does not carry from master data, check_invoice [], COPY (FORMAT xrechnung), KoSIT.
+# test/sql/invoic02_xrechnung.test reads the same file back against samples/synthetic/HAND-READ.md. The reverse needs
+# erpl_idoc with R1/R2 (no community release yet): a local build in ERPL_EDI_IDOC_R1_EXT_DIR or build/erpl_idoc_local;
+# without one the step is skipped, and fails with ERPL_EDI_REQUIRE_IDOC=1.
+IDOC_R1_DIR=${ERPL_EDI_IDOC_R1_EXT_DIR:-}
+[ -z "$IDOC_R1_DIR" ] && [ -d build/erpl_idoc_local ] && IDOC_R1_DIR=build/erpl_idoc_local
+if [ -n "$IDOC_R1_DIR" ]; then
+	mkdir -p "$RUN/idoc-xrechnung"
+	"$DUCKDB" -unsigned -no-agent -c "
+LOAD '$EXT';
+SET extension_directory = '$IDOC_R1_DIR';
+LOAD erpl_idoc;
+CREATE TABLE sd_billing_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR, note VARCHAR);
+INSERT INTO sd_billing_map VALUES
+  ('tax_code', 'S/19', 'A1', 'in', 'output tax, 19 %'),
+  ('tax_code', 'S/7', 'A2', 'in', 'output tax, 7 %'),
+  ('payment_means', '*', '58', NULL, 'SEPA credit transfer to the accounts in E1EDK28');
+CREATE TABLE customers (kunnr VARCHAR, leitweg_id VARCHAR, einvoice_mail VARCHAR);
+INSERT INTO customers VALUES ('0000200100', '04011000-12345-03', 'eingangsrechnungen@stadtwerke.example');
+CREATE TABLE billing AS
+SELECT i.* REPLACE (
+         c.leitweg_id AS buyer_reference,
+         struct_update(i.buyer, electronic_address := {'scheme': 'EM', 'id': c.einvoice_mail}) AS buyer,
+         struct_update(i.seller, electronic_address := {'scheme': 'EM', 'id': 'rechnung@pumpenwerk.example'},
+                       contact := {'name': 'Debitorenbuchhaltung', 'phone': i.seller.contact.phone,
+                                   'email': 'rechnung@pumpenwerk.example'}) AS seller,
+         NULL AS envelope,
+         list_transform(i.lines, lambda l: struct_update(l, despatch_advice_reference := NULL)) AS lines)
+FROM invoic02_to_invoice('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
+                         'test/data/committed/idoc/invoic02.dict.csv', mapping := 'sd_billing_map') i
+LEFT JOIN customers c ON c.kunnr = list_filter(i.buyer.ids, lambda x: x.scheme IS NULL)[1].id;
+SELECT CASE WHEN count(*) = 1 AND bool_and(len(check_invoice(b, 'xrechnung')) = 0) THEN 'ok'
+            ELSE error('the SAP billing IDoc is not complete for XRechnung') END FROM billing b;
+COPY (FROM billing) TO '$RUN/idoc-xrechnung' (FORMAT xrechnung);
+" >/dev/null
+	idoc_xr=("$RUN"/idoc-xrechnung/*.xml)
+	[ ${#idoc_xr[@]} -eq 1 ] || { echo "idoc-xrechnung: expected 1 file, got ${#idoc_xr[@]}"; failed=1; }
+	echo "SAP billing IDoc -> XRechnung (${idoc_xr[*]}):"
+	kosit xrechnung "$RUN/report-idoc-xrechnung" "${idoc_xr[@]}"
+elif [ -n "${ERPL_EDI_REQUIRE_IDOC:-}" ]; then
+	echo "idoc-xrechnung: FAIL no erpl_idoc with R1/R2 (ERPL_EDI_IDOC_R1_EXT_DIR, build/erpl_idoc_local)"
+	failed=1
+else
+	echo "idoc-xrechnung: SKIP no erpl_idoc with R1/R2 (ERPL_EDI_IDOC_R1_EXT_DIR, build/erpl_idoc_local)"
+fi
 
 # ---- KSeF FA(3) ----
 EXT="$EXT" DUCKDB="$DUCKDB" scripts/oracle_ksef.sh build || failed=1

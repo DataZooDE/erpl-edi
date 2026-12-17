@@ -1,0 +1,200 @@
+# name: test/sql/invoic02_xrechnung.test
+# description: ADR 0011 Tests 2 (b), order of work step 8: SAP billing IDoc -> invoic02_to_invoice -> COPY (FORMAT
+#   xrechnung), on the synthetic German SD billing sample (decision 14), as guide 04 section 6 tells it.
+#   - Read with an SD mapping that knows the output tax codes and the payment means.
+#   - check_invoice names what INVOIC02 does not have and XRechnung needs (ADR "What is lossy": BT-10, BT-34/49,
+#     BT-41..43, BT-81), and what XRechnung cannot hold (the IDoc control record, the per-line delivery note).
+#   - The user completes it in SQL from master data; check_invoice gives []; the COPY writes the file.
+#   - read_invoice over the written file gives the IDoc's values, every one from samples/synthetic/HAND-READ.md and
+#     README.md, and the values the user added. make oracle (scripts/oracle.sh) writes the same file and KoSIT
+#     validates it.
+#   Needs an erpl_idoc with R1/R2 (ERPL_EDI_IDOC_R1_EXT_DIR, make/edi.mk).
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+require-env ERPL_EDI_IDOC_R1_EXT_DIR
+
+statement ok
+SET extension_directory = '{ERPL_EDI_IDOC_R1_EXT_DIR}';
+
+statement ok
+LOAD erpl_idoc;
+
+# the SD sender's mapping: what its output tax codes mean (A1 19 %, A2 7 %, samples/synthetic/README.md), and how the
+# customer is paid: SEPA credit transfer (58) to the accounts of E1EDK28
+statement ok
+CREATE TABLE sd_billing_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR, note VARCHAR);
+
+statement ok
+INSERT INTO sd_billing_map VALUES
+  ('tax_code', 'S/19', 'A1', 'in', 'output tax, 19 %'),
+  ('tax_code', 'S/7', 'A2', 'in', 'output tax, 7 %'),
+  ('payment_means', '*', '58', NULL, 'SEPA credit transfer to the accounts in E1EDK28');
+
+statement ok
+CREATE TABLE idoc AS
+FROM invoic02_to_invoice('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
+                         'test/data/committed/idoc/invoic02.dict.csv', mapping := 'sd_billing_map');
+
+# with the tax_code rows the categories are known, nothing is assumed
+query TI
+SELECT status, len(list_filter(warnings, lambda w: w.rule = 'map.assumed' AND w.location LIKE '%MWSKZ')) FROM idoc;
+----
+ok	0
+
+# ---- what XRechnung needs and INVOIC02 does not carry, and what XRechnung cannot hold --------------------------
+query TTT
+SELECT p.severity, p.rule, p.location FROM idoc i, unnest(check_invoice(i, 'xrechnung')) AS t(p) ORDER BY ALL;
+----
+error	write.missing	buyer.electronic_address
+error	write.missing	buyer_reference
+error	write.missing	seller.contact.email
+error	write.missing	seller.contact.name
+error	write.missing	seller.electronic_address
+
+# without the payment_means row, BT-81 is missing too (BR-DE-1)
+query TT
+SELECT DISTINCT p.rule, p.location
+FROM invoic02_to_invoice('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
+                         'test/data/committed/idoc/invoic02.dict.csv', mapping := '(FROM sd_billing_map WHERE kind <> ''payment_means'')') i,
+     unnest(check_invoice(i, 'xrechnung')) AS t(p)
+WHERE p.location LIKE 'payment%';
+----
+write.missing	payment.means_code
+
+# ---- the user's fix in SQL --------------------------------------------------------------------------------------
+# master data the IDoc does not carry: the customer's Leitweg-ID (KoSIT's sample buyer reference) and e-invoice
+# address, by the customer number (the RE PARTN, an id without a scheme); our own billing contact
+statement ok
+CREATE TABLE customers (kunnr VARCHAR, leitweg_id VARCHAR, einvoice_mail VARCHAR);
+
+statement ok
+INSERT INTO customers VALUES ('0000200100', '04011000-12345-03', 'eingangsrechnungen@stadtwerke.example');
+
+statement ok
+CREATE TABLE completed AS
+SELECT i.* REPLACE (
+         c.leitweg_id AS buyer_reference,
+         struct_update(i.buyer, electronic_address := {'scheme': 'EM', 'id': c.einvoice_mail}) AS buyer,
+         struct_update(i.seller, electronic_address := {'scheme': 'EM', 'id': 'rechnung@pumpenwerk.example'},
+                       contact := {'name': 'Debitorenbuchhaltung', 'phone': i.seller.contact.phone,
+                                   'email': 'rechnung@pumpenwerk.example'}) AS seller)
+FROM idoc i
+LEFT JOIN customers c ON c.kunnr = list_filter(i.buyer.ids, lambda x: x.scheme IS NULL)[1].id;
+
+# complete, check_invoice names what XRechnung cannot hold
+query TTT
+SELECT p.severity, p.rule, p.location FROM completed i, unnest(check_invoice(i, 'xrechnung')) AS t(p) ORDER BY ALL;
+----
+error	write.not_carried	envelope
+error	write.not_carried	lines[1].despatch_advice_reference
+error	write.not_carried	lines[2].despatch_advice_reference
+
+# - the control record (envelope) is SAP's transport data, not the invoice's;
+# - the delivery note per line: XRechnung has it once per invoice (BT-16), which E1EDK02 012 already fills
+statement ok
+CREATE TABLE billing AS
+SELECT * REPLACE (NULL AS envelope,
+                  list_transform(lines, lambda l: struct_update(l, despatch_advice_reference := NULL)) AS lines)
+FROM completed;
+
+query I
+SELECT len(check_invoice(b, 'xrechnung')) FROM billing b;
+----
+0
+
+statement ok
+COPY (FROM billing) TO '{TEST_DIR}/xrechnung' (FORMAT xrechnung, OVERWRITE);
+
+# ---- read back: the IDoc's values (HAND-READ.md, README.md) and the user's -----------------------------------------
+statement ok
+CREATE TABLE back AS FROM read_invoice('{TEST_DIR}/xrechnung/0090012345.xml');
+
+query TTT
+SELECT format, syntax, status FROM back;
+----
+xrechnung	ubl	ok
+
+# number E1EDK01 BELNR = E1EDK02 009 (0090012345), issue date E1EDK03 012 (20261215), BSART INVO = 380, CURCY EUR,
+# due date E1EDK03 028 (20270114)
+query TTTTT
+SELECT number, issue_date, type_code, currency, due_date FROM back;
+----
+0090012345	2026-12-15	380	EUR	2027-01-14
+
+# E1EDK02 001 (PO-4711-2026), 002 (0000123456), 012 (0080012345); E1EDK03 001 (20261210); the user's Leitweg-ID
+query TTTTT
+SELECT purchase_order_reference, sales_order_reference, despatch_advice_reference, delivery.date, buyer_reference FROM back;
+----
+PO-4711-2026	0000123456	0080012345	2026-12-10	04011000-12345-03
+
+# the seller: RS (segnum 2), VAT id EIGENUINR (DE123456789), LIFNR 0000470815 as an id; the user's contact and address
+query TTTTTTTT
+SELECT seller.name, seller.address.lines, seller.address.city, seller.address.postcode, seller.address.country,
+       seller.address.subdivision, seller.vat_id, seller.ids FROM back;
+----
+Muster Pumpenwerk GmbH	[Industriestrasse 12]	Stuttgart	70565	DE	08	DE123456789	[{'scheme': NULL, 'id': 0000470815}]
+
+query TTTT
+SELECT seller.contact.name, seller.contact.phone, seller.contact.email, seller.electronic_address FROM back;
+----
+Debitorenbuchhaltung	0711 123456-0	rechnung@pumpenwerk.example	{'scheme': EM, 'id': rechnung@pumpenwerk.example}
+
+# the buyer: RE (segnum 4), VAT id KUNDEUINR (DE987654321), PARTN 0000200100 as an id; the user's address
+query TTTTTTTTT
+SELECT buyer.name, buyer.address.lines, buyer.address.city, buyer.address.postcode, buyer.address.country,
+       buyer.address.subdivision, buyer.vat_id, buyer.ids, buyer.electronic_address FROM back;
+----
+Beispiel Stadtwerke AG	[Am Hafen 5]	Hamburg	20457	DE	02	DE987654321	[{'scheme': NULL, 'id': 0000200100}]	{'scheme': EM, 'id': eingangsrechnungen@stadtwerke.example}
+
+# the deliver-to party: WE (segnum 5)
+query TTTTT
+SELECT delivery.party.name, delivery.party.address.lines, delivery.party.address.city, delivery.party.address.postcode,
+       delivery.party.address.country FROM back;
+----
+Beispiel Stadtwerke AG Werk Nord	[Kaistrasse 9]	Kiel	24103	DE
+
+# payment: the user's 58, E1EDK28 (segnum 19) IBAN, BIC and holder, E1EDK18 001 (14 days, 2 %)
+query TTTTT
+SELECT payment.means_code, payment.accounts[1].iban, payment.accounts[1].bic, payment.accounts[1].name, payment.terms FROM back;
+----
+58	DE02120300000000202051	COBADEFFXXX	Muster Pumpenwerk GmbH	#SKONTO#TAGE=14#PROZENT=2.00#
+
+# the lines (README "Arithmetic"): POSEX, MENGE, the unit PCE as H87 (ADR decision 3: PCE reads back as H87), NETWR =
+# E1EDP26 003, VPREI per PEINH, A1 = S 19 %, A2 = S 7 % (the user's tax_code rows)
+query TTTTTTTT
+SELECT l.id, l.quantity, l.unit, l.net_amount, l.price.net, l.price.base_quantity, l.vat.category, l.vat.rate
+FROM (SELECT unnest(lines) AS l FROM back) ORDER BY l.id;
+----
+000010	4.000000	H87	5000.0000	1250.0000000000	1.000000	S	19.0000
+000020	3.000000	H87	149.7000	49.9000000000	1.000000	S	7.0000
+
+# E1EDP19 002 (KTEXT, IDTNR), 003 (GTIN, scheme 0160), E1EDP02 001 (PO line ZEILE)
+query TTTTT
+SELECT l.id, l.item.name, l.item.seller_item_id, l.item.standard_id, l.purchase_order_line_reference
+FROM (SELECT unnest(lines) AS l FROM back) ORDER BY l.id;
+----
+000010	Kreiselpumpe KP-40	KP-40-STD	{'scheme': 0160, 'id': 04012345000016}	000010
+000020	Wartungshandbuch Pumpen	HB-PUMP-DE	{'scheme': 0160, 'id': 04012345000023}	000020
+
+# VAT breakdown (E1EDK04, segnums 15 and 16; taxable from the lines)
+query TTTT
+SELECT v.category, v.rate, v.taxable, v.tax FROM (SELECT unnest(vat_breakdown) AS v FROM back) ORDER BY v.rate DESC;
+----
+S	19.0000	5000.0000	950.0000
+S	7.0000	149.7000	10.4800
+
+# totals (E1EDS01 010, 005, 011; the lines' sum)
+query TTTTT
+SELECT totals.line_net, totals.tax_exclusive, totals.tax, totals.tax_inclusive, totals.payable FROM back;
+----
+5149.7000	5149.7000	960.4800	6110.1800	6110.1800
+
+# nothing else: the file reads back without a warning
+query I
+SELECT len(warnings) FROM back;
+----
+0

@@ -1,0 +1,516 @@
+# name: test/sql/invoic02_roundtrip.test
+# description: ADR 0011 "Round trip, defined" and Tests 3: INVOIC02 round trips in both directions.
+#   - IDoc -> class -> IDoc: C(invoice_to_invoic02(invoic02_to_invoice(X))) = C(X), over the ADR's domain: the
+#     derived samples (the frozen records of every committed e-invoice that encodes) and the synthetic German SD
+#     sample. C is the canonical form of the ADR (below). Every difference is one of the named exceptions, asserted
+#     by name with its reason and with the values that show it.
+#   - class -> IDoc -> class: invoice_to_invoic02_fields(invoic02_to_invoice(invoice_to_invoic02(I))) =
+#     invoice_to_invoic02_fields(I) on (document, segnam, qualifier, seg_index, parent_index, field_name, value), for
+#     every committed e-invoice that encodes.
+#   - blueseer is outside the domain: the forward rejects it, with the codes asserted here.
+#   A round trip compares the input with the output. The values in the exception tables come from the input files
+#   (samples/synthetic/HAND-READ.md for the synthetic sample) and from the ADR's rules (Q5: POSEX 1..n).
+#   Needs an erpl_idoc with R1/R2 (ERPL_EDI_IDOC_R1_EXT_DIR, make/edi.mk).
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+require-env ERPL_EDI_IDOC_R1_EXT_DIR
+
+statement ok
+SET extension_directory = '{ERPL_EDI_IDOC_R1_EXT_DIR}';
+
+statement ok
+LOAD erpl_idoc;
+
+statement ok
+SET VARIABLE dict = 'test/data/committed/idoc/invoic02.dict.csv';
+
+statement ok
+SET VARIABLE struct = 'test/data/committed/idoc/invoic02.structure.csv';
+
+# ================================================================================================================
+# The mappings. A round trip reads and writes with the same mapping.
+# ================================================================================================================
+# rt_map: the mapping the derived samples were frozen with (test/data/golden/invoic02_records/mapping.csv over the
+# shipped rows, as scripts/freeze_invoic02_golden.sh builds it), with two changes a round trip needs:
+#   - the vendor rows are two-way ('both'). A forward-only vendor row cannot turn a PARTN back into the seller's
+#     identifier, so the writer falls back to the '*' vendor 0000199999 (asserted below);
+#   - not_carried 'reader_warning' is 'accept'. The reverse warns where the forward lost something it was told to
+#     accept: a 0 % line whose tax code the mapping leaves empty (mapping.missing: the rate does not tell E from Z),
+#     and lines that do not add up to E1EDS01 because the allowances were accepted as lost (map.totals). With
+#     'reject' the forward refuses those invoices (asserted below).
+statement ok
+CREATE TABLE overlay AS
+SELECT kind, source, coalesce(target, '') AS target, note, CASE WHEN kind = 'vendor' AND source <> '*' THEN 'both' END AS direction
+FROM read_csv('test/data/golden/invoic02_records/mapping.csv', all_varchar := true, header := true)
+UNION ALL SELECT 'not_carried', 'reader_warning', 'accept', 'round trip: the reverse warns about what the forward accepted', NULL;
+
+statement ok
+CREATE TABLE rt_map AS
+SELECT d.kind, d.source, d.target, d.direction, d.note FROM invoic02_default_mapping() d
+WHERE NOT EXISTS (SELECT 1 FROM overlay o WHERE o.kind = d.kind AND o.source = d.source)
+UNION ALL BY NAME SELECT * FROM overlay;
+
+# sd_map: an SD sender's mapping for the synthetic sample (samples/synthetic/README.md). The forward needs a vendor
+# number, the customer and the PO rule; the reverse reads the vendor and customer rows back.
+#   - vendor: the seller (VAT id DE123456789) is vendor 0000470815 at the customer, the RS LIFNR of the sample;
+#   - buyer_partner: the bill-to party 0000200100 (RE PARTN) is written as itself;
+#   - po_number: the customer's PO numbers pass through.
+# No tax_code rows: A1 and A2 are read with category S assumed from the rate, and written with the shipped
+# ('tax_code', '*', '') row as an empty MWSKZ (exception 4).
+statement ok
+CREATE TABLE sd_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR, note VARCHAR);
+
+statement ok
+INSERT INTO sd_map VALUES
+  ('vendor', 'VAT:DE123456789', '0000470815', 'both', 'we are vendor 0000470815 at this customer'),
+  ('buyer_partner', 'ID:0000200100', '0000200100', 'both', 'the bill-to party'),
+  ('po_number', '*|*', '*', 'both', 'customer PO numbers pass through');
+
+# sd_tax_map: the same, with the two output tax codes as two-way rows
+statement ok
+CREATE TABLE sd_tax_map AS
+FROM sd_map UNION ALL SELECT * FROM (VALUES ('tax_code', 'S/19', 'A1', 'both', 'output tax 19 %'),
+                                            ('tax_code', 'S/7', 'A2', 'both', 'output tax 7 %')) t(kind, source, target, direction, note);
+
+# ================================================================================================================
+# IDoc -> class -> IDoc
+# ================================================================================================================
+# X: the derived samples (frozen records) and the synthetic sample
+statement ok
+CREATE TABLE drec AS
+SELECT CAST(document_key AS BIGINT) AS document_key, filename, CAST(record_index AS BIGINT) AS record_index, record_type,
+       CAST(raw_record AS BLOB) AS raw_record
+FROM read_csv('test/data/golden/invoic02_records/*.records.csv', all_varchar := true, header := true);
+
+statement ok
+CREATE TABLE srec AS
+SELECT * FROM sap_idoc_read_raw('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc', filename := true);
+
+# the reverse, then the forward with the same mapping
+statement ok
+CREATE TABLE dinv AS FROM invoic02_to_invoice('drec', getvariable('dict'), mapping := 'rt_map');
+
+statement ok
+CREATE TABLE sinv AS FROM invoic02_to_invoice('srec', getvariable('dict'), mapping := 'sd_map');
+
+statement ok
+CREATE TABLE stinv AS FROM invoic02_to_invoice('srec', getvariable('dict'), mapping := 'sd_tax_map');
+
+# every input is in the domain: the forward rejects none of them
+query I
+SELECT count(*) FROM invoice_to_invoic02_rejections('dinv', getvariable('dict'), mapping := 'rt_map');
+----
+0
+
+query I
+SELECT count(*) FROM invoice_to_invoic02_rejections('sinv', getvariable('dict'), mapping := 'sd_map')
+UNION ALL BY NAME SELECT count(*) FROM invoice_to_invoic02_rejections('stinv', getvariable('dict'), mapping := 'sd_tax_map');
+----
+0
+0
+
+statement ok
+CREATE TABLE dy AS FROM invoice_to_invoic02('dinv', getvariable('dict'), getvariable('struct'), mapping := 'rt_map');
+
+statement ok
+CREATE TABLE sy AS FROM invoice_to_invoic02('sinv', getvariable('dict'), getvariable('struct'), mapping := 'sd_map');
+
+statement ok
+CREATE TABLE sty AS FROM invoice_to_invoic02('stinv', getvariable('dict'), getvariable('struct'), mapping := 'sd_tax_map');
+
+# the fields of X and Y, read with the same mapping, one table for the three runs
+statement ok
+CREATE TABLE fx AS
+SELECT 'derived' AS run, 'x' AS side, * FROM invoic02_to_invoice_fields('drec', getvariable('dict'), mapping := 'rt_map')
+UNION ALL BY NAME SELECT 'derived' AS run, 'y' AS side, * FROM invoic02_to_invoice_fields('dy', getvariable('dict'), mapping := 'rt_map')
+UNION ALL BY NAME SELECT 'sd' AS run, 'x' AS side, * FROM invoic02_to_invoice_fields('srec', getvariable('dict'), mapping := 'sd_map')
+UNION ALL BY NAME SELECT 'sd' AS run, 'y' AS side, * FROM invoic02_to_invoice_fields('sy', getvariable('dict'), mapping := 'sd_map')
+UNION ALL BY NAME SELECT 'sd_tax' AS run, 'x' AS side, * FROM invoic02_to_invoice_fields('srec', getvariable('dict'), mapping := 'sd_tax_map')
+UNION ALL BY NAME SELECT 'sd_tax' AS run, 'y' AS side, * FROM invoic02_to_invoice_fields('sty', getvariable('dict'), mapping := 'sd_tax_map');
+
+# ---- the canonical form C (ADR 0011 "Round trip, defined") ----------------------------------------------------
+# A row of C is (document, path, contract row, value), over the contract rows with direction 'both':
+#   - document: the file and the IDoc's place in it;
+#   - path: segment type, qualifier and occurrence among its siblings of that type and qualifier, under its parent's
+#     path ("E1EDP01 #2 / E1EDP26+003 #1");
+#   - the value the reverse takes, after its precedence and de-duplication. A term the invoice has once (the number,
+#     a line's net amount, a party's name) is keyed by its owner (the header, or the line's E1EDP01) and its target,
+#     and only the record the reverse takes it from counts: E1EDK02 009 BELNR before E1EDK01 BELNR, E1EDK03 012
+#     before E1EDK02 009 DATUM, E1EDP26 003 before NETWR. So an item written with P26 003 and NETWR equals one
+#     with P26 003 alone, and a repeated equal record collapses. Lists (VAT rows, discount terms, qualifiers) keep
+#     their record path, so swapped lines differ;
+#   - compared by rule: decimals by value (68.000 = 68, 12- = -12; E1EDK18 TAGE and PRZNT are numbers too), dates
+#     as dates (00000000 is absent), text right-trimmed. A field the reverse does not take (not carried, not VAT,
+#     a repeat) has no target and is not in C.
+statement ok
+CREATE TABLE crec AS
+SELECT run, side, filename, document_key, dense_rank() OVER (PARTITION BY run, side, filename ORDER BY document_key) AS doc,
+       segnum, any_value(psgnum) AS psgnum, any_value(segnam) AS segnam, any_value(qualifier) AS qualifier,
+       any_value(source) FILTER (WHERE target = 'derived:qualifier') AS concept
+FROM fx WHERE segnum IS NOT NULL GROUP BY run, side, filename, document_key, segnum;
+
+statement ok
+CREATE TABLE cstep AS
+SELECT *, segnam || coalesce('+' || qualifier, '') || ' #'
+          || row_number() OVER (PARTITION BY run, side, filename, doc, coalesce(psgnum, 0), segnam, qualifier ORDER BY segnum) AS step
+FROM crec;
+
+statement ok
+CREATE TABLE cpath AS
+SELECT c.*, CASE WHEN p.segnum IS NULL THEN c.step ELSE p.step || ' / ' || c.step END AS path,
+       CASE WHEN c.segnam = 'E1EDP01' THEN c.step WHEN p.segnam = 'E1EDP01' THEN p.step ELSE 'header' END AS owner
+FROM cstep c LEFT JOIN cstep p ON p.run = c.run AND p.side = c.side AND p.filename = c.filename
+                              AND p.document_key = c.document_key AND p.segnum = c.psgnum;
+
+statement ok
+CREATE TABLE cf AS
+SELECT p.run, p.side, p.filename, p.doc, p.owner, p.path, f.segnam, f.field_name, f.target,
+       CASE WHEN ct.rule = 'decimal' OR f.field_name IN ('TAGE', 'PRZNT')
+            THEN CAST(CASE WHEN f.value LIKE '%-' THEN -CAST(rtrim(f.value, '-') AS DECIMAL(38, 10))
+                           ELSE CAST(f.value AS DECIMAL(38, 10)) END AS VARCHAR)
+            WHEN ct.rule = 'date' THEN CAST(CAST(TRY_STRPTIME(f.value, '%Y%m%d') AS DATE) AS VARCHAR)
+            ELSE rtrim(f.value) END AS v,
+       CASE WHEN (f.segnam, f.field_name) IN (('E1EDK01', 'BELNR'), ('E1EDK02', 'DATUM'), ('E1EDP01', 'NETWR')) THEN 1 ELSE 0 END AS prio,
+       f.target NOT IN ('derived:qualifier', 'payment.terms') AND f.target NOT LIKE 'vat_breakdown[]%' AS single
+FROM fx f
+JOIN cpath p ON p.run = f.run AND p.side = f.side AND p.filename = f.filename AND p.document_key = f.document_key AND p.segnum = f.segnum
+JOIN (FROM invoic02_field_contract() WHERE direction = 'both') ct
+  ON ct.segnam = f.segnam AND ct.field_name = f.field_name AND ct.qualifier_source IS NOT DISTINCT FROM p.concept
+WHERE f.target IS NOT NULL;
+
+statement ok
+CREATE TABLE canon AS
+SELECT DISTINCT run, side, filename, doc, owner || ' ' || target AS k, v
+FROM (SELECT *, min(prio) OVER (PARTITION BY run, side, filename, doc, owner, target) AS best FROM cf WHERE single)
+WHERE prio = best AND v IS NOT NULL
+UNION ALL
+SELECT run, side, filename, doc, path || ' ' || field_name, v FROM cf WHERE NOT single AND v IS NOT NULL;
+
+# the differences: a row of C(X) that C(Y) does not have (x set), or the other way round (y set)
+statement ok
+CREATE TABLE cdiff AS
+SELECT coalesce(x.run, y.run) AS run, coalesce(x.filename, y.filename) AS filename, coalesce(x.k, y.k) AS k, x.v AS x, y.v AS y
+FROM (FROM canon WHERE side = 'x') x
+FULL JOIN (FROM canon WHERE side = 'y') y ON x.run = y.run AND x.filename = y.filename AND x.doc = y.doc AND x.k = y.k AND x.v = y.v
+WHERE x.k IS NULL OR y.k IS NULL;
+
+# ---- the comparison is not vacuous --------------------------------------------------------------------------------
+# every derived sample (46) and the synthetic one, on both sides, with the whole invoice in C
+query TTII
+SELECT run, side, count(DISTINCT filename), count(*) > CASE WHEN run = 'derived' THEN 3000 ELSE 70 END FROM canon GROUP BY run, side ORDER BY ALL;
+----
+derived	x	46	true
+derived	y	46	true
+sd	x	1	true
+sd	y	1	true
+sd_tax	x	1	true
+sd_tax	y	1	true
+
+# C names every part of an invoice: header, parties, items, VAT, terms and totals. The records of HAND-READ.md that
+# are only read ('in': E1EDK02 002 and 012, E1EDK03 001, 026 and 028, the AG and WE, E1EDK28) are not in C
+query T
+SELECT string_agg(DISTINCT p, ', ' ORDER BY p) FROM (SELECT split_part(k, ' ', 1) AS p FROM canon WHERE run = 'sd' AND side = 'x');
+----
+E1EDK02+001, E1EDK02+009, E1EDK03+012, E1EDK03+024, E1EDK04, E1EDK18+001, E1EDK18+002, E1EDKA1+RE, E1EDKA1+RS, E1EDP01, E1EDS01+005, E1EDS01+010, E1EDS01+011, header
+
+# ---- every difference is a named exception ---------------------------------------------------------------------------
+statement ok
+CREATE TABLE cexc AS
+SELECT *, CASE
+  -- 1. POSEX, numbered 1..n by the forward (Q5)
+  WHEN k LIKE 'E1EDP01 #% lines[].id' THEN '1 posex'
+  -- 2. the E1EDK18 net term: 002 with PRZNT 0 comes back as 003 (the days and percentages are equal)
+  WHEN regexp_full_match(k, 'E1EDK18\+00[23] #1 QUALF') AND (x = '002' OR y = '003') THEN '2 net_term'
+  -- 4. MWSKZ: a tax code without a two-way tax_code row comes back empty
+  WHEN (k LIKE 'E1EDK04 #% MWSKZ' OR k LIKE 'E1EDP01 #% lines[].vat.category') AND y IS NULL THEN '4 mwskz'
+  -- 5. (not in the ADR) VPREI: a line without a price is read with price.net = its net amount (ADR mapping table,
+  --    E1EDP01 VPREI rule), which the forward writes as VPREI
+  WHEN k LIKE 'E1EDP01 #% lines[].price.net' AND x IS NULL THEN '5 vprei'
+  -- 6. (not in the ADR) the SD seller has no PARTN: RS carries LIFNR (read only), the forward writes the vendor
+  --    number in PARTN, as the invoice inbound reads it
+  WHEN k = 'header seller.ids' AND x IS NULL THEN '6 rs_partn'
+END AS exception
+FROM cdiff;
+
+query I
+SELECT count(*) FROM cexc WHERE exception IS NULL;
+----
+0
+
+# derived samples: only exception 5. The forward wrote these records itself, so POSEX is 1..n, E1EDK18 003 and
+# MWSKZ empty already. The KSeF FA(3) templates have lines without a unit price: NETWR 18 and 25.6, no VPREI.
+query TTTT
+SELECT exception, filename, k, y FROM cexc WHERE run = 'derived' ORDER BY ALL;
+----
+5 vprei	test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-attachment.xml	E1EDP01 #1 lines[].price.net	18.0000000000
+5 vprei	test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-attachment.xml	E1EDP01 #2 lines[].price.net	25.6000000000
+5 vprei	test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-custom-Subject2.xml	E1EDP01 #1 lines[].price.net	18.0000000000
+5 vprei	test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-custom-Subject2.xml	E1EDP01 #2 lines[].price.net	25.6000000000
+
+# exception 5: the VPREI written is the line's NETWR in X, and X has no VPREI for the line
+query I
+SELECT count(*) FROM cexc e
+WHERE e.exception = '5 vprei'
+  AND e.y = (SELECT c.v FROM canon c WHERE c.run = e.run AND c.side = 'x' AND c.filename = e.filename
+                                     AND c.k = split_part(e.k, ' lines', 1) || ' lines[].net_amount')
+  AND NOT EXISTS (SELECT 1 FROM fx f JOIN cpath p USING (run, side, filename, document_key, segnum)
+                  WHERE f.run = e.run AND f.side = 'x' AND f.filename = e.filename AND f.field_name = 'VPREI'
+                    AND p.step = split_part(e.k, ' lines', 1));
+----
+4
+
+# the synthetic sample: exceptions 1, 2, 4 and 6, with the values of samples/synthetic/HAND-READ.md
+query TTTT
+SELECT exception, k, x, y FROM cexc WHERE run = 'sd' ORDER BY ALL;
+----
+1 posex	E1EDP01 #1 lines[].id	000010	NULL
+1 posex	E1EDP01 #1 lines[].id	NULL	1
+1 posex	E1EDP01 #2 lines[].id	000020	NULL
+1 posex	E1EDP01 #2 lines[].id	NULL	2
+2 net_term	E1EDK18+002 #1 QUALF	002	NULL
+2 net_term	E1EDK18+003 #1 QUALF	NULL	003
+4 mwskz	E1EDK04 #1 MWSKZ	A1	NULL
+4 mwskz	E1EDK04 #2 MWSKZ	A2	NULL
+4 mwskz	E1EDP01 #1 lines[].vat.category	A1	NULL
+4 mwskz	E1EDP01 #2 lines[].vat.category	A2	NULL
+6 rs_partn	header seller.ids	NULL	0000470815
+
+# exception 2: the net term's days are equal (30, HAND-READ segnum 18), and so is the discount term (14 days, 2 %)
+query TTT
+SELECT side, k, v FROM canon WHERE run = 'sd' AND (k LIKE 'E1EDK18%' OR k = 'header derived:net_days') AND k NOT LIKE '%QUALF' ORDER BY k, side;
+----
+x	E1EDK18+001 #1 PRZNT	2.0000000000
+y	E1EDK18+001 #1 PRZNT	2.0000000000
+x	E1EDK18+001 #1 TAGE	14.0000000000
+y	E1EDK18+001 #1 TAGE	14.0000000000
+x	header derived:net_days	30.0000000000
+y	header derived:net_days	30.0000000000
+
+# exception 6: X's seller is the RS with LIFNR 0000470815 and a blank PARTN (HAND-READ segnum 2); Y writes the vendor
+# number in PARTN and no LIFNR
+query TTTT
+SELECT side, field_name, value, target FROM fx WHERE run = 'sd' AND segnam = 'E1EDKA1' AND qualifier = 'RS' AND field_name IN ('PARTN', 'LIFNR') ORDER BY ALL;
+----
+x	LIFNR	0000470815	seller.ids
+y	PARTN	0000470815	seller.ids
+
+# with two-way tax_code rows, exception 4 is gone: A1 and A2 come back
+query TT
+SELECT DISTINCT exception, x FROM cexc WHERE run = 'sd_tax' ORDER BY ALL;
+----
+1 posex	000010
+1 posex	000020
+1 posex	NULL
+2 net_term	002
+2 net_term	NULL
+6 rs_partn	NULL
+
+query TT
+SELECT k, v FROM canon WHERE run = 'sd_tax' AND side = 'y' AND (k LIKE '%MWSKZ' OR k LIKE '%vat.category') ORDER BY k;
+----
+E1EDK04 #1 MWSKZ	A1
+E1EDK04 #2 MWSKZ	A2
+E1EDP01 #1 lines[].vat.category	A1
+E1EDP01 #2 lines[].vat.category	A2
+
+# exception 3: E1EDK03 028 (2027-01-14, HAND-READ segnum 14) is not written. The forward writes 024 and the net days
+# (E1EDK18 003 TAGE 30), and the due date read back is the same day
+query TTT
+SELECT side, qualifier, value FROM fx WHERE run = 'sd' AND segnam = 'E1EDK03' AND field_name = 'DATUM' AND qualifier IN ('024', '028') ORDER BY ALL;
+----
+x	024	20261215
+x	028	20270114
+y	024	20261215
+
+query TT
+SELECT (SELECT due_date FROM sinv), (SELECT due_date FROM invoic02_to_invoice('sy', getvariable('dict'), mapping := 'sd_map'));
+----
+2027-01-14	2027-01-14
+
+# 028 is read only ('in'), so it is not in C: exception 3 shows no difference there
+query I
+SELECT count(*) FROM invoic02_field_contract() WHERE segnam = 'E1EDK03' AND qualifier_source = 'due_date' AND direction <> 'in';
+----
+0
+
+# ---- why rt_map differs from the freeze mapping -----------------------------------------------------------------
+# with the frozen vendor rows (forward only) the mapped vendors do not come back: the PARTN is read as an id without
+# a scheme, and the writer falls back to the '*' vendor
+statement ok
+CREATE TABLE freeze_map AS
+SELECT * EXCLUDE (direction) REPLACE (CASE WHEN kind = 'not_carried' AND source = 'reader_warning' THEN 'reject' ELSE target END AS target)
+FROM rt_map;
+
+statement ok
+CREATE TABLE dinv_f AS FROM invoic02_to_invoice('drec', getvariable('dict'), mapping := 'freeze_map');
+
+query TT
+SELECT DISTINCT p.value, (SELECT list(DISTINCT i.seller.ids) FROM dinv_f i WHERE i.filename = p.filename)
+FROM invoic02_to_invoice_fields('drec', getvariable('dict'), mapping := 'freeze_map') p
+WHERE p.segnam = 'E1EDKA1' AND p.qualifier = 'RS' AND p.field_name = 'PARTN' AND p.value = '0000100002';
+----
+0000100002	[[{'scheme': NULL, 'id': 0000100002}]]
+
+# and with not_carried 'reader_warning' = 'reject' the forward refuses the read-back invoices the reverse warned about:
+#   - mapping.missing: the files whose records have a 0 % tax (E1EDK04/E1EDP04 MSATZ 0) and, as rt_map writes it, no
+#     MWSKZ: the rate does not tell the category;
+#   - map.totals: the files whose item NETWRs do not add up to E1EDS01 010 (allowances the mapping accepted as lost).
+statement ok
+CREATE TABLE xin AS
+SELECT filename,
+       bool_or(segnam IN ('E1EDK04', 'E1EDP04') AND field_name = 'MSATZ' AND TRY_CAST(value AS DECIMAL(9, 3)) = 0) AS zero_rate,
+       sum(CASE WHEN segnam = 'E1EDP01' AND field_name = 'NETWR' THEN TRY_CAST(value AS DECIMAL(18, 4)) END)
+         IS DISTINCT FROM max(CASE WHEN segnam = 'E1EDS01' AND qualifier = '010' AND field_name = 'SUMME' THEN TRY_CAST(value AS DECIMAL(18, 4)) END) AS off
+FROM fx WHERE run = 'derived' AND side = 'x' GROUP BY filename;
+
+query I
+SELECT count(*) FROM fx WHERE run = 'derived' AND side = 'x' AND field_name = 'MWSKZ';
+----
+0
+
+statement ok
+CREATE TABLE xwarn AS
+SELECT 'mapping.missing' AS rule, filename FROM xin WHERE zero_rate UNION ALL SELECT 'map.totals', filename FROM xin WHERE off;
+
+query TI
+SELECT rule, count(*) FROM xwarn GROUP BY ALL ORDER BY ALL;
+----
+map.totals	5
+mapping.missing	10
+
+# the reverse warns about exactly those files, and about nothing else
+query TTT
+SELECT 'warned, not expected', * FROM (SELECT DISTINCT w.rule, filename FROM dinv_f, unnest(warnings) AS t(w) WHERE w.severity <> 'info'
+                                      EXCEPT FROM xwarn)
+UNION ALL
+SELECT 'expected, not warned', * FROM (FROM xwarn EXCEPT SELECT DISTINCT w.rule, filename FROM dinv_f, unnest(warnings) AS t(w));
+----
+
+query I
+SELECT count(*) FROM dinv_f, unnest(warnings) AS t(w) WHERE w.severity <> 'info' AND w.rule NOT IN ('map.totals', 'mapping.missing');
+----
+0
+
+query TTI
+SELECT r.code, r.kind || ':' || r.source, count(DISTINCT r.filename) = (SELECT count(*) FROM xin WHERE zero_rate OR off)
+FROM invoice_to_invoic02_rejections('dinv_f', getvariable('dict'), mapping := 'freeze_map') r
+GROUP BY ALL ORDER BY ALL;
+----
+invoice.not_carried	not_carried:reader_warning	true
+
+# ================================================================================================================
+# blueseer: outside the domain. The reverse reads it (invoic02_read.test); the forward rejects it.
+# ================================================================================================================
+# With guide 04's SD mapping (ZFHF is freight) and rows for the parties, the PO numbers and EA, only what INVOIC02
+# for the invoice inbound cannot take is left: the reverse's own warnings (map.totals of the excerpt,
+# map.not_carried for the Z segments, the freight) and the freight charge itself.
+# The ADR also expects tax_code: its TXJCD tax is not VAT, so the lines have no VAT category, but the shipped
+# ('tax_code', '*', '', 'out') row writes an empty MWSKZ for it, so no tax_code is missing.
+statement ok
+CREATE TABLE bs_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR, note VARCHAR);
+
+statement ok
+INSERT INTO bs_map VALUES
+  ('unit', 'H87', 'ST', 'in', 'our SD bills pieces as ST'),
+  ('partner_role', 'buyer', 'AG', 'in', 'the sold-to party is the buyer'),
+  ('partner_role', 'buyer_alt', 'RE', 'in', 'the bill-to party only when there is no AG'),
+  ('condition', 'ZFHF', 'charge:FC', NULL, 'freight'),
+  ('vendor', '*', '0001234567', NULL, 'one vendor'),
+  ('buyer_partner', '*', '1000', NULL, 'one company code'),
+  ('po_number', '*|*', '*', NULL, 'PO numbers pass through'),
+  ('unit', 'EA', 'EA', NULL, 'each');
+
+statement ok
+CREATE TABLE bs AS FROM invoic02_to_invoice('test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt',
+                                            getvariable('dict'), mapping := 'bs_map');
+
+query TT
+SELECT DISTINCT code, kind || ':' || source FROM invoice_to_invoic02_rejections('bs', getvariable('dict'), mapping := 'bs_map')
+ORDER BY ALL;
+----
+invoice.not_carried	not_carried:allowance_charge
+invoice.not_carried	not_carried:reader_warning
+
+# ================================================================================================================
+# class -> IDoc -> class
+# ================================================================================================================
+# I: every committed e-invoice that encodes (INDEX.csv of the frozen records: 'frozen')
+statement ok
+CREATE TABLE idx AS FROM read_csv('test/data/golden/invoic02_records/INDEX.csv', all_varchar := true, header := true);
+
+statement ok
+SET VARIABLE frozen = (SELECT list(file ORDER BY file) FROM idx WHERE result = 'frozen');
+
+statement ok
+CREATE TABLE inv AS FROM read_invoice(getvariable('frozen'));
+
+statement ok
+CREATE TABLE irec AS FROM invoice_to_invoic02('inv', getvariable('dict'), getvariable('struct'), mapping := 'rt_map');
+
+statement ok
+CREATE TABLE back AS FROM invoic02_to_invoice('irec', getvariable('dict'), mapping := 'rt_map');
+
+query II
+SELECT (SELECT count(DISTINCT filename) FROM inv), (SELECT count(DISTINCT filename) FROM back);
+----
+46	46
+
+# the fields on the ADR's key. A blank value is an absent field (decision 7): the 0 % lines of rt_map write an empty
+# MWSKZ, which the reverse reads as no tax code
+statement ok
+CREATE TABLE fi AS
+SELECT filename, document_index, segnam, qualifier, seg_index, parent_index, field_name, value
+FROM invoice_to_invoic02_fields('inv', mapping := 'rt_map') WHERE coalesce(value, '') <> '';
+
+statement ok
+CREATE TABLE fb AS
+SELECT filename, document_index, segnam, qualifier, seg_index, parent_index, field_name, value
+FROM invoice_to_invoic02_fields('back', mapping := 'rt_map') WHERE coalesce(value, '') <> '';
+
+query I
+SELECT count(*) > 3500 FROM fi;
+----
+true
+
+# equal but for exception 5: the KSeF lines without a unit price get VPREI = their NETWR
+query TTITT
+SELECT 'only back' AS w, filename, seg_index, field_name, value FROM (FROM fb EXCEPT ALL FROM fi)
+UNION ALL
+SELECT 'only I', filename, seg_index, field_name, value FROM (FROM fi EXCEPT ALL FROM fb)
+ORDER BY ALL;
+----
+only back	test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-attachment.xml	1	VPREI	18
+only back	test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-attachment.xml	2	VPREI	25.6
+only back	test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-custom-Subject2.xml	1	VPREI	18
+only back	test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-custom-Subject2.xml	2	VPREI	25.6
+
+query I
+SELECT count(*) FROM (FROM fb EXCEPT ALL FROM fi) b
+WHERE NOT (b.field_name = 'VPREI' AND b.value = (SELECT i.value FROM fi i WHERE i.filename = b.filename AND i.segnam = 'E1EDP01'
+                                                  AND i.seg_index = b.seg_index AND i.field_name = 'NETWR'));
+----
+0
+
+# exception 4 in the class: a 0 % VAT category whose tax code the mapping leaves empty comes back NULL, with
+# mapping.missing (the rate does not tell exempt from zero-rated or reverse charge). Every other category comes back.
+query TTTI
+SELECT a.r.category, b.r.category, CASE WHEN a.r.rate = 0 THEN '0 %' ELSE 'above 0' END, count(*)
+FROM (SELECT filename, unnest(vat_breakdown) AS r, generate_subscripts(vat_breakdown, 1) AS n FROM inv) a
+JOIN (SELECT filename, unnest(vat_breakdown) AS r, generate_subscripts(vat_breakdown, 1) AS n FROM back) b USING (filename, n)
+GROUP BY ALL ORDER BY ALL;
+----
+E	NULL	0 %	10
+K	NULL	0 %	3
+S	S	above 0	48
+
+# each lost category is named: a mapping.missing warning for each E1EDK04 at 0 %, in every file that has one
+query I
+SELECT count(*) FROM (SELECT filename, unnest(vat_breakdown) AS r FROM inv) a
+WHERE a.r.rate = 0 AND NOT EXISTS (SELECT 1 FROM back b, unnest(b.warnings) AS t(w)
+                                   WHERE b.filename = a.filename AND w.rule = 'mapping.missing' AND w.location LIKE '% E1EDK04 %');
+----
+0

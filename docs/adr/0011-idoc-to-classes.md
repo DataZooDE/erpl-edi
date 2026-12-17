@@ -444,10 +444,18 @@ A fallback (an item with only E1EDP26 003, which the forward writes as P26 003 *
   2. The E1EDK18 net term: `002` with PRZNT 0 comes back as `003`; the days and percentages are equal.
   3. E1EDK03 028: the forward writes 024 + net days; the due date is equal.
   4. MWSKZ: a tax code without a two-way `tax_code` row comes back empty.
-- **blueseer is outside the domain.** The forward rejects it: its non-info reader warnings hit
-  `not_carried reader_warning`, its E1EDK05 hits `allowance_charge`, and its TXJCD tax has no VAT category, so
-  `tax_code` is missing. The test asserts the read (Tests 1), and asserts that `invoice_to_invoic02_rejections` names
-  exactly these codes.
+  5. VPREI: an item without VPREI reads its price as the net amount (the VPREI rule), so the forward then writes
+     VPREI = NETWR. Found in step 7 on two KSeF files (NETWR 18 and 25.6).
+  6. The seller's PARTN: an SD seller (RS) carries only LIFNR, which the reverse reads; the forward needs the vendor
+     number and writes it to PARTN (synthetic sample: LIFNR 0000470815, PARTN blank → `0000470815`).
+- **The mapping of the derived samples** for this round trip is the freeze mapping with the vendor rows made `both`
+  (forward-only rows send PARTN back through the `*` vendor) and `not_carried reader_warning` set to `accept` (the
+  reverse warns about losses the forward was told to accept). The test asserts both failures without these changes.
+- **blueseer is outside the domain.** The forward rejects it. With guide 04's `sd_map` the codes are
+  `not_carried:reader_warning` (its non-info reader warnings) and `not_carried:allowance_charge` (its E1EDK05). There
+  is no `tax_code` rejection: the shipped `('tax_code', '*', '', 'out')` row writes an empty MWSKZ for the line
+  without a VAT category (corrected in step 7). The test asserts the read (Tests 1), and asserts that
+  `invoice_to_invoic02_rejections` names exactly these codes.
 
 **Class → IDoc → class**: for every committed e-invoice I that encodes,
 `invoice_to_invoic02_fields(invoic02_to_invoice(invoice_to_invoic02(I)))` equals `invoice_to_invoic02_fields(I)` on
@@ -514,8 +522,10 @@ release with R1 and R2 (`require-env ERPL_EDI_IDOC_EXT_DIR`).
    Plus the two invariants of decision 8, and the envelope: LS/PENCLNT110 → KU/0009999999, DOCNUM 0000000010276229.
 2. **SAP billing → XRechnung that passes KoSIT** (`make oracle`; `scripts/oracle.sh` gets an IDoc step):
    - (a) **Derived.** Every committed XRechnung sample that encodes goes through `invoice_to_invoic02` → file →
-     `invoic02_to_invoice`. The test supplies the four missing terms from the original file. Then `check_invoice`
-     gives `[]`, the COPY writes, KoSIT 1.6.3 accepts, and `golden_terms.py` equals the original on everything
+     `invoic02_to_invoice`. The test supplies the missing terms from the original file: the buyer reference, both
+     electronic addresses, the seller contact and `payment.means_code` (a `payment_means` row), and drops what
+     XRechnung cannot hold (`envelope`, per-line `despatch_advice_reference`; for CII also per-line PO references),
+     each of which `check_invoice` names first (corrected in step 8). Then `check_invoice` gives `[]`, the COPY writes, KoSIT 1.6.3 accepts, and `golden_terms.py` equals the original on everything
      INVOIC02 carries.
    - (b) **SD billing**, on the synthetic German sample (decision 14), with the same steps and a hand-read table.
 3. **Round trips** (`test/sql/invoic02_roundtrip.test`), as defined above, with each exception asserted by name and

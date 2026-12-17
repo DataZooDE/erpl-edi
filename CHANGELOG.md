@@ -24,6 +24,11 @@ the version you have.
   ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#6-from-sap-invoic02-idocs-back-into-invoices)). Warnings name
   the IDoc record (`segnum 83 E1EDP26+003 BETRG`). Needs erpl_idoc v2026.12.18 or later (an older one stops the query
   and says so).
+- **SAP billing to XRechnung, end to end:** guide 04 shows an SD billing IDoc read, completed from master data in SQL
+  (Leitweg-ID, electronic addresses, seller contact, payment means), checked and written as XRechnung
+  ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#sap-billing-to-xrechnung)); `make oracle` has the KoSIT validator
+  check the file. What an IDoc → invoice → IDoc round trip keeps, and the six things it does not, are listed
+  ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#what-a-round-trip-keeps)).
 
 ## v2026.12.17
 
