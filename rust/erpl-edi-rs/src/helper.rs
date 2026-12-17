@@ -8,6 +8,10 @@
 //! - Windows: a Job Object with a 1 GiB process memory limit, 10 s user-time limit, kill-on-close and
 //!   die-on-unhandled-exception, assigned before the request is written (the helper blocks on stdin until then).
 //! - Everywhere: a 15 s wall-clock kill from the parent; stdout read up to the output cap, stderr up to 64 KiB.
+//!
+//! The same helper serves the `text` and `pages` kinds of ADR 0010 decision 7 (`pdf`), with per-kind CPU and wall
+//! limits (`Limits`). Every wait polls a cancel callback every 100 ms and kills the helper when it says so (DuckDB's
+//! interrupt); a cancelled run is `Ended::Cancelled`, never an error row.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,9 +20,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use erpl_edi_render::frame::{self, Request};
+use erpl_edi_render::frame::{self, PdfJob, PdfKind, Request};
 use sha2::{Digest, Sha256};
 
+use crate::pdfread::PdfFailure;
 use crate::Failure;
 
 static HELPER_ZST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/helper.zst"));
@@ -28,6 +33,41 @@ pub const MEMORY_LIMIT: u64 = 1024 * 1024 * 1024;
 pub const CPU_SECONDS: u64 = 10;
 pub const STACK_LIMIT: u64 = 256 * 1024 * 1024;
 pub const WALL_LIMIT: Duration = Duration::from_secs(15);
+/// How often a wait asks the cancel callback (ADR 0010 decision 7).
+pub const CANCEL_POLL: Duration = Duration::from_millis(100);
+
+/// OS limits of one helper run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub memory: u64,
+    /// RLIMIT_CPU soft limit (hard = soft + 2) / the Job Object's user-time limit.
+    pub cpu_seconds: u64,
+    /// The parent's wall-clock kill.
+    pub wall: Duration,
+}
+
+/// `render` (own templates, ADR 0007 decision 5).
+pub const RENDER_LIMITS: Limits = Limits { memory: MEMORY_LIMIT, cpu_seconds: CPU_SECONDS, wall: WALL_LIMIT };
+/// `text` (ADR 0010 decision 7): the text layer of up to llm_max_pages pages.
+pub const TEXT_LIMITS: Limits = Limits { memory: MEMORY_LIMIT, cpu_seconds: 10, wall: Duration::from_secs(15) };
+/// `pages` (ADR 0010 decision 7): up to llm_max_pages page images.
+pub const PAGES_LIMITS: Limits = Limits { memory: MEMORY_LIMIT, cpu_seconds: 30, wall: Duration::from_secs(40) };
+
+/// How a helper run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The helper exited (or was killed by a limit of its own).
+    Exited,
+    /// The parent killed it at the wall-clock limit.
+    Timeout,
+    /// The parent killed it because the cancel callback asked for it.
+    Cancelled,
+}
+
+/// Never cancels (the render path, which DuckDB does not interrupt mid-row).
+pub fn never() -> bool {
+    false
+}
 const STDERR_CAP: usize = 64 * 1024;
 /// How a user chooses the helper directory (the DuckDB setting of the C++ side).
 pub const SET_HELPER_DIR: &str = "SET erpl_edi_helper_dir = '<a directory only you can write>'";
@@ -61,14 +101,18 @@ static PEAK: AtomicUsize = AtomicUsize::new(0);
 /// A running-helper slot of the counting semaphore; released on drop.
 struct Slot;
 
-fn acquire() -> Slot {
+/// A slot, or None when `cancel` says so while waiting for one.
+fn acquire(cancel: &mut dyn FnMut() -> bool) -> Option<Slot> {
     let mut n = SLOTS.lock().unwrap_or_else(|e| e.into_inner());
     while *n >= MAX_HELPERS {
-        n = FREED.wait(n).unwrap_or_else(|e| e.into_inner());
+        if cancel() {
+            return None;
+        }
+        n = FREED.wait_timeout(n, CANCEL_POLL).unwrap_or_else(|e| e.into_inner()).0;
     }
     *n += 1;
     PEAK.fetch_max(*n, Ordering::SeqCst);
-    Slot
+    Some(Slot)
 }
 
 impl Drop for Slot {
@@ -394,11 +438,46 @@ fn read_capped(mut r: impl Read, cap: usize) -> (Vec<u8>, bool) {
     (out, more)
 }
 
-/// Renders a request in the helper. `output_cap` bounds the PDF.
-pub fn render(dir: &Path, req: &Request, output_cap: u64) -> Result<Outcome, Failure> {
+/// What one helper run gave.
+pub struct Run {
+    pub status: std::process::ExitStatus,
+    pub ended: Ended,
+    /// stdout, at most the output cap.
+    pub out: Vec<u8>,
+    /// stdout had more than the output cap.
+    pub too_big: bool,
+    /// stderr, trimmed, at most 64 KiB.
+    pub err: String,
+    /// The child's CPU seconds, where known.
+    pub cpu: Option<f64>,
+    /// Wall-clock seconds since the start.
+    pub secs: f32,
+}
+
+/// Runs the helper once: installs and verifies it, starts it under `lim`, writes `request` to its stdin, reads its
+/// stdout up to `output_cap` and waits, killing it at the wall-clock limit or when `cancel` returns true (polled
+/// every 100 ms, also while waiting for a free slot). `Ended::Cancelled` without a status when cancelled before it
+/// started.
+pub fn run(
+    dir: &Path,
+    request: Vec<u8>,
+    output_cap: u64,
+    lim: &Limits,
+    cancel: &mut dyn FnMut() -> bool,
+) -> Result<Run, Failure> {
     let exe = install(dir)?;
     // At most MAX_HELPERS at once; the wall-clock limit starts when this one runs.
-    let _slot = acquire();
+    let Some(_slot) = acquire(cancel) else {
+        return Ok(Run {
+            status: sys::failed_status(),
+            ended: Ended::Cancelled,
+            out: Vec::new(),
+            too_big: false,
+            err: String::new(),
+            cpu: None,
+            secs: 0.0,
+        });
+    };
     let mut cmd = Command::new(sys::program(&exe));
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).env_clear().current_dir(dir);
     // Keep glibc from reserving 64 MiB of address space per thread arena under RLIMIT_AS.
@@ -408,22 +487,20 @@ pub fn render(dir: &Path, req: &Request, output_cap: u64) -> Result<Outcome, Fai
     if let Some(v) = std::env::var_os("SystemRoot") {
         cmd.env("SystemRoot", v);
     }
-    sys::limit(&mut cmd, output_cap);
+    sys::limit(&mut cmd, output_cap, lim);
     let started = Instant::now();
     let mut child = cmd.spawn().map_err(|e| spawn_failure(dir, e))?;
     // Held until the function returns, after the helper has been waited for (Windows: closing it kills the job).
-    let _job = sys::contain(&child).map_err(|e| {
+    let _job = sys::contain(&child, lim).map_err(|e| {
         let _ = child.kill();
         let _ = child.wait();
         Failure::internal(format!("cannot limit the render helper: {e}"))
     })?;
 
     let mut stdin = child.stdin.take().expect("piped stdin");
-    let mut req_bytes = Vec::new();
-    req.write_to(&mut req_bytes).map_err(|e| Failure::internal(e.to_string()))?;
     let writer = std::thread::spawn(move || {
         sys::without_sigpipe(|| {
-            let _ = stdin.write_all(&req_bytes);
+            let _ = stdin.write_all(&request);
         });
         drop(stdin);
     });
@@ -433,14 +510,23 @@ pub fn render(dir: &Path, req: &Request, output_cap: u64) -> Result<Outcome, Fai
     let out_t = std::thread::spawn(move || read_capped(stdout, cap));
     let err_t = std::thread::spawn(move || read_capped(stderr, STDERR_CAP));
 
-    let (status, timed_out, cpu) = sys::wait(&mut child, started + WALL_LIMIT);
+    let (status, ended, cpu) = sys::wait(&mut child, started + lim.wall, cancel);
     let _ = writer.join();
-    let (pdf, too_big) = out_t.join().unwrap_or_default();
+    let (out, too_big) = out_t.join().unwrap_or_default();
     let (err, _) = err_t.join().unwrap_or_default();
     let err = String::from_utf8_lossy(&err).trim().to_string();
     let secs = started.elapsed().as_secs_f32();
+    Ok(Run { status, ended, out, too_big, err, cpu, secs })
+}
 
-    if timed_out {
+/// Renders a request in the helper. `output_cap` bounds the PDF.
+pub fn render(dir: &Path, req: &Request, output_cap: u64) -> Result<Outcome, Failure> {
+    let mut req_bytes = Vec::new();
+    req.write_to(&mut req_bytes).map_err(|e| Failure::internal(e.to_string()))?;
+    let Run { status, ended, out: pdf, too_big, err, cpu, secs } =
+        run(dir, req_bytes, output_cap, &RENDER_LIMITS, &mut never)?;
+
+    if ended != Ended::Exited {
         return Err(template_failure(format!(
             "the template exceeded the time limit (wall clock {} s); the helper was stopped after {secs:.1} s",
             WALL_LIMIT.as_secs()
@@ -461,33 +547,126 @@ pub fn render(dir: &Path, req: &Request, output_cap: u64) -> Result<Outcome, Fai
         Some(frame::EXIT_REQUEST) => return Err(Failure::internal(format!("render helper rejected the request: {err}"))),
         _ => {}
     }
-    Err(template_failure(classify(&status, &err, secs, cpu)))
+    Err(template_failure(classify(&status, &err, secs, cpu, &RENDER_LIMITS, "the template").1))
 }
 
-/// Names the limit a crashed helper hit: time, memory, stack or crash. `cpu`: the child's CPU seconds (user +
-/// system, from wait4) where known.
-fn classify(status: &std::process::ExitStatus, err: &str, secs: f32, cpu: Option<f64>) -> String {
+/// Reads a PDF's text layer or page images in the helper (ADR 0010 decision 7) under `TEXT_LIMITS` or
+/// `PAGES_LIMITS`. The answer is checked here (count, sizes, UTF-8 or PNG header) before it is believed.
+pub fn pdf(dir: &Path, job: &PdfJob, cancel: &mut dyn FnMut() -> bool) -> Result<Vec<Vec<u8>>, PdfFailure> {
+    let lim = match job.kind {
+        PdfKind::Text => TEXT_LIMITS,
+        PdfKind::Pages => PAGES_LIMITS,
+    };
+    let mut job = job.clone();
+    // The helper's own budget ends a slow PDF cleanly (EXIT_TIME) a second before the CPU limit would kill it.
+    job.limits.time_budget_ms = (lim.cpu_seconds.saturating_sub(1)).max(1) * 1000;
+    let mut req = Vec::new();
+    job.write_to(&mut req).map_err(|e| PdfFailure::internal(e.to_string()))?;
+    let max = job.limits.max_pages as u64;
+    // The page list: header, count, one length per page, the bytes.
+    let cap = job.limits.max_output_bytes.saturating_add(11 + 8 * max);
+    let r = run(dir, req, cap, &lim, cancel).map_err(PdfFailure::from_install)?;
+    match r.ended {
+        Ended::Cancelled => return Err(PdfFailure::cancelled()),
+        Ended::Timeout => {
+            return Err(PdfFailure::failed(
+                "time",
+                format!(
+                    "the PDF exceeded the time limit (wall clock {} s); the helper was stopped after {:.1} s",
+                    lim.wall.as_secs(),
+                    r.secs
+                ),
+            ))
+        }
+        Ended::Exited => {}
+    }
+    if r.too_big {
+        return Err(PdfFailure::limit("output", format!("the helper wrote more than {cap} bytes")));
+    }
+    match r.status.code() {
+        Some(0) => {}
+        Some(frame::EXIT_LIMIT) => {
+            let (cause, msg) = r.err.split_once('\t').unwrap_or(("limit", &r.err));
+            let cause = PdfFailure::LIMIT_CAUSES.iter().find(|c| **c == cause).copied().unwrap_or("limit");
+            return Err(PdfFailure::limit(cause, msg.to_string()));
+        }
+        Some(frame::EXIT_TIME) => {
+            let msg = r.err.split_once('\t').map(|(_, m)| m).unwrap_or(&r.err);
+            return Err(PdfFailure::failed("time", msg.to_string()));
+        }
+        Some(frame::EXIT_PDF) => return Err(PdfFailure::failed("pdf", r.err)),
+        Some(frame::EXIT_PANIC) => return Err(PdfFailure::failed("crash", format!("the PDF reader failed: {}", r.err))),
+        Some(frame::EXIT_REQUEST) => {
+            return Err(PdfFailure::internal(format!("render helper rejected the request: {}", r.err)))
+        }
+        _ => {
+            let (cause, msg) = classify(&r.status, &r.err, r.secs, r.cpu, &lim, "the PDF");
+            return Err(PdfFailure::failed(cause, msg));
+        }
+    }
+    let items = frame::read_items(&r.out, job.limits.max_pages, job.limits.max_output_bytes)
+        .map_err(|e| PdfFailure::internal(format!("the helper's answer is malformed: {e}")))?;
+    for (i, it) in items.iter().enumerate() {
+        let ok = match job.kind {
+            PdfKind::Text => std::str::from_utf8(it).is_ok(),
+            PdfKind::Pages => png_within(it, &job.limits),
+        };
+        if !ok {
+            return Err(PdfFailure::internal(format!("the helper's page {} is not a valid {}", i + 1, job.kind.name())));
+        }
+    }
+    Ok(items)
+}
+
+/// A PNG whose header (IHDR) is within the edge and pixel caps.
+fn png_within(b: &[u8], lim: &erpl_edi_render::frame::PdfLimits) -> bool {
+    const SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if b.len() < 24 || &b[..8] != SIG || &b[12..16] != b"IHDR" {
+        return false;
+    }
+    let w = u32::from_be_bytes(b[16..20].try_into().unwrap()) as u64;
+    let h = u32::from_be_bytes(b[20..24].try_into().unwrap()) as u64;
+    w > 0 && h > 0 && w.max(h) <= lim.max_edge_px as u64 && w * h <= lim.max_page_pixels
+}
+
+/// Names the limit a crashed helper hit: (cause, message), cause time, memory, stack or crash. `cpu`: the child's
+/// CPU seconds (user + system, from wait4) where known. `subject`: "the template", "the PDF".
+fn classify(
+    status: &std::process::ExitStatus,
+    err: &str,
+    secs: f32,
+    cpu: Option<f64>,
+    lim: &Limits,
+    subject: &str,
+) -> (&'static str, String) {
+    let cpu_limit = lim.cpu_seconds;
     let sig = sys::signal(status);
     let detail = match sig {
         Some(s) => format!("signal {s}"),
         None => format!("exit code {:?}", status.code()),
     };
     // SIGKILL is the hard CPU limit only when the CPU time is there; otherwise the OOM killer, a cgroup or a person.
-    let near_cpu_limit = cpu.is_some_and(|c| c >= CPU_SECONDS as f64 * 0.9);
+    let near_cpu_limit = cpu.is_some_and(|c| c >= cpu_limit as f64 * 0.9);
     if sys::is_cpu_signal(sig) || sys::is_cpu_exit(status) || (sys::is_kill(sig) && near_cpu_limit) {
-        format!("the template exceeded the time limit (CPU {CPU_SECONDS} s; {detail} after {secs:.1} s)")
+        ("time", format!("{subject} exceeded the time limit (CPU {cpu_limit} s; {detail} after {secs:.1} s)"))
     } else if sys::is_kill(sig) {
-        format!(
-            "the render helper was killed (memory or wall-clock limit, or by the system; {detail} after {secs:.1} s{})",
-            cpu.map(|c| format!(", {c:.1} s CPU")).unwrap_or_default()
+        (
+            "memory",
+            format!(
+                "the render helper was killed (memory or wall-clock limit, or by the system; {detail} after {secs:.1} s{})",
+                cpu.map(|c| format!(", {c:.1} s CPU")).unwrap_or_default()
+            ),
         )
     } else if err.contains("overflowed its stack") {
-        format!("the template exceeded the stack limit (nesting too deep; {detail})")
+        ("stack", format!("{subject} exceeded the stack limit (nesting too deep; {detail})"))
     } else if err.contains("memory allocation of") || err.contains("out of memory") || sys::is_memory_exit(status) {
-        format!("the template exceeded the memory limit of {} MiB ({detail})", MEMORY_LIMIT / (1024 * 1024))
+        ("memory", format!("{subject} exceeded the memory limit of {} MiB ({detail})", lim.memory / (1024 * 1024)))
     } else {
         let tail: String = err.chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
-        format!("the render helper crashed ({detail}){}", if tail.is_empty() { String::new() } else { format!(": {tail}") })
+        (
+            "crash",
+            format!("the render helper crashed ({detail}){}", if tail.is_empty() { String::new() } else { format!(": {tail}") }),
+        )
     }
 }
 
@@ -554,7 +733,8 @@ mod sys {
         }
     }
 
-    pub fn limit(cmd: &mut Command, output_cap: u64) {
+    pub fn limit(cmd: &mut Command, output_cap: u64, lim: &Limits) {
+        let lim = *lim;
         unsafe {
             cmd.pre_exec(move || {
                 // Only async-signal-safe calls here (we are between fork and exec).
@@ -578,8 +758,8 @@ mod sys {
                 // macOS refuses RLIMIT_AS with EINVAL (measured on macOS 15, arm64) and would not enforce it anyway:
                 // there the CPU and wall-clock limits stop a template (user decision 2026-12-16, guide 07).
                 #[cfg(not(target_os = "macos"))]
-                set(libc::RLIMIT_AS, MEMORY_LIMIT, MEMORY_LIMIT)?;
-                set(libc::RLIMIT_CPU, CPU_SECONDS, CPU_SECONDS + 2)?;
+                set(libc::RLIMIT_AS, lim.memory, lim.memory)?;
+                set(libc::RLIMIT_CPU, lim.cpu_seconds, lim.cpu_seconds + 2)?;
                 set(libc::RLIMIT_STACK, STACK_LIMIT, STACK_LIMIT)?;
                 set(libc::RLIMIT_FSIZE, output_cap, output_cap)?;
                 set(libc::RLIMIT_NOFILE, 16, 16)?;
@@ -589,7 +769,7 @@ mod sys {
     }
 
     pub struct Job;
-    pub fn contain(_c: &Child) -> std::io::Result<Job> {
+    pub fn contain(_c: &Child, _lim: &Limits) -> std::io::Result<Job> {
         Ok(Job)
     }
 
@@ -624,29 +804,45 @@ mod sys {
         sig == Some(libc::SIGKILL)
     }
 
-    /// Waits for the child with wait4 (for its CPU time), killing it at the deadline: (status, killed, CPU s).
-    pub fn wait(child: &mut Child, deadline: Instant) -> (std::process::ExitStatus, bool, Option<f64>) {
+    /// Waits for the child with wait4 (for its CPU time), killing it at the deadline or when `cancel` says so
+    /// (asked every CANCEL_POLL): (status, how it ended, CPU s).
+    pub fn wait(
+        child: &mut Child,
+        deadline: Instant,
+        cancel: &mut dyn FnMut() -> bool,
+    ) -> (std::process::ExitStatus, Ended, Option<f64>) {
         let pid = child.id() as libc::pid_t;
-        let mut killed = false;
+        let mut ended = Ended::Exited;
+        let mut next_poll = Instant::now() + CANCEL_POLL;
         loop {
             let mut status = 0;
             let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+            let killed = ended != Ended::Exited;
             let flags = if killed { 0 } else { libc::WNOHANG };
             let r = unsafe { libc::wait4(pid, &mut status, flags, &mut ru) };
             if r == pid {
                 let t = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
-                return (std::process::ExitStatus::from_raw(status), killed, Some(t(ru.ru_utime) + t(ru.ru_stime)));
+                return (std::process::ExitStatus::from_raw(status), ended, Some(t(ru.ru_utime) + t(ru.ru_stime)));
             }
             if r < 0 {
                 if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                     continue;
                 }
-                return (failed_status(), killed, None);
+                return (failed_status(), ended, None);
             }
-            if !killed && Instant::now() >= deadline {
+            let now = Instant::now();
+            if !killed && now >= deadline {
                 let _ = child.kill(); // not reaped yet, so the pid is still the child's
-                killed = true;
+                ended = Ended::Timeout;
                 continue;
+            }
+            if !killed && now >= next_poll {
+                next_poll = now + CANCEL_POLL;
+                if cancel() {
+                    let _ = child.kill();
+                    ended = Ended::Cancelled;
+                    continue;
+                }
             }
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -674,7 +870,7 @@ mod sys {
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_LIMIT_PROCESS_TIME,
     };
 
-    pub fn limit(_cmd: &mut Command, _output_cap: u64) {}
+    pub fn limit(_cmd: &mut Command, _output_cap: u64, _lim: &Limits) {}
 
     /// The job handle; closing it kills the helper if it still runs (kill-on-close).
     pub struct Job(HANDLE);
@@ -686,7 +882,7 @@ mod sys {
         }
     }
 
-    pub fn contain(c: &Child) -> std::io::Result<Job> {
+    pub fn contain(c: &Child, lim: &Limits) -> std::io::Result<Job> {
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if job.is_null() {
@@ -699,8 +895,8 @@ mod sys {
                 | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                 | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
             // 100-ns units.
-            info.BasicLimitInformation.PerProcessUserTimeLimit = (CPU_SECONDS * 10_000_000) as i64;
-            info.ProcessMemoryLimit = MEMORY_LIMIT as usize;
+            info.BasicLimitInformation.PerProcessUserTimeLimit = (lim.cpu_seconds * 10_000_000) as i64;
+            info.ProcessMemoryLimit = lim.memory as usize;
             if SetInformationJobObject(
                 job.0,
                 JobObjectExtendedLimitInformation,
@@ -735,23 +931,38 @@ mod sys {
         exe.path.clone()
     }
 
-    pub fn wait(child: &mut Child, deadline: Instant) -> (std::process::ExitStatus, bool, Option<f64>) {
+    pub fn wait(
+        child: &mut Child,
+        deadline: Instant,
+        cancel: &mut dyn FnMut() -> bool,
+    ) -> (std::process::ExitStatus, Ended, Option<f64>) {
+        let mut ended = Ended::Exited;
+        let mut next_poll = Instant::now() + CANCEL_POLL;
         loop {
             match child.try_wait() {
-                Ok(Some(s)) => return (s, false, None),
+                Ok(Some(s)) => return (s, Ended::Exited, None),
                 Ok(None) => {}
                 Err(_) => break,
             }
-            if Instant::now() >= deadline {
+            let now = Instant::now();
+            if now >= deadline {
                 let _ = child.kill();
+                ended = Ended::Timeout;
                 break;
+            }
+            if now >= next_poll {
+                next_poll = now + CANCEL_POLL;
+                if cancel() {
+                    let _ = child.kill();
+                    ended = Ended::Cancelled;
+                    break;
+                }
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let killed = Instant::now() >= deadline;
         match child.wait() {
-            Ok(s) => (s, killed, None),
-            Err(_) => (failed_status(), killed, None),
+            Ok(s) => (s, ended, None),
+            Err(_) => (failed_status(), ended, None),
         }
     }
     /// A job that hits its per-process time limit terminates the process with ERROR_NOT_ENOUGH_QUOTA (1816).
@@ -802,15 +1013,18 @@ mod tests {
     #[test]
     fn sigkill_is_the_cpu_limit_only_near_ten_cpu_seconds() {
         let kill = std::process::ExitStatus::from_raw(libc::SIGKILL);
-        let m = classify(&kill, "", 11.9, Some(11.8));
+        let c = |s: &std::process::ExitStatus, e: &str, secs: f32, cpu: Option<f64>| {
+            classify(s, e, secs, cpu, &RENDER_LIMITS, "the template").1
+        };
+        let m = c(&kill, "", 11.9, Some(11.8));
         assert!(m.contains("time limit") && m.contains("CPU 10 s"), "{m}");
         for cpu in [Some(0.4), Some(7.0), None] {
-            let m = classify(&kill, "", 3.0, cpu);
+            let m = c(&kill, "", 3.0, cpu);
             assert!(m.contains("killed (memory or wall-clock limit, or by the system") && !m.contains("time limit"), "{m}");
         }
         let xcpu = std::process::ExitStatus::from_raw(libc::SIGXCPU);
-        assert!(classify(&xcpu, "", 10.1, Some(10.0)).contains("time limit"));
+        assert!(c(&xcpu, "", 10.1, Some(10.0)).contains("time limit"));
         let abrt = std::process::ExitStatus::from_raw(libc::SIGABRT);
-        assert!(classify(&abrt, "memory allocation of 40000000000 bytes failed", 0.2, Some(0.1)).contains("memory limit"));
+        assert!(c(&abrt, "memory allocation of 40000000000 bytes failed", 0.2, Some(0.1)).contains("memory limit"));
     }
 }

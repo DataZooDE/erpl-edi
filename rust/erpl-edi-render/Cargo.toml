@@ -9,3 +9,10 @@ description = "Typst world and render step shared by erpl-edi-rs (in-process) an
 typst.workspace = true
 typst-pdf.workspace = true
 typst-layout.workspace = true
+# ADR 0010 decision 7: the `text` and `pages` kinds of the guarded helper. All already in Cargo.lock through
+# typst-svg (hayro 0.7.1 with default features off, as Typst uses it), at the versions Typst 0.15.1 pins.
+hayro = { version = "=0.7.1", default-features = false }
+kurbo = "=0.13.1"
+# The PDF standard 14 fonts (Foxit), as typst-svg resolves them for hayro.
+typst-assets = "=0.15.1"
+png = "=0.18.1"

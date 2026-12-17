@@ -560,7 +560,11 @@ dependencies = [
 name = "erpl-edi-render"
 version = "0.1.0"
 dependencies = [
+ "hayro",
+ "kurbo",
+ "png",
  "typst",
+ "typst-assets",
  "typst-layout",
  "typst-pdf",
 ]
