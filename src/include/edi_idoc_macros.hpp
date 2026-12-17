@@ -8,6 +8,10 @@
 #include <initializer_list>
 #include <utility>
 
+// The first erpl_idoc release with R1 and R2 (erpl-idoc #103): the reverse reads with R1, and the forward encodes with
+// R2 (invoic02_fields_to_records, ADR 0011 decision 11). A local build (a commit hash) passes the guard.
+#define ERPL_EDI_IDOC_MIN_VERSION "v2026.12.18"
+
 namespace duckdb {
 
 //! A table macro with positional and named parameters (name, default SQL), documented in duckdb_functions().

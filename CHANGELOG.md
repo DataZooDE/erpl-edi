@@ -6,6 +6,27 @@ the version you have.
 
 ## Unreleased
 
+- **Fix, UBL writer:** a line's order number without its order line (BT-132) wrote a `cac:OrderLineReference`
+  without `cbc:LineID`, which the UBL schema rejects (`write.schema`). It is now reported as `write.not_carried`
+  (`lines[n].purchase_order_reference`) like other values UBL cannot hold.
+- **INVOIC02 fields back into records:** `invoic02_fields_to_records(fields, dict, structure)` writes a fields
+  relation (the rows of `invoice_to_invoic02_fields` or `invoic02_to_invoice_fields`, reviewed or edited) as IDoc
+  records; `invoice_to_invoic02` is now that macro over the fields of the invoices without a rejection, and its records
+  are byte-identical to before ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#reviewed-or-edited-fields-back-into-records)).
+  An IDoc read and written this way keeps every record, Z segments included.
+- **Rejections name their record:** `invoice_to_invoic02_fields(..., structure := ...)` gives each field its `segnum`
+  and `psgnum` (new columns `segnum`, `psgnum`, `severity`, at the end), `invoice_to_invoic02_rejections` gains
+  `structure`, `segnum`, `psgnum` and `location` (`segnum 3 E1EDKA1+RS NAME1`), and the error of `invoice_to_invoic02`
+  quotes the location ([guide 03](docs/guides/03-errors.md#rejections-an-invoice-that-cannot-become-an-idoc)). **A
+  query that selects `*` from `invoice_to_invoic02_fields` or `_rejections` into a stored table** gets the new
+  columns: list the columns, or use `INSERT … BY NAME`.
+- **`invoice_to_invoic02` and `invoice_to_invoic02_rejections` need erpl_idoc v2026.12.18 or later** (they encode
+  with its segment name from a column); an older one stops the query and says so. `invoice_to_invoic02_fields` still
+  needs no erpl_idoc.
+- **`make oracle` checks IDocs derived from XRechnung:** every committed XRechnung sample that encodes is written as
+  INVOIC02, read back, completed from the original, written as XRechnung and validated by KoSIT; its EN 16931 terms
+  are compared with the original's.
+
 - **The INVOIC02 mapping has a `direction` column** (`both`, `out`, `in`), so one table can also serve reading SAP's
   IDocs back into invoices ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#writing-and-reading-back-the-direction-column)).
   A row without one keeps its meaning (written only, or the shipped row's direction). `invoic02_default_mapping()`

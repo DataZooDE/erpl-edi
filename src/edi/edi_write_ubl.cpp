@@ -666,7 +666,10 @@ private:
 			Cbc("EndDate", l.period_end);
 			Close();
 		}
-		if (!l.purchase_order_line_reference.empty() || !l.purchase_order_reference.empty()) {
+		if (l.purchase_order_line_reference.empty() && !l.purchase_order_reference.empty()) {
+			Drop(path + ".purchase_order_reference"); // cac:OrderLineReference needs its LineID (BT-132)
+		}
+		if (!l.purchase_order_line_reference.empty()) {
 			Open("OrderLineReference");
 			Cbc("LineID", l.purchase_order_line_reference);
 			IdRef("OrderReference", l.purchase_order_reference);

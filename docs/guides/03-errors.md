@@ -212,7 +212,11 @@ A file that cannot be read gives one row with the read rule from the tables abov
 ## Rejections: an invoice that cannot become an IDoc
 
 `invoice_to_invoic02_fields` and `invoice_to_invoic02_rejections` ([guide 04](04-invoices-to-sap-idocs.md))
-give one row per problem with a stable `code`. For a mapping gap, `kind` and `source` are the row to add:
+give one row per problem with a stable `code`. For a mapping gap, `kind` and `source` are the row to add. With
+`structure := ...` each row also names the record the problem is in: `segnum` and `psgnum`, and in the rejections a
+`location` like the reader's, `segnum 3 E1EDKA1+RS NAME1` (without the tree: `E1EDKA1+RS NAME1`). The error of
+`invoice_to_invoic02` quotes it (`e.g. 123456XX at segnum 3 E1EDKA1+RS NAME1: ...`), and so does every error of
+`invoic02_fields_to_records` (`in.xml IDoc 1 segnum 3 E1EDKA1+RS NAME1: ...`).
 
 | Code | Means | What to do |
 |---|---|---|

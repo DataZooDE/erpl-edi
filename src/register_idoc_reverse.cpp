@@ -21,9 +21,6 @@ namespace duckdb {
 
 namespace {
 
-// The first erpl_idoc release with R1 and R2 (erpl-idoc #103). A local build (a commit hash) passes.
-#define ERPL_EDI_IDOC_MIN_VERSION "v2026.12.18"
-
 const DefaultMacro REVERSE_HELPER_MACROS[] = {
     {DEFAULT_SCHEMA, "__erpl_edi_idoc_qfield",
      "(seg) AS CASE "

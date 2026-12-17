@@ -1,0 +1,265 @@
+# name: test/sql/invoic02_xrechnung_derived.test
+# description: ADR 0011 Tests 2 (a), "Derived": every committed XRechnung sample that encodes goes
+#   invoice_to_invoic02 -> IDoc file -> invoic02_to_invoice -> COPY (FORMAT xrechnung).
+#   - "Encodes": the files the frozen records list as 'frozen' (test/data/golden/invoic02_records/INDEX.csv), whose
+#     format is XRechnung: 27 (14 CII, 13 UBL). INDEX.csv gives the reason for every other one.
+#   - The mapping is the round trip's (rt_map, test/sql/invoic02_roundtrip.test).
+#   - check_invoice names what the IDoc does not carry and XRechnung needs. The test supplies exactly those terms
+#     from the ORIGINAL file (read_invoice): the buyer reference, both electronic addresses, the seller contact, the
+#     payment means code and accounts, and payment terms in text where the IDoc has none (no due date either). It
+#     drops what XRechnung cannot hold: the per-line PO reference, and for CII the price's base unit.
+#   - Then check_invoice gives [] for 24 files and the COPY writes them. Three do not pass, each asserted with its
+#     reason. make oracle (scripts/oracle.sh, item 7) writes the same files, KoSIT validates them, and
+#     scripts/golden_idoc_xrechnung.py compares every term INVOIC02 carries with the lxml oracle over the original.
+#   - Here the written files are read back and compared with the lxml oracle's values of the originals
+#     (test/data/golden/en16931_terms.csv, codegen/golden_terms.py) on the header and the totals.
+#   Needs an erpl_idoc with R1/R2 (ERPL_EDI_IDOC_R1_EXT_DIR, make/edi.mk).
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+require-env ERPL_EDI_IDOC_R1_EXT_DIR
+
+statement ok
+SET extension_directory = '{ERPL_EDI_IDOC_R1_EXT_DIR}';
+
+statement ok
+LOAD erpl_idoc;
+
+statement ok
+SET VARIABLE dict = 'test/data/committed/idoc/invoic02.dict.csv';
+
+statement ok
+SET VARIABLE struct = 'test/data/committed/idoc/invoic02.structure.csv';
+
+# rt_map: the freeze mapping with the vendor rows two-way and reader warnings accepted (invoic02_roundtrip.test)
+statement ok
+CREATE TABLE overlay AS
+SELECT kind, source, coalesce(target, '') AS target, note, CASE WHEN kind = 'vendor' AND source <> '*' THEN 'both' END AS direction
+FROM read_csv('test/data/golden/invoic02_records/mapping.csv', all_varchar := true, header := true)
+UNION ALL SELECT 'not_carried', 'reader_warning', 'accept', 'round trip: the reverse warns about what the forward accepted', NULL;
+
+statement ok
+CREATE TABLE rt_map AS
+SELECT d.kind, d.source, d.target, d.direction, d.note FROM invoic02_default_mapping() d
+WHERE NOT EXISTS (SELECT 1 FROM overlay o WHERE o.kind = d.kind AND o.source = d.source)
+UNION ALL BY NAME SELECT * FROM overlay;
+
+# ---- the XRechnung samples that encode -------------------------------------------------------------------------
+statement ok
+CREATE TABLE idx AS FROM read_csv('test/data/golden/invoic02_records/INDEX.csv', all_varchar := true, header := true);
+
+statement ok
+SET VARIABLE frozen = (SELECT list(file ORDER BY file) FROM idx WHERE result = 'frozen');
+
+statement ok
+CREATE TABLE orig AS FROM read_invoice(getvariable('frozen')) WHERE format = 'xrechnung';
+
+query TI
+SELECT syntax, count(*) FROM orig GROUP BY ALL ORDER BY ALL;
+----
+cii	14
+ubl	13
+
+# the XRechnung samples that do not encode: INDEX.csv names the reason of each (prepaid amounts, cash discounts in
+# text, document type 877, the seller collects, negative amounts, due dates before the issue date, ...)
+query I
+SELECT count(*) FROM read_invoice('test/data/committed/**/*.xml', ignore_errors := true) i JOIN idx ON idx.file = i.filename
+WHERE i.format = 'xrechnung' AND i.status IN ('ok', 'warning') AND idx.result <> 'frozen';
+----
+53
+
+# ---- invoice -> INVOIC02 -> one IDoc file -> invoice -----------------------------------------------------------------
+statement ok
+CREATE TABLE recs AS FROM invoice_to_invoic02('orig', getvariable('dict'), getvariable('struct'), mapping := 'rt_map');
+
+statement ok
+COPY (SELECT raw_record FROM recs ORDER BY document_key, record_index)
+  TO '{TEST_DIR}/derived.idoc' (FORMAT sap_idoc, framing 'lf', dict 'test/data/committed/idoc/invoic02.dict.csv');
+
+statement ok
+CREATE TABLE back AS FROM invoic02_to_invoice('{TEST_DIR}/derived.idoc', getvariable('dict'), mapping := 'rt_map');
+
+# the IDocs are in the file in the order of the invoices (the forward numbers them by file name); the number
+# confirms each pair
+statement ok
+CREATE TABLE pair AS
+SELECT b.* REPLACE (o.filename AS filename)
+FROM back b JOIN (SELECT filename, row_number() OVER (ORDER BY filename) AS k FROM orig) o ON o.k = b.document_index + 1;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE p.number = o.number) FROM pair p JOIN orig o USING (filename);
+----
+27	27
+
+# ---- what check_invoice names ---------------------------------------------------------------------------------------
+# - every file: the terms INVOIC02 has no place for (ADR "What is lossy": BT-10, BT-34/49, BT-41..43, BT-81) and the
+#   envelope (the IDoc's control record);
+# - 12 files whose payment terms are text only (the forward does not write them, not_carried payment_terms is
+#   accepted) and which have no due date: BR-CO-25;
+# - the three that do not pass (below).
+query TTI
+SELECT p.rule, regexp_replace(p.location, '\[[0-9]+\]', '[]', 'g') AS location, count(DISTINCT i.filename)
+FROM pair i, unnest(check_invoice(i, 'xrechnung')) AS t(p) GROUP BY ALL ORDER BY ALL;
+----
+write.missing	buyer.electronic_address	27
+write.missing	buyer_reference	27
+write.missing	due_date	12
+write.missing	lines[].vat.category	2
+write.missing	payment.means_code	27
+write.missing	seller.contact.email	27
+write.missing	seller.contact.name	27
+write.missing	seller.contact.phone	27
+write.missing	seller.electronic_address	27
+write.missing	seller.vat_id	3
+write.total	totals.tax_exclusive	2
+write.total	vat_breakdown[].tax	2
+
+# The ADR's payment_means row does not help here: it gives the means code of the accounts of E1EDK28, and the
+# forward writes no E1EDK28 (bank accounts are content it leaves out, invoice_to_invoic02_omitted 'bank_account')
+query II
+SELECT count(*), count(payment.means_code)
+FROM invoic02_to_invoice('{TEST_DIR}/derived.idoc', getvariable('dict'),
+                         mapping := '(FROM rt_map UNION ALL BY NAME SELECT ''payment_means'' AS kind, ''*'' AS source, ''58'' AS target)');
+----
+27	0
+
+statement ok
+CREATE TABLE omitted_accounts AS SELECT DISTINCT filename FROM invoice_to_invoic02_omitted('orig', mapping := 'rt_map') WHERE kind = 'bank_account';
+
+query II
+-- 25 originals have an account (01.19a pays by PayPal): payment.accounts in the lxml oracle (en16931_terms.csv)
+SELECT count(*), count(a.filename) FROM orig o LEFT JOIN omitted_accounts a USING (filename) WHERE len(o.payment.accounts) > 0;
+----
+25	25
+
+# ---- the user's completion, from the original file ------------------------------------------------------------------
+statement ok
+CREATE TABLE done AS
+SELECT b.* REPLACE (
+         o.buyer_reference AS buyer_reference,
+         struct_update(b.buyer, electronic_address := o.buyer.electronic_address) AS buyer,
+         struct_update(b.seller, electronic_address := o.seller.electronic_address, contact := o.seller.contact) AS seller,
+         struct_update(b.payment, means_code := o.payment.means_code, accounts := o.payment.accounts,
+                       terms := coalesce(b.payment.terms, o.payment.terms)) AS payment,
+         list_transform(b.lines, lambda l: struct_update(l, purchase_order_reference := NULL,
+                        price := CASE WHEN o.syntax = 'cii' THEN struct_update(l.price, base_unit := NULL) ELSE l.price END)) AS lines)
+FROM pair b JOIN orig o USING (filename);
+
+statement ok
+CREATE VIEW done_ubl AS SELECT d.* FROM done d JOIN orig o USING (filename) WHERE o.syntax = 'ubl';
+
+statement ok
+CREATE VIEW done_cii AS SELECT d.* FROM done d JOIN orig o USING (filename) WHERE o.syntax = 'cii';
+
+# each dropped term is one check_invoice names before it is dropped (on the files without other errors):
+# - the per-line PO reference: CII has none (write.not_carried; 01.01a, whose lines name PO 6171175); the UBL writer
+#   needs the order line (LineID) to write it (write.not_carried; the six UBL files whose PO the mapping turns into
+#   4500000123, whose lines have no order line);
+# - CII: the price's base unit (write.not_carried).
+# Unlike the synthetic sample (invoic02_xrechnung.test) the envelope and the per-line delivery note need no drop: the
+# forward's control record carries no partner here, and these samples have no delivery note.
+statement ok
+CREATE VIEW kept_ubl AS SELECT d.* REPLACE (p.lines AS lines) FROM done_ubl d JOIN pair p USING (filename);
+
+statement ok
+CREATE VIEW kept_cii AS SELECT d.* REPLACE (p.lines AS lines) FROM done_cii d JOIN pair p USING (filename);
+
+query TTTI
+SELECT 'cii', p.rule, regexp_replace(p.location, '\[[0-9]+\]', '[]', 'g'), count(DISTINCT k.filename)
+FROM kept_cii k, unnest(check_invoice(k, 'xrechnung', syntax := 'cii')) AS t(p)
+WHERE p.rule IN ('write.not_carried', 'write.schema') GROUP BY ALL
+UNION ALL
+SELECT 'ubl', p.rule, regexp_replace(regexp_replace(p.location, '\[[0-9]+\]', '[]', 'g'), '^/ubl:Invoice.*', 'xml'), count(DISTINCT k.filename)
+FROM kept_ubl k, unnest(check_invoice(k, 'xrechnung', syntax := 'ubl')) AS t(p)
+WHERE p.rule IN ('write.not_carried', 'write.schema') GROUP BY ALL ORDER BY ALL;
+----
+cii	write.not_carried	lines[].price.base_unit	12
+cii	write.not_carried	lines[].purchase_order_reference	1
+ubl	write.not_carried	lines[].purchase_order_reference	6
+
+# ---- the three that do not pass ----------------------------------------------------------------------------------
+# - 04.05a: its seller (VAT id DE 123 456 789) is the '*' vendor 0000199999 of the mapping, which cannot be inverted:
+#   the seller's VAT id does not come back (BR-S-02 / BR-CO-26). The forward writes no EIGENUINR (ADR Q14).
+# - 02.05a (UBL and CII): the same for its seller (ATU123456789); its document-level allowances were accepted as not
+#   carried, so the lines (1492.23) do not add up to the net total (2311.94); and its 0 % lines have no tax code in
+#   rt_map (an empty MWSKZ), so their category is unknown (mapping.missing).
+query TTT
+SELECT replace(filename, 'test/data/committed/', ''), syn,
+       string_agg(DISTINCT p.rule || ' ' || regexp_replace(p.location, '\[[0-9]+\]', '[]', 'g'), ', ' ORDER BY p.rule || ' ' || regexp_replace(p.location, '\[[0-9]+\]', '[]', 'g'))
+FROM (SELECT d.filename, 'cii' AS syn, unnest(check_invoice(d, 'xrechnung', syntax := 'cii')) AS p FROM done_cii d
+      UNION ALL SELECT d.filename, 'ubl', unnest(check_invoice(d, 'xrechnung', syntax := 'ubl')) FROM done_ubl d)
+GROUP BY ALL ORDER BY ALL;
+----
+kosit/extension/04.05a-INVOICE_uncefact.xml	cii	write.missing seller.vat_id
+kosit/standard/02.05a-INVOICE_ubl.xml	ubl	write.missing lines[].vat.category, write.missing seller.vat_id, write.total totals.tax_exclusive, write.total vat_breakdown[].tax
+kosit/standard/02.05a-INVOICE_uncefact.xml	cii	write.missing lines[].vat.category, write.missing seller.vat_id, write.total totals.tax_exclusive, write.total vat_breakdown[].tax
+
+query TTT
+SELECT replace(filename, 'test/data/committed/', ''), w.rule, w.location FROM pair, unnest(warnings) AS t(w)
+WHERE w.severity <> 'info' ORDER BY ALL;
+----
+kosit/standard/02.05a-INVOICE_ubl.xml	map.totals	segnum 103 E1EDS01+010 SUMME
+kosit/standard/02.05a-INVOICE_ubl.xml	mapping.missing	segnum 101 E1EDP04 MSATZ
+kosit/standard/02.05a-INVOICE_ubl.xml	mapping.missing	segnum 8 E1EDK04 MSATZ
+kosit/standard/02.05a-INVOICE_ubl.xml	mapping.missing	segnum 97 E1EDP04 MSATZ
+kosit/standard/02.05a-INVOICE_uncefact.xml	map.totals	segnum 103 E1EDS01+010 SUMME
+kosit/standard/02.05a-INVOICE_uncefact.xml	mapping.missing	segnum 101 E1EDP04 MSATZ
+kosit/standard/02.05a-INVOICE_uncefact.xml	mapping.missing	segnum 8 E1EDK04 MSATZ
+kosit/standard/02.05a-INVOICE_uncefact.xml	mapping.missing	segnum 97 E1EDP04 MSATZ
+
+# ---- the 24 others: check_invoice [] and the COPY writes them ---------------------------------------------------------
+statement ok
+CREATE TABLE ready AS
+SELECT d.*, 'ubl' AS __syntax, regexp_replace(replace(filename, 'test/data/committed/', ''), '[^A-Za-z0-9._-]', '_', 'g') AS __target
+FROM done_ubl d WHERE len(check_invoice(d, 'xrechnung', syntax := 'ubl')) = 0
+UNION ALL
+SELECT d.*, 'cii', regexp_replace(replace(filename, 'test/data/committed/', ''), '[^A-Za-z0-9._-]', '_', 'g')
+FROM done_cii d WHERE len(check_invoice(d, 'xrechnung', syntax := 'cii')) = 0;
+
+query TI
+SELECT __syntax, count(*) FROM ready GROUP BY ALL ORDER BY ALL;
+----
+cii	12
+ubl	12
+
+statement ok
+COPY (SELECT * EXCLUDE (__syntax) FROM ready WHERE __syntax = 'ubl') TO '{TEST_DIR}/xr-ubl' (FORMAT xrechnung, file_column '__target', OVERWRITE);
+
+statement ok
+COPY (SELECT * EXCLUDE (__syntax) FROM ready WHERE __syntax = 'cii') TO '{TEST_DIR}/xr-cii' (FORMAT xrechnung, syntax 'cii', file_column '__target', OVERWRITE);
+
+statement ok
+CREATE TABLE written AS FROM read_invoice(['{TEST_DIR}/xr-ubl/*.xml', '{TEST_DIR}/xr-cii/*.xml']);
+
+query TTI
+SELECT format, syntax, count(*) FILTER (WHERE status = 'ok') FROM written GROUP BY ALL ORDER BY ALL;
+----
+xrechnung	cii	12
+xrechnung	ubl	12
+
+# ---- read back, against the lxml oracle of the originals (en16931_terms.csv) ------------------------------------------
+statement ok
+CREATE TABLE oracle AS
+SELECT path, field, value FROM read_csv('test/data/golden/en16931_terms.csv', all_varchar := true, header := true)
+WHERE field IN ('number', 'issue_date', 'type_code', 'currency', 'seller.name', 'buyer.name', 'totals.line_net',
+                'totals.tax_exclusive', 'totals.tax', 'totals.tax_inclusive', 'totals.payable');
+
+statement ok
+CREATE TABLE got AS
+SELECT r.filename AS path, unnest(['number', 'issue_date', 'type_code', 'currency', 'seller.name', 'buyer.name',
+                                   'totals.line_net', 'totals.tax_exclusive', 'totals.tax', 'totals.tax_inclusive', 'totals.payable']) AS field,
+       unnest([w.number, CAST(w.issue_date AS VARCHAR), w.type_code, w.currency, w.seller.name, w.buyer.name,
+               CAST(w.totals.line_net AS VARCHAR), CAST(w.totals.tax_exclusive AS VARCHAR), CAST(w.totals.tax AS VARCHAR),
+               CAST(w.totals.tax_inclusive AS VARCHAR), CAST(w.totals.payable AS VARCHAR)]) AS value
+FROM written w JOIN ready r ON w.filename LIKE '%/' || r.__target;
+
+# every value equal, decimals by value; the comparison covers all 24 files
+query III
+SELECT count(DISTINCT g.path), count(*),
+       count(*) FILTER (WHERE coalesce(TRY_CAST(g.value AS DECIMAL(38, 10)) = TRY_CAST(o.value AS DECIMAL(38, 10)), g.value = o.value))
+FROM got g JOIN oracle o USING (path, field);
+----
+24	264	264

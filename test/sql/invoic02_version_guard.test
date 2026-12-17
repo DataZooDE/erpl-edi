@@ -5,7 +5,8 @@
 #   say what to do. This runs against the real community build of erpl_idoc that predates R1 (no faked version):
 #   ERPL_EDI_IDOC_OLD_EXT is the path of its erpl_idoc.duckdb_extension for DuckDB v2.0.1 (make idoc_extension
 #   installs one into build/erpl_idoc_ext while community serves an old release). A local build, whose version is a
-#   commit (not vYYYY.MM.DD), passes: the other INVOIC02 reverse tests run against one.
+#   commit (not vYYYY.MM.DD), passes: the other INVOIC02 reverse tests run against one. Since step 9 (F24) the forward
+#   (invoice_to_invoic02, its rejections, invoic02_fields_to_records) has the same guard: it encodes with R2.
 # group: [erpl_edi]
 
 require erpl_edi
@@ -33,10 +34,30 @@ SELECT * FROM invoic02_to_invoice_fields('test/data/committed/idoc/samples/blues
 ----
 <REGEX>:.*invoic02_to_invoice_fields needs erpl_idoc >= v2026\.12\.18 \(loaded: v2026\.12\.[0-9]{2}\).*
 
-# the guard is on the reverse only: the forward runs on this build, as before (its records are frozen against it)
+# the forward too (decision 2): since step 9 it encodes through invoic02_fields_to_records, which needs R2 (a segment
+# name from a column); on this build its encoder would stop with a binder error instead
+statement error
+SELECT * FROM invoice_to_invoic02_rejections('test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml',
+                                             'test/data/committed/idoc/invoic02.dict.csv');
+----
+<REGEX>:.*invoice_to_invoic02_rejections needs erpl_idoc >= v2026\.12\.18 \(loaded: v2026\.12\.[0-9]{2}\).*
+
+statement error
+SELECT * FROM invoice_to_invoic02('test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml',
+                                  'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv');
+----
+<REGEX>:.*invoice_to_invoic02 needs erpl_idoc >= v2026\.12\.18 \(loaded: v2026\.12\.[0-9]{2}\).*
+
+statement error
+SELECT * FROM invoic02_fields_to_records('(SELECT 1 AS document_key, ''E1EDK01'' AS segnam, ''BELNR'' AS field_name, ''1'' AS value, 1 AS segnum, 0 AS psgnum)',
+                                         'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv');
+----
+<REGEX>:.*invoic02_fields_to_records needs erpl_idoc >= v2026\.12\.18 \(loaded: v2026\.12\.[0-9]{2}\).*
+
+# invoice_to_invoic02_fields needs no erpl_idoc, and runs on any build
 query I
-SELECT count(*) > 0 FROM invoice_to_invoic02_rejections('test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml',
-                                                        'test/data/committed/idoc/invoic02.dict.csv');
+SELECT count(*) > 0 FROM invoice_to_invoic02_fields('test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml',
+                                                    structure := 'test/data/committed/idoc/invoic02.structure.csv');
 ----
 true
 

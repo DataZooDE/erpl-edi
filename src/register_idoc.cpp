@@ -418,6 +418,24 @@ const DefaultMacro HELPER_MACROS[] = {
      "coalesce(nullif(vendor, ''), '(unmapped)') || '; a quoted reference is never sent as the PO number' END"},
     // ISO date text -> the YYYYMMDD a CHAR date field of an IDoc holds
     {DEFAULT_SCHEMA, "__erpl_edi_d8", "(x) AS strftime(CAST(x AS DATE), '%Y%m%d')"},
+    // a field value as the segment holds it: invoice_to_invoic02_fields shows a date as YYYY-MM-DD, the 8 characters
+    // of the field (DATUM, a CHAR date) hold YYYYMMDD
+    {DEFAULT_SCHEMA, "__erpl_edi_idoc_value",
+     "(v, len) AS CASE WHEN len = 8 AND regexp_full_match(v, '[0-9]{4}-[0-9]{2}-[0-9]{2}') "
+     "AND TRY_CAST(v AS DATE) IS NOT NULL THEN replace(v, '-', '') ELSE v END"},
+    // ADR 0011 decision 11, the segment-instance plan: the order of a segment instance in its IDoc, from the
+    // structure's nr. A top-level instance sorts by its nr, its seg_index and the rank of its qualifier among the
+    // instances of one seg_index; a child (parent_index set) sorts under its parent instance. One level of nesting:
+    // what invoice_to_invoic02 writes (E1EDP01 and its children).
+    {DEFAULT_SCHEMA, "__erpl_edi_invoic02_ord",
+     "(nr, parent_nr, is_parent, seg_index, parent_index, qrank) AS CASE WHEN parent_index IS NULL "
+     "THEN nr * 1000000000000 + seg_index * CASE WHEN is_parent THEN 1000000 ELSE 1000 END + qrank "
+     "ELSE parent_nr * 1000000000000 + parent_index * 1000000 + nr * 1000 + qrank END"},
+    // where a field of the forward is (decision 7's location): segnum 7 E1EDKA1+RS NAME1, or without a numbering
+    // E1EDKA1+RS NAME1; NULL for what concerns the whole invoice
+    {DEFAULT_SCHEMA, "__erpl_edi_invoic02_loc",
+     "(segnum, segnam, qual, field) AS CASE WHEN segnam IS NOT NULL THEN coalesce('segnum ' || segnum || ' ', '') "
+     "|| segnam || coalesce('+' || nullif(qual, ''), '') || coalesce(' ' || field, '') END"},
     {nullptr, nullptr, nullptr}};
 
 // --- table macros -------------------------------------------------------------------------------------------
@@ -975,8 +993,31 @@ SELECT o.document_key, d.filename, d.document_index, d.number, NULL, NULL, o.lin
 FROM om o JOIN d ON d.document_key = o.document_key
 )SQL";
 
+// ADR 0011 decision 11: the fields with the segment-instance plan. With a structure every segment instance gets its
+// segnum (row number by the plan's order per invoice) and psgnum (its parent's segnum, 0 at the top), rejected ones
+// included; without one both are NULL and nothing needs erpl_idoc. The plan is the order sap_idoc_number gave the
+// records before (the frozen records hold it equal).
 const char *PUBLIC_FIELDS_SQL = R"SQL(
-SELECT * FROM __erpl_edi_invoic02_content(invoices, mapping) WHERE code IS DISTINCT FROM 'invoice.omitted'
+WITH
+c AS MATERIALIZED (SELECT * FROM __erpl_edi_invoic02_content(invoices, mapping) WHERE code IS DISTINCT FROM 'invoice.omitted'),
+st AS (SELECT CAST(segnam AS VARCHAR) AS __seg, CAST(nr AS BIGINT) AS __nr, nullif(CAST(parseg AS VARCHAR), '') AS __par
+       FROM (SELECT * FROM query(__erpl_edi_relation_sql(structure, 'structure'))
+             UNION ALL BY NAME
+             SELECT NULL::VARCHAR AS segnam, NULL::BIGINT AS nr, NULL::VARCHAR AS parseg WHERE false)),
+inst AS (SELECT DISTINCT document_key, segnam, qualifier, seg_index, parent_index FROM c WHERE segnam IS NOT NULL),
+pl AS (SELECT i.*, __erpl_edi_invoic02_ord(s.__nr, p.__nr, s.__seg IN (SELECT __par FROM st WHERE __par IS NOT NULL),
+                                          i.seg_index, i.parent_index,
+                                          dense_rank() OVER (PARTITION BY i.document_key, i.segnam, i.seg_index, i.parent_index
+                                                             ORDER BY i.qualifier)) AS __ord, s.__par
+       FROM inst i JOIN st s ON s.__seg = i.segnam LEFT JOIN st p ON p.__seg = s.__par),
+pn AS (SELECT *, row_number() OVER (PARTITION BY document_key ORDER BY __ord) AS segnum FROM pl),
+pp AS (SELECT n.document_key, n.segnam, n.qualifier, n.seg_index, n.parent_index, CAST(n.segnum AS INTEGER) AS segnum,
+              CAST(CASE WHEN n.parent_index IS NULL THEN 0 ELSE par.segnum END AS INTEGER) AS psgnum
+       FROM pn n LEFT JOIN pn par ON n.parent_index IS NOT NULL AND par.document_key = n.document_key
+                                 AND par.segnam = n.__par AND par.seg_index = n.parent_index)
+SELECT c.*, pp.segnum, pp.psgnum, CASE WHEN c.rejection IS NOT NULL THEN 'error' END AS severity
+FROM c LEFT JOIN pp ON pp.document_key = c.document_key AND pp.segnam = c.segnam AND pp.qualifier IS NOT DISTINCT FROM c.qualifier
+                   AND pp.seg_index = c.seg_index AND pp.parent_index IS NOT DISTINCT FROM c.parent_index
 )SQL";
 
 const char *OMITTED_SQL = R"SQL(
@@ -984,94 +1025,51 @@ SELECT document_key, filename, document_index, number, seg_index AS line, kind, 
 FROM __erpl_edi_invoic02_content(invoices, mapping) WHERE code = 'invoice.omitted'
 )SQL";
 
-// Internal: segments encoded with erpl_idoc. Rows of clean invoices carry sdata and ord (from the structure's
-// nr); encoder rejections carry the reason. A rejected invoice gets no sdata at all, never a partial IDoc.
+// Internal: the encoder's verdict on every segment instance (ADR 0011 decision 11). One row per rejection: the field
+// rejections of invoice_to_invoic02_fields and, for invoices without one, what sap_idoc_encode_segment_error says
+// about each instance (one call, the segment name from the column: erpl_idoc R2). Every row carries the instance's
+// segnum and psgnum from the plan (NULL without a structure).
 const char *SEGMENTS_SQL = R"SQL(
 WITH
-f AS MATERIALIZED (SELECT * FROM invoice_to_invoic02_fields(invoices, mapping := mapping)),
-inst AS (SELECT document_key, any_value(filename) AS filename, any_value(document_index) AS document_index,
-                any_value(number) AS number, segnam, qualifier,
-                seg_index, parent_index,
-                map_from_entries(list({'key': field_name, 'value': value}) FILTER (WHERE value IS NOT NULL)) AS fv,
-                string_agg(rejection, '; ') AS rej
-         FROM f WHERE segnam IS NOT NULL GROUP BY document_key, segnam, qualifier, seg_index, parent_index),
-k01 AS (SELECT *, {curcy: fv['CURCY'], bsart: fv['BSART'], belnr: fv['BELNR']} AS v FROM inst WHERE segnam = 'E1EDK01'),
-ka1 AS (SELECT *, {parvw: fv['PARVW'], partn: fv['PARTN'], name1: fv['NAME1'], stras: fv['STRAS'],
-                   ort01: fv['ORT01'], pstlz: fv['PSTLZ'], land1: fv['LAND1']} AS v FROM inst WHERE segnam = 'E1EDKA1'),
-k02 AS (SELECT *, {qualf: fv['QUALF'], belnr: fv['BELNR'], datum: __erpl_edi_d8(fv['DATUM'])} AS v
-        FROM inst WHERE segnam = 'E1EDK02'),
-k03 AS (SELECT *, {iddat: fv['IDDAT'], datum: __erpl_edi_d8(fv['DATUM'])} AS v FROM inst WHERE segnam = 'E1EDK03'),
-k18 AS (SELECT *, {qualf: fv['QUALF'], tage: fv['TAGE'], prznt: fv['PRZNT']} AS v FROM inst WHERE segnam = 'E1EDK18'),
-k04 AS (SELECT *, {mwskz: fv['MWSKZ'], msatz: fv['MSATZ'], mwsbt: fv['MWSBT']} AS v FROM inst WHERE segnam = 'E1EDK04'),
-p01 AS (SELECT *, {posex: fv['POSEX'], menge: fv['MENGE'], menee: fv['MENEE'], netwr: fv['NETWR'],
-                   vprei: fv['VPREI'], peinh: fv['PEINH'], pmene: fv['PMENE']} AS v FROM inst WHERE segnam = 'E1EDP01'),
-p02 AS (SELECT *, {qualf: fv['QUALF'], belnr: fv['BELNR'], zeile: fv['ZEILE']} AS v FROM inst WHERE segnam = 'E1EDP02'),
-p04 AS (SELECT *, {mwskz: fv['MWSKZ'], msatz: fv['MSATZ']} AS v FROM inst WHERE segnam = 'E1EDP04'),
-p19 AS (SELECT *, {qualf: fv['QUALF'], idtnr: fv['IDTNR'], ktext: fv['KTEXT']} AS v FROM inst WHERE segnam = 'E1EDP19'),
-p26 AS (SELECT *, {qualf: fv['QUALF'], betrg: fv['BETRG']} AS v FROM inst WHERE segnam = 'E1EDP26'),
-s01 AS (SELECT *, {sumid: fv['SUMID'], summe: fv['SUMME']} AS v FROM inst WHERE segnam = 'E1EDS01'),
-errs AS (
-  SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDK01', v, dict) AS rejection FROM k01 WHERE rej IS NULL
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDKA1', v, dict) FROM ka1 WHERE rej IS NULL
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDK02', v, dict) FROM k02 WHERE rej IS NULL
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDK03', v, dict) FROM k03 WHERE rej IS NULL
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDK04', v, dict) FROM k04 WHERE rej IS NULL
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDK18', v, dict) FROM k18 WHERE rej IS NULL
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDP01', v, dict) FROM p01 WHERE rej IS NULL
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDP02', v, dict) FROM p02 WHERE rej IS NULL
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDP04', v, dict) FROM p04 WHERE rej IS NULL
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDP19', v, dict) FROM p19 WHERE rej IS NULL
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDP26', v, dict) FROM p26 WHERE rej IS NULL
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment_error('E1EDS01', v, dict) FROM s01 WHERE rej IS NULL),
-bad AS (SELECT document_key FROM errs WHERE rejection IS NOT NULL
-        UNION SELECT document_key FROM f WHERE rejection IS NOT NULL),
-st AS (SELECT segnam AS __seg, CAST(nr AS BIGINT) AS __nr
-       FROM (SELECT * FROM query(__erpl_edi_relation_sql(structure, 'structure'))
-             UNION ALL BY NAME SELECT NULL::VARCHAR AS segnam, NULL::BIGINT AS nr WHERE false)),
--- encode only invoices without any rejection: the filter sits in each branch, below the encoder
-enc AS (
-  SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDK01', v, dict) AS sdata FROM k01 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDKA1', v, dict) FROM ka1 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDK02', v, dict) FROM k02 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDK03', v, dict) FROM k03 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDK04', v, dict) FROM k04 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDK18', v, dict) FROM k18 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDP01', v, dict) FROM p01 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDP02', v, dict) FROM p02 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDP04', v, dict) FROM p04 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDP19', v, dict) FROM p19 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDP26', v, dict) FROM p26 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL)
-  UNION ALL SELECT document_key, filename, document_index, number, segnam, qualifier, seg_index, parent_index, sap_idoc_encode_segment('E1EDS01', v, dict) FROM s01 WHERE document_key NOT IN (SELECT document_key FROM bad WHERE document_key IS NOT NULL))
-SELECT c.document_key, c.filename, c.document_index, c.number,
-       CASE WHEN c.parent_index IS NULL
-            THEN s.__nr * 1000000000000
-                 + c.seg_index * CASE WHEN c.segnam = 'E1EDP01' THEN 1000000 ELSE 1000 END
-                 + dense_rank() OVER (PARTITION BY c.document_key, c.segnam, c.seg_index, c.parent_index ORDER BY c.qualifier)
-            ELSE (SELECT __nr FROM st WHERE __seg = 'E1EDP01') * 1000000000000 + c.parent_index * 1000000
-                 + s.__nr * 1000
-                 + dense_rank() OVER (PARTITION BY c.document_key, c.segnam, c.seg_index, c.parent_index ORDER BY c.qualifier)
-       END AS ord,
-       c.segnam, c.qualifier, c.seg_index, c.parent_index, NULL::VARCHAR AS field_name, c.sdata, NULL::VARCHAR AS code,
-       NULL::VARCHAR AS kind, NULL::VARCHAR AS source, NULL::VARCHAR AS rejection
-FROM enc c LEFT JOIN st s ON s.__seg = c.segnam
-UNION ALL
-SELECT document_key, filename, document_index, number, NULL, segnam, qualifier, seg_index, parent_index,
-       nullif(regexp_extract(rejection, '(E1[A-Z0-9_/]+)-([A-Z0-9_/]+):', 2), ''), NULL, 'encode.value', NULL, NULL, rejection
+f AS MATERIALIZED (SELECT * FROM invoice_to_invoic02_fields(invoices, mapping := mapping, structure := structure)),
+dl AS (SELECT CAST(segnam AS VARCHAR) AS __s, CAST(field_name AS VARCHAR) AS __f, CAST(length AS BIGINT) AS __len
+       FROM query(__erpl_edi_relation_sql(dict, 'dict'))),
+inst AS (SELECT f.document_key, any_value(f.filename) AS filename, any_value(f.document_index) AS document_index,
+                any_value(f.number) AS number, f.segnam, f.qualifier, f.seg_index, f.parent_index,
+                any_value(f.segnum) AS segnum, any_value(f.psgnum) AS psgnum,
+                map_from_entries(list({'key': f.field_name, 'value': __erpl_edi_idoc_value(f.value, dl.__len)})
+                                 FILTER (WHERE f.value IS NOT NULL)) AS fv,
+                string_agg(f.rejection, '; ') AS rej
+         FROM f LEFT JOIN dl ON dl.__s = f.segnam AND dl.__f = f.field_name
+         WHERE f.segnam IS NOT NULL GROUP BY f.document_key, f.segnam, f.qualifier, f.seg_index, f.parent_index),
+errs AS (SELECT *, sap_idoc_encode_segment_error(segnam, fv, dict) AS rejection FROM inst WHERE rej IS NULL)
+SELECT document_key, filename, document_index, number, 'encode.value' AS code, segnam, qualifier, seg_index, parent_index,
+       nullif(regexp_extract(rejection, '(E1[A-Z0-9_/]+)-([A-Z0-9_/]+):', 2), '') AS field_name, NULL::VARCHAR AS kind,
+       NULL::VARCHAR AS source, rejection, segnum, psgnum
 FROM errs WHERE rejection IS NOT NULL
 UNION ALL
-SELECT document_key, filename, document_index, number, NULL, segnam, qualifier, seg_index, parent_index, field_name, NULL,
-       code, kind, source, rejection
+SELECT document_key, filename, document_index, number, code, segnam, qualifier, seg_index, parent_index, field_name, kind,
+       source, rejection, segnum, psgnum
 FROM f WHERE rejection IS NOT NULL
 )SQL";
 
 const char *REJECTIONS_SQL = R"SQL(
 SELECT r.document_key, r.filename, r.document_index, r.number, r.code, r.segnam, r.qualifier, r.seg_index, r.parent_index,
-       r.field_name, r.kind, r.source, r.rejection
-FROM __erpl_edi_require_extension('erpl_idoc', 'invoice_to_invoic02_rejections') AS __g,
-     (SELECT * FROM __erpl_edi_invoic02_segments(invoices, dict, NULL, mapping) WHERE rejection IS NOT NULL) AS r
+       r.field_name, r.kind, r.source, r.rejection, r.segnum, r.psgnum,
+       __erpl_edi_invoic02_loc(r.segnum, r.segnam, r.qualifier, r.field_name) AS location
+FROM __erpl_edi_require_extension('erpl_idoc', 'invoice_to_invoic02_rejections', min_version := ')SQL" ERPL_EDI_IDOC_MIN_VERSION R"SQL(') AS __g,
+     __erpl_edi_invoic02_segments(invoices, dict, structure, mapping) AS r
 )SQL";
 
-const char *RECORDS_SQL = R"SQL(
+// ADR 0011 decision 11 (F24): a fields relation back to records. One input contract:
+// - required: document_key, segnam, field_name, value; optional: filename, number (ARCKEY), document_index;
+// - numbering: segnum and psgnum as given, or, for an IDoc where a segnum is missing, the plan from qualifier,
+//   seg_index and parent_index (as invoice_to_invoic02_fields numbers them);
+// - a row without a segnam, or of the control record (EDI_DC40), is not a segment; a row with field_name NULL is a
+//   segment the dictionary does not know, written back as its SDATA; a row with a rejection stops the query.
+// Each segment is encoded with one sap_idoc_encode_segment call (the name from the column: erpl_idoc R2). Every error
+// names its record: <file> IDoc <document_key> segnum N SEG+QUAL FIELD.
+const char *FIELDS_TO_RECORDS_SQL = R"SQL(
 SELECT q.document_key, q.filename, q.document_index, q.number, q.record_index, q.record_type,
        CASE WHEN q.record_type = 'C'
             THEN sap_idoc_encode_control(struct_update(__ctl.c, tabnam := coalesce(__ctl.c.tabnam, 'EDI_DC40'),
@@ -1080,13 +1078,7 @@ SELECT q.document_key, q.filename, q.document_index, q.number, q.record_index, q
                      credat := replace(__ctl.c.credat, '-', ''), cretim := replace(__ctl.c.cretim, ':', '')))
             ELSE sap_idoc_encode_data_record(q.segnam, coalesce(__ctl.c.mandt, ''), 0, q.segnum, q.psgnum, q.hlevel,
                                              q.sdata) END AS raw_record
-FROM __erpl_edi_require_extension('erpl_idoc', 'invoice_to_invoic02') AS __g,
-     (SELECT CASE WHEN count(*) > 0 AND NOT coalesce(skip_rejected, false)
-                  THEN error('invoice_to_invoic02: ' || count(DISTINCT document_key) || ' invoice(s) rejected, e.g. '
-                             || coalesce(min(number), min(filename), '?') || ': ' || min(rejection)
-                             || '. List them with invoice_to_invoic02_rejections, or pass skip_rejected := true')
-             END AS __chk
-      FROM invoice_to_invoic02_rejections(invoices, dict, mapping := mapping)) AS __c,
+FROM __erpl_edi_require_extension('erpl_idoc', 'invoic02_fields_to_records', min_version := ')SQL" ERPL_EDI_IDOC_MIN_VERSION R"SQL(') AS __g,
      -- field names as SAP writes them, in any case: MANDT is mandt. A date or timestamp fits credat and cretim,
      -- true is the X of a flag.
      (WITH kv AS (SELECT key, lower(key) AS k, json_extract_string(value, '$') AS v
@@ -1099,21 +1091,146 @@ FROM __erpl_edi_require_extension('erpl_idoc', 'invoice_to_invoic02') AS __g,
                  ELSE v END) AS VARCHAR),
                '{"tabnam": "VARCHAR", "mandt": "VARCHAR", "docnum": "VARCHAR", "docrel": "VARCHAR", "status": "VARCHAR", "direct": "VARCHAR", "outmod": "VARCHAR", "exprss": "VARCHAR", "test": "VARCHAR", "cimtyp": "VARCHAR", "mestyp": "VARCHAR", "mescod": "VARCHAR", "mesfct": "VARCHAR", "std": "VARCHAR", "stdvrs": "VARCHAR", "stdmes": "VARCHAR", "sndpor": "VARCHAR", "sndprt": "VARCHAR", "sndpfc": "VARCHAR", "sndprn": "VARCHAR", "sndsad": "VARCHAR", "sndlad": "VARCHAR", "rcvpor": "VARCHAR", "rcvprt": "VARCHAR", "rcvpfc": "VARCHAR", "rcvprn": "VARCHAR", "rcvsad": "VARCHAR", "rcvlad": "VARCHAR", "credat": "VARCHAR", "cretim": "VARCHAR", "refint": "VARCHAR", "refgrp": "VARCHAR", "refmes": "VARCHAR", "serial": "VARCHAR"}') AS c,
              CASE WHEN count(*) FILTER (WHERE NOT list_contains(['tabnam', 'mandt', 'docnum', 'docrel', 'status', 'direct', 'outmod', 'exprss', 'test', 'cimtyp', 'mestyp', 'mescod', 'mesfct', 'std', 'stdvrs', 'stdmes', 'sndpor', 'sndprt', 'sndpfc', 'sndprn', 'sndsad', 'sndlad', 'rcvpor', 'rcvprt', 'rcvpfc', 'rcvprn', 'rcvsad', 'rcvlad', 'credat', 'cretim', 'refint', 'refgrp', 'refmes', 'serial'], k)) > 0
-                  THEN error('invoice_to_invoic02: control has fields EDI_DC40 does not have or the macro sets (idoctyp, arckey): '
+                  THEN error('invoic02_fields_to_records: control has fields EDI_DC40 does not have or the macro sets (idoctyp, arckey): '
                              || string_agg(key, ', ') FILTER (WHERE NOT list_contains(['tabnam', 'mandt', 'docnum', 'docrel', 'status', 'direct', 'outmod', 'exprss', 'test', 'cimtyp', 'mestyp', 'mescod', 'mesfct', 'std', 'stdvrs', 'stdmes', 'sndpor', 'sndprt', 'sndpfc', 'sndprn', 'sndsad', 'sndlad', 'rcvpor', 'rcvprt', 'rcvpfc', 'rcvprn', 'rcvsad', 'rcvlad', 'credat', 'cretim', 'refint', 'refgrp', 'refmes', 'serial'], k)))
-                  WHEN count(DISTINCT k) < count(*) THEN error('invoice_to_invoic02: control names a field twice: ' || string_agg(key, ', '))
+                  WHEN count(DISTINCT k) < count(*) THEN error('invoic02_fields_to_records: control names a field twice: ' || string_agg(key, ', '))
              END AS __cchk FROM kv) AS __ctl,
-     (WITH num AS (
-         SELECT * FROM sap_idoc_number(
-             '(SELECT document_key, filename, document_index, number, ord, segnam, sdata FROM __erpl_edi_invoic02_segments('
-             || __erpl_edi_literal(invoices) || ', ' || __erpl_edi_literal(dict) || ', ' || __erpl_edi_literal(structure) || ', '
-             || __erpl_edi_literal(mapping) || ') WHERE sdata IS NOT NULL)', structure))
-      SELECT document_key, filename, document_index, 0::BIGINT AS record_index, 'C' AS record_type, number, NULL::VARCHAR AS segnam,
-             NULL::INTEGER AS segnum, NULL::INTEGER AS psgnum, NULL::INTEGER AS hlevel, NULL::VARCHAR AS sdata
-      FROM (SELECT DISTINCT document_key, filename, document_index, number FROM num)
+     (WITH
+      i0 AS (SELECT * FROM query(__erpl_edi_relation_sql(fields, 'fields'))
+             UNION ALL BY NAME
+             SELECT NULL::BIGINT AS document_key, NULL::VARCHAR AS filename, NULL::BIGINT AS document_index,
+                    NULL::VARCHAR AS number, NULL::BIGINT AS segnum, NULL::BIGINT AS psgnum, NULL::VARCHAR AS segnam,
+                    NULL::VARCHAR AS qualifier, NULL::BIGINT AS seg_index, NULL::BIGINT AS parent_index,
+                    NULL::VARCHAR AS field_name, NULL::VARCHAR AS value, NULL::VARCHAR AS rejection WHERE false),
+      i1 AS MATERIALIZED (
+        SELECT CAST(document_key AS BIGINT) AS document_key, coalesce(CAST(filename AS VARCHAR), '') AS fk,
+               CAST(document_index AS BIGINT) AS document_index, CAST(number AS VARCHAR) AS number,
+               CAST(segnum AS BIGINT) AS segnum, CAST(psgnum AS BIGINT) AS psgnum, CAST(segnam AS VARCHAR) AS segnam,
+               CAST(qualifier AS VARCHAR) AS qualifier, CAST(seg_index AS BIGINT) AS seg_index,
+               CAST(parent_index AS BIGINT) AS parent_index, CAST(field_name AS VARCHAR) AS field_name,
+               CAST(value AS VARCHAR) AS value, CAST(rejection AS VARCHAR) AS rejection
+        FROM i0 WHERE segnam IS NOT NULL AND segnam <> 'EDI_DC40'),
+      st AS (SELECT CAST(segnam AS VARCHAR) AS __seg, CAST(nr AS BIGINT) AS __nr, nullif(CAST(parseg AS VARCHAR), '') AS __par,
+                    CAST(hlevel AS BIGINT) AS __hl
+             FROM (SELECT * FROM query(__erpl_edi_relation_sql(structure, 'structure'))
+                   UNION ALL BY NAME
+                   SELECT NULL::VARCHAR AS segnam, NULL::BIGINT AS nr, NULL::VARCHAR AS parseg, NULL::BIGINT AS hlevel WHERE false)),
+      dl AS (SELECT CAST(segnam AS VARCHAR) AS __s, CAST(field_name AS VARCHAR) AS __f, CAST(length AS BIGINT) AS __len
+             FROM query(__erpl_edi_relation_sql(dict, 'dict'))),
+      docs AS (SELECT fk, document_key, bool_and(segnum IS NOT NULL) AS given, bool_and(seg_index IS NOT NULL) AS indexed,
+                      any_value(number) AS number, any_value(document_index) AS document_index
+               FROM i1 GROUP BY fk, document_key),
+      i2 AS (SELECT i1.* EXCLUDE (number, document_index), docs.given,
+                    CASE WHEN docs.given THEN segnam || chr(31) || segnum
+                         ELSE concat_ws(chr(31), segnam, coalesce(qualifier, chr(1)), seg_index, coalesce(parent_index, -1)) END AS ik
+             FROM i1 JOIN docs ON docs.fk = i1.fk AND docs.document_key IS NOT DISTINCT FROM i1.document_key),
+      -- one value per field of a segment instance; a field given twice is a problem (below), not a silent choice
+      fvals AS (SELECT i2.fk, i2.document_key, i2.ik, i2.field_name, any_value(__erpl_edi_idoc_value(i2.value, dl.__len)) AS v,
+                       count(*) AS n
+                FROM i2 LEFT JOIN dl ON dl.__s = i2.segnam AND dl.__f = i2.field_name
+                WHERE i2.field_name IS NOT NULL AND i2.value IS NOT NULL AND i2.value <> ''
+                GROUP BY i2.fk, i2.document_key, i2.ik, i2.field_name),
+      fvm AS (SELECT fk, document_key, ik, map_from_entries(list({'key': field_name, 'value': v})) AS fv
+              FROM fvals GROUP BY fk, document_key, ik),
+      inst AS MATERIALIZED (
+        SELECT g.*, fvm.fv
+        FROM (SELECT fk, document_key, ik, any_value(given) AS given, any_value(segnam) AS segnam,
+                     any_value(qualifier) AS qualifier, any_value(segnum) AS segnum, any_value(psgnum) AS psgnum,
+                     any_value(seg_index) AS seg_index, any_value(parent_index) AS parent_index,
+                     bool_or(field_name IS NULL) AS raw, any_value(value) FILTER (WHERE field_name IS NULL) AS rawv
+              FROM i2 GROUP BY fk, document_key, ik) g
+        LEFT JOIN fvm ON fvm.fk = g.fk AND fvm.document_key IS NOT DISTINCT FROM g.document_key AND fvm.ik = g.ik),
+      -- the plan, for the IDocs without a segnum on every row
+      pl AS (SELECT i.*, __erpl_edi_invoic02_ord(s.__nr, p.__nr, s.__seg IN (SELECT __par FROM st WHERE __par IS NOT NULL),
+                                                i.seg_index, i.parent_index,
+                                                dense_rank() OVER (PARTITION BY i.fk, i.document_key, i.segnam, i.seg_index, i.parent_index
+                                                                   ORDER BY i.qualifier)) AS __ord, s.__par
+             FROM inst i LEFT JOIN st s ON s.__seg = i.segnam LEFT JOIN st p ON p.__seg = s.__par WHERE NOT i.given),
+      pn AS (SELECT *, row_number() OVER (PARTITION BY fk, document_key ORDER BY __ord) AS __segnum FROM pl),
+      pp AS (SELECT n.fk, n.document_key, n.ik, n.__segnum AS segnum, n.__ord,
+                    CASE WHEN n.parent_index IS NULL THEN 0 ELSE par.__segnum END AS psgnum
+             FROM pn n LEFT JOIN pn par ON n.parent_index IS NOT NULL AND par.fk = n.fk AND par.document_key = n.document_key
+                                       AND par.segnam = n.__par AND par.seg_index = n.parent_index),
+      num AS (SELECT i.* REPLACE (CASE WHEN i.given THEN i.segnum ELSE pp.segnum END AS segnum,
+                                  CASE WHEN i.given THEN coalesce(i.psgnum, 0) ELSE pp.psgnum END AS psgnum),
+                     pp.__ord
+              FROM inst i LEFT JOIN pp ON NOT i.given AND pp.fk = i.fk AND pp.document_key IS NOT DISTINCT FROM i.document_key AND pp.ik = i.ik),
+      -- HLEVEL from the structure; a segment it does not have (a Z segment) sits one below its parent, else on level 2
+      hl AS (SELECT n.*, coalesce(s.__hl, ps.__hl + 1, 2) AS hlevel
+             FROM num n LEFT JOIN st s ON s.__seg = n.segnam
+                        LEFT JOIN num par ON n.psgnum > 0 AND par.fk = n.fk AND par.document_key IS NOT DISTINCT FROM n.document_key AND par.segnum = n.psgnum
+                        LEFT JOIN st ps ON ps.__seg = par.segnam),
+      enc AS MATERIALIZED (
+        SELECT *, CASE WHEN raw THEN CASE WHEN length(rawv) > 1000 THEN 'the SDATA has ' || length(rawv) || ' characters, a record holds 1000' END
+                       ELSE sap_idoc_encode_segment_error(segnam, coalesce(fv, MAP {}::MAP(VARCHAR, VARCHAR)), dict) END AS err
+        FROM hl),
+      -- every problem names its record
+      prob AS (SELECT n.fk, n.document_key, n.segnum, n.segnam, n.qualifier, i2.field_name, i2.rejection AS why
+               FROM i2 JOIN num n ON n.fk = i2.fk AND n.document_key IS NOT DISTINCT FROM i2.document_key AND n.ik = i2.ik
+               WHERE i2.rejection IS NOT NULL
+               UNION ALL
+               SELECT fk, document_key, segnum, segnam, qualifier, nullif(regexp_extract(err, '[A-Z0-9_/]+-([A-Z0-9_/]+):', 1), ''), err
+               FROM enc WHERE err IS NOT NULL
+               UNION ALL
+               SELECT n.fk, n.document_key, n.segnum, n.segnam, n.qualifier, v.field_name, 'the field is given ' || v.n || ' times'
+               FROM fvals v JOIN num n ON n.fk = v.fk AND n.document_key IS NOT DISTINCT FROM v.document_key AND n.ik = v.ik
+               WHERE v.n > 1
+               UNION ALL
+               SELECT n.fk, n.document_key, n.segnum, n.segnam, n.qualifier, NULL,
+                      'the structure has no segment ' || n.segnam || ', so it cannot be ordered: give segnum and psgnum'
+               FROM num n WHERE NOT n.given AND n.__ord IS NULL AND n.seg_index IS NOT NULL
+               UNION ALL
+               SELECT d.fk, d.document_key, NULL, NULL, NULL, NULL,
+                      'neither segnum nor seg_index on every segment (number the fields with invoice_to_invoic02_fields(..., structure := ...))'
+               FROM docs d WHERE NOT d.given AND NOT d.indexed),
+      chk AS (SELECT CASE
+                WHEN (SELECT count(*) FROM i1) > 0
+                     AND ((SELECT count(*) FROM i1 WHERE document_key IS NULL) > 0 OR (SELECT count(value) FROM i1) = 0
+                          OR (SELECT count(field_name) FROM i1) = 0)
+                  THEN error('invoic02_fields_to_records: the fields need the columns document_key, segnam, field_name and value '
+                             || '(optional: filename, number, document_index; segnum and psgnum, or qualifier, seg_index and parent_index)')
+                WHEN (SELECT count(*) FROM prob) > 0
+                  THEN error('invoic02_fields_to_records: ' || (SELECT count(*) FROM prob) || ' problem(s), e.g. '
+                             || (SELECT arg_min(concat_ws(' ', nullif(fk, ''), 'IDoc ' || document_key,
+                                                          __erpl_edi_invoic02_loc(segnum, segnam, qualifier, field_name)) || ': ' || why,
+                                                (fk, document_key, coalesce(segnum, 0)))
+                                 FROM prob))
+              END AS bad),
+      dat AS (SELECT fk, document_key, segnum, psgnum, hlevel, segnam,
+                     CASE WHEN raw THEN rawv ELSE sap_idoc_encode_segment(segnam, coalesce(fv, MAP {}::MAP(VARCHAR, VARCHAR)), dict) END AS sdata
+              FROM enc WHERE err IS NULL AND (SELECT bad FROM chk) IS NULL)
+      SELECT d.document_key, nullif(d.fk, '') AS filename, docs.document_index, docs.number, 0::BIGINT AS record_index,
+             'C' AS record_type, NULL::VARCHAR AS segnam, NULL::BIGINT AS segnum, NULL::BIGINT AS psgnum,
+             NULL::BIGINT AS hlevel, NULL::VARCHAR AS sdata
+      FROM (SELECT DISTINCT fk, document_key FROM dat) d
+      JOIN docs ON docs.fk = d.fk AND docs.document_key IS NOT DISTINCT FROM d.document_key
       UNION ALL
-      SELECT document_key, filename, document_index, segnum, 'D', number, segnam, segnum, psgnum, hlevel, sdata FROM num) AS q
-WHERE __c.__chk IS NULL AND __ctl.__cchk IS NULL
+      SELECT d.document_key, nullif(d.fk, ''), docs.document_index, docs.number,
+             row_number() OVER (PARTITION BY d.fk, d.document_key ORDER BY d.segnum), 'D', d.segnam, d.segnum, d.psgnum,
+             d.hlevel, d.sdata
+      FROM dat d JOIN docs ON docs.fk = d.fk AND docs.document_key IS NOT DISTINCT FROM d.document_key) AS q
+WHERE __ctl.__cchk IS NULL
+)SQL";
+
+// invoice_to_invoic02 (ADR 0011 decision 11): invoic02_fields_to_records over the fields of the invoices without a
+// rejection, numbered by the plan, plus the rejection check.
+const char *RECORDS_SQL = R"SQL(
+SELECT r.document_key, r.filename, r.document_index, r.number, r.record_index, r.record_type, r.raw_record
+FROM __erpl_edi_require_extension('erpl_idoc', 'invoice_to_invoic02', min_version := ')SQL" ERPL_EDI_IDOC_MIN_VERSION R"SQL(') AS __g,
+     (SELECT CASE WHEN count(*) > 0 AND NOT coalesce(skip_rejected, false)
+                  THEN error('invoice_to_invoic02: ' || count(DISTINCT document_key) || ' invoice(s) rejected, e.g. '
+                             || arg_min(coalesce(number, filename, '?') || coalesce(' at ' || location, '') || ': ' || rejection,
+                                        (coalesce(number, filename, '?'), rejection))
+                             || '. List them with invoice_to_invoic02_rejections, or pass skip_rejected := true')
+             END AS __chk
+      FROM invoice_to_invoic02_rejections(invoices, dict, mapping := mapping, structure := structure)) AS __c,
+     invoic02_fields_to_records(
+         '(SELECT * FROM invoice_to_invoic02_fields(' || __erpl_edi_literal(invoices) || ', mapping := ' || __erpl_edi_literal(mapping)
+         || ', structure := ' || __erpl_edi_literal(structure) || ') WHERE document_key NOT IN (SELECT document_key FROM '
+         || 'invoice_to_invoic02_rejections(' || __erpl_edi_literal(invoices) || ', ' || __erpl_edi_literal(dict)
+         || ', mapping := ' || __erpl_edi_literal(mapping) || ', structure := ' || __erpl_edi_literal(structure)
+         || ') WHERE document_key IS NOT NULL))', dict, structure, control := control) AS r
+WHERE __c.__chk IS NULL
 )SQL";
 
 FunctionDescription MacroDoc(string description, string example, vector<string> params) {
@@ -1217,24 +1334,39 @@ void RegisterIdocFunctions(ExtensionLoader &loader) {
 	                   "(bank accounts, notes, preceding invoices, attachments, delivery, references, and everything the "
 	                   "mapping accepts as not_carried), with the line it belongs to. Needs no erpl_idoc.",
 	                   "SELECT number, line, kind, content FROM invoice_to_invoic02_omitted('inv')");
-	RegisterIdocTableMacro(loader, "invoice_to_invoic02_fields", {"invoices"}, {{"mapping", "NULL"}}, PUBLIC_FIELDS_SQL,
+	RegisterIdocTableMacro(loader, "invoice_to_invoic02_fields", {"invoices"}, {{"mapping", "NULL"}, {"structure", "NULL"}},
+	                   PUBLIC_FIELDS_SQL,
 	                   "What invoice_to_invoic02 will write, before encoding: one row per INVOIC02 segment field "
 	                   "(segment, qualifier, field name, value) for every invoice of a table, view or file list of "
 	                   "read_invoice rows. A row with a rejection says why the invoice cannot be sent: a stable code, the "
-	                   "mapping row (kind, source) that would settle it, and the reason. Needs no erpl_idoc.",
-	                   "SELECT segnam, qualifier, field_name, value FROM invoice_to_invoic02_fields('inv')");
+	                   "mapping row (kind, source) that would settle it, and the reason (severity error). With a segment "
+	                   "tree (structure := ...) every row has the segnum and psgnum of its record, rejected ones too. "
+	                   "Needs no erpl_idoc.",
+	                   "SELECT segnum, segnam, qualifier, field_name, value FROM invoice_to_invoic02_fields('inv', "
+	                   "structure := 'invoic02.structure.csv')");
 	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_segments", {"invoices", "dict", "structure", "mapping"}, {},
 	                   SEGMENTS_SQL,
-	                   "Internal to invoice_to_invoic02; may change without notice. Encoded INVOIC02 segments with "
-	                   "their order, or the encoder's rejection.",
+	                   "Internal to invoice_to_invoic02; may change without notice. The rejections of the fields and of "
+	                   "the encoder, per segment instance.",
 	                   "SELECT * FROM __erpl_edi_invoic02_segments('inv', 'invoic02.dict.csv', NULL, NULL)");
-	RegisterIdocTableMacro(loader, "invoice_to_invoic02_rejections", {"invoices", "dict"}, {{"mapping", "NULL"}},
-	                   REJECTIONS_SQL,
+	RegisterIdocTableMacro(loader, "invoice_to_invoic02_rejections", {"invoices", "dict"},
+	                   {{"mapping", "NULL"}, {"structure", "NULL"}}, REJECTIONS_SQL,
 	                   "Why invoices cannot become INVOIC02 IDocs: one row per problem (a missing mapping, an incomplete "
 	                   "invoice, a value the segment field cannot hold, a file that is not an invoice), with a stable "
-	                   "code and the reason. No rows means every invoice encodes, not that it is approved for posting. "
+	                   "code, the reason and the record it is in (location: segnum N SEG+QUAL FIELD; the segnum needs "
+	                   "structure := ...). No rows means every invoice encodes, not that it is approved for posting. "
 	                   "Needs the erpl_idoc extension.",
 	                   "SELECT * FROM invoice_to_invoic02_rejections('inv', 'invoic02.dict.csv')");
+	RegisterIdocTableMacro(loader, "invoic02_fields_to_records", {"fields", "dict", "structure"}, {{"control", "NULL"}},
+	                   FIELDS_TO_RECORDS_SQL,
+	                   "A fields relation as INVOIC02 records (document_key, filename, document_index, number, "
+	                   "record_index, record_type, raw_record): the rows of invoice_to_invoic02_fields or "
+	                   "invoic02_to_invoice_fields, reviewed or edited. Needs document_key, segnam, field_name and value; "
+	                   "segnum and psgnum are used as given, else the segments are ordered from qualifier, seg_index and "
+	                   "parent_index. A field the segment cannot hold stops the query naming its record "
+	                   "(segnum N SEG+QUAL FIELD). Needs the erpl_idoc extension.",
+	                   "SELECT * FROM invoic02_fields_to_records('reviewed_fields', 'invoic02.dict.csv', "
+	                   "'invoic02.structure.csv')");
 	RegisterIdocTableMacro(loader, "invoice_to_invoic02", {"invoices", "dict", "structure"},
 	                   {{"mapping", "NULL"}, {"control", "NULL"}, {"skip_rejected", "false"}}, RECORDS_SQL,
 	                   "E-invoices as INVOIC02 IDoc records (document_key, filename, document_index, number, record_index, "

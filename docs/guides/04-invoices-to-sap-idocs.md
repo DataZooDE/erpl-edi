@@ -42,6 +42,18 @@ ORDER BY segnam, qualifier, field_name;
 Dates show as `YYYY-MM-DD` here; they are written as `YYYYMMDD`. Amounts are written as they are, without
 rounding. A value too long for its field is never cut: the invoice is rejected (step 3).
 
+With the segment tree (`structure := ...`), every row also has the record it will be: `segnum` (the record's SEGNUM
+in its IDoc), `psgnum` (its parent's, 0 at the top) and, for a rejection, `severity` `error`. A rejected invoice is
+numbered too, so a problem can be found in the records it would have had. Without the tree both stay NULL, and the
+macro still needs no erpl_idoc:
+
+```sql
+SELECT segnum, psgnum, segnam, qualifier, field_name, value
+FROM invoice_to_invoic02_fields('inv', structure := 'test/data/committed/idoc/invoic02.structure.csv')
+WHERE number = 'F20260023' AND segnum <= 3
+ORDER BY segnum, field_name;
+```
+
 Not transferred, because SAP's documented invoice inbound does not read it or this mapping does not write it:
 
 | Content | What happens |
@@ -378,8 +390,53 @@ SELECT DISTINCT document_key, filename, document_index, number FROM recs ORDER B
   10,000 vendor rows take about ten seconds and 5 GB. Convert a night's invoices in one call.
 - **Names are SQL.** `invoices`, `mapping`, `dict` and `structure` take a table or view name, a file, or a
   query in parentheses, which runs with your connection's rights. Never fill them from untrusted input.
+- **Where a problem is.** A rejection names its record: `location` in `invoice_to_invoic02_rejections` is
+  `segnum 3 E1EDKA1+RS NAME1` (the SEGNUM, the segment, `+` and the qualifier, the field) when you pass
+  `structure := ...`, else `E1EDKA1+RS NAME1`. The error of `invoice_to_invoic02` carries it as well:
+  `invoice(s) rejected, e.g. 123456XX at segnum 3 E1EDKA1+RS NAME1: ...`.
 - **Without erpl_idoc** the record macros fail with
-  `invoice_to_invoic02 needs the erpl_idoc extension: INSTALL erpl_idoc FROM community; LOAD erpl_idoc;`.
+  `invoice_to_invoic02 needs the erpl_idoc extension: INSTALL erpl_idoc FROM community; LOAD erpl_idoc;`. They
+  encode with erpl_idoc v2026.12.18 or later; an older one stops the query with
+  `invoice_to_invoic02 needs erpl_idoc >= v2026.12.18 (loaded: v2026.12.15)`.
+
+### Reviewed or edited fields back into records
+
+`invoice_to_invoic02` is `invoic02_fields_to_records` over the fields of the invoices without a rejection. Call it
+yourself to write fields you have reviewed or changed: the rows of `invoice_to_invoic02_fields`, or those of
+`invoic02_to_invoice_fields` (an IDoc read from SAP). It needs `document_key`, `segnam`, `field_name` and `value`;
+`filename`, `number` (written to ARCKEY) and `document_index` are kept when given. The records are numbered by
+`segnum` and `psgnum` when every row of an IDoc has them, else in the order of the segment tree from `qualifier`,
+`seg_index` and `parent_index`. Other columns are ignored, and so are the control record's rows (`EDI_DC40`): the
+control record comes from `control`, as for `invoice_to_invoic02`.
+
+```sql
+CREATE TABLE reviewed AS
+FROM invoice_to_invoic02_fields('approved', mapping := 'my_map',
+                                structure := 'test/data/committed/idoc/invoic02.structure.csv');
+
+-- an edit: the buyer's name as SAP's company-code master has it
+UPDATE reviewed SET value = 'Kunden AG' WHERE segnam = 'E1EDKA1' AND qualifier = 'RE' AND field_name = 'NAME1';
+
+CREATE TABLE recs2 AS FROM invoic02_fields_to_records('reviewed', 'test/data/committed/idoc/invoic02.dict.csv',
+    'test/data/committed/idoc/invoic02.structure.csv',
+    control := {mandt: '001', sndpor: 'EINVOICE', sndprt: 'LS', sndprn: 'EINVOICE',
+                rcvpor: 'SAPS4H', rcvprt: 'LS', rcvprn: 'S4HCLNT100', credat: DATE '2026-12-11'});
+
+-- no rows: sound against the type's syntax and the dictionary
+SELECT * FROM sap_idoc_validate('recs2', 'test/data/committed/idoc/invoic02.structure.csv',
+                                'test/data/committed/idoc/invoic02.dict.csv');
+
+-- the edited name is in the buyer's record
+SELECT number, record_index, rtrim(substr(CAST(raw_record AS VARCHAR), 64, 48)) AS sdata
+FROM recs2 WHERE CAST(raw_record AS VARCHAR) LIKE 'E1EDKA1%' AND substr(CAST(raw_record AS VARCHAR), 64, 3) = 'RE '
+ORDER BY number;
+```
+
+A row with a `rejection`, a value its field cannot hold, a field given twice or a segment the tree does not have
+(without a `segnum`) stops the query and names the record:
+`invoic02_fields_to_records: 1 problem(s), e.g. in.xml IDoc 1 segnum 3 E1EDKA1+RS NAME1: sap_idoc_encode_segment: E1EDKA1-NAME1: '...' is 40 characters, the field holds 35`.
+A row whose `field_name` is NULL is a segment the dictionary does not know (`invoic02_to_invoice_fields` keeps a Z
+segment that way): its `value` is written back as the record's data, as it was read.
 
 ## 5. Before the first real posting
 
@@ -556,6 +613,9 @@ Read an IDoc and write it again with the same mapping, and every field both dire
 - **A line without a price** (VPREI) is read with the net amount as its price, and written back with VPREI.
 - **An SD seller has no PARTN** (RS carries LIFNR, which is only read); the writer puts your `vendor` row's number in
   PARTN, as the invoice inbound expects.
+
+An IDoc read with `invoic02_to_invoice_fields` and written with `invoic02_fields_to_records` keeps more: every record
+comes back with its SEGNUM, PSGNUM and data, Z segments included (only the control record is the one you give).
 
 Writing an invoice as an IDoc and reading it back keeps every IDoc field as well (`invoice_to_invoic02_fields` of
 both are equal), but for the price above. In the invoice, a 0 % VAT category whose tax code your mapping leaves empty

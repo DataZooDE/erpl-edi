@@ -32,11 +32,12 @@ erpl-idoc-setup for dictionaries, erpl-idoc-send-and-monitor for sending and sta
 
 | Need | Use | erpl_idoc? |
 |---|---|---|
-| What will be written, field by field, with mapping gaps | `invoice_to_invoic02_fields(invoices, mapping := NULL)` | no |
+| What will be written, field by field, with mapping gaps (and with `structure`, each field's `segnum`/`psgnum`) | `invoice_to_invoic02_fields(invoices, mapping := NULL, structure := NULL)` | no |
 | The qualifier and code table to start from | `invoic02_default_mapping()` | no |
 | What the IDoc leaves out (bank accounts, notes, accepted content) | `invoice_to_invoic02_omitted(invoices, mapping := NULL)` | no |
-| Why invoices cannot be encoded | `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL)` | yes |
-| The IDoc records | `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | yes |
+| Why invoices cannot be encoded, and in which record (`location`: `segnum 3 E1EDKA1+RS NAME1`) | `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL, structure := NULL)` | yes (v2026.12.18+) |
+| The IDoc records | `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | yes (v2026.12.18+) |
+| Reviewed or edited fields (of either direction) as IDoc records | `invoic02_fields_to_records(fields, dict, structure, control := NULL)` | yes (v2026.12.18+) |
 | SAP's INVOIC02 IDocs (SD billing) as invoices | `invoic02_to_invoice(idocs, dict, mapping := NULL, encoding := 'utf-8', ignore_errors := false, allow_empty := false)` | yes (v2026.12.18+) |
 | ... field by field, with what is not read | `invoic02_to_invoice_fields(idocs, dict, mapping := NULL, …)` | yes (v2026.12.18+) |
 | The fields both directions know | `invoic02_field_contract()` | no |
@@ -184,7 +185,9 @@ and `invoice.no_lines` need a person; `invoice.unreadable` is the file; `encode.
 | `the invoice has no lines` / `the lines add up to …` | a header-only profile (MINIMUM, BASIC WL), or an inconsistent invoice | not configurable: book it by hand or send it back |
 | `… is N characters, the field holds M` | a value too long for its segment field (never cut) | shorten at the source or send the invoice back |
 | `not an invoice: …` | a file of the inbox is not an invoice | leave it out; see erpl-edi-read-inbox |
-| `invoice_to_invoic02: N invoice(s) rejected` | at least one rejection | list them with `invoice_to_invoic02_rejections`, or `skip_rejected := true` |
+| `invoice_to_invoic02: N invoice(s) rejected, e.g. <number> at segnum 3 E1EDKA1+RS NAME1: …` | at least one rejection; the location names the record of one | list them with `invoice_to_invoic02_rejections` (pass `structure` for the segnum), or `skip_rejected := true` |
+| `invoic02_fields_to_records: N problem(s), e.g. <file> IDoc 1 segnum 3 E1EDKA1+RS NAME1: …` | an edited field the segment cannot hold, a row with a rejection, a field given twice, or a segment the tree lacks | correct that row of the fields relation |
+| `… needs erpl_idoc >= v2026.12.18 (loaded: …)` | an older erpl_idoc | `FORCE INSTALL erpl_idoc FROM community;`, then restart DuckDB (the message says so) |
 | `control has fields EDI_DC40 does not have` (upper or lower case both work) | a typo in `control`, or `idoctyp`/`arckey` (set by the macro) | use `sap_idoc_read_control`'s column names |
 | `sap_idoc_validate` rows | the dictionary or tree does not match the target system | read both from the system with erpl_idoc |
 

@@ -1274,6 +1274,26 @@ TEST_CASE("UBL writer: a value that has no place in UBL is reported", "[write][u
 	CHECK(o.V("cac:Delivery/cac:DeliveryLocation/cbc:ID/@schemeID") == "0088");
 }
 
+TEST_CASE("UBL writer: a line's order number without its order line is reported, not written", "[write][ubl]") {
+	// cac:OrderLineReference requires cbc:LineID (UBL 2.1 XSD), and the line's own order number lives inside it
+	SECTION("order number only") {
+		auto inv = Base();
+		inv.lines[0].purchase_order_reference = "PO-9";
+		Out o(inv, true);
+		CHECK(o.N("cac:InvoiceLine/cac:OrderLineReference") == 0);
+		CHECK(o.Has("lines[1].purchase_order_reference"));
+	}
+	SECTION("order line and order number") {
+		auto inv = Base();
+		inv.lines[0].purchase_order_reference = "PO-9";
+		inv.lines[0].purchase_order_line_reference = "10";
+		Out o(inv, true);
+		CHECK(o.V("cac:InvoiceLine/cac:OrderLineReference/cbc:LineID") == "10");
+		CHECK(o.V("cac:InvoiceLine/cac:OrderLineReference/cac:OrderReference/cbc:ID") == "PO-9");
+		CHECK(!o.Has("lines[1].purchase_order_reference"));
+	}
+}
+
 TEST_CASE("UBL writer: text that needs escaping is escaped everywhere and comes back unchanged", "[write][ubl]") {
 	const std::string nasty = "a & b < c > d \"e\" 'f'\nnext line";
 	auto inv = Base();

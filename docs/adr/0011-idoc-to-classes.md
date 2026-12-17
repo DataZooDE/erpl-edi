@@ -523,9 +523,12 @@ release with R1 and R2 (`require-env ERPL_EDI_IDOC_EXT_DIR`).
 2. **SAP billing → XRechnung that passes KoSIT** (`make oracle`; `scripts/oracle.sh` gets an IDoc step):
    - (a) **Derived.** Every committed XRechnung sample that encodes goes through `invoice_to_invoic02` → file →
      `invoic02_to_invoice`. The test supplies the missing terms from the original file: the buyer reference, both
-     electronic addresses, the seller contact and `payment.means_code` (a `payment_means` row), and drops what
-     XRechnung cannot hold (`envelope`, per-line `despatch_advice_reference`; for CII also per-line PO references),
-     each of which `check_invoice` names first (corrected in step 8). Then `check_invoice` gives `[]`, the COPY writes, KoSIT 1.6.3 accepts, and `golden_terms.py` equals the original on everything
+     electronic addresses, the seller contact, `payment.means_code` (from the original: the forward writes no E1EDK28,
+     so a `payment_means` row has nothing to read), `payment.accounts` (BR-DE-23) and text `payment.terms` (BR-CO-25),
+     and drops what `check_invoice` names as not carried: per-line PO references without an order line, CII's
+     price base unit. The synthetic SD sample also drops `envelope` and the per-line delivery note (corrected in steps
+     8 and 9; 27 of 80 samples encode, 24 pass, 3 fail on the seller VAT id that goes out through the `*` vendor and,
+     for 02.05a, on allowances accepted as not carried). Then `check_invoice` gives `[]`, the COPY writes, KoSIT 1.6.3 accepts, and `golden_terms.py` equals the original on everything
      INVOIC02 carries.
    - (b) **SD billing**, on the synthetic German sample (decision 14), with the same steps and a hand-read table.
 3. **Round trips** (`test/sql/invoic02_roundtrip.test`), as defined above, with each exception asserted by name and
