@@ -31,6 +31,9 @@ INSTALL erpl_edi FROM 'https://get.erpl.io';
 LOAD erpl_edi;
 ```
 
+`SELECT erpl_edi_version()` shows which version you have; the [release notes](docs/RELEASE-NOTES.md) say what is new
+and not yet released.
+
 The builds on get.erpl.io are not signed by DuckDB, so DuckDB loads them only with unsigned extensions allowed. In
 Python:
 
@@ -278,8 +281,8 @@ PDFs without embedded XML (scans) is planned.
 | [Function reference](docs/reference.md) | every function, its arguments and columns, and the settings |
 | [Release notes](docs/RELEASE-NOTES.md) | what changed |
 
-**Examples.** [`examples/`](examples) holds one runnable script per task, from an AP inbox to KSeF. Each shows its
-results and ends with checks. Run one from a checkout with
+**Examples.** [`examples/`](examples/README.md) holds one runnable script per task, from an AP inbox to KSeF. Each
+shows its results and ends with checks. Run one from a checkout with
 `duckdb -unsigned -cmd "LOAD erpl_edi" < examples/01_ap_inbox.sql`.
 
 ## Claude Code plugin

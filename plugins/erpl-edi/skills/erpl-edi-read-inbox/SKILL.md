@@ -21,6 +21,9 @@ INSTALL erpl_edi FROM 'https://get.erpl.io';
 LOAD erpl_edi;
 ```
 
+If a function or column from these docs is missing, the installed build may be older: `SELECT erpl_edi_version()`
+shows it; `FORCE INSTALL erpl_edi FROM 'https://get.erpl.io'` updates it.
+
 ## Pick the function
 
 | Need | Use |
