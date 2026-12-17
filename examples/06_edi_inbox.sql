@@ -1,5 +1,13 @@
--- 06: read an EDI inbox (EDIFACT INVOIC and X12 810) next to an XRechnung, and find what needs a look.
--- Run: scripts/run_examples.sh examples/06_edi_inbox.sql   (from the repository root)
+-- 06: read an EDI inbox: EDIFACT INVOIC and X12 810 next to an XRechnung.
+--
+-- You are an EDI engineer. Trading partners send invoices as EDIFACT or X12 files, some with several
+-- messages in one file, and one of them is cut off in the middle. You want every message as a row in the
+-- same table as your XML invoices, you want the broken message to be a row and not a crash, and you want to
+-- see which invoices do not add up.
+--
+-- Run it from a checkout of the repository:
+--   duckdb -unsigned -cmd "LOAD erpl_edi" < examples/06_edi_inbox.sql
+-- checks: 6
 -- Expected values are read by hand from the files (staedi, stupidedi, KoSIT 01.01a); the segment is quoted.
 
 CREATE TABLE inbox AS
@@ -10,6 +18,27 @@ SELECT * FROM read_invoice(['test/data/committed/staedi/invoic_d97b.edi',
                             'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml',
                             'test/data/edi_edge/broken_middle.edi'],
                            ignore_errors := true);
+
+-- One row per message, not per file. Look at "document_index": a file with several messages gives several rows,
+-- and the cut-off message in broken_middle.edi is an error row at its own position, between two good ones.
+SELECT filename.split('/')[-1] AS file, document_index, format, version, number, status, totals.payable
+FROM inbox ORDER BY file, document_index;
+
+-- The error row says what went wrong.
+SELECT filename.split('/')[-1] AS file, document_index, error.rule, error.message FROM inbox WHERE status = 'error';
+
+-- Invoices whose lines do not add up to the stated total get a warning. Here one 810 says 2554.38
+-- (TDS segment) while its lines come to 150 x 12.34 = 1851.00.
+SELECT filename.split('/')[-1] AS file, document_index, number, w.rule, w.message
+FROM inbox, unnest(warnings) AS u(w) WHERE w.rule = 'map.totals';
+
+-- By format, what the inbox owes. The error row is left out.
+SELECT format, count(*) AS invoices, sum(totals.payable) AS payable
+FROM inbox WHERE status <> 'error' GROUP BY format ORDER BY format;
+
+-- checks (run by scripts/run_examples.sh)
+.mode list
+.headers off
 
 -- one row per message: 1 + 1 + 2 + 1 EDI invoices, 1 XML, and the edge file's 2 good messages and 1 broken one
 SELECT CASE WHEN count(*) = 9 THEN 'PASS nine rows' ELSE error('FAIL expected 9 rows, got ' || count(*)) END
@@ -38,7 +67,3 @@ FROM inbox WHERE list_contains([w.rule FOR w IN warnings], 'map.totals');
 SELECT CASE WHEN count(*) = 1 AND min(document_index) = 1 AND min(error.rule) = 'edi.syntax.truncated'
             THEN 'PASS the cut-off message is one error row (document_index 1)' ELSE error('FAIL error rows') END
 FROM inbox WHERE status = 'error';
-
--- by format, what the inbox owes
-SELECT format, count(*) AS invoices, sum(totals.payable) AS payable
-FROM inbox WHERE status <> 'error' GROUP BY format ORDER BY format;

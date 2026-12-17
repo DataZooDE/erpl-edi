@@ -55,15 +55,17 @@ A file renamed to `.txt` is detected the same way.
 | `xrechnung` | CII or UBL with an XRechnung specification ID |
 | `peppol` | UBL with the Peppol BIS Billing 3 customization |
 | `cii`, `ubl` | the syntax is known; the specification is something else (`specification_id` shows it) |
-| `order-x` | a Factur-X style order (detected; mapping comes with the order class) |
+| `order-x` | a Factur-X style order (recognised; `status = 'unmapped'`, its content in `raw`) |
 | `ksef` | a Polish KSeF invoice: FA(3) is read ([guide 09](09-ksef.md)); FA(2), the structure before February 2026, is detected and kept in `raw` (`map.not_yet`) |
+| `edifact`, `x12` | an EDI interchange; see [guide 06](06-edi.md) |
 | `none` | a PDF without an e-invoice |
 | `unknown` | well-formed XML that is not a business document we know |
 
 A PDF that carries an XRechnung-profile CII invoice reports `format = 'zugferd'` (a CII invoice in a
 PDF is ZUGFeRD/Factur-X); the `profile` column says `XRECHNUNG`. `version` is the version in the document's
-specification identifier (BT-24), where it has one: `1.0` for `urn:factur-x.eu:1p0:...` (Factur-X 1.0,
-the same as ZUGFeRD 2.x; not ZUGFeRD 1.0), XRechnung `3.0` or `2.1`, Peppol `3.0`. The plain EN 16931
+specification identifier (BT-24), where it has one: `1.0` for both Factur-X 1.0 (`urn:factur-x.eu:1p0:...`,
+the same as ZUGFeRD 2.x) and ZUGFeRD 1.0 (`urn:ferd:...`), XRechnung `3.0` or `2.1`, Peppol `3.0`. To tell ZUGFeRD 1.0
+from Factur-X, use `specification_id LIKE 'urn:ferd:%'`. The plain EN 16931
 identifier (`urn:cen.eu:en16931:2017`) carries none, so `version` is NULL.
 
 ### The `status` column
@@ -74,10 +76,10 @@ Every file is a row, and `status` says in one word what happened to it:
 |---|---|---|
 | `ok` | an invoice, read and mapped, no warnings; number, issue date, currency and amount due are there. Not yet "approved": see §6 | filled |
 | `warning` | an invoice, read and mapped, with warnings (see `warnings`) | filled; a value that did not fit its column is NULL |
-| `unmapped` | a document we recognise but cannot map yet (ZUGFeRD 1.0, KSeF; in `read_document` also orders) | NULL; read it from `raw` (§7) |
-| `not_an_invoice` | `read_invoice` only: a recognised document of another class (an Order-X order) | NULL |
-| `unrecognised` | readable, but no business document we know: a PDF without an e-invoice, other XML | NULL |
-| `error` | the file could not be read; `error` says why | NULL |
+| `unmapped` | a document we recognise but cannot map yet (Order-X, KSeF FA(2), EDIFACT ORDRSP and the other messages without a reader) | NULL; read it from `raw` (§7) |
+| `not_an_invoice` | `read_invoice` only: a recognised document of another class (an order, a despatch advice); read it with its own reader ([guide 08](08-orders-and-despatch.md)) | NULL |
+| `unrecognised` | readable, but no business document we know: a PDF without an e-invoice, other well-formed XML | NULL |
+| `error` | the file could not be read, or is not XML, PDF or EDI at all (a text file, an HTML page); `error` says why | NULL |
 
 ```sql
 SELECT filename, status, format, list_transform(warnings, lambda w: w.rule) AS rules, error.rule AS error

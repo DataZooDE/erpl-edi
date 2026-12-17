@@ -5,7 +5,8 @@ description: >
   DuckDB with the erpl_edi extension: validate_document lists every structural violation with an XPath,
   document_valid gives true/false (NULL when no schema covers the document) for a BLOB column. Use when the user wants to know whether a partner's
   e-invoice is schema-valid, why a file is rejected, which profile schema applies, or to gate an import on
-  validity. Structural only: EN 16931 / XRechnung / Peppol business rules (Schematron) are not executed.
+  validity, or to check the envelope of EDIFACT and X12 files (counts, control numbers, cut-off messages: rows with
+  kind 'edi-syntax'). Structural only: EN 16931 / XRechnung / Peppol business rules (Schematron) are not executed.
 ---
 
 # Validate e-invoices with erpl_edi

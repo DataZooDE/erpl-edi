@@ -1,7 +1,7 @@
 ---
 name: erpl-edi-invoice-to-idoc
 description: >
-  Turn e-invoices read with erpl_edi (ZUGFeRD/Factur-X, XRechnung, Peppol) into SAP INVOIC02 IDocs for
+  Turn e-invoices read with erpl_edi (ZUGFeRD/Factur-X, XRechnung, Peppol, KSeF FA(3), EDIFACT INVOIC, X12 810) into SAP INVOIC02 IDocs for
   inbound invoice processing, composing the erpl_idoc extension: review the field mapping with
   invoice_to_invoic02_fields, adapt qualifiers and codes in a mapping table (invoic02_default_mapping),
   list rejections with their reasons, build records with invoice_to_invoic02, validate with

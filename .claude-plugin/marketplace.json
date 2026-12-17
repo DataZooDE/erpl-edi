@@ -9,8 +9,24 @@
     {
       "name": "erpl-edi",
       "source": "./plugins/erpl-edi",
-      "description": "E-invoices and EDI in DuckDB from SQL: skills for the erpl_edi extension — reading an accounts-payable inbox of ZUGFeRD/Factur-X PDFs, XRechnung and Peppol UBL/CII into one typed invoice model, finding out why a file does not read, and reaching fields outside the model, and writing XRechnung, Peppol, UBL and CII e-invoices from billing tables with check_invoice and COPY.",
-      "keywords": ["duckdb", "e-invoice", "zugferd", "factur-x", "xrechnung", "peppol", "edi", "sql", "claude-code"]
+      "description": "E-invoices and EDI in DuckDB from SQL: skills for the erpl_edi extension. Read an accounts-payable inbox (ZUGFeRD/Factur-X PDF and XML incl. ZUGFeRD 1.0, XRechnung, Peppol UBL/CII, KSeF FA(3), EDIFACT INVOIC, X12 810) into one typed invoice model and find out why a file does not read; check files against their XSD and EDI envelopes; write XRechnung, Peppol, UBL, CII, ZUGFeRD PDF, KSeF FA(3), EDIFACT INVOIC and X12 810 from billing tables with check_invoice and COPY; read orders, order confirmations, despatch advices (ASN, SSCCs) and X12 830 forecasts; sign the KSeF login (XAdES); and turn invoices into SAP INVOIC02 IDocs with erpl_idoc.",
+      "keywords": [
+        "duckdb",
+        "e-invoice",
+        "zugferd",
+        "factur-x",
+        "xrechnung",
+        "peppol",
+        "edi",
+        "sql",
+        "claude-code",
+        "ksef",
+        "edifact",
+        "x12",
+        "asn",
+        "sap",
+        "idoc"
+      ]
     }
   ]
 }

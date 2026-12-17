@@ -9,7 +9,9 @@ releases, rules stay.
 | What happened | Without `ignore_errors` | With `ignore_errors := true` |
 |---|---|---|
 | A usage mistake: wrong argument, unknown option, no matching files, a folder | the query fails at bind time: `read_invoice: … [read.option]` | the same: a usage mistake is never a row |
-| A file cannot be read or is not a document we know | the query fails: `read_invoice: <file>: <message> [rule] (use ignore_errors := true …)` | a row with `status = 'error'` and `error` filled |
+| A file cannot be read, or is not XML, PDF or EDI at all (a text file, an HTML page) | the query fails: `read_invoice: <file>: <message> [rule] (use ignore_errors := true …)` | a row with `status = 'error'` and `error` filled |
+| A file reads, but is no business document we know (other XML, a PDF without an e-invoice) | a row with `status = 'unrecognised'` | the same |
+| A file is a business document of another class (an order in `read_invoice`) | a row with `status = 'not_an_invoice'` (`not_a_<class>` in the other readers) | the same |
 | A file reads, but something in it is off | a row with `status = 'warning'` and the details in `warnings` | the same |
 | A structural (XSD) finding | `validate_document` returns a row per finding; it never fails on content | – |
 
@@ -114,7 +116,7 @@ error row (`limit.cancelled` is the core's internal name for it).
 |---|---|---|
 | `map.missing` | the invoice has no number, issue date, currency or amount due (the core fields needed to book it); for the classes of [guide 08](08-orders-and-despatch.md): an order or order change without number, issue date or line, an order response without order reference or response code, a despatch advice without number or line, a delivery schedule without number or item. The `location` names the column. As info: an X12 855 line without `ACK` (its status is NULL: silence is not acceptance) | ask the sender; the row is `warning`, not `ok` |
 | `map.value` | a value does not fit its column (not a number, too many digits, an impossible date or a year outside 1900-2999, a CII date in another format than `102`); the column is NULL. One warning per value, `location` is the column. Also: more decimal places than the column has, rounded (trailing zeros such as `10.000000` are exact and give no warning) | the `location` names the column and the message the text found; fix the source, or read it from `raw` |
-| `map.code` | an X12 unit has no UN/ECE Rec 20 code in the closed unit map (ADR 0006): `unit` is left empty | the X12 code is in `raw`; ask the partner for a unit of the map, or map it in SQL |
+| `map.code` | an X12 unit has no UN/ECE Rec 20 code in the closed unit map: `unit` is left empty | the X12 code is in `raw`; ask the partner for a unit of the map, or map it in SQL |
 | `map.repeated` | a value EN 16931 allows once (payment means code, payment reference, card, mandate, creditor identifier, tender, object of the invoice or a line …) occurs again with a different value; the first is kept, `location` is the XPath (in EDI the segment, `segment 7 NAD+SU`; also a second party of one role. As info: an EDI summary `ALC` that repeats a header `ALC` and is counted once) | check the others in `raw`; the sender's file breaks the standard |
 | `map.due_date` | the payment terms name several dates (cash discount, instalments), and the first is in `due_date`; or the only dated term also grants a cash discount | read `payment.terms` before you schedule the payment |
 | `map.card_number` | the card number is not masked (more than ten plain digits, or characters that are not ASCII); `payment.card.masked_number` keeps the last four digits (`raw` still has the source text) | tell the sender: an invoice must not contain it |

@@ -110,6 +110,10 @@ jobs:
         run: ERPL_EDI_REQUIRE_IDOC=1 make sql_tests
       - name: Story checks (ulimit battery, remote over loopback, telemetry sentinel)
         run: ERPL_EDI_REQUIRE_REMOTE=1 make process_tests
+      - name: Every SQL block in README, guides and plugin skills runs (make check_docs)
+        run: make check_docs
+      - name: Every example runs and passes its checks (make examples)
+        run: make examples
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         if: steps.writer.outputs.run == 'true'
         with:
