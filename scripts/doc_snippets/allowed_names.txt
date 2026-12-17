@@ -49,3 +49,9 @@ edi_types	DuckDB-layer source file name (src/edi_types.cpp)
 document_json	the core's JSON of a parsed document (ParsedDocument::document_json), not a SQL function
 document_references	a column of the order, order response, despatch advice and delivery schedule readers (ADR 0008)
 read_receiving_advice	ADR 0008: deliberately not registered (RECADV is parked)
+edi_map_ksef	core source file name (src/edi/edi_map_ksef.cpp)
+edi_project_ksef	core source file name (src/edi/edi_project_ksef.*), the FA(3) projection
+edi_write_ksef	core source file name (src/edi/edi_write_ksef.*), the FA(3) writer
+edi_c14n	core source file name (src/edi/edi_c14n.*), XML canonicalisation for XAdES (ADR 0009)
+edi_xades	core source file name (src/edi/edi_xades.*), XAdES (ADR 0009)
+edi_xsd	core source file name (src/edi/edi_xsd.*), the XSD checker

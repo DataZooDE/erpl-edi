@@ -27,17 +27,25 @@ jobs:
   core:
     name: Core unit tests (no DuckDB)
     runs-on: ubuntu-24.04
+    # XAdES needs OpenSSL >= 3.2 (deterministic ECDSA, RFC 6979); ubuntu-24.04 ships 3.0.
+    # The extension itself links vcpkg's OpenSSL, which is newer.
+    container: ubuntu:26.04
     timeout-minutes: 15
     env:
       ERPL_EDI_REQUIRE_FIXTURES: '1'
     steps:
+      - name: Install the compiler, git, pugixml, zlib and OpenSSL
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            g++ make git ca-certificates curl libpugixml-dev zlib1g-dev libssl-dev
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install pugixml and zlib
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libpugixml-dev zlib1g-dev
       - name: Fetch Catch2 header from the DuckDB submodule
-        run: git submodule update --init --depth 1 duckdb extension-ci-tools
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule update --init --depth 1 duckdb extension-ci-tools
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Cache fetched fixtures
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -113,9 +121,9 @@ jobs:
         with:
           path: build/oracle
           key: oracle-${{ hashFiles('scripts/oracle_tools.sh') }}
-      - name: PDF tools for the ZUGFeRD checks (pdftotext, pdfdetach)
+      - name: PDF tools for the ZUGFeRD checks (pdftotext, pdfdetach) and xmllint for the KSeF XSD
         if: steps.writer.outputs.run == 'true'
-        run: sudo apt-get install -y -qq poppler-utils
+        run: sudo apt-get install -y -qq poppler-utils libxml2-utils
       - name: Official validators on every written invoice (make oracle)
         if: steps.writer.outputs.run == 'true'
         run: make -f make/edi.mk oracle

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<AuthTokenRequest xmlns="http://ksef.mf.gov.pl/auth/token/2.0">
+  <Challenge>20250604-CR-461EA5B000-537A6BA15D-D7</Challenge>
+  <ContextIdentifier>
+    <Nip>1111111111</Nip>
+  </ContextIdentifier>
+  <SubjectIdentifierType>certificateSubject</SubjectIdentifierType>
+<ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#" Id="Signature"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256"/><ds:Reference URI=""><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>z1PX6ZYV00+S7OxtZGbCFOeMvDyDHwCfqtNgqOcnVWE=</ds:DigestValue></ds:Reference><ds:Reference Type="http://uri.etsi.org/01903#SignedProperties" URI="#SignedProperties"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>1pzHTKWPEGhs593R6KlSishb7exlakG/n0yTxW7/rS0=</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>wphCGJXOoSKXGxNwvIuKb8J9A2aBsydQrgqP/R1x49a+u+GZqxHXdy4Ph4poTHKJ</ds:SignatureValue><ds:KeyInfo><ds:X509Data>
+<ds:X509Certificate>
+MIIBWDCCAQ6gAwIBAgIUDbRzp2ia51elY5tDEzkMMuNguWwwCgYIKoZIzj0EAwIw
+IjETMBEGA1UEAwwKVGVzdCBQLTE5MjELMAkGA1UEBhMCUEwwHhcNMjYxMjE2MTYy
+NzA2WhcNMzYxMjEzMTYyNzA2WjAiMRMwEQYDVQQDDApUZXN0IFAtMTkyMQswCQYD
+VQQGEwJQTDBJMBMGByqGSM49AgEGCCqGSM49AwEBAzIABNzXQYoMUkpOZFqrdQ29
+KMQyBu4s6w5afLqaoF4wD6C1nSpem9ywt0u7RzFEBLRrHaMyMDAwHQYDVR0OBBYE
+FIsbJlJ/61tvWs31ySbzh62EDiPJMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0E
+AwIDOAAwNQIYWyGHTwIX+uqbbJBQjNipegCQmTEWXxMTAhkAsOmnOOPtddOVXJHI
+9WrvcWCtsIfmSOmi
+</ds:X509Certificate>
+</ds:X509Data></ds:KeyInfo><ds:Object><xades:QualifyingProperties xmlns:xades="http://uri.etsi.org/01903/v1.3.2#" Target="#Signature"><xades:SignedProperties Id="SignedProperties"><xades:SignedSignatureProperties><xades:SigningTime>2026-12-16T14:00:00Z</xades:SigningTime><xades:SigningCertificate><xades:Cert><xades:CertDigest><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>JIf42Yisk59tHU3K2PKd7j3uE2a9E0YcCcjMmhoUZBs=</ds:DigestValue></xades:CertDigest></xades:Cert></xades:SigningCertificate></xades:SignedSignatureProperties></xades:SignedProperties></xades:QualifyingProperties></ds:Object></ds:Signature></AuthTokenRequest>

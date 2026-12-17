@@ -1,6 +1,7 @@
 // Scalars over BLOB / VARCHAR content (compose with read_blob): document_detect, document_parse,
 // pdf_attachments; and the erpl_edi_model() catalogue.
 
+#include "edi_write_ksef.hpp"
 #include "erpl_edi_functions.hpp"
 #include "erpl_edi_banner.hpp"
 #include "edi_doc.hpp"
@@ -244,9 +245,9 @@ struct ModelState : public GlobalTableFunctionState {
 unique_ptr<FunctionData> ModelBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
                                    vector<Identifier> &names) {
 	names = {Identifier("class"), Identifier("path"), Identifier("type"), Identifier("business_terms"), Identifier("cardinality"),
-	         Identifier("description")};
+	         Identifier("description"), Identifier("ksef"), Identifier("ksef_drop")};
 	types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::LIST(LogicalType::VARCHAR),
-	         LogicalType::VARCHAR, LogicalType::VARCHAR};
+	         LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR};
 	return make_uniq<TableFunctionData>();
 }
 
@@ -311,6 +312,13 @@ void ModelFun(ClientContext &, TableFunctionInput &input, DataChunk &output) {
 		output.SetValue(3, n, Value::LIST(LogicalType::VARCHAR, std::move(terms)));
 		output.SetValue(4, n, Value(r.entry.cardinality));
 		output.SetValue(5, n, Value(r.entry.description));
+		// what KSeF FA(3) does with an invoice field (ADR 0009 decision 1), and the drop entry that leaves it out;
+		// NULL for groups and for the other classes, whose paths are not invoice paths
+		const bool skip = r.cls != "invoice" || r.type == "STRUCT" || r.type == "STRUCT[]";
+		auto *rule = skip ? nullptr : edi::KsefRuleFor(r.path);
+		auto *drop = skip ? nullptr : edi::KsefDropRuleFor(r.path);
+		output.SetValue(6, n, rule ? Value(edi::ToString(rule->cls)) : Value());
+		output.SetValue(7, n, drop ? Value(drop->pattern) : Value());
 	}
 	output.SetChildCardinality(n);
 }

@@ -48,7 +48,7 @@ is detected from the content, never from the file name. Three habits for real in
 |---|---|
 | `ok` | an invoice, read and mapped, no warnings; number, issue date, currency and amount due are there (parsed, not approved) |
 | `warning` | read and mapped, with warnings (a value that did not fit its column is NULL; see `warnings`) |
-| `unmapped` | recognised but not mapped yet (ZUGFeRD 1.0, KSeF; in `read_document` also orders); use `raw` |
+| `unmapped` | recognised but not mapped yet (ZUGFeRD 1.0, KSeF FA(2); in `read_document` also orders); use `raw` |
 | `not_an_invoice` | `read_invoice` only: another document class (an Order-X order) |
 | `not_a_<class>` | the other class readers: `not_an_order`, `not_an_order_change`, `not_an_order_response`, `not_a_despatch_advice`, `not_a_delivery_schedule` |
 | `unrecognised` | readable, but no business document: a PDF without an e-invoice, other XML |
@@ -192,6 +192,10 @@ FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
   - An XRechnung is recognised by its specification identifier (BT-24), not by the file name.
   - `format := '…'` is an assertion that fails on other files (`detect.format_mismatch`), not a filter:
     filter with `WHERE format = '…'`.
+  - `ksef` with `version = 'FA(3)'` is a Polish KSeF invoice, mapped like the others; what EN 16931 has no term
+    for is in the `ksef` column (NULL for other formats): `ksef.kind` (VAT, KOR, ZAL, ROZ), `ksef.annotations.*`
+    as booleans, `ksef.remaining` (ROZ), `ksef.vat_pln`. A KOR that reduces is type 381 with positive amounts.
+    The KSeF number is not in the file: take it from the filename. Guide: docs/guides/09-ksef.md.
 - **`profile`**: `MINIMUM`, `BASIC WL`, `BASIC`, `EN16931`, `EXTENDED`, `XRECHNUNG`, `BIS Billing 3.0`.
 
 ## Rules: errors and warnings

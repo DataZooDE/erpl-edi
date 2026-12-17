@@ -120,7 +120,7 @@ error row (`limit.cancelled` is the core's internal name for it).
 | `map.card_number` | the card number is not masked (more than ten plain digits, or characters that are not ASCII); `payment.card.masked_number` keeps the last four digits (`raw` still has the source text) | tell the sender: an invoice must not contain it |
 | `map.other_tax` | a tax that is not VAT, e.g. an excise duty. It is not in `vat_breakdown` or the VAT fields, because it must not look like VAT | read it from `raw`; check the totals by hand |
 | `map.base64` | an embedded attachment is not valid base64; its `content` is NULL | ask the sender |
-| `map.not_yet` | a format we detect but cannot map yet (ZUGFeRD 1.0, KSeF, CII Order-X, the parked EDIFACT ORDRSP, ORDCHG, DELFOR, DELJIT, RECADV and X12 860, 861, 862); in `read_document` the `status` is `unmapped`; the source tree is in `raw` | read the fields you need from `raw` |
+| `map.not_yet` | a format we detect but cannot map yet (KSeF FA(2), CII Order-X, the parked EDIFACT ORDRSP, ORDCHG, DELFOR, DELJIT, RECADV and X12 860, 861, 862, and other EDIFACT and X12 messages without a mapping); in `read_document` the `status` is `unmapped`; the source tree is in `raw` | read the fields you need from `raw` |
 | `read.not_an_invoice` | `read_invoice` read a document that is not an invoice (a PDF without an e-invoice, an order) | nothing: it is in the inbox, but not an invoice |
 | `read.not_a_despatch_advice` | `read_despatch_advice` read a document that is not a despatch advice (an invoice, an order) | nothing: read it with the reader of its class (`read_document` shows the class) |
 | `read.not_an_order` | `read_order` read a document that is not an order (an invoice, an order change, an ASN) | nothing: read it with the reader of its class (`read_document` shows the class) |
@@ -133,6 +133,29 @@ error row (`limit.cancelled` is the core's internal name for it).
 | `pdf.multiple_candidates` | the PDF carries more than one e-invoice attachment; the best-ranked one was read | `pdf_attachments()` lists them all |
 | `pdf.xmp_profile` | the PDF's XMP metadata names another profile than the XML | the XML wins; tell the sender their PDF metadata is inconsistent |
 | `pdf.hybrid_override` | a hybrid-reference PDF whose two cross-reference sections disagree; read as PDF 1.5 readers do | other readers may see a different file: treat with care |
+
+## KSeF
+
+What the KSeF reader reports besides the warnings above ([09 KSeF](09-ksef.md)):
+
+| Rule | Means | What to do |
+|---|---|---|
+| `map.ksef_rate` | a bucket's rate could not be found: no line, no `P_12Z` and no rate of the bucket fits `P_14`/`P_13`; `rate` is NULL | read the rate from the lines in `raw`, or ask the sender |
+| `map.totals` | as above; in KSeF also when `Rozliczenie/DoZaplaty` is not `P_15` plus `Obciazenia` minus `Odliczenia` (the schema's own rule), or `SumaObciazen`/`SumaOdliczen` is not the sum of its entries | check `ksef.settlement` before you pay |
+| `map.assumed` | info: a line's `P_10` (discount) only adds up per unit, so it was taken as quantity × `P_10` | check the line |
+| `map.not_carried` | info: an element without a column (`Zalacznik`, `Zamowienie`, `Rejestry`, `Transport`, a GLN …), once per element path | read it from `raw` |
+| `map.converted` | info: a line erpl_edi wrote for a document allowance or charge (its `DodatkowyOpis` marker `erpl-edi:v1:BG-20` or `BG-21`) was read back as that allowance or charge | nothing to do |
+| `map.converted_kept` | info: a line carries such a marker, but its `P_8B`, `P_9A` or `P_11` no longer fit it (someone edited the file); it stays a line, and the marker stays a line note | check the line |
+
+When writing, FA(3) needs more than EN 16931 and has less room ([09 KSeF](09-ksef.md#5-writing-fa3)):
+
+| Rule | Means | What to do |
+|---|---|---|
+| `write.converted` | info: a document allowance or charge became a line of its own (FA(3) has no document-level ones), with a marker that reads back as the allowance or charge | nothing to do; tell the buyer if their system shows lines only |
+| `write.defaulted` | info: an annotation (`P_16` … `P_PMarzyN`, `JST`, `GV`) that no fact, column or option decides was written as "no" | check it for the invoice: this is not tax advice. Set the `ksef.annotations` column or the COPY option |
+| `write.dropped` | info: a field FA(3) has no place for was left out because `drop` names it | nothing to do |
+| `write.not_carried` | a filled field FA(3) has no place for; the message names the `drop` entry that leaves it out | `drop := ['buyer_reference', …]`, `allow_lossy`, or leave the field NULL |
+| `write.value` | a value FA(3) cannot take: a NIP that fails its check digit or pattern, a date before 2006 (2016 for payment dates) or after 2050-01-01, `ksef.generated_at` with an offset, an e-mail without `@`, too many characters or decimals; or a 381 whose amounts add up below zero (write it as 384) | fix the column the `location` names |
 
 ## EDIFACT and X12
 
@@ -193,7 +216,7 @@ give one row per problem with a stable `code`. For a mapping gap, `kind` and `so
 | `invoice.not_carried` | content or a reader warning the IDoc would lose; `source` says which | look at the invoice; accept the kind only if someone handles it outside the IDoc |
 | `invoice.po_conflict` | a line references an item of another purchase order than the one the line itself, or else the header, names | clarify the purchase order; map both references to the same PO if they are the same one |
 | `invoice.unreadable` | the file could not be read; the message ends with the reader's rule | see the error rows above |
-| `invoice.unmapped` | a recognised format without a mapping yet (ZUGFeRD 1.0, KSeF) | book it by hand |
+| `invoice.unmapped` | a recognised format without a mapping yet (KSeF FA(2), an order) | book it by hand |
 | `invoice.not_an_invoice` | another document, or a PDF without an e-invoice | nothing, or file it elsewhere |
 | `encode.value` | a value does not fit its SAP field (too long); it is never cut | shorten it at the source, or book it by hand |
 
@@ -218,12 +241,44 @@ first ten, each with invoice number, field (`location`), business term and remed
 | `write.file` | an unsafe or colliding file name, an existing file, or a failed write or rename | another `file_column`, `OVERWRITE`, or the file system's message |
 | `write.limit` | ZUGFeRD PDF: more than 5 000 lines or 20 000 list entries, a text field over 64 KB, a word over 1 000 characters, over 2 MB of text, a logo over 5 MB or 4096 × 4096 px (an SVG over 50 000 elements), a PDF over 50 MB, a template over 256 KB | split the invoice, shorten the text, a smaller logo or template |
 | `write.template` | ZUGFeRD PDF: an own template exceeded its time, memory or stack, crashed, or the helper process cannot run | fix the template, or leave `template` out for the built-in one |
-| `write.usage` | an option that cannot work (unknown format, profile, language, an accent that is not `#RRGGBB`) | the message lists what is possible |
+| `write.usage` | an option that cannot work (unknown format, profile, language, an accent that is not `#RRGGBB`); KSeF: a `drop` entry for a field the invoice writes to FA(3) | the message lists what is possible; remove the field from the row instead of dropping it |
 | `write.envelope` | EDIFACT / X12: a control number that is NULL, malformed (X12: not a whole number from 1 to 999999999; EDIFACT: over 14 characters, a space or `+ : ' ?`) or used twice in one COPY; a bind error for a sender, receiver, scheme, version or `prepared_at` that UNB or ISA cannot hold | the message names the option or column; `control_column` with a sequence |
-| `write.internal` | the PDF renderer failed in a way it should not, or an EDI interchange would not read back as the invoice given | a defect of erpl_edi: please report it |
+| `write.internal` | the PDF renderer failed in a way it should not, or an EDI interchange or KSeF file would not read back as the invoice given | a defect of erpl_edi: please report it |
 
 A warning (`severity = 'warning'`) does not stop the write: BR-CO-25 (no due date or terms), Peppol-only rules in
 another format, `write.not_carried` with `allow_lossy`.
+
+## XAdES
+
+`xades_verify` never fails a query for a document: it returns `intact` false and one `reason` ([09 KSeF](09-ksef.md#6-the-ksef-login-xades)).
+`detail` names the reference, URI or algorithm.
+
+| `reason` | Means | What to do |
+|---|---|---|
+| `ok` | intact: the signature and both references are correct over `signed_xml` (not: trusted; no chain or revocation is checked) | read the values from `signed_xml` |
+| `malformed` | not well-formed XML, not UTF-8, a DOCTYPE, or a signature element out of shape | ask the sender for the file as signed |
+| `limit` | past a budget: 16 MiB input, 2 references, 10 certificates, the canonical output | not a KSeF login request |
+| `no_signature`, `multiple_signatures`, `not_enveloped` | no `ds:Signature`, more than one, or not a child of the document element | sign once, enveloped |
+| `duplicate_id` | an `Id`/`ID`/`id`/`xml:id` value occurs twice: the reference could point at either | a sign of tampering (wrapping) |
+| `unresolved_reference`, `external_reference`, `reference_not_allowed` | a reference that points nowhere, outside the document, or not where the profile allows | not the KSeF shapes |
+| `transform_not_allowed`, `c14n_not_allowed`, `algorithm_not_allowed` | a transform, canonicalisation or algorithm outside the profile (SHA-1, MD5, C14N 1.1, a curve other than P-256/384/521 …) | sign with the KSeF clients' settings |
+| `key_too_small` | an RSA key below 2048 bits | a stronger key |
+| `signed_properties_missing`, `cert_digest_mismatch` | the XAdES signed properties are missing, or their certificate digest fits no certificate given | not a XAdES signature KSeF accepts |
+| `digest_mismatch` | the document or the signed properties changed after signing | the file was edited: do not use it |
+| `signature_mismatch` | the signature value does not fit the signed info and the key | the file was edited, or the wrong certificate is attached |
+| `signer_mismatch` | intact, but not by the certificate given in `certificate :=` | another signer than expected |
+
+Errors of `CREATE SECRET (TYPE ksef)`, `xades_sign` and `ksef_auth_request` are query errors ending in `[xades.<code>]`;
+none contains key material:
+
+| Code | Means | What to do |
+|---|---|---|
+| `xades.key_invalid` | the key or certificate could not be read: a wrong password, a broken PEM, legacy PKCS#12 encryption | check the password; re-export the PKCS#12 with current encryption |
+| `xades.key_mismatch` | the private key does not belong to the certificate | pair the key with its own certificate |
+| `xades.key_too_small`, `xades.algorithm_not_allowed` | an RSA key below 2048 bits; a curve other than P-256/384/521 or another kind of key | a key KSeF accepts |
+| `xades.root_not_allowed` | the secret signs KSeF login requests only (its `sign_roots`) | sign `ksef_auth_request(…)`; widen `sign_roots` only on purpose |
+| `xades.multiple_signatures`, `xades.duplicate_id` | the document is already signed, or uses the Ids the signature needs | sign the unsigned request |
+| `xades.bad_option` | an argument KSeF would refuse: a challenge that is not 36 characters, a NIP with a wrong check digit, an unknown `context_type`, both or no key sources in the secret, a `certificate :=` of `xades_verify` that is not an X.509 certificate | the message names the argument |
 
 ## `internal`
 

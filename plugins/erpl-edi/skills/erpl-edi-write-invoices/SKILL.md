@@ -5,7 +5,8 @@ description: >
   or invoices read with read_invoice into XRechnung (UBL or CII), Peppol BIS Billing 3.0, or EN 16931 UBL/CII files
   with COPY ... (FORMAT xrechnung | peppol | ubl | cii), or into XML text with to_xrechnung/to_peppol/to_ubl/to_cii,
   or into ZUGFeRD / Factur-X PDF/A-3 invoices (a readable page with the CII XML inside) with COPY ... (FORMAT zugferd)
-  or to_zugferd_pdf, or into EDIFACT INVOIC / X12 810 interchanges for EDI partners with COPY ... (FORMAT edifact | x12).
+  or to_zugferd_pdf, or into EDIFACT INVOIC / X12 810 interchanges for EDI partners with COPY ... (FORMAT edifact | x12),
+  or into Polish KSeF FA(3) files with COPY ... (FORMAT ksef) or to_ksef (details: the erpl-edi-ksef skill).
   Use when the user wants to issue e-invoices (the German e-invoicing mandate, Leitweg-ID, public buyers, Peppol),
   convert an invoice from one format to another, or find out why an invoice cannot be written: check_invoice lists
   every problem with field, business term and remedy before anything is written.
@@ -89,7 +90,8 @@ ORDER BY number, p.location;
 | `write.schema` | a defect of erpl_edi: report it at https://github.com/DataZooDE/erpl-edi/issues |
 | `write.file` | file name, collision or existing file: `file_column`, or `OVERWRITE` |
 | `write.envelope` | EDIFACT / X12 control number malformed or used twice: `control_column` with a sequence |
-| `write.internal` | an EDI interchange would not read back as given: a defect of erpl_edi, report it |
+| `write.internal` | an EDI interchange or a KSeF file would not read back as given: a defect of erpl_edi, report it |
+| `write.dropped`, `write.defaulted`, `write.converted` | KSeF infos: a field left out by `drop`, an annotation written as "no", an allowance written as a line |
 
 ## Write
 
@@ -164,6 +166,14 @@ COPY (SELECT * EXCLUDE (buyer_reference) FROM billing) TO 'out/edifact' (FORMAT 
   notes per line (D01B 99), 15 allowances per line; X12 100 notes, 25 allowances per line and per invoice; 10 VAT
   rates in both. Only what is written counts (an empty note, an absent party do not).
 - Guide: docs/guides/06-edi.md (section "Write EDIFACT and X12"); example: examples/08_billing_to_edi.sql.
+
+## KSeF (Poland)
+
+`COPY (...) TO 'out' (FORMAT ksef, drop [...])` writes one FA(3) file per invoice; `to_ksef(b)` the XML of one row.
+Check with `check_invoice(b, 'ksef', drop := [...])`. A field FA(3) has no place for is an error until the user names
+it in `drop`; the issuer's annotations (`cash_accounting`, `self_billing`, ...) that nothing decides are written as
+"no" and listed as `write.defaulted`: these are tax statements, say so, give no tax advice. Use the erpl-edi-ksef
+skill; guide: docs/guides/09-ksef.md (section 5); example: examples/10_billing_to_ksef.sql.
 
 ## Converting between formats
 

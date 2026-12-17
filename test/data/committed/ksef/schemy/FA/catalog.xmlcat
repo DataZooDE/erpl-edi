@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<!-- Resolves the absolute import of schemat_FA(3)_v1-0E.xsd to the local copies in bazowe/ (for xmllint: XML_CATALOG_FILES). -->
+<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog">
+  <rewriteURI uriStartString="http://crd.gov.pl/xml/schematy/dziedzinowe/mf/2022/01/05/eD/DefinicjeTypy/" rewritePrefix="bazowe/"/>
+  <rewriteSystem systemIdStartString="http://crd.gov.pl/xml/schematy/dziedzinowe/mf/2022/01/05/eD/DefinicjeTypy/" rewritePrefix="bazowe/"/>
+</catalog>

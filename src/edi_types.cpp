@@ -63,6 +63,42 @@ string EdiEnvelopeTypeSql() {
 	       "control_reference VARCHAR, prepared_at TIMESTAMP, test BOOLEAN)";
 }
 
+//! The ksef column (ADR 0009 decision 9): KSeF FA(3) data without an EN 16931 term; NULL for other formats.
+string EdiKsefTypeSql() {
+	const string bucket = "STRUCT(category VARCHAR, rate DECIMAL(7,4), taxable DECIMAL(19,4), tax DECIMAL(19,4))[]";
+	const string amount_reason = "STRUCT(amount DECIMAL(19,4), reason VARCHAR)[]";
+	return "STRUCT(kind VARCHAR, generated_at TIMESTAMP, system_info VARCHAR, issue_place VARCHAR, "
+	       "annotations STRUCT(cash_accounting BOOLEAN, self_billing BOOLEAN, reverse_charge BOOLEAN, split_payment BOOLEAN, "
+	       "triangular BOOLEAN, new_transport BOOLEAN, margin_scheme VARCHAR, exemption_basis_act VARCHAR, "
+	       "exemption_basis_directive VARCHAR, exemption_basis_other VARCHAR), "
+	       "buyer_jst BOOLEAN, buyer_vat_group BOOLEAN, buyer_customer_number VARCHAR, buyer_id VARCHAR, seller_status VARCHAR, "
+	       "seller_eori VARCHAR, buyer_eori VARCHAR, "
+	       "correction STRUCT(reason VARCHAR, type VARCHAR, period VARCHAR), "
+	       "advance STRUCT(invoices STRUCT(number VARCHAR, ksef_number VARCHAR)[], "
+	       "partial STRUCT(date DATE, amount DECIMAL(19,4), exchange_rate DECIMAL(19,6))[], vat " + bucket + "), "
+	       "remaining " + bucket + ", "
+	       "payment STRUCT(paid BOOLEAN, paid_date DATE, partial STRUCT(amount DECIMAL(19,4), date DATE, means VARCHAR)[], "
+	       "link VARCHAR, ipksef VARCHAR, factor_accounts STRUCT(iban VARCHAR, account_number VARCHAR, bic VARCHAR, name VARCHAR)[], "
+	       "discount_terms VARCHAR, discount_amount VARCHAR), "
+	       "settlement STRUCT(charges " + amount_reason + ", deductions " + amount_reason + "), "
+	       "exchange_rate DECIMAL(19,6), vat_pln STRUCT(category VARCHAR, rate DECIMAL(7,4), tax DECIMAL(19,4))[], "
+	       "fiscal_receipt BOOLEAN, related_parties BOOLEAN, excise_refund BOOLEAN)";
+}
+
+//! An invoice's other party: the shared one (role, party) plus its KSeF Podmiot3 data (ADR 0009 decision 9).
+//! Only the invoice has it; the E2 classes keep EdiOtherPartyTypeSql().
+string EdiInvoiceOtherPartyTypeSql() {
+	return "STRUCT(role VARCHAR, party " + EdiPartyTypeSql() + ", "
+	       "ksef STRUCT(role_code VARCHAR, role_text VARCHAR, share DECIMAL(9,6), customer_number VARCHAR, buyer_id VARCHAR))";
+}
+
+//! The ksef field of an invoice line (ADR 0009 decision 9); NULL for other formats.
+string EdiKsefLineTypeSql() {
+	return "STRUCT(gtu VARCHAR, procedure VARCHAR, annex15 BOOLEAN, supply VARCHAR, oss BOOLEAN, excise_amount DECIMAL(19,4), "
+	       "vat_amount DECIMAL(19,4), gross_price DECIMAL(28,10), gross_amount DECIMAL(19,4), exchange_rate DECIMAL(19,6), "
+	       "before_correction BOOLEAN)";
+}
+
 string EdiInvoiceTypeSql() {
 	auto party = EdiPartyTypeSql();
 	auto ac = EdiAllowanceChargeTypeSql();
@@ -76,10 +112,10 @@ string EdiInvoiceTypeSql() {
 	       "buyer_reference VARCHAR, purchase_order_reference VARCHAR, sales_order_reference VARCHAR, contract_reference VARCHAR, "
 	       "project_reference VARCHAR, tender_reference VARCHAR, despatch_advice_reference VARCHAR, "
 	       "receiving_advice_reference VARCHAR, buyer_accounting_reference VARCHAR, invoiced_object " + scheme + ", "
-	       "preceding_invoices STRUCT(number VARCHAR, issue_date DATE)[], "
+	       "preceding_invoices STRUCT(number VARCHAR, issue_date DATE, ksef_number VARCHAR)[], "
 	       "notes " + notes + "[], "
 	       "seller " + party + ", buyer " + party + ", payee " + party + ", tax_representative " + party + ", " +
-	       "other_parties " + EdiOtherPartyTypeSql() + "[], " +
+	       "other_parties " + EdiInvoiceOtherPartyTypeSql() + "[], " +
 	       "delivery STRUCT(party " + party + ", date DATE), " +
 	       "payment STRUCT(means_code VARCHAR, means_text VARCHAR, reference VARCHAR, "
 	       "accounts STRUCT(iban VARCHAR, account_number VARCHAR, bic VARCHAR, name VARCHAR)[], "
@@ -96,10 +132,12 @@ string EdiInvoiceTypeSql() {
 	       "price " + EdiPriceTypeSql() + ", "
 	       "vat STRUCT(category VARCHAR, rate DECIMAL(7,4)), "
 	       "item " + EdiItemTypeSql() + ", "
-	       "allowances_charges " + ac + "[])[], " +
+	       "allowances_charges " + ac + "[], " +
+	       "ksef " + EdiKsefLineTypeSql() + ")[], " +
 	       "attachments STRUCT(id VARCHAR, description VARCHAR, mime VARCHAR, filename VARCHAR, uri VARCHAR, "
 	       "content BLOB)[], "
-	       "envelope " + EdiEnvelopeTypeSql() + ")";
+	       "envelope " + EdiEnvelopeTypeSql() + ", "
+	       "ksef " + EdiKsefTypeSql() + ")";
 }
 
 namespace {

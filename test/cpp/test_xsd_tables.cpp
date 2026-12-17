@@ -44,13 +44,14 @@ const Particle *FindChild(const Schema &s, const Particle &seq, const std::strin
 
 TEST_CASE("generated XSD tables: registry", "[xsd][tables]") {
 	REQUIRE(FindSchema("nope") == nullptr);
-	const char *ids[] = {"cii-minimum", "cii-basic-wl", "cii-basic",  "cii-en16931",
-	                     "cii-extended", "ubl-invoice",  "ubl-creditnote"};
-	REQUIRE(AllSchemas().size() == 7);
-	for (size_t i = 0; i < 7; i++) {
+	const char *ids[] = {"cii-minimum",  "cii-basic-wl", "cii-basic",      "cii-en16931",
+	                     "cii-extended", "ubl-invoice",  "ubl-creditnote", "ksef-fa3"};
+	REQUIRE(AllSchemas().size() == 8);
+	for (size_t i = 0; i < 8; i++) {
 		REQUIRE(std::string(AllSchemas()[i]->id) == ids[i]);
 		REQUIRE(FindSchema(ids[i]) == AllSchemas()[i]);
-		REQUIRE(std::string(AllSchemas()[i]->source).find("Mustang 9728e23 ") == 0);
+		// Mustang for CII/UBL (fetched), CIRFMF/ksef-api for FA(3) (committed, test/data/MANIFEST.toml)
+		REQUIRE(std::string(AllSchemas()[i]->source).find(i < 7 ? "Mustang 9728e23 " : "ksef-api 5e35900 ") == 0);
 	}
 }
 
@@ -69,6 +70,55 @@ TEST_CASE("generated XSD tables: every index is in range", "[xsd][tables]") {
 				REQUIRE(t.enum_count == 0);
 			} else {
 				REQUIRE(size_t(t.enum_first) + t.enum_count <= s.enum_value_count);
+			}
+			REQUIRE((t.facets == kNone || t.facets < s.facet_count));
+		}
+		for (uint32_t i = 0; i < s.facet_count; i++) {
+			const Facets &f = s.facets[i];
+			REQUIRE(size_t(f.pattern_first) + f.pattern_count <= s.facet_list_count);
+			for (uint32_t k = 0; k < f.pattern_count; k++) {
+				REQUIRE(s.facet_lists[f.pattern_first + k] < s.regex_count);
+			}
+			REQUIRE(size_t(f.member_first) + f.member_count <= s.facet_list_count);
+			for (uint32_t k = 0; k < f.member_count; k++) {
+				REQUIRE(s.facet_lists[f.member_first + k] < s.simple_type_count);
+			}
+			for (uint32_t v : {f.min_inclusive, f.max_inclusive, f.min_exclusive, f.max_exclusive, f.fixed}) {
+				REQUIRE((v == kNone || v < s.string_count));
+			}
+		}
+		for (uint32_t i = 0; i < s.regex_count; i++) {
+			const Regex &r = s.regexes[i];
+			REQUIRE(r.source < s.string_count);
+			REQUIRE(r.inst_count >= 1);
+			REQUIRE(r.inst_count <= 4096); // the codegen cap
+			REQUIRE(size_t(r.first_inst) + r.inst_count <= s.regex_inst_count);
+			REQUIRE(s.regex_insts[r.first_inst + r.inst_count - 1].op == RegexOp::Match);
+			for (uint32_t k = 0; k < r.inst_count; k++) {
+				const RegexInst &in = s.regex_insts[r.first_inst + k];
+				switch (in.op) {
+				case RegexOp::Class:
+					REQUIRE(in.y >= 1);
+					REQUIRE(size_t(in.x) + in.y <= s.regex_range_count);
+					for (uint32_t j = 0; j < in.y; j++) {
+						const RegexRange &rr = s.regex_ranges[in.x + j];
+						REQUIRE(rr.lo <= rr.hi);
+						REQUIRE(rr.hi <= 0x10FFFFu);
+						if (j > 0) { // sorted and disjoint: the matcher binary-searches
+							REQUIRE(s.regex_ranges[in.x + j - 1].hi < rr.lo);
+						}
+					}
+					break;
+				case RegexOp::Split:
+					REQUIRE(in.y < r.inst_count);
+					REQUIRE(in.x < r.inst_count);
+					break;
+				case RegexOp::Jump:
+					REQUIRE(in.x < r.inst_count);
+					break;
+				case RegexOp::Match:
+					break;
+				}
 			}
 		}
 		for (uint32_t i = 0; i < s.attr_count; i++) {

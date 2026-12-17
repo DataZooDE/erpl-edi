@@ -214,13 +214,16 @@ FROM (DESCRIBE SELECT * FROM read_despatch_advice([]::VARCHAR[], allow_empty := 
 ----
 envelope	true
 
-# shared types have the invoice's type (decision 5)
+# shared types have the invoice's type (decision 5). The invoice's other party adds its KSeF Podmiot3 data
+# (other_parties[].ksef, ADR 0009 decision 9); its shared part (role, party) is compared.
 query I
 SELECT count(*) FROM (
   SELECT column_name, column_type FROM (DESCRIBE SELECT supplier AS party, envelope, notes, other_parties, lines[1].item AS item
                                         FROM read_despatch_advice([]::VARCHAR[], allow_empty := true))
   EXCEPT
-  SELECT column_name, column_type FROM (DESCRIBE SELECT seller AS party, envelope, notes, other_parties, lines[1].item AS item
+  SELECT column_name, column_type FROM (DESCRIBE SELECT seller AS party, envelope, notes,
+                                               list_transform(other_parties, lambda o: {'role': o.role, 'party': o.party}) AS other_parties,
+                                               lines[1].item AS item
                                         FROM read_invoice([]::VARCHAR[], allow_empty := true)));
 ----
 0

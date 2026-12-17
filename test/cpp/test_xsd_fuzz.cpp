@@ -33,7 +33,10 @@ TEST_CASE("fuzz: validation never crashes on mutated invoices", "[.fuzz][xsd]") 
 	                      "test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml",
 	                      "test/data/committed/akretion/xml/factur-x-extended.xml",
 	                      "test/data/committed/akretion/xml/factur-x-minimum.xml",
-	                      "test/data/committed/akretion/pdf/invoice_EN16931.pdf"}) {
+	                      "test/data/committed/akretion/pdf/invoice_EN16931.pdf",
+	                      // KSeF FA(3): patterns, unions, value facets, fixed values (ADR 0009 decision 10)
+	                      "test/data/committed/ksef/fa3/cs-KSeF.Client.Tests-invoice-template-fa-3.xml",
+	                      "test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-attachment.xml"}) {
 		if (fs::exists(p)) {
 			corpus.push_back(SlurpFile(p));
 		}
@@ -45,7 +48,9 @@ TEST_CASE("fuzz: validation never crashes on mutated invoices", "[.fuzz][xsd]") 
 	const int iterations = iter_env ? atoi(iter_env) : 5000;
 	static const char *tokens[] = {"<cbc:ID>x</cbc:ID>", "</", "<ram:ID>", " currencyID=\"\"", "2016-13-45", "1,5",
 	                               "<x:A xmlns:x=\"urn:x\">", "<![CDATA[", "&amp;", "\xC3", "<ubl:Invoice>",
-	                               "<rsm:CrossIndustryInvoice>", " xsi:nil=\"true\"", "=\"=\""};
+	                               "<rsm:CrossIndustryInvoice>", " xsi:nil=\"true\"", "=\"=\"", "<NIP>",
+	                               "2050-01-02T00:00:00", "-0.0000001", "\xD9\xA1", "+01:00", "99999999999999999999",
+	                               "<PrefiksPodatnika/>"};
 	const auto &schemas = xsd::AllSchemas();
 	fs::create_directories("build/core");
 	int findings = 0, clean = 0;

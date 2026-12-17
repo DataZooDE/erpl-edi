@@ -18,6 +18,13 @@ public:
 		Key(key);
 		AppendJsonString(out_, v);
 	}
+	//! A tri-state flag of the model ("true", "false", "" absent).
+	void flag(const char *key, const std::string &v) {
+		if (v == "true" || v == "false") {
+			Key(key);
+			out_ += v;
+		}
+	}
 	void boolean(const char *key, bool v) {
 		Key(key);
 		out_ += v ? "true" : "false";
@@ -191,6 +198,102 @@ void FieldsObj(Obj &o, const FieldTable &table, const void *p) {
 	}
 }
 
+void VatAmounts(Obj &o, const char *key, const std::vector<KsefVatAmount> &items) {
+	o.list(key, items, [](Obj &x, const KsefVatAmount &v) {
+		x.str("category", v.category);
+		x.str("rate", v.rate);
+		x.str("taxable", v.taxable);
+		x.str("tax", v.tax);
+	});
+}
+
+void AmountReasons(Obj &o, const char *key, const std::vector<KsefAmountReason> &items) {
+	o.list(key, items, [](Obj &x, const KsefAmountReason &a) {
+		x.str("amount", a.amount);
+		x.str("reason", a.reason);
+	});
+}
+
+//! The ksef column (ADR 0009 decision 9); omitted when empty, so other formats have NULL.
+void KsefObj(Obj &o, const KsefInvoice &k) {
+	o.obj("ksef", [&](Obj &x) {
+		x.str("kind", k.kind);
+		x.str("generated_at", k.generated_at);
+		x.str("system_info", k.system_info);
+		x.str("issue_place", k.issue_place);
+		x.obj("annotations", [&](Obj &a) {
+			auto &n = k.annotations;
+			a.flag("cash_accounting", n.cash_accounting);
+			a.flag("self_billing", n.self_billing);
+			a.flag("reverse_charge", n.reverse_charge);
+			a.flag("split_payment", n.split_payment);
+			a.flag("triangular", n.triangular);
+			a.flag("new_transport", n.new_transport);
+			a.str("margin_scheme", n.margin_scheme);
+			a.str("exemption_basis_act", n.exemption_basis_act);
+			a.str("exemption_basis_directive", n.exemption_basis_directive);
+			a.str("exemption_basis_other", n.exemption_basis_other);
+		});
+		x.flag("buyer_jst", k.buyer_jst);
+		x.flag("buyer_vat_group", k.buyer_vat_group);
+		x.str("buyer_customer_number", k.buyer_customer_number);
+		x.str("buyer_id", k.buyer_id);
+		x.str("seller_status", k.seller_status);
+		x.str("seller_eori", k.seller_eori);
+		x.str("buyer_eori", k.buyer_eori);
+		x.obj("correction", [&](Obj &c) {
+			c.str("reason", k.correction.reason);
+			c.str("type", k.correction.type);
+			c.str("period", k.correction.period);
+		});
+		x.obj("advance", [&](Obj &a) {
+			a.list("invoices", k.advance.invoices, [](Obj &y, const KsefDocumentRef &r) {
+				y.str("number", r.number);
+				y.str("ksef_number", r.ksef_number);
+			});
+			a.list("partial", k.advance.partial, [](Obj &y, const KsefPartialAdvance &p) {
+				y.str("date", p.date);
+				y.str("amount", p.amount);
+				y.str("exchange_rate", p.exchange_rate);
+			});
+			VatAmounts(a, "vat", k.advance.vat);
+		});
+		VatAmounts(x, "remaining", k.remaining);
+		x.obj("payment", [&](Obj &p) {
+			p.flag("paid", k.payment.paid);
+			p.str("paid_date", k.payment.paid_date);
+			p.list("partial", k.payment.partial, [](Obj &y, const KsefPartialPayment &z) {
+				y.str("amount", z.amount);
+				y.str("date", z.date);
+				y.str("means", z.means);
+			});
+			p.str("link", k.payment.link);
+			p.str("ipksef", k.payment.ipksef);
+			p.list("factor_accounts", k.payment.factor_accounts, [](Obj &y, const PaymentAccount &a) {
+				y.str("iban", a.iban);
+				y.str("account_number", a.account_number);
+				y.str("bic", a.bic);
+				y.str("name", a.name);
+			});
+			p.str("discount_terms", k.payment.discount_terms);
+			p.str("discount_amount", k.payment.discount_amount);
+		});
+		x.obj("settlement", [&](Obj &s) {
+			AmountReasons(s, "charges", k.settlement.charges);
+			AmountReasons(s, "deductions", k.settlement.deductions);
+		});
+		x.str("exchange_rate", k.exchange_rate);
+		x.list("vat_pln", k.vat_pln, [](Obj &y, const KsefVatPln &v) {
+			y.str("category", v.category);
+			y.str("rate", v.rate);
+			y.str("tax", v.tax);
+		});
+		x.flag("fiscal_receipt", k.fiscal_receipt);
+		x.flag("related_parties", k.related_parties);
+		x.flag("excise_refund", k.excise_refund);
+	});
+}
+
 } // namespace
 
 std::string FieldsToJson(const FieldTable &table, const void *object) {
@@ -240,6 +343,7 @@ std::string InvoiceToJson(const Invoice &inv) {
 		o.list("preceding_invoices", inv.preceding_invoices, [](Obj &x, const PrecedingInvoice &p) {
 			x.str("number", p.number);
 			x.str("issue_date", p.issue_date);
+			x.str("ksef_number", p.ksef_number);
 		});
 		o.list("notes", inv.notes, [](Obj &x, const Note &n) {
 			x.str("subject_code", n.subject_code);
@@ -252,6 +356,13 @@ std::string InvoiceToJson(const Invoice &inv) {
 		o.list("other_parties", inv.other_parties, [](Obj &x, const OtherParty &p) {
 			x.str("role", p.role);
 			PartyObj(x, "party", p.party);
+			x.obj("ksef", [&](Obj &k) {
+				k.str("role_code", p.ksef.role_code);
+				k.str("role_text", p.ksef.role_text);
+				k.str("share", p.ksef.share);
+				k.str("customer_number", p.ksef.customer_number);
+				k.str("buyer_id", p.ksef.buyer_id);
+			});
 		});
 		o.obj("delivery", [&](Obj &d) {
 			PartyObj(d, "party", inv.delivery.party);
@@ -345,6 +456,19 @@ std::string InvoiceToJson(const Invoice &inv) {
 				});
 			});
 			AllowanceCharges(x, l.allowances_charges);
+			x.obj("ksef", [&](Obj &k) {
+				k.str("gtu", l.ksef.gtu);
+				k.str("procedure", l.ksef.procedure);
+				k.flag("annex15", l.ksef.annex15);
+				k.str("supply", l.ksef.supply);
+				k.flag("oss", l.ksef.oss);
+				k.str("excise_amount", l.ksef.excise_amount);
+				k.str("vat_amount", l.ksef.vat_amount);
+				k.str("gross_price", l.ksef.gross_price);
+				k.str("gross_amount", l.ksef.gross_amount);
+				k.str("exchange_rate", l.ksef.exchange_rate);
+				k.flag("before_correction", l.ksef.before_correction);
+			});
 		});
 		o.list("attachments", inv.attachments, [](Obj &x, const Attachment &a) {
 			x.str("id", a.id);
@@ -354,6 +478,7 @@ std::string InvoiceToJson(const Invoice &inv) {
 			x.str("uri", a.uri);
 			x.blob("content", a.content);
 		});
+		KsefObj(o, inv.ksef);
 	}
 	return out;
 }

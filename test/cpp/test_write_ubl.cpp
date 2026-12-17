@@ -2,6 +2,7 @@
 // UBL 2.1 syntax binding of EN 16931, never read back from the writer's output.
 
 #include "catch.hpp"
+#include "edi_complete.hpp"
 #include "edi_core.hpp"
 #include "edi_detect.hpp"
 #include "edi_document.hpp"
@@ -603,10 +604,33 @@ std::vector<std::string> SampleFiles() {
 	return out;
 }
 
+//! A sample that is not complete enough to write goes through WriteInvoice (completion, writer, schema check): written
+//! and schema-valid, or refused with problems that name the field. Never a schema failure.
+void ThroughTheWriters(const std::string &path, const Invoice &inv) {
+	static const std::set<std::string> NAMED = {"write.missing", "write.total", "write.value", "write.code",
+	                                            "write.not_carried"};
+	for (const char *format : {"ubl", "xrechnung", "cii"}) {
+		for (bool lossy : {false, true}) {
+			INFO(path << " as " << format << (lossy ? " (allow_lossy)" : ""));
+			auto o = WriteInvoice(inv, ParseWriteRequest(format, "", lossy));
+			if (o.ok()) {
+				CHECK(!o.payload.empty());
+				continue;
+			}
+			CHECK(!o.problems.empty());
+			for (auto &p : o.problems) {
+				INFO(p.rule << " " << p.location << " " << p.message);
+				CHECK(NAMED.count(p.rule) == 1);
+				CHECK(!p.location.empty());
+			}
+		}
+	}
+}
+
 } // namespace
 
 TEST_CASE("UBL writer: every sample reads back as written, without a schema violation", "[write][ubl]") {
-	size_t files = 0, skipped = 0, runs = 0, with_dropped = 0, exceptions_used = 0, reordered = 0;
+	size_t files = 0, skipped = 0, runs = 0, with_dropped = 0, exceptions_used = 0, reordered = 0, zf1 = 0;
 	std::set<std::string> dropped_seen;
 	auto samples = SampleFiles();
 	REQUIRE(!samples.empty());
@@ -627,6 +651,13 @@ TEST_CASE("UBL writer: every sample reads back as written, without a schema viol
 			inv = det.syntax == "ubl" ? MapUblInvoice(src, w) : MapCiiInvoice(src, w);
 		} catch (const EdiError &) {
 			skipped++;
+			continue;
+		}
+		if (src.root.name == "CrossIndustryDocument") {
+			// ZUGFeRD 1.0 is read only (ADR 0009, decision 11) and its samples are sparse (no line ids, no payable, no
+			// payment means): the raw writer below is for completed invoices. What a user does is WriteInvoice.
+			ThroughTheWriters(path, inv);
+			zf1++;
 			continue;
 		}
 		files++;
@@ -716,6 +747,7 @@ TEST_CASE("UBL writer: every sample reads back as written, without a schema viol
 	                         << EXCEPTIONS.size() << " listed exceptions (" << exceptions_used << " applied), " << reordered
 	                         << " with sub-lines put in tree order (a CII line list is flat, a UBL one nested)");
 	CHECK(files >= 100);
+	CHECK(zf1 >= 3); // the three akretion ZUGFeRD 1.0 samples
 }
 
 // ---------------------------------------------------------------------------------------------------------------

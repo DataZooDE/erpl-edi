@@ -28,6 +28,9 @@ std::string SchemaFor(const Detection &d, const XmlDocument &doc) {
 		}
 		return "cii-extended"; // EXTENDED, EXTENDED-CTC-FR, or a CII invoice without a known profile
 	}
+	if (doc.root.name == "Faktura" && doc.root.ns.str() == "http://crd.gov.pl/wzor/2025/06/25/13775/") {
+		return "ksef-fa3"; // KSeF FA(3) by its root, whatever the detection says (ADR 0009 decision 10)
+	}
 	if (d.syntax == "ubl") {
 		if (doc.root.name == "Invoice") {
 			return "ubl-invoice";

@@ -1,0 +1,333 @@
+# name: test/sql/xades.test
+# description: KSeF login signatures from SQL (ADR 0009 decisions 12-15): CREATE SECRET (TYPE ksef), ksef_auth_request,
+#              xades_sign, xades_verify. The keys are the throwaway test keys in test/data/xades/keys (PKCS#12 password
+#              'test'). Expected values come from the committed vectors and test/data/xades/expected.tsv, and from
+#              openssl on the test certificates (rsa.crt: serialNumber TINPL-1111111111, DER SHA-256 8914e612…).
+# group: [sql]
+
+require erpl_edi
+
+# ---- story 1: build the login request, sign it with a key in a TEMPORARY secret, check it --------------------------
+
+# the request is the committed vector test/data/xades/src/auth.xml, which the C# client and EU DSS signed
+query I
+SELECT ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111')
+     = (SELECT content FROM read_text('test/data/xades/src/auth.xml'));
+----
+true
+
+statement ok
+SET VARIABLE rsa_key = (SELECT content FROM read_text('test/data/xades/keys/rsa.key'));
+
+statement ok
+SET VARIABLE rsa_crt = (SELECT content FROM read_text('test/data/xades/keys/rsa.crt'));
+
+statement ok
+CREATE TEMPORARY SECRET ksef_pem (TYPE ksef, private_key getvariable('rsa_key'), certificate getvariable('rsa_crt'));
+
+# one ksef secret: secret := is not needed
+statement ok
+CREATE TABLE requests AS
+SELECT xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111'),
+                  signing_time := TIMESTAMPTZ '2026-12-16 09:00:00+00') AS signed;
+
+query IIIIIIII
+SELECT v.intact, v.reason, v.shape, v.algorithm, v.digest, v.signing_time, v.signer.nip, v.signer.sha256
+FROM (SELECT xades_verify(signed) AS v FROM requests);
+----
+true	ok	erpl	RSA-SHA256	SHA-256	2026-12-16T09:00:00Z	1111111111	8914e6126e9163adbaeda70aa52ba62cf42efefc5737260c6e9f2749b3f7ae45
+
+# RSA PKCS#1 v1.5 is deterministic: the same request, key and time give the committed signature of our signer
+query I
+SELECT signed = (SELECT content FROM read_text('test/data/xades/ours/erpl-rsa.xml')) FROM requests;
+----
+true
+
+# the signed values are read from what the signature covers
+query I
+SELECT xades_verify(signed).signed_xml LIKE '%<Nip>1111111111</Nip>%' FROM requests;
+----
+true
+
+# the same key as PKCS#12 file; with two ksef secrets the function must be told which
+statement ok
+CREATE TEMPORARY SECRET ksef_p12 (TYPE ksef, pkcs12_path 'test/data/xades/keys/rsa.p12', password 'test');
+
+statement error
+SELECT xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111'));
+----
+<REGEX>:.*two or more ksef secrets.*ksef_p12.*ksef_pem.*secret :=.*
+
+query I
+SELECT xades_verify(xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111'),
+                               secret := 'ksef_p12')).intact;
+----
+true
+
+# an EC key (P-256) gives an ECDSA signature
+statement ok
+CREATE TEMPORARY SECRET ksef_ec (TYPE ksef, pkcs12_path 'test/data/xades/keys/ec.p12', password 'test');
+
+query II
+SELECT v.intact, v.algorithm FROM (SELECT xades_verify(xades_sign(
+    ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'internal_id', '1111111111-12345'), secret := 'ksef_ec')) AS v);
+----
+true	ECDSA-SHA256
+
+# the secret signs KSeF login requests only (sign_roots), not an invoice
+statement error
+SELECT xades_sign((SELECT content FROM read_text('test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-attachment.xml')), secret := 'ksef_pem');
+----
+<REGEX>:.*xades_sign:.*AuthTokenRequest.*\[xades\.root_not_allowed\].*
+
+statement error
+SELECT xades_sign('<a/>', secret := 'no_such_secret');
+----
+<REGEX>:.*xades_sign: no ksef secret named 'no_such_secret'.*
+
+# ---- story 2: verify what the official clients sign --------------------------------------------------------------
+
+# every positive vector (.NET, EU DSS, xmlsec1) is intact (expected.tsv: crypto_valid and profile_accepted true)
+query III
+SELECT count(*), count(*) FILTER (xades_verify(content).intact), count(DISTINCT xades_verify(content).shape)
+FROM read_text('test/data/xades/positive/*.xml');
+----
+14	14	3
+
+query II
+SELECT parse_filename(filename), xades_verify(content).shape
+FROM read_text(['test/data/xades/positive/dotnet-rsa.xml', 'test/data/xades/positive/dss-rsa.xml']) ORDER BY 1;
+----
+dotnet-rsa.xml	csharp
+dss-rsa.xml	dss
+
+# ---- story 3: attacks are not intact, with the reason, and say nothing about a signer ------------------------------
+
+query IIIIII
+SELECT parse_filename(filename), v.intact, v.reason, v.signer IS NULL, v.signed_xml IS NULL, v.detail IS NOT NULL
+FROM (SELECT filename, xades_verify(content) AS v
+      FROM read_text(['test/data/xades/attacks/dss-rsa-tamper-nip.xml', 'test/data/xades/attacks/dss-rsa-external-ref.xml']))
+ORDER BY 1;
+----
+dss-rsa-external-ref.xml	false	external_reference	true	true	true
+dss-rsa-tamper-nip.xml	false	digest_mismatch	true	true	true
+
+# every vector gives the reason expected.tsv assigns by hand; read_blob, as one is UTF-16 (read_text refuses it)
+query I
+SELECT count(*) FROM read_csv('test/data/xades/expected.tsv', delim = '\t', comment = '#', header = true) e
+JOIN read_blob('test/data/xades/*/*.xml') t ON t.filename = 'test/data/xades/' || e.file
+WHERE xades_verify(t.content).reason IS DISTINCT FROM e.reason;
+----
+0
+
+# ---- story 4: a signed request someone edited on disk -------------------------------------------------------------
+
+# test/data/xades/tampered/erpl-rsa-other-nip.xml is ours/erpl-rsa.xml with the Nip changed to 2222222222
+query III
+SELECT v.intact, v.reason, v.signer IS NULL
+FROM (SELECT xades_verify(content) AS v FROM read_text('test/data/xades/tampered/erpl-rsa-other-nip.xml'));
+----
+false	digest_mismatch	true
+
+# NULL in, NULL out; a non-XML text is malformed, not an error
+query II
+SELECT xades_verify(NULL) IS NULL, xades_verify('not xml').reason;
+----
+true	malformed
+
+# also require this exact signer
+query II
+SELECT xades_verify(signed, certificate := getvariable('rsa_crt')).intact,
+       xades_verify(signed, certificate := (SELECT content FROM read_text('test/data/xades/keys/ec.crt'))).reason
+FROM requests;
+----
+true	signer_mismatch
+
+# ---- story 5: the key never shows ---------------------------------------------------------------------------------
+
+# duckdb_secrets() redacts the key and the password (YiNZubw5fXFDK is from the first line of rsa.key; the
+# certificate, public, is shown)
+query III
+SELECT name, secret_string LIKE '%private_key=redacted%', secret_string LIKE '%YiNZubw5fXFDK%'
+FROM duckdb_secrets() WHERE name = 'ksef_pem';
+----
+ksef_pem	true	false
+
+query II
+SELECT secret_string LIKE '%password=redacted%', secret_string LIKE '%password=test%'
+FROM duckdb_secrets() WHERE name = 'ksef_p12';
+----
+true	false
+
+# a wrong password: the error says so, without the password
+statement error
+CREATE TEMPORARY SECRET bad_pw (TYPE ksef, pkcs12_path 'test/data/xades/keys/rsa.p12', password 'wrong-pass-Zq7');
+----
+<REGEX>:.*ksef secret bad_pw:.*PKCS#12.*
+
+statement error
+CREATE TEMPORARY SECRET bad_pw (TYPE ksef, pkcs12_path 'test/data/xades/keys/rsa.p12', password 'wrong-pass-Zq7');
+----
+<!REGEX>:.*Zq7.*
+
+# a key that does not match the certificate: named, without either
+statement ok
+SET VARIABLE ec_crt = (SELECT content FROM read_text('test/data/xades/keys/ec.crt'));
+
+statement error
+CREATE TEMPORARY SECRET mismatch (TYPE ksef, private_key getvariable('rsa_key'), certificate getvariable('ec_crt'));
+----
+<REGEX>:.*ksef secret mismatch:.*does not belong to the certificate.*\[xades\.key_mismatch\].*
+
+statement error
+CREATE TEMPORARY SECRET mismatch (TYPE ksef, private_key getvariable('rsa_key'), certificate getvariable('ec_crt'));
+----
+<!REGEX>:.*(YiNZubw5fXFDK|PRIVATE KEY|CERTIFICATE).*
+
+# a broken key is named as broken, with nothing of it
+statement error
+CREATE TEMPORARY SECRET broken (TYPE ksef, private_key '-----BEGIN PRIVATE KEY-----
+SECRETMARKERxyz123
+-----END PRIVATE KEY-----', certificate getvariable('rsa_crt'));
+----
+<!REGEX>:.*SECRETMARKER.*
+
+statement error
+CREATE TEMPORARY SECRET broken (TYPE ksef, private_key '-----BEGIN PRIVATE KEY-----
+SECRETMARKERxyz123
+-----END PRIVATE KEY-----', certificate getvariable('rsa_crt'));
+----
+<REGEX>:.*ksef secret broken:.*\[xades\.key_invalid\].*
+
+# too small a key is refused at CREATE
+statement error
+CREATE TEMPORARY SECRET small (TYPE ksef, pkcs12_path 'test/data/xades/keys/rsa1024.p12', password 'test');
+----
+<REGEX>:.*\[xades\.key_too_small\].*
+
+# both or neither: one source of the key
+statement error
+CREATE TEMPORARY SECRET two_sources (TYPE ksef, private_key getvariable('rsa_key'), certificate getvariable('rsa_crt'),
+                              pkcs12_path 'test/data/xades/keys/rsa.p12', password 'test');
+----
+<REGEX>:.*either private_key and certificate.*or pkcs12_path.*
+
+# a remote PKCS#12 is refused before anything is fetched
+statement error
+CREATE TEMPORARY SECRET remote (TYPE ksef, pkcs12_path 'https://example.invalid/seal.p12', password 'test');
+----
+<REGEX>:.*pkcs12_path must be a local file.*
+
+# EXPLAIN shows the secret's name, never the key
+query II
+EXPLAIN SELECT xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111'), secret := 'ksef_pem');
+----
+physical_plan	<!REGEX>:.*(YiNZubw5fXFDK|PRIVATE KEY).*
+
+# nothing of the key in DuckDB's log either
+statement ok
+CALL enable_logging(level := 'trace');
+
+statement ok
+SELECT xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111'), secret := 'ksef_pem');
+
+statement error
+CREATE TEMPORARY SECRET bad_pw2 (TYPE ksef, pkcs12_path 'test/data/xades/keys/rsa.p12', password 'wrong-pass-Zq7');
+----
+PKCS#12
+
+query I
+SELECT count(*) FROM duckdb_logs
+WHERE type <> 'QueryLog' AND (message LIKE '%YiNZubw5fXFDK%' OR message LIKE '%PRIVATE KEY%' OR message LIKE '%Zq7%');
+----
+0
+
+# (DuckDB's own QueryLog keeps each statement's text, so a password written as a literal is there, as is this query;
+# the guide says so. erpl_edi adds nothing to any log.)
+
+statement ok
+CALL disable_logging();
+
+# ---- story 6: what KSeF would refuse is refused before signing ----------------------------------------------------
+
+statement error
+SELECT ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111112');
+----
+<REGEX>:.*ksef_auth_request: context_value is not a NIP.*\[xades\.bad_option\].*
+
+statement error
+SELECT ksef_auth_request('short', 'nip', '1111111111');
+----
+<REGEX>:.*ksef_auth_request: challenge must be the 36 characters.*
+
+query I
+SELECT ksef_auth_request(NULL, 'nip', '1111111111') IS NULL;
+----
+true
+
+# ---- crew review of 03cc60c ------------------------------------------------------------------------------------------
+
+# F3: the secret, its key and the default SigningTime belong to each execution, not to the PREPARE: a dropped secret
+# no longer signs, and a stored statement signs with the time of the transaction that runs it
+statement ok
+CREATE TEMPORARY SECRET ksef_once (TYPE ksef, pkcs12_path 'test/data/xades/keys/rsa.p12', password 'test');
+
+statement ok
+PREPARE sign_once AS SELECT xades_verify(xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111'),
+                                                    secret := 'ksef_once')).intact;
+
+query I
+EXECUTE sign_once;
+----
+true
+
+statement ok
+DROP SECRET ksef_once;
+
+statement error
+EXECUTE sign_once;
+----
+<REGEX>:.*no ksef secret named 'ksef_once'.*
+
+statement ok
+CREATE TABLE times (t TIMESTAMPTZ);
+
+statement ok
+PREPARE sign_now AS SELECT xades_verify(xades_sign(ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111'),
+                                                   secret := 'ksef_p12')).signing_time::TIMESTAMPTZ >= (SELECT max(t) FROM times);
+
+statement ok
+INSERT INTO times VALUES (get_current_timestamp());
+
+query I
+EXECUTE sign_now;
+----
+true
+
+# F3: a pkcs12_path secret keeps the file's bytes from CREATE: a file replaced later does not change the key
+statement ok
+COPY (SELECT content FROM read_blob('test/data/xades/keys/rsa.p12')) TO '{TEST_DIR}/login.p12' (FORMAT blob);
+
+statement ok
+CREATE TEMPORARY SECRET ksef_file (TYPE ksef, pkcs12_path '{TEST_DIR}/login.p12', password 'test');
+
+statement ok
+COPY (SELECT content FROM read_blob('test/data/xades/keys/ec.p12')) TO '{TEST_DIR}/login.p12' (FORMAT blob);
+
+query II
+SELECT v.algorithm, v.signer.sha256 FROM (SELECT xades_verify(xades_sign(
+    ksef_auth_request('20250604-CR-461EA5B000-537A6BA15D-D7', 'nip', '1111111111'), secret := 'ksef_file')) AS v);
+----
+RSA-SHA256	8914e6126e9163adbaeda70aa52ba62cf42efefc5737260c6e9f2749b3f7ae45
+
+# the bytes kept are key material: redacted like pkcs12_base64
+query I
+SELECT secret_string LIKE '%pkcs12_base64=redacted%' FROM duckdb_secrets() WHERE name = 'ksef_file';
+----
+true
+
+# F14: a certificate := that is not a certificate is the caller's mistake
+statement error
+SELECT xades_verify(signed, certificate := 'not a certificate') FROM requests;
+----
+<REGEX>:.*xades_verify: certificate is not an X\.509 certificate.*\[xades\.bad_option\].*

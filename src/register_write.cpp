@@ -7,6 +7,8 @@
 #include "edi_types.hpp"
 
 #include "edi_complete.hpp"
+#include "edi_constant_args.hpp"
+#include "edi_write_ksef.hpp"
 #include "zugferd_pdf.hpp"
 
 #include "duckdb/common/file_system.hpp"
@@ -16,6 +18,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/common/types/time.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/copy_statement.hpp"
@@ -28,6 +31,13 @@
 #include <filesystem>
 #include <mutex>
 #include <stdexcept>
+#include <variant>
+
+#ifndef EXT_VERSION_ERPL_EDI
+#define ERPL_EDI_WRITE_VERSION "dev"
+#else
+#define ERPL_EDI_WRITE_VERSION EXT_VERSION_ERPL_EDI
+#endif
 
 namespace duckdb {
 
@@ -302,6 +312,104 @@ public:
 		return cast->GetValue<bool>();
 	}
 
+	//! A tri-state flag of the ksef fields: "true", "false", or "" when NULL.
+	string Flag(const In &in, const string &at) {
+		if (!in.Present()) {
+			return string();
+		}
+		return Bool(in, at) ? "true" : "false";
+	}
+
+	static std::vector<edi::KsefVatAmount> Buckets(const In &in) {
+		std::vector<edi::KsefVatAmount> out;
+		for (auto &b : in.List()) {
+			out.push_back({b["category"].Str(), b["rate"].Str(), b["taxable"].Str(), b["tax"].Str()});
+		}
+		return out;
+	}
+
+	static std::vector<edi::KsefAmountReason> AmountReasons(const In &in) {
+		std::vector<edi::KsefAmountReason> out;
+		for (auto &e : in.List()) {
+			out.push_back({e["amount"].Str(), e["reason"].Str()});
+		}
+		return out;
+	}
+
+	//! A timestamp column as UTC text "YYYY-MM-DD HH:MM:SS[.ffffff]": a TIMESTAMPTZ converted (its text would carry the
+	//! session's offset, crew F6), a TIMESTAMP as it is (the model column is UTC), anything else as its text.
+	static string Utc(const In &in) {
+		auto *v = in.Raw();
+		if (v && v->type().id() == LogicalTypeId::TIMESTAMP_TZ) {
+			auto t = v->GetValue<timestamp_tz_t>();
+			return Value::IsFinite(t) ? Timestamp::ToString(timestamp_t(t.value)) : in.Str();
+		}
+		return in.Str();
+	}
+
+	//! The `ksef` column (ADR 0009 decision 9).
+	void Ksef(const In &k, edi::KsefInvoice &out) {
+		out.kind = k["kind"].Str();
+		out.generated_at = Utc(k["generated_at"]);
+		out.system_info = k["system_info"].Str();
+		out.issue_place = k["issue_place"].Str();
+		auto a = k["annotations"];
+		auto &an = out.annotations;
+		an.cash_accounting = Flag(a["cash_accounting"], "ksef.annotations.cash_accounting");
+		an.self_billing = Flag(a["self_billing"], "ksef.annotations.self_billing");
+		an.reverse_charge = Flag(a["reverse_charge"], "ksef.annotations.reverse_charge");
+		an.split_payment = Flag(a["split_payment"], "ksef.annotations.split_payment");
+		an.triangular = Flag(a["triangular"], "ksef.annotations.triangular");
+		an.new_transport = Flag(a["new_transport"], "ksef.annotations.new_transport");
+		an.margin_scheme = a["margin_scheme"].Str();
+		an.exemption_basis_act = a["exemption_basis_act"].Str();
+		an.exemption_basis_directive = a["exemption_basis_directive"].Str();
+		an.exemption_basis_other = a["exemption_basis_other"].Str();
+		out.buyer_jst = Flag(k["buyer_jst"], "ksef.buyer_jst");
+		out.buyer_vat_group = Flag(k["buyer_vat_group"], "ksef.buyer_vat_group");
+		out.buyer_customer_number = k["buyer_customer_number"].Str();
+		out.buyer_id = k["buyer_id"].Str();
+		out.seller_status = k["seller_status"].Str();
+		out.seller_eori = k["seller_eori"].Str();
+		out.buyer_eori = k["buyer_eori"].Str();
+		auto c = k["correction"];
+		out.correction.reason = c["reason"].Str();
+		out.correction.type = c["type"].Str();
+		out.correction.period = c["period"].Str();
+		auto adv = k["advance"];
+		for (auto &r : adv["invoices"].List()) {
+			out.advance.invoices.push_back({r["number"].Str(), r["ksef_number"].Str()});
+		}
+		for (auto &z : adv["partial"].List()) {
+			out.advance.partial.push_back({z["date"].Str(), z["amount"].Str(), z["exchange_rate"].Str()});
+		}
+		out.advance.vat = Buckets(adv["vat"]);
+		out.remaining = Buckets(k["remaining"]);
+		auto pay = k["payment"];
+		out.payment.paid = Flag(pay["paid"], "ksef.payment.paid");
+		out.payment.paid_date = pay["paid_date"].Str();
+		for (auto &z : pay["partial"].List()) {
+			out.payment.partial.push_back({z["amount"].Str(), z["date"].Str(), z["means"].Str()});
+		}
+		out.payment.link = pay["link"].Str();
+		out.payment.ipksef = pay["ipksef"].Str();
+		for (auto &acc : pay["factor_accounts"].List()) {
+			out.payment.factor_accounts.push_back(
+			    {acc["iban"].Str(), acc["account_number"].Str(), acc["bic"].Str(), acc["name"].Str()});
+		}
+		out.payment.discount_terms = pay["discount_terms"].Str();
+		out.payment.discount_amount = pay["discount_amount"].Str();
+		out.settlement.charges = AmountReasons(k["settlement"]["charges"]);
+		out.settlement.deductions = AmountReasons(k["settlement"]["deductions"]);
+		out.exchange_rate = k["exchange_rate"].Str();
+		for (auto &b : k["vat_pln"].List()) {
+			out.vat_pln.push_back({b["category"].Str(), b["rate"].Str(), b["tax"].Str()});
+		}
+		out.fiscal_receipt = Flag(k["fiscal_receipt"], "ksef.fiscal_receipt");
+		out.related_parties = Flag(k["related_parties"], "ksef.related_parties");
+		out.excise_refund = Flag(k["excise_refund"], "ksef.excise_refund");
+	}
+
 	static edi::SchemeId Scheme(const In &in) {
 		return {in["scheme"].Str(), in["id"].Str()};
 	}
@@ -389,7 +497,7 @@ public:
 		inv.buyer_accounting_reference = v["buyer_accounting_reference"].Str();
 		inv.invoiced_object = Scheme(v["invoiced_object"]);
 		for (auto &p : v["preceding_invoices"].List()) {
-			inv.preceding_invoices.push_back({p["number"].Str(), p["issue_date"].Str()});
+			inv.preceding_invoices.push_back({p["number"].Str(), p["issue_date"].Str(), p["ksef_number"].Str()});
 		}
 		inv.notes = Notes(v["notes"]);
 		inv.seller = Party(v["seller"]);
@@ -397,7 +505,13 @@ public:
 		inv.payee = Party(v["payee"]);
 		inv.tax_representative = Party(v["tax_representative"]);
 		for (auto &o : v["other_parties"].List()) {
-			inv.other_parties.push_back({o["role"].Str(), Party(o["party"])});
+			edi::OtherParty other;
+			other.role = o["role"].Str();
+			other.party = Party(o["party"]);
+			auto k = o["ksef"];
+			other.ksef = {k["role_code"].Str(), k["role_text"].Str(), k["share"].Str(), k["customer_number"].Str(),
+			              k["buyer_id"].Str()};
+			inv.other_parties.push_back(std::move(other));
 		}
 		inv.delivery.party = Party(v["delivery"]["party"]);
 		inv.delivery.date = v["delivery"]["date"].Str();
@@ -460,12 +574,27 @@ public:
 			}
 			line.allowances_charges =
 			    Acs(l["allowances_charges"], "lines[" + std::to_string(i + 1) + "].allowances_charges");
+			auto k = l["ksef"];
+			auto at = "lines[" + std::to_string(i + 1) + "].ksef.";
+			auto &lk = line.ksef;
+			lk.gtu = k["gtu"].Str();
+			lk.procedure = k["procedure"].Str();
+			lk.annex15 = Flag(k["annex15"], at + "annex15");
+			lk.supply = k["supply"].Str();
+			lk.oss = Flag(k["oss"], at + "oss");
+			lk.excise_amount = k["excise_amount"].Str();
+			lk.vat_amount = k["vat_amount"].Str();
+			lk.gross_price = k["gross_price"].Str();
+			lk.gross_amount = k["gross_amount"].Str();
+			lk.exchange_rate = k["exchange_rate"].Str();
+			lk.before_correction = Flag(k["before_correction"], at + "before_correction");
 			inv.lines.push_back(std::move(line));
 		}
 		for (auto &a : v["attachments"].List()) {
 			inv.attachments.push_back({a["id"].Str(), a["description"].Str(), a["mime"].Str(), a["filename"].Str(),
 			                           a["uri"].Str(), a["content"].Str()});
 		}
+		Ksef(v["ksef"], inv.ksef);
 		return inv;
 	}
 
@@ -534,10 +663,20 @@ const edi::EdiWriteEnvelope &ContentOnlyEnvelope() {
 	return env;
 }
 
-//! `pdf`: render the zugferd PDF with these options (nullptr: the XML only, as check_invoice). `logo`: this row's
-//! logo (logo_column), overriding the options' logo. `envelope`: EDI only (nullptr: check_invoice).
-Outcome WriteRow(const Value &row, const WriteRequest &request, const PdfOptions *pdf = nullptr,
-                 const string &logo = string(), const edi::EdiWriteEnvelope *envelope = nullptr) {
+//! The zugferd PDF of a row: the options and this row's logo (logo_column), which overrides the options' logo.
+struct PdfRender {
+	const PdfOptions &options;
+	string logo;
+};
+//! What a format needs besides the row (crew F17): nothing (the XML only, as check_invoice; EDI then writes the
+//! content without an envelope), a PDF to render, an EDI envelope, or the KSeF options.
+using FormatOptions = std::variant<std::monostate, PdfRender, std::reference_wrapper<const edi::EdiWriteEnvelope>,
+                                   std::reference_wrapper<const edi::KsefOptions>>;
+
+Outcome WriteRow(const Value &row, const WriteRequest &request, const FormatOptions &options = {}) {
+	auto *pdf = std::get_if<PdfRender>(&options);
+	auto *envelope = std::get_if<std::reference_wrapper<const edi::EdiWriteEnvelope>>(&options);
+	auto *ksef = std::get_if<std::reference_wrapper<const edi::KsefOptions>>(&options);
 	Outcome out;
 	In in(&row);
 	out.number = in["number"].Str();
@@ -545,13 +684,18 @@ Outcome WriteRow(const Value &row, const WriteRequest &request, const PdfOptions
 	Reader reader(before);
 	reader.ReaderLosses(in, request);
 	auto invoice = reader.Invoice(in);
-	out.write = edi::IsEdi(request.format)
-	                ? edi::WriteEdiInvoice(std::move(invoice), request, envelope ? *envelope : ContentOnlyEnvelope())
-	                : edi::WriteInvoice(std::move(invoice), request);
+	if (request.format == WriteFormat::Ksef) {
+		static const edi::KsefOptions none;
+		out.write = edi::WriteKsefInvoice(std::move(invoice), request, ksef ? ksef->get() : none);
+	} else if (edi::IsEdi(request.format)) {
+		out.write = edi::WriteEdiInvoice(std::move(invoice), request, envelope ? envelope->get() : ContentOnlyEnvelope());
+	} else {
+		out.write = edi::WriteInvoice(std::move(invoice), request);
+	}
 	before.insert(before.end(), out.write.problems.begin(), out.write.problems.end());
 	out.write.problems = std::move(before);
 	if (out.write.ok() && request.zugferd && pdf != nullptr &&
-	    !RenderZugferdPdf(out.write, request, *pdf, logo, out.pdf, out.write.problems)) {
+	    !RenderZugferdPdf(out.write, request, pdf->options, pdf->logo, out.pdf, out.write.problems)) {
 		out.pdf.clear();
 	}
 	if (!out.write.ok()) {
@@ -662,8 +806,30 @@ private:
 	vector<string> order_;
 };
 
-string CheckQuery(const WriteRequest &r, const string &from) {
+//! The KSeF options as check_invoice arguments, so the suggested query checks what the COPY wrote.
+string KsefArgs(const edi::KsefOptions &k) {
+	string args;
+	if (!k.drop.empty()) {
+		vector<string> quoted;
+		for (auto &d : k.drop) {
+			quoted.push_back("'" + d + "'");
+		}
+		args += ", drop := [" + StringUtil::Join(quoted, ", ") + "]";
+	}
+	for (auto &o : {std::make_pair("cash_accounting", &k.cash_accounting), std::make_pair("self_billing", &k.self_billing),
+	                std::make_pair("split_payment", &k.split_payment), std::make_pair("triangular", &k.triangular)}) {
+		if (!o.second->empty()) {
+			args += string(", ") + o.first + " := " + *o.second;
+		}
+	}
+	return args;
+}
+
+string CheckQuery(const WriteRequest &r, const string &from, const edi::KsefOptions *ksef = nullptr) {
 	string args = "'" + edi::RequestName(r) + "'";
+	if (ksef && r.format == WriteFormat::Ksef) {
+		args += KsefArgs(*ksef);
+	}
 	if (r.zugferd) {
 		if (r.profile != edi::ZugferdProfile::En16931) {
 			args += ", profile := '" + string(edi::ProfileName(r.profile)) + "'";
@@ -682,44 +848,31 @@ string CheckQuery(const WriteRequest &r, const string &from) {
 struct WriteFunctionData : public FunctionData {
 	WriteRequest request;
 	string caller;
-	PdfOptions pdf; // to_zugferd_pdf
+	PdfOptions pdf;         // to_zugferd_pdf
+	edi::KsefOptions ksef;  // to_ksef, check_invoice(…, 'ksef')
 	unique_ptr<FunctionData> Copy() const override {
 		auto r = make_uniq<WriteFunctionData>();
 		r->request = request;
 		r->caller = caller;
 		r->pdf = pdf;
+		r->ksef = ksef;
 		return std::move(r);
 	}
 	bool Equals(const FunctionData &other) const override {
 		auto &o = other.Cast<WriteFunctionData>();
 		return caller == o.caller && request.format == o.request.format && request.syntax == o.request.syntax &&
 		       request.allow_lossy == o.request.allow_lossy && request.zugferd == o.request.zugferd &&
-		       request.profile == o.request.profile && pdf.language == o.pdf.language && pdf.accent == o.pdf.accent &&
-		       pdf.footer == o.pdf.footer && pdf.template_src == o.pdf.template_src;
+		       request.profile == o.request.profile && pdf == o.pdf && ksef == o.ksef;
 	}
 };
 
 string ConstantString(BindScalarFunctionInput &input, idx_t i, const string &caller, const char *name) {
-	auto &args = input.GetArguments();
-	if (i >= args.size()) {
-		return string();
-	}
-	if (!args[i]->IsFoldable()) {
-		throw BinderException("%s: %s must be a constant", caller, name);
-	}
-	auto v = input.GetConstant(i);
+	auto v = ConstantArgument(input, i, caller, name);
 	return v.IsNull() ? string() : StringUtil::Lower(v.ToString());
 }
 
 bool ConstantBool(BindScalarFunctionInput &input, idx_t i, const string &caller, const char *name) {
-	auto &args = input.GetArguments();
-	if (i >= args.size()) {
-		return false;
-	}
-	if (!args[i]->IsFoldable()) {
-		throw BinderException("%s: %s must be a constant", caller, name);
-	}
-	auto v = input.GetConstant(i);
+	auto v = ConstantArgument(input, i, caller, name);
 	return !v.IsNull() && v.GetValue<bool>();
 }
 
@@ -734,15 +887,142 @@ WriteRequest ParseRequest(const string &caller, const string &format, const stri
 
 //! A constant text argument as written (not lower-cased): footer, accent, paths.
 string ConstantText(BindScalarFunctionInput &input, idx_t i, const string &caller, const char *name) {
-	auto &args = input.GetArguments();
-	if (i >= args.size()) {
+	auto v = ConstantArgument(input, i, caller, name);
+	return v.IsNull() ? string() : v.ToString();
+}
+
+// ---- KSeF options (ADR 0009 decisions 1, 6, 9) --------------------------------------------------------------------
+
+//! drop: every entry must be a path FA(3) leaves out (decision 1); anything else is a usage mistake.
+vector<string> KsefDrop(const Value &v, const string &caller) {
+	vector<string> out;
+	if (v.IsNull()) {
+		return out;
+	}
+	auto list = v.DefaultCastAs(LogicalType::LIST(LogicalType::VARCHAR));
+	for (auto &e : ListValue::GetChildren(list)) {
+		if (e.IsNull()) {
+			continue;
+		}
+		auto path = e.ToString();
+		if (!edi::KsefDroppable(path)) {
+			throw BinderException("%s: drop '%s' is not a path FA(3) leaves out; drop takes these: %s [write.usage]", caller,
+			                      path,
+			                      StringUtil::Join(vector<string>(edi::KsefDroppablePaths().begin(), edi::KsefDroppablePaths().end()),
+			                                       ", "));
+		}
+		if (std::find(out.begin(), out.end(), path) == out.end()) {
+			out.push_back(path);
+		}
+	}
+	return out;
+}
+
+//! DataWytworzeniaFa (decision 9): a TIMESTAMPTZ as it is, a TIMESTAMP (or DATE, or text without an offset) as local
+//! time in the session's TimeZone, all in UTC as "YYYY-MM-DD HH:MM:SS[.ffffff]".
+string KsefTime(ClientContext &context, const Value &v, const string &caller) {
+	auto bad = [&]() {
+		return BinderException("%s: prepared_at '%s' is not a finite timestamp [write.usage]", caller, v.ToString());
+	};
+	switch (v.type().id()) {
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::VARCHAR:
+		break;
+	default:
+		throw BinderException("%s: prepared_at is %s; give a TIMESTAMPTZ, a TIMESTAMP (local time) or a text [write.usage]",
+		                      caller, v.type().ToString());
+	}
+	auto tz = v.type().id() == LogicalTypeId::TIMESTAMP_TZ ? optional_ptr<const Value>(&v) : nullptr;
+	Value cast;
+	if (!tz) {
+		auto c = v.TryCastAs(context, LogicalType::TIMESTAMP_TZ);
+		if (!c || c->IsNull()) {
+			throw bad();
+		}
+		cast = *c;
+		tz = &cast;
+	}
+	auto t = tz->GetValue<timestamp_tz_t>();
+	if (!Value::IsFinite(t)) {
+		throw bad();
+	}
+	return Timestamp::ToString(timestamp_t(t.value));
+}
+
+//! The transaction's start in UTC: the default of prepared_at, as current_timestamp.
+string KsefNow(ClientContext &context) {
+	return Timestamp::ToString(timestamp_t(MetaTransaction::Get(context).GetCurrentTransactionStartTimestamp().value));
+}
+
+//! The KSeF options of one execution: without prepared_at, DataWytworzeniaFa is the start of the transaction that runs
+//! the statement, not of the one that bound or prepared it (crew F3).
+edi::KsefOptions KsefAtRun(const edi::KsefOptions &bound, ClientContext &context) {
+	auto o = bound;
+	if (o.generated_at.empty()) {
+		o.generated_at = KsefNow(context);
+	}
+	return o;
+}
+
+string KsefSystemInfo() {
+	return string("erpl_edi ") + ERPL_EDI_WRITE_VERSION;
+}
+
+//! A tri-state constant: "" when NULL or not given.
+string ConstantFlag(BindScalarFunctionInput &input, idx_t i, const string &caller, const char *name) {
+	auto v = ConstantArgument(input, i, caller, name);
+	if (v.IsNull()) {
 		return string();
 	}
-	if (!args[i]->IsFoldable()) {
-		throw BinderException("%s: %s must be a constant", caller, name);
+	return v.DefaultCastAs(LogicalType::BOOLEAN).GetValue<bool>() ? "true" : "false";
+}
+
+Value ConstantValue(BindScalarFunctionInput &input, idx_t i, const string &caller, const char *name) {
+	return ConstantArgument(input, i, caller, name);
+}
+
+//! The KSeF arguments from index `first` on: drop, cash_accounting, self_billing, split_payment, triangular,
+//! prepared_at, system_info. `ksef` false: each must be NULL (they are for format ksef only).
+edi::KsefOptions KsefOptionsAt(BindScalarFunctionInput &input, idx_t first, const string &caller, bool ksef) {
+	static const char *const NAMES[] = {"drop",       "cash_accounting", "self_billing", "split_payment",
+	                                    "triangular", "prepared_at",     "system_info"};
+	edi::KsefOptions o;
+	if (!ksef) {
+		for (idx_t i = 0; i < 7; i++) {
+			if (!ConstantValue(input, first + i, caller, NAMES[i]).IsNull()) {
+				throw BinderException("%s: %s is an option of format ksef only [write.usage]", caller, NAMES[i]);
+			}
+		}
+		return o;
 	}
-	auto v = input.GetConstant(i);
-	return v.IsNull() ? string() : v.ToString();
+	o.drop = KsefDrop(ConstantValue(input, first, caller, "drop"), caller);
+	o.cash_accounting = ConstantFlag(input, first + 1, caller, "cash_accounting");
+	o.self_billing = ConstantFlag(input, first + 2, caller, "self_billing");
+	o.split_payment = ConstantFlag(input, first + 3, caller, "split_payment");
+	o.triangular = ConstantFlag(input, first + 4, caller, "triangular");
+	auto &context = input.GetClientContext();
+	auto at = ConstantValue(input, first + 5, caller, "prepared_at");
+	o.generated_at = at.IsNull() ? string() : KsefTime(context, at, caller); // "": the start of each run (KsefAtRun)
+	auto info = ConstantValue(input, first + 6, caller, "system_info");
+	o.system_info = info.IsNull() ? KsefSystemInfo() : info.ToString();
+	return o;
+}
+
+// to_ksef(invoice, drop, cash_accounting, self_billing, split_payment, triangular, prepared_at, system_info, allow_lossy)
+unique_ptr<FunctionData> KsefToBind(BindScalarFunctionInput &input) {
+	auto result = make_uniq<WriteFunctionData>();
+	result->caller = "to_ksef";
+	result->request = ParseRequest(result->caller, "ksef", "", ConstantBool(input, 8, result->caller, "allow_lossy"));
+	result->ksef = KsefOptionsAt(input, 1, result->caller, true);
+	vector<string> errors;
+	CheckShape(input.GetArguments()[0]->GetReturnType(), InvoiceType(), "", errors, {});
+	ThrowShape(result->caller, errors);
+	return std::move(result);
 }
 
 //! An asset (logo, template) through DuckDB's file system, so enable_external_access and remote paths behave as for
@@ -871,7 +1151,7 @@ void PdfFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 			continue;
 		}
 		auto logo = args.data[3].GetValue(i);
-		auto o = WriteRow(row, bind.request, &bind.pdf, logo.IsNull() ? string() : StringValue::Get(logo));
+		auto o = WriteRow(row, bind.request, PdfRender {bind.pdf, logo.IsNull() ? string() : StringValue::Get(logo)});
 		report.Add(o, i);
 		out[i] = o.ok() ? Value::BLOB_RAW(o.pdf) : Value(LogicalType::BLOB);
 	}
@@ -899,12 +1179,13 @@ unique_ptr<FunctionData> CheckBind(BindScalarFunctionInput &input) {
 	if (args.size() < 2 || input.GetConstant(1).IsNull()) {
 		throw BinderException(
 		    "check_invoice(invoice, format): format is one of 'xrechnung', 'peppol', 'ubl', 'cii', 'zugferd', 'edifact', "
-		    "'x12'");
+		    "'x12', 'ksef'");
 	}
 	result->request = ParseRequest(result->caller, ConstantString(input, 1, result->caller, "format"),
 	                               ConstantString(input, 2, result->caller, "syntax"),
 	                               ConstantBool(input, 3, result->caller, "allow_lossy"),
 	                               ConstantString(input, 4, result->caller, "profile"));
+	result->ksef = KsefOptionsAt(input, 5, result->caller, result->request.format == WriteFormat::Ksef);
 	vector<string> errors;
 	CheckShape(args[0]->GetReturnType(), InvoiceType(), "", errors, {});
 	ThrowShape(result->caller, errors);
@@ -914,6 +1195,7 @@ unique_ptr<FunctionData> CheckBind(BindScalarFunctionInput &input) {
 void ToFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &func = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind = func.BindInfo()->Cast<WriteFunctionData>();
+	auto ksef = KsefAtRun(bind.ksef, state.GetContext());
 	auto count = args.size();
 	Report report;
 	vector<Value> out(count);
@@ -923,13 +1205,13 @@ void ToFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 			out[i] = Value(LogicalType::VARCHAR);
 			continue;
 		}
-		auto o = WriteRow(row, bind.request);
+		auto o = WriteRow(row, bind.request, std::cref(ksef));
 		report.Add(o, i);
 		out[i] = o.ok() ? Value(o.write.payload) : Value(LogicalType::VARCHAR);
 	}
 	if (report.Failed()) {
-		throw InvalidInputException(
-		    report.Message(bind.caller, edi::RequestName(bind.request), CheckQuery(bind.request, "<your query>"), false));
+		throw InvalidInputException(report.Message(bind.caller, edi::RequestName(bind.request),
+		                                           CheckQuery(bind.request, "<your query>", &bind.ksef), false));
 	}
 	for (idx_t i = 0; i < count; i++) {
 		result.SetValue(i, out[i]);
@@ -942,6 +1224,7 @@ void ToFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 void CheckFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &func = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind = func.BindInfo()->Cast<WriteFunctionData>();
+	auto ksef = KsefAtRun(bind.ksef, state.GetContext());
 	for (idx_t i = 0; i < args.size(); i++) {
 		auto row = args.data[0].GetValue(i);
 		vector<Value> problems;
@@ -952,7 +1235,7 @@ void CheckFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 			d.message = "the invoice is NULL";
 			problems.push_back(DiagnosticValue(d));
 		} else {
-			for (auto &d : WriteRow(row, bind.request).write.problems) {
+			for (auto &d : WriteRow(row, bind.request, std::cref(ksef)).write.problems) {
 				problems.push_back(DiagnosticValue(d));
 			}
 		}
@@ -1037,6 +1320,7 @@ struct CopyBindData : public TableFunctionData {
 	optional_idx logo_col; // zugferd: a BLOB column with each invoice's logo
 	PdfOptions pdf;        // zugferd
 	edi::EdiWriteEnvelope envelope; // edifact, x12: control is set per row
+	edi::KsefOptions ksef;          // ksef
 	optional_idx control_col;       // edifact, x12: the interchange's control number
 	optional_idx number_col;        // edifact: the default control number is the invoice number
 	Existing existing = Existing::Refuse;
@@ -1070,14 +1354,21 @@ void CreateDirectories(FileSystem &fs, const string &dir) {
 //! Every COPY option with the formats it belongs to (ADR 0006 decision 10): parsing, the "option of another format"
 //! errors and the options declared to DuckDB come from this one table.
 //! The formats an option is for, as bits: zugferd is both an XML format (its syntax) and the PDF.
-enum CopyFormats : uint8_t { XML_FORMATS = 1, PDF_FORMAT = 2, EDIFACT_FORMAT = 4, X12_FORMAT = 8, ALL_FORMATS = 15 };
+enum CopyFormats : uint8_t {
+	XML_FORMATS = 1,
+	PDF_FORMAT = 2,
+	EDIFACT_FORMAT = 4,
+	X12_FORMAT = 8,
+	KSEF_FORMAT = 16,
+	ALL_FORMATS = 31
+};
 const uint8_t EDI_FORMATS = EDIFACT_FORMAT | X12_FORMAT;
 
 uint8_t FormatBits(const string &format) {
 	if (format == "zugferd") {
 		return XML_FORMATS | PDF_FORMAT;
 	}
-	return format == "edifact" ? EDIFACT_FORMAT : format == "x12" ? X12_FORMAT : XML_FORMATS;
+	return format == "edifact" ? EDIFACT_FORMAT : format == "x12" ? X12_FORMAT : format == "ksef" ? KSEF_FORMAT : XML_FORMATS;
 }
 
 //! The formats of an option, as a user reads them.
@@ -1091,6 +1382,10 @@ const char *FormatsText(uint8_t formats) {
 		return "edifact and x12";
 	case X12_FORMAT:
 		return "x12";
+	case KSEF_FORMAT:
+		return "ksef";
+	case EDI_FORMATS | KSEF_FORMAT:
+		return "edifact, x12 and ksef";
 	default:
 		return "every format";
 	}
@@ -1111,8 +1406,11 @@ const CopyOptionSpec COPY_OPTIONS[] = {
     {"group_sender", X12_FORMAT, LogicalTypeId::VARCHAR},    {"group_receiver", X12_FORMAT, LogicalTypeId::VARCHAR},
     {"control_column", EDI_FORMATS, LogicalTypeId::VARCHAR}, {"version", EDI_FORMATS, LogicalTypeId::VARCHAR},
     {"test_indicator", EDI_FORMATS, LogicalTypeId::BOOLEAN}, {"acknowledgement", EDI_FORMATS, LogicalTypeId::BOOLEAN},
-    {"prepared_at", EDI_FORMATS, LogicalTypeId::ANY},        {"allow_lossy", ALL_FORMATS, LogicalTypeId::BOOLEAN},
+    {"prepared_at", EDI_FORMATS | KSEF_FORMAT, LogicalTypeId::ANY}, {"allow_lossy", ALL_FORMATS, LogicalTypeId::BOOLEAN},
     {"file_column", ALL_FORMATS, LogicalTypeId::VARCHAR},
+    {"drop", KSEF_FORMAT, LogicalTypeId::LIST},              {"cash_accounting", KSEF_FORMAT, LogicalTypeId::BOOLEAN},
+    {"self_billing", KSEF_FORMAT, LogicalTypeId::BOOLEAN},   {"split_payment", KSEF_FORMAT, LogicalTypeId::BOOLEAN},
+    {"triangular", KSEF_FORMAT, LogicalTypeId::BOOLEAN},     {"system_info", KSEF_FORMAT, LogicalTypeId::VARCHAR},
 };
 
 bool OptionFor(const CopyOptionSpec &o, const string &format) {
@@ -1253,6 +1551,23 @@ unique_ptr<FunctionData> CopyBindFor(ClientContext &context, CopyFunctionBindInp
 		}
 		result->ext = target == edi::EdiTarget::X12 ? ".x12" : ".edi";
 	}
+	if (format == "ksef") {
+		auto &k = result->ksef;
+		auto drop = given.find("drop");
+		if (drop != given.end()) {
+			k.drop = KsefDrop(drop->second, result->caller);
+		}
+		auto tri = [&](const char *key) {
+			return given.count(key) ? string(flag(key) ? "true" : "false") : string();
+		};
+		k.cash_accounting = tri("cash_accounting");
+		k.self_billing = tri("self_billing");
+		k.split_payment = tri("split_payment");
+		k.triangular = tri("triangular");
+		auto prepared = given.find("prepared_at");
+		k.generated_at = prepared != given.end() ? KsefTime(context, prepared->second, result->caller) : string(); // "": the run's start
+		k.system_info = given.count("system_info") ? text("system_info") : KsefSystemInfo();
+	}
 	result->request = ParseRequest(result->caller, format, syntax, allow_lossy, profile);
 	if (zugferd) {
 		result->ext = ".pdf";
@@ -1369,14 +1684,16 @@ struct CopyGlobalState : public GlobalFunctionData {
 	vector<Staged> staged;
 	string single_content;
 	std::unordered_map<string, string> taken; // lower-case name -> invoice number
+	edi::KsefOptions ksef;                    // ksef: the bind's, with the default prepared_at of this run
 	std::unordered_map<string, string> controls; // EDI control number -> invoice number (decision 11)
 };
 
 struct CopyLocalState : public LocalFunctionData {};
 
-unique_ptr<GlobalFunctionData> CopyInitGlobal(ClientContext &context, FunctionData &, const string &file_path) {
+unique_ptr<GlobalFunctionData> CopyInitGlobal(ClientContext &context, FunctionData &bind_data, const string &file_path) {
 	auto state = make_uniq<CopyGlobalState>(FileSystem::GetFileSystem(context));
 	state->given_path = file_path;
+	state->ksef = KsefAtRun(bind_data.Cast<CopyBindData>().ksef, context);
 	return std::move(state);
 }
 
@@ -1510,7 +1827,7 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 			// the content first: a row's own problems are named whatever its control number, and only a row that
 			// is written takes its number. A number that cannot be one fails the row; the writer gets a stand-in.
 			envelope.control = edi::IsControlNumber(target, given) ? given : string("1");
-			o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, nullptr, string(), &envelope);
+			o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, std::cref(envelope));
 			auto problem = ControlProblem(bind, state, given, control_null, number, o.ok());
 			if (!problem.empty()) {
 				if (o.number.empty()) {
@@ -1525,7 +1842,13 @@ void CopySink(ExecutionContext &context, FunctionData &bind_data, GlobalFunction
 				o.write.payload.clear();
 			}
 		} else {
-			o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, bind.request.zugferd ? &bind.pdf : nullptr, logo);
+			FormatOptions options;
+			if (bind.request.zugferd) {
+				options.emplace<PdfRender>(PdfRender {bind.pdf, logo});
+			} else if (bind.request.format == WriteFormat::Ksef) {
+				options = std::cref(state.ksef);
+			}
+			o = WriteRow(Value::STRUCT(std::move(fields)), bind.request, options);
 		}
 
 		std::unique_lock<std::mutex> guard(state.lock);
@@ -1607,7 +1930,7 @@ void CopyFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctio
 		state.Cleanup();
 		auto msg = state.report.Message(bind.caller, edi::RequestName(bind.request),
 		                                state.report.ContentProblems()
-		                                    ? "Nothing was written. " + CheckQuery(bind.request, "(<your query>)")
+		                                    ? "Nothing was written. " + CheckQuery(bind.request, "(<your query>)", &bind.ksef)
 		                                    : string("Nothing was written."),
 		                                true);
 		if (!bind.existing_known) {
@@ -1668,7 +1991,8 @@ void CopyFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctio
 //! instead of DuckDB's bare "unrecognized option".
 void CopyOptions(ClientContext &, CopyOptionsInput &input) {
 	for (auto &o : COPY_OPTIONS) {
-		input.options[Identifier(o.name)] = CopyOption(LogicalType(o.type), CopyOptionMode::WRITE_ONLY);
+		auto type = o.type == LogicalTypeId::LIST ? LogicalType::LIST(LogicalType::VARCHAR) : LogicalType(o.type);
+		input.options[Identifier(o.name)] = CopyOption(type, CopyOptionMode::WRITE_ONLY);
 	}
 }
 
@@ -1743,15 +2067,44 @@ void RegisterWriteFunctions(ExtensionLoader &loader) {
 	// EDIFACT INVOIC and X12 810 (ADR 0006, E1b): COPY only; scalars may follow
 	loader.RegisterFunction(MakeCopy("edifact", CopyBind<WriteFormat::Edifact>, CopyOptions, "edi"));
 	loader.RegisterFunction(MakeCopy("x12", CopyBind<WriteFormat::X12>, CopyOptions, "x12"));
+	// KSeF FA(3) (ADR 0009 track D)
+	loader.RegisterFunction(MakeCopy("ksef", CopyBind<WriteFormat::Ksef>, CopyOptions, "xml"));
+	// the KSeF options (drop … system_info) have NULL defaults: not given; check_invoice takes the same ones
+	ScalarFunction to_ksef(
+	    Identifier("to_ksef"),
+	    {FunctionParameter(Identifier("invoice"), LogicalType::ANY),
+	     FunctionParameter(Identifier("drop"), LogicalType::LIST(LogicalType::VARCHAR), Value(LogicalType::LIST(LogicalType::VARCHAR))),
+	     FunctionParameter(Identifier("cash_accounting"), LogicalType::BOOLEAN, Value(LogicalType::BOOLEAN)),
+	     FunctionParameter(Identifier("self_billing"), LogicalType::BOOLEAN, Value(LogicalType::BOOLEAN)),
+	     FunctionParameter(Identifier("split_payment"), LogicalType::BOOLEAN, Value(LogicalType::BOOLEAN)),
+	     FunctionParameter(Identifier("triangular"), LogicalType::BOOLEAN, Value(LogicalType::BOOLEAN)),
+	     FunctionParameter(Identifier("prepared_at"), LogicalType::TIMESTAMP_TZ, Value(LogicalType::TIMESTAMP_TZ)),
+	     FunctionParameter(Identifier("system_info"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR)),
+	     FunctionParameter(Identifier("allow_lossy"), LogicalType::BOOLEAN, Value::BOOLEAN(false))},
+	    LogicalType::VARCHAR, ToFunction, KsefToBind);
+	to_ksef.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	to_ksef.SetFallible();
+	// the default prepared_at is the start of the running transaction: never folded into a prepared plan
+	to_ksef.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+	loader.RegisterFunction(to_ksef);
 
-	ScalarFunction check(Identifier("check_invoice"),
-	                     {FunctionParameter(Identifier("invoice"), LogicalType::ANY),
-	                      FunctionParameter(Identifier("format"), LogicalType::VARCHAR),
-	                      FunctionParameter(Identifier("syntax"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR)),
-	                      FunctionParameter(Identifier("allow_lossy"), LogicalType::BOOLEAN, Value::BOOLEAN(false)),
-	                      FunctionParameter(Identifier("profile"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR))},
-	                     LogicalType::LIST(DiagnosticType()), CheckFunction, CheckBind);
+	ScalarFunction check(
+	    Identifier("check_invoice"),
+	    {FunctionParameter(Identifier("invoice"), LogicalType::ANY), FunctionParameter(Identifier("format"), LogicalType::VARCHAR),
+	     FunctionParameter(Identifier("syntax"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR)),
+	     FunctionParameter(Identifier("allow_lossy"), LogicalType::BOOLEAN, Value::BOOLEAN(false)),
+	     FunctionParameter(Identifier("profile"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR)),
+	     // format ksef only
+	     FunctionParameter(Identifier("drop"), LogicalType::LIST(LogicalType::VARCHAR), Value(LogicalType::LIST(LogicalType::VARCHAR))),
+	     FunctionParameter(Identifier("cash_accounting"), LogicalType::BOOLEAN, Value(LogicalType::BOOLEAN)),
+	     FunctionParameter(Identifier("self_billing"), LogicalType::BOOLEAN, Value(LogicalType::BOOLEAN)),
+	     FunctionParameter(Identifier("split_payment"), LogicalType::BOOLEAN, Value(LogicalType::BOOLEAN)),
+	     FunctionParameter(Identifier("triangular"), LogicalType::BOOLEAN, Value(LogicalType::BOOLEAN)),
+	     FunctionParameter(Identifier("prepared_at"), LogicalType::TIMESTAMP_TZ, Value(LogicalType::TIMESTAMP_TZ)),
+	     FunctionParameter(Identifier("system_info"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR))},
+	    LogicalType::LIST(DiagnosticType()), CheckFunction, CheckBind);
 	check.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	check.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY); // as to_ksef: the default prepared_at is per run
 	loader.RegisterFunction(check);
 }
 

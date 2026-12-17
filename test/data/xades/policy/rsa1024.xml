@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<AuthTokenRequest xmlns="http://ksef.mf.gov.pl/auth/token/2.0">
+  <Challenge>20250604-CR-461EA5B000-537A6BA15D-D7</Challenge>
+  <ContextIdentifier>
+    <Nip>1111111111</Nip>
+  </ContextIdentifier>
+  <SubjectIdentifierType>certificateSubject</SubjectIdentifierType>
+<ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#" Id="Signature"><ds:SignedInfo><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><ds:Reference URI=""><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>z1PX6ZYV00+S7OxtZGbCFOeMvDyDHwCfqtNgqOcnVWE=</ds:DigestValue></ds:Reference><ds:Reference Type="http://uri.etsi.org/01903#SignedProperties" URI="#SignedProperties"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>7cMH5sZMmVCBogq6D1ji+nM1A53+ldaDRuX+o4a/6R0=</ds:DigestValue></ds:Reference></ds:SignedInfo><ds:SignatureValue>htwCDPdo7FdPN5Ex2ci27rfj5QzCdmvX4rybSeSYf5GPP2/UQXncXayREtpUzFWf
+B48wk0y1uhfidtBiDmFcJvR5yPuvsxZO7OH3tqv6+tNJoQNs8n0BxQOeQ+AFsCt7
+9aN7okQdSpXQp4YAd87wr4AGnlPGNABvdOWfWgh/P/4=</ds:SignatureValue><ds:KeyInfo><ds:X509Data>
+<ds:X509Certificate>
+MIICOzCCAaSgAwIBAgIUBnzVLgUletEy6AHNlz3gHR/9BCgwDQYJKoZIhvcNAQEL
+BQAwQDEWMBQGA1UEAwwNVGVzdCBSU0EtMTAyNDEZMBcGA1UEBRMQVElOUEwtMTEx
+MTExMTExMTELMAkGA1UEBhMCUEwwHhcNMjYxMjE2MTYyNzA2WhcNMzYxMjEzMTYy
+NzA2WjBAMRYwFAYDVQQDDA1UZXN0IFJTQS0xMDI0MRkwFwYDVQQFExBUSU5QTC0x
+MTExMTExMTExMQswCQYDVQQGEwJQTDCBnzANBgkqhkiG9w0BAQEFAAOBjQAwgYkC
+gYEAtm+aWgT6oTG5EkoObdrDQhZfSof8YXct+v2ghFU3/gfb1KEBTme/N28Mjzot
++BrqjHgQ+CwcnTBUaGpUJ0OGO7ebvg9yiKHQR/1gTfhQ7a3CkEz9IEs1AGZXPltM
+a6MYj5DpSfNv/4jhO6n6wmO2wboILsaEIToWsB9Mh7XyLtsCAwEAAaMyMDAwHQYD
+VR0OBBYEFANnuliLF/axQ3otFpiiyzOmMSTuMA8GA1UdEwEB/wQFMAMBAf8wDQYJ
+KoZIhvcNAQELBQADgYEAaQNkwwWzP7oeLykcOAQOYUSJX5av7kKttrMkF/RyJy0Y
+kqkNiedjY/VdA8N+0WOw765knVOj8YWQFMQHbblVdrLNefjEVjXWzgj/VSUZSTQB
+g+sljxFMrXFnPxhNSeO+BtV3kiL/3GD4kwvfI4hX0hNaicyFlAKIxSU85on495A=
+</ds:X509Certificate>
+</ds:X509Data></ds:KeyInfo><ds:Object><xades:QualifyingProperties xmlns:xades="http://uri.etsi.org/01903/v1.3.2#" Target="#Signature"><xades:SignedProperties Id="SignedProperties"><xades:SignedSignatureProperties><xades:SigningTime>2026-12-16T14:00:00Z</xades:SigningTime><xades:SigningCertificate><xades:Cert><xades:CertDigest><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>eQoD0DyXypNm2Zm748zJt9gVY2qxuDNTa9d60qqNDbU=</ds:DigestValue></xades:CertDigest></xades:Cert></xades:SigningCertificate></xades:SignedSignatureProperties></xades:SignedProperties></xades:QualifyingProperties></ds:Object></ds:Signature></AuthTokenRequest>

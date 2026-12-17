@@ -1,0 +1,439 @@
+# name: test/sql/write_ksef.test
+# description: ADR 0009 track D stories (decisions 1-9): COPY (FORMAT ksef), to_ksef and check_invoice(…, 'ksef'). A
+#   Polish seller's billing view in the shape of guide 05 (with its routing fields), a credit note, a discount, reverse
+#   charge to Germany, annex-15 goods in EUR and a bad row. Every amount is worked out by hand in the comments; every
+#   written file is read back with read_invoice. xmllint checks the written files in scripts/oracle_ksef.sh.
+# group: [erpl_edi]
+
+require erpl_edi
+
+# ---- the billing tables of guide 05, for a Polish textile wholesaler ------------------------------------------------
+
+statement ok
+CREATE TABLE klienci AS SELECT * FROM (VALUES
+  ('K-1001', 'Hotel Pod Lipami', 'ul. Lipowa 7',   '31-001', 'Kraków',        '2222222222', 'faktury@podlipami.example'),
+  ('K-1002', 'Pensjonat Zdrój',  'ul. Zdrojowa 3', '33-380', 'Krynica-Zdrój', '5260250274', 'biuro@zdroj.example')
+) t(customer_no, name, street, postcode, city, nip, email);
+
+statement ok
+CREATE TABLE invoice_header AS SELECT * FROM (VALUES
+  ('FV/2026/12/001', DATE '2026-12-15', DATE '2027-01-14', 'K-1001'),
+  ('FV/2026/12/002', DATE '2026-12-15', DATE '2027-01-14', 'K-1002')
+) t(number, issue_date, due_date, customer_no);
+
+statement ok
+CREATE TABLE invoice_line AS SELECT * FROM (VALUES
+  ('FV/2026/12/001', 1, 'Zasłony',  10, 'szt.', 120.00, 23),
+  ('FV/2026/12/001', 2, 'Pościel',   4, 'kpl.',  50.00,  8),
+  ('FV/2026/12/002', 1, 'Ręczniki', 20, 'szt.',  15.00, 23)
+) t(number, pos, article, quantity, unit, price, vat_rate);
+
+# as in guide 05: a buyer reference and electronic addresses for e-invoicing networks; FA(3) has no place for them
+statement ok
+CREATE VIEW billing_pl AS
+SELECT h.number, h.issue_date, h.due_date, 'PLN' AS currency, c.customer_no AS buyer_reference,
+       {'date': DATE '2026-12-10'} AS delivery,
+       {'name': 'Tekstylia Domowe Sp. z o.o.', 'vat_id': 'PL1111111111',
+        'address': {'lines': ['ul. Marszałkowska 10/12'], 'postcode': '00-590', 'city': 'Warszawa', 'country': 'PL'},
+        'contact': {'phone': '+48 22 1234567', 'email': 'faktury@tekstylia.example'},
+        'electronic_address': {'scheme': 'EM', 'id': 'faktury@tekstylia.example'}} AS seller,
+       {'name': c.name, 'vat_id': 'PL' || c.nip,
+        'address': {'lines': [c.street], 'postcode': c.postcode, 'city': c.city, 'country': 'PL'},
+        'electronic_address': {'scheme': 'EM', 'id': c.email}} AS buyer,
+       {'means_code': '58', 'accounts': [{'iban': 'PL61109010140000071219812874'}],
+        'terms': '30 dni od daty wystawienia'} AS payment,
+       list({'id': l.pos::VARCHAR, 'quantity': l.quantity, 'unit': l.unit, 'price': {'net': l.price},
+             'vat': {'category': 'S', 'rate': l.vat_rate}, 'item': {'name': l.article}} ORDER BY l.pos) AS lines
+FROM invoice_header h JOIN klienci c USING (customer_no) JOIN invoice_line l USING (number)
+GROUP BY ALL;
+
+# ---- story 1: check before upload; the routing fields are named with the drop that leaves them out -------------------
+
+query IT
+SELECT number, list_sort(list_transform(list_filter(check_invoice(b, 'ksef'), lambda p: p.severity = 'error'),
+                                        lambda p: p.rule || ' ' || p.location))
+FROM billing_pl b ORDER BY 1;
+----
+FV/2026/12/001	[write.not_carried buyer.electronic_address, write.not_carried buyer_reference, write.not_carried seller.electronic_address]
+FV/2026/12/002	[write.not_carried buyer.electronic_address, write.not_carried buyer_reference, write.not_carried seller.electronic_address]
+
+query I
+SELECT count(*) FROM billing_pl b, unnest(check_invoice(b, 'ksef')) u(p)
+WHERE p.location = 'buyer_reference' AND p.message LIKE '%drop [''buyer_reference'']%';
+----
+2
+
+# with drop and the issuer's annotations: no error. Info rows say what was left out (3 per invoice) and which
+# annotation no fact, column or option decides (P_18, P_18A, Zwolnienie, NoweSrodkiTransportu, P_23, PMarzy, JST, GV:
+# 8 per invoice; P_16 and P_17 come from the options)
+query IIT
+SELECT p.rule, count(*), min(p.severity) FROM billing_pl b,
+       unnest(check_invoice(b, 'ksef', drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address'],
+                            cash_accounting := false, self_billing := false)) u(p)
+WHERE p.rule IN ('write.dropped', 'write.defaulted') OR p.severity = 'error'
+GROUP BY 1 ORDER BY 1;
+----
+write.defaulted	16	info
+write.dropped	6	info
+
+query I
+SELECT count(*) FROM billing_pl b, unnest(check_invoice(b, 'ksef', drop := ['buyer_reference', 'seller.electronic_address',
+                     'buyer.electronic_address'], cash_accounting := false, self_billing := false)) u(p)
+WHERE p.rule = 'write.defaulted' AND p.message LIKE '%not tax advice%';
+----
+16
+
+# ---- story 2: the guide 05 view unchanged, written with drop, read back -------------------------------------------
+
+statement ok
+COPY (SELECT * FROM billing_pl) TO '{TEST_DIR}/ksef' (FORMAT ksef,
+      drop ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address'],
+      cash_accounting false, self_billing false, prepared_at TIMESTAMPTZ '2026-12-16 09:00:00+00', system_info 'ERP 4.2');
+
+# FV/2026/12/001: 10 x 120.00 = 1200.00 at 23 % (276.00) + 4 x 50.00 = 200.00 at 8 % (16.00) = 1692.00
+# FV/2026/12/002: 20 x 15.00 = 300.00 at 23 % (69.00) = 369.00
+query TTTTTTTTT
+SELECT replace(filename, '{TEST_DIR}/ksef/', ''), format, number, totals.payable::VARCHAR, ksef.generated_at::VARCHAR,
+       ksef.system_info, ksef.annotations.cash_accounting, buyer_reference, payment.terms
+FROM read_invoice('{TEST_DIR}/ksef/*.xml') ORDER BY number;
+----
+FV_2026_12_001.xml	ksef	FV/2026/12/001	1692.0000	2026-12-16 09:00:00	ERP 4.2	false	NULL	30 dni od daty wystawienia
+FV_2026_12_002.xml	ksef	FV/2026/12/002	369.0000	2026-12-16 09:00:00	ERP 4.2	false	NULL	30 dni od daty wystawienia
+
+# decision 4: the buckets; decision 8: 58 is a transfer, FormaPlatnosci 6, read back as 30
+query TTTT
+SELECT number, list_transform(vat_breakdown, lambda v: v.category || ' ' || v.rate::VARCHAR || ' ' || v.taxable::VARCHAR || ' ' || v.tax::VARCHAR),
+       payment.means_code, seller.address.postcode || ' ' || seller.address.city
+FROM read_invoice('{TEST_DIR}/ksef/*.xml') ORDER BY number;
+----
+FV/2026/12/001	[S 23.0000 1200.0000 276.0000, S 8.0000 200.0000 16.0000]	30	00-590 Warszawa
+FV/2026/12/002	[S 23.0000 300.0000 69.0000]	30	00-590 Warszawa
+
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/ksef/FV_2026_12_001.xml')
+WHERE content LIKE '%<P_13_1>1200.00</P_13_1>%<P_14_1>276.00</P_14_1>%<P_13_2>200.00</P_13_2>%<P_14_2>16.00</P_14_2>%<P_15>1692.00</P_15>%'
+  AND content LIKE '%<DataWytworzeniaFa>2026-12-16T09:00:00Z</DataWytworzeniaFa>%'
+  AND content LIKE '%<SystemInfo>ERP 4.2</SystemInfo>%'
+  AND content LIKE '%<P_16>2</P_16>%<P_17>2</P_17>%'
+  AND content NOT LIKE '%K-1001%';
+----
+1
+
+# to_ksef: the same XML as a value
+query TT
+SELECT number, to_ksef(b, drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address'])
+               LIKE '%<P_15>369.00</P_15>%'
+FROM billing_pl b WHERE number = 'FV/2026/12/002';
+----
+FV/2026/12/002	true
+
+# without prepared_at the file is made now (the transaction's start, in UTC)
+query I
+SELECT to_ksef(b, drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address'])
+       LIKE '%<DataWytworzeniaFa>____-__-__T__:__:__%Z</DataWytworzeniaFa>%'
+FROM billing_pl b WHERE number = 'FV/2026/12/002';
+----
+true
+
+# ---- usage mistakes are binder errors ---------------------------------------------------------------------------
+
+statement error
+COPY (SELECT * FROM billing_pl) TO '{TEST_DIR}/never' (FORMAT ksef, drop ['number']);
+----
+<REGEX>:[\s\S]*drop 'number' is not a path FA\(3\) leaves out[\s\S]*buyer_reference[\s\S]*
+
+statement error
+SELECT to_ksef(b, drop := ['buyer.nickname']) FROM billing_pl b;
+----
+<REGEX>:[\s\S]*drop 'buyer.nickname' is not a path FA\(3\) leaves out[\s\S]*
+
+statement error
+COPY (SELECT * FROM billing_pl) TO '{TEST_DIR}/never' (FORMAT xrechnung, drop ['buyer_reference']);
+----
+<REGEX>:[\s\S]*option drop is for FORMAT ksef, not for xrechnung[\s\S]*
+
+statement error
+COPY (SELECT * FROM billing_pl) TO '{TEST_DIR}/never' (FORMAT edifact, sender 'A', receiver 'B', cash_accounting false);
+----
+<REGEX>:[\s\S]*option cash_accounting is for FORMAT ksef[\s\S]*
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/never*');
+----
+0
+
+# ---- story 3: a 381 credit note becomes KOR with negative amounts, read back as 381 ----------------------------------
+
+statement ok
+CREATE VIEW credit AS
+SELECT * REPLACE ('FK/2026/12/001' AS number, DATE '2026-12-20' AS issue_date, NULL::DATE AS due_date, NULL AS buyer_reference,
+                  [{'id': '1', 'quantity': 1, 'unit': 'szt.', 'price': {'net': 90.00}, 'vat': {'category': 'S', 'rate': 23},
+                    'item': {'name': 'Zasłony, zwrot'}}] AS lines),
+       '381' AS type_code, [{'number': 'FV/2026/12/001', 'issue_date': DATE '2026-12-15'}] AS preceding_invoices,
+       {'correction': {'reason': 'Zwrot towaru'}} AS ksef
+FROM billing_pl WHERE number = 'FV/2026/12/001';
+
+statement ok
+COPY (SELECT * FROM credit) TO '{TEST_DIR}/kor.xml' (FORMAT ksef, drop ['seller.electronic_address', 'buyer.electronic_address'],
+      prepared_at TIMESTAMPTZ '2026-12-20 08:00:00+00');
+
+# 1 x 90.00 at 23 % = 90.00 + 20.70 = 110.70, written negated (decision 3), the price positive
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/kor.xml')
+WHERE content LIKE '%<P_13_1>-90.00</P_13_1>%<P_14_1>-20.70</P_14_1>%<P_15>-110.70</P_15>%<RodzajFaktury>KOR</RodzajFaktury>%'
+  AND content LIKE '%<PrzyczynaKorekty>Zwrot towaru</PrzyczynaKorekty>%<NrFaKorygowanej>FV/2026/12/001</NrFaKorygowanej>%<NrKSeFN>1</NrKSeFN>%'
+  AND content LIKE '%<P_8B>-1</P_8B>%<P_9A>90.00</P_9A>%<P_11>-90.00</P_11>%';
+----
+1
+
+query TTTTT
+SELECT type_code, ksef.kind, totals.payable::VARCHAR, lines[1].quantity::VARCHAR, preceding_invoices[1].number
+FROM read_invoice('{TEST_DIR}/kor.xml');
+----
+381	KOR	110.7000	1.000000	FV/2026/12/001
+
+# ---- story 4: a 10 % discount becomes a marked line and reads back as the discount ------------------------------------
+
+# the order's 10 % season discount on the curtains (base 1400.00 = list price before the discount), and a free line
+statement ok
+CREATE VIEW discounted AS
+SELECT * REPLACE (list_concat(lines, [{'id': '3', 'quantity': 5, 'unit': 'szt.', 'price': {'net': 0.00},
+                                       'vat': {'category': 'S', 'rate': 23}, 'item': {'name': 'Wieszaki (gratis)'}}]) AS lines),
+       [{'amount': 140.00, 'base_amount': 1400.00, 'percent': 10, 'reason': 'Rabat sezonowy', 'reason_code': '95',
+         'vat_category': 'S', 'vat_rate': 23}] AS allowances_charges
+FROM billing_pl WHERE number = 'FV/2026/12/001';
+
+query TTT
+SELECT p.rule, p.location, p.severity FROM discounted b,
+       unnest(check_invoice(b, 'ksef', drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address'])) u(p)
+WHERE p.rule = 'write.converted';
+----
+write.converted	allowances_charges[1]	info
+
+statement ok
+COPY (SELECT * FROM discounted) TO '{TEST_DIR}/rabat.xml' (FORMAT ksef,
+      drop ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address'], prepared_at TIMESTAMPTZ '2026-12-16 09:00:00+00');
+
+# line 4 = the discount (3 lines first): P_8B -1, P_9A 140.00, P_11 -140.00; bucket 1 = 1200.00 - 140.00 = 1060.00,
+# VAT 243.80; P_15 = 1060.00 + 243.80 + 200.00 + 16.00 = 1519.80
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/rabat.xml')
+WHERE content LIKE '%<P_13_1>1060.00</P_13_1>%<P_14_1>243.80</P_14_1>%<P_15>1519.80</P_15>%'
+  AND content LIKE '%<NrWiersza>4</NrWiersza>%<Klucz>erpl-edi:v1:BG-20</Klucz>%<Wartosc>reason=Rabat%20sezonowy;code=95;base=1400.00;percent=10</Wartosc>%'
+  AND content LIKE '%<NrWierszaFa>4</NrWierszaFa>%<P_7>Rabat sezonowy</P_7>%<P_8B>-1</P_8B>%<P_9A>140.00</P_9A>%<P_11>-140.00</P_11>%';
+----
+1
+
+query IITTTT
+SELECT len(lines), len(allowances_charges), allowances_charges[1].amount::VARCHAR, allowances_charges[1].reason,
+       totals.line_net::VARCHAR, totals.payable::VARCHAR
+FROM read_invoice('{TEST_DIR}/rabat.xml');
+----
+3	1	140.0000	Rabat sezonowy	1400.0000	1519.8000
+
+query I
+SELECT count(*) FROM read_invoice('{TEST_DIR}/rabat.xml'), unnest(warnings) w WHERE w.unnest.rule = 'map.converted';
+----
+1
+
+# ---- story 5: reverse charge to a German buyer is np II with P_18 1 -----------------------------------------------
+
+query I
+SELECT to_ksef(b, drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address'])
+       SIMILAR TO '[\s\S]*<KodUE>DE</KodUE>\s*<NrVatUE>123456789</NrVatUE>[\s\S]*<P_13_9>4000.00</P_13_9>[\s\S]*<P_18>1</P_18>[\s\S]*<P_12>np II</P_12>[\s\S]*'
+FROM (SELECT * REPLACE ({'name': 'Hotel Berlin GmbH', 'vat_id': 'DE123456789',
+                         'address': {'lines': ['Hauptstraße 1'], 'postcode': '10115', 'city': 'Berlin', 'country': 'DE'},
+                         'electronic_address': {'scheme': 'EM', 'id': 'x@hotel.example'}} AS buyer,
+                        [{'id': '1', 'quantity': 1, 'unit': 'usł.', 'price': {'net': 4000.00}, 'vat': {'category': 'AE', 'rate': 0},
+                          'item': {'name': 'Projekt wnętrza'}}] AS lines)
+      FROM billing_pl WHERE number = 'FV/2026/12/001') b;
+----
+true
+
+# ---- story 6: annex-15 goods over 15 000 PLN in EUR need the exchange rate ------------------------------------------
+
+query TT
+SELECT p.rule, p.location FROM (SELECT * REPLACE ('EUR' AS currency,
+           [{'id': '1', 'quantity': 1, 'unit': 't', 'price': {'net': 4000.00}, 'vat': {'category': 'S', 'rate': 23},
+             'item': {'name': 'Stal zbrojeniowa'}, 'ksef': {'annex15': true}}] AS lines)
+       FROM billing_pl WHERE number = 'FV/2026/12/001') b,
+     unnest(check_invoice(b, 'ksef', drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address'])) u(p)
+WHERE p.severity = 'error' ORDER BY 2;
+----
+write.missing	ksef.exchange_rate
+
+# ---- story 7: a bad row writes nothing and names each problem ---------------------------------------------------------
+
+# a NIP with a wrong check digit, a line at 19 % (no Polish rate), kind ROZ on a credit note
+statement error
+COPY (SELECT * REPLACE ({'name': 'Tekstylia Domowe Sp. z o.o.', 'vat_id': 'PL1111111112',
+                         'address': {'lines': ['ul. Marszałkowska 10/12'], 'postcode': '00-590', 'city': 'Warszawa', 'country': 'PL'}} AS seller,
+                        list_concat(lines, [{'id': '3', 'quantity': 1, 'unit': 'szt.', 'price': {'net': 10.00},
+                                             'vat': {'category': 'S', 'rate': 19}, 'item': {'name': 'Koc'}}]) AS lines),
+             '381' AS type_code, [{'number': 'FV/1', 'issue_date': DATE '2026-01-01'}] AS preceding_invoices,
+             {'kind': 'ROZ'} AS ksef
+      FROM billing_pl WHERE number = 'FV/2026/12/001')
+TO '{TEST_DIR}/bad' (FORMAT ksef, drop ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address']);
+----
+<REGEX>:[\s\S]*ksef\.kind: ksef\.kind ROZ needs type_code 380, not 381[^\n]*\[write\.code\][\s\S]*seller\.vat_id: [^\n]*not a NIP[^\n]*\[write\.value\][\s\S]*lines\[3\]\.vat: [^\n]*19 %[^\n]*\[write\.code\][\s\S]*Nothing was written[\s\S]*
+
+statement error
+COPY (SELECT * REPLACE (list_concat(lines, [{'id': '3', 'quantity': 1, 'unit': 'szt.', 'price': {'net': 10.00},
+                                             'vat': {'category': 'S', 'rate': 19}, 'item': {'name': 'Koc'}}]) AS lines)
+      FROM billing_pl WHERE number = 'FV/2026/12/001')
+TO '{TEST_DIR}/bad' (FORMAT ksef, drop ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address']);
+----
+<REGEX>:[\s\S]*lines\[3\]\.vat: VAT category S at 19 % has no FA\(3\) rate[^\n]*S 23/22 -> 23[^\n]*np II[^\n]*\[write\.code\][\s\S]*
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/bad*');
+----
+0
+
+# ---- crew review of 03cc60c --------------------------------------------------------------------------------------------
+
+# F6: a row's ksef.generated_at as TIMESTAMPTZ is written in UTC (10:00+01 = 09:00Z); a TIMESTAMP is UTC as the
+# column says; neither is '+00Z'
+query T
+SELECT regexp_extract(to_ksef(b, drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address']),
+                      '<DataWytworzeniaFa>([^<]*)</DataWytworzeniaFa>', 1)
+FROM (SELECT *, {'generated_at': TIMESTAMPTZ '2026-12-16 10:00:00+01'} AS ksef FROM billing_pl WHERE number = 'FV/2026/12/001') b;
+----
+2026-12-16T09:00:00Z
+
+query T
+SELECT regexp_extract(to_ksef(b, drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address']),
+                      '<DataWytworzeniaFa>([^<]*)</DataWytworzeniaFa>', 1)
+FROM (SELECT *, {'generated_at': TIMESTAMP '2026-12-16 09:00:00.5'} AS ksef FROM billing_pl WHERE number = 'FV/2026/12/001') b;
+----
+2026-12-16T09:00:00.5Z
+
+# F4: a NIP whose check digit fits but which TNrNIP refuses, and a date before 2006, are the row's problems
+query TT
+SELECT p.rule, p.location FROM (SELECT * REPLACE ('PL1001234568' AS buyer_reference, DATE '2000-01-01' AS issue_date,
+                                                   {'name': 'Hotel Pod Lipami', 'vat_id': 'PL1001234568',
+                                                    'address': {'lines': ['ul. Lipowa 7'], 'postcode': '31-001', 'city': 'Kraków', 'country': 'PL'}} AS buyer)
+                                FROM billing_pl WHERE number = 'FV/2026/12/001') b,
+     unnest(check_invoice(b, 'ksef', drop := ['buyer_reference', 'seller.electronic_address'])) u(p)
+WHERE p.severity = 'error' ORDER BY 2;
+----
+write.value	buyer.vat_id
+write.value	issue_date
+
+# F2: drop names only what FA(3) may leave out. payment.terms is always written (TerminOpis or a note): a binder error.
+statement error
+SELECT to_ksef(b, drop := ['payment.terms']) FROM billing_pl b;
+----
+<REGEX>:.*drop 'payment\.terms' is not a path FA\(3\) leaves out.*
+
+# a correction's preceding invoice is written (DaneFaKorygowanej): naming it in drop is write.usage, not a silent no-op
+query TT
+SELECT p.rule, p.location FROM (SELECT *, '381' AS type_code, [{'number': 'FV/2026/09/017', 'issue_date': DATE '2026-09-15'}] AS preceding_invoices,
+                                       {'correction': {'reason': 'Zwrot towaru'}} AS ksef
+                                FROM billing_pl WHERE number = 'FV/2026/12/001') b,
+     unnest(check_invoice(b, 'ksef', drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address', 'preceding_invoices'])) u(p)
+WHERE p.severity = 'error' ORDER BY 2;
+----
+write.usage	preceding_invoices[1]
+
+# F3: DataWytworzeniaFa defaults to the start of the transaction that runs the statement, also a prepared one
+statement ok
+CREATE TABLE times (t TIMESTAMPTZ);
+
+statement ok
+PREPARE ksef_now AS
+SELECT regexp_extract(to_ksef(b, drop := ['buyer_reference', 'seller.electronic_address', 'buyer.electronic_address']),
+                      '<DataWytworzeniaFa>([^<]*)</DataWytworzeniaFa>', 1)::TIMESTAMPTZ >= (SELECT max(t) FROM times)
+FROM billing_pl b WHERE number = 'FV/2026/12/001';
+
+statement ok
+INSERT INTO times VALUES (get_current_timestamp());
+
+query I
+EXECUTE ksef_now;
+----
+true
+
+
+# ---- crew review: a KOR, a ZAL, a ROZ and a EUR KOR written to disk and read back (as example 10, section 7) --------
+# Every amount is worked out by hand in example 10; scripts/oracle_ksef.sh checks example 10's files with xmllint.
+
+statement ok
+CREATE TABLE parties AS SELECT
+  {'name': 'Tekstylia Domowe Sp. z o.o.', 'vat_id': 'PL1111111111',
+   'address': {'lines': ['ul. Marszałkowska 10/12'], 'postcode': '00-590', 'city': 'Warszawa', 'country': 'PL'}} AS seller,
+  {'name': 'Hotel Pod Lipami', 'vat_id': 'PL2222222222',
+   'address': {'lines': ['ul. Lipowa 7'], 'postcode': '31-001', 'city': 'Kraków', 'country': 'PL'}} AS buyer,
+  {'means_code': '58', 'accounts': [{'iban': 'PL61109010140000071219812874'}]} AS transfer;
+
+statement ok
+CREATE TABLE other_kinds AS
+SELECT 'KOR/2026/12/001' AS number, DATE '2026-12-20' AS issue_date, '381' AS type_code, 'PLN' AS currency,
+       seller, buyer, transfer AS payment,
+       [{'number': 'FV/2026/12/001', 'issue_date': DATE '2026-12-15',
+         'ksef_number': '1111111111-20261215-0A1B2C-3D4E5F-6A'}] AS preceding_invoices,
+       {'correction': {'reason': 'Zwrot towaru'}} AS ksef,
+       [{'id': '1', 'quantity': 2, 'unit': 'szt.', 'price': {'net': 120.00}, 'vat': {'category': 'S', 'rate': 23},
+         'item': {'name': 'Zasłony'}}] AS lines
+FROM parties
+UNION ALL BY NAME
+SELECT 'FZ/2026/12/004' AS number, DATE '2026-12-05' AS issue_date, '386' AS type_code, 'PLN' AS currency,
+       seller, buyer, {'means_code': '30'} AS payment, {'kind': 'ZAL'} AS ksef,
+       {'tax_exclusive': 1000.00, 'tax': 230.00, 'tax_inclusive': 1230.00, 'payable': 1230.00} AS totals,
+       [{'category': 'S', 'rate': 23, 'taxable': 1000.00, 'tax': 230.00}] AS vat_breakdown
+FROM parties
+UNION ALL BY NAME
+SELECT 'FV/2026/12/020' AS number, DATE '2026-12-28' AS issue_date, '380' AS type_code, 'PLN' AS currency,
+       seller, buyer, transfer AS payment,
+       {'kind': 'ROZ', 'advance': {'invoices': [{'ksef_number': '1111111111-20261205-1F2E3D-4C5B6A-7E'}]},
+        'remaining': [{'category': 'S', 'rate': 23, 'taxable': 4000.00, 'tax': 920.00}]} AS ksef,
+       [{'id': '1', 'quantity': 1, 'unit': 'kpl.', 'price': {'net': 5000.00}, 'vat': {'category': 'S', 'rate': 23},
+         'item': {'name': 'Wyposażenie pokoi'}}] AS lines,
+       {'prepaid': 1230.00} AS totals
+FROM parties
+UNION ALL BY NAME
+SELECT 'KOR/2026/12/002' AS number, DATE '2026-12-21' AS issue_date, '381' AS type_code, 'EUR' AS currency,
+       seller, buyer, transfer AS payment,
+       [{'number': 'FV/2026/12/010', 'issue_date': DATE '2026-12-10',
+         'ksef_number': '1111111111-20261210-0A1B2C-3D4E5F-6B'}] AS preceding_invoices,
+       {'correction': {'reason': 'Zwrot towaru'}, 'exchange_rate': 4.2500} AS ksef,
+       [{'id': '1', 'quantity': 1, 'unit': 'kpl.', 'price': {'net': 80.00}, 'vat': {'category': 'S', 'rate': 23},
+         'item': {'name': 'Ręczniki'}}] AS lines
+FROM parties;
+
+statement ok
+COPY (SELECT * FROM other_kinds) TO '{TEST_DIR}/kinds' (FORMAT ksef,
+      cash_accounting false, self_billing false, split_payment false, triangular false,
+      prepared_at TIMESTAMPTZ '2026-12-28 09:00:00+00');
+
+query IIIIIIII
+SELECT number, ksef.kind, type_code, currency, totals.tax_exclusive, totals.tax, totals.payable, status
+FROM read_invoice('{TEST_DIR}/kinds/*.xml') ORDER BY number;
+----
+FV/2026/12/020	ROZ	380	PLN	5000.0000	1150.0000	4920.0000	ok
+FZ/2026/12/004	ZAL	386	PLN	1000.0000	230.0000	1230.0000	ok
+KOR/2026/12/001	KOR	381	PLN	240.0000	55.2000	295.2000	ok
+KOR/2026/12/002	KOR	381	EUR	80.0000	18.4000	98.4000	ok
+
+query IIIII
+SELECT number, totals.prepaid, ksef.remaining[1].taxable, ksef.remaining[1].tax, ksef.advance.invoices[1].ksef_number
+FROM read_invoice('{TEST_DIR}/kinds/F*.xml') ORDER BY number;
+----
+FV/2026/12/020	1230.0000	4000.0000	920.0000	1111111111-20261205-1F2E3D-4C5B6A-7E
+FZ/2026/12/004	NULL	NULL	NULL	NULL
+
+query IIIIII
+SELECT number, preceding_invoices[1].number, preceding_invoices[1].ksef_number, ksef.correction.reason,
+       ksef.exchange_rate, totals.tax_in_tax_currency
+FROM read_invoice('{TEST_DIR}/kinds/KOR*.xml') ORDER BY number;
+----
+KOR/2026/12/001	FV/2026/12/001	1111111111-20261215-0A1B2C-3D4E5F-6A	Zwrot towaru	NULL	NULL
+KOR/2026/12/002	FV/2026/12/010	1111111111-20261210-0A1B2C-3D4E5F-6B	Zwrot towaru	4.250000	78.2000
+
+# on disk, a 381 is negated: the correction reduces
+query II
+SELECT regexp_extract(content, '<P_15>([^<]*)</P_15>', 1), regexp_extract(content, '<P_14_1W>([^<]*)</P_14_1W>', 1)
+FROM read_text('{TEST_DIR}/kinds/KOR_*.xml') ORDER BY filename;
+----
+-295.20	(empty)
+-98.40	-78.20

@@ -1,0 +1,100 @@
+# XAdES vectors (ADR 0009 decision 16). crypto_valid: EU DSS 6.3 and xmlsec1 1.3.13 (oracle/*-RESULTS.tsv);
+# 'disputed' = the two oracles disagree, so the vector does not count for crypto agreement. profile_accepted and
+# reason: assigned by hand from ADR 0009 (source column: dN = decision N). Never taken from erpl_edi output.
+file	crypto_valid	profile_accepted	reason	source
+attacks/dss-rsa-comment-in-content.xml	true	true	ok	d13 comment in signed text is intact (URI='' drops comments)
+attacks/dss-rsa-external-ref.xml	false	false	external_reference	d14 R1 URI must be ''
+attacks/dss-rsa-inject-second-nip.xml	false	false	digest_mismatch	d16 attack: injected ContextIdentifier
+attacks/dss-rsa-no-signedprops-ref.xml	false	false	signed_properties_missing	d14 exactly two References, R2 SignedProperties
+attacks/dss-rsa-tamper-nip.xml	false	false	digest_mismatch	d16 attack: tampered Nip
+attacks/dss-rsa-tamper-signingtime.xml	false	false	digest_mismatch	d16 attack: tampered SigningTime (R2)
+attacks/dss-rsa-tamper-sigvalue.xml	false	false	signature_mismatch	d16 attack: tampered SignatureValue
+attacks/dss-rsa-tamper-ws-in-text.xml	false	false	digest_mismatch	d16 attack: whitespace in Nip
+attacks/dss-rsa-wrap-root.xml	false	false	not_enveloped	d14 Signature must be a child of the document element
+attacks/xmlsec-rsa-comment-in-content.xml	true	true	ok	d13 comment in signed text is intact
+attacks/xmlsec-rsa-duplicate-id.xml	false	false	duplicate_id	d14 any Id value twice
+attacks/xmlsec-rsa-external-ref.xml	false	false	external_reference	d14 R1 URI must be ''
+attacks/xmlsec-rsa-inject-second-nip.xml	false	false	digest_mismatch	d16 attack: injected ContextIdentifier
+attacks/xmlsec-rsa-no-signedprops-ref.xml	false	false	signed_properties_missing	d14 exactly two References, R2 SignedProperties
+attacks/xmlsec-rsa-tamper-nip.xml	false	false	digest_mismatch	d16 attack: tampered Nip
+attacks/xmlsec-rsa-tamper-signingtime.xml	false	false	digest_mismatch	d16 attack: tampered SigningTime (R2)
+attacks/xmlsec-rsa-tamper-sigvalue.xml	false	false	signature_mismatch	d16 attack: tampered SignatureValue
+attacks/xmlsec-rsa-tamper-ws-in-text.xml	false	false	digest_mismatch	d16 attack: whitespace in Nip
+attacks/xmlsec-rsa-wrap-root.xml	false	false	not_enveloped	d14 Signature must be a child of the document element
+ours/erpl-ec-rich.xml	true	true	ok	d14 our signer: comments, PIs, CDATA, xml:lang, unused prefix in the input
+ours/erpl-ec.xml	true	true	ok	d14 our signer: P-256, RFC 6979
+ours/erpl-p384.xml	true	true	ok	d14 our signer: P-384, SHA-384
+ours/erpl-p521.xml	true	true	ok	d14 our signer: P-521, SHA-512
+ours/erpl-rsa-auth21.xml	true	true	ok	d14 our signer: AuthTokenRequest 2.1
+ours/erpl-rsa-empty-root.xml	true	true	ok	d14 our signer: empty-element root rewritten to start and end tag
+ours/erpl-rsa-pss.xml	true	true	ok	d14 our signer: RSA-PSS
+ours/erpl-rsa-rich-crlf.xml	true	true	ok	d14 our signer: the same with CRLF line ends
+ours/erpl-rsa.xml	true	true	ok	d14 our signer: RSA PKCS#1 v1.5
+policy/c14n-incl-comments.xml	true	false	c14n_not_allowed	d13 inclusive C14N only without comments
+policy/c14n11.xml	true	false	c14n_not_allowed	d13 C14N 1.1 rejected
+policy/cdata-in-content.xml	true	true	ok	d13 CDATA canonicalises to text
+policy/certdigest-no-match.xml	true	false	cert_digest_mismatch	d14 CertDigest matches no certificate
+policy/certdigest-two-match.xml	true	false	cert_digest_mismatch	d14 exactly one certificate matches CertDigest
+policy/comment-in-signedinfo.xml	true	false	malformed	d14 unlisted child (comment) in the Signature
+policy/comment-split-dotnet.xml	true	true	ok	d13 comment-split text: intact, signed_xml shows joined text
+policy/crlf-in-content.xml	true	true	ok	d13 EOL normalisation
+policy/doctype.xml	disputed	false	malformed	d13 DOCTYPE rejected
+policy/dup-ID.xml	disputed	false	duplicate_id	d14 Ids are Id/ID/id/xml:id
+policy/dup-attribute.xml	false	false	malformed	d13 XML 1.0 well-formedness
+policy/dup-lower-id.xml	true	false	duplicate_id	d14 Ids are Id/ID/id/xml:id
+policy/dup-unreferenced.xml	true	false	duplicate_id	d14 any value twice anywhere
+policy/dup-xml-id.xml	false	false	duplicate_id	d14 Ids are Id/ID/id/xml:id
+policy/eleven-certificates.xml	true	false	limit	d13 at most 10 certificates
+policy/entity-ref.xml	false	false	malformed	d13 undeclared entity
+policy/enveloping.xml	true	false	not_enveloped	d14 enveloping rejected
+policy/exc-comments-transform.xml	true	false	transform_not_allowed	d14 R1 transforms exactly [enveloped, exc-c14n]
+policy/f2-ds-rebound.xml	false	false	transform_not_allowed	d14 ds prefix on f2:XPath bound to dsig
+policy/f2-extra-child.xml	disputed	false	transform_not_allowed	d14 f2 exactly one XPath child
+policy/f2-intersect.xml	disputed	false	transform_not_allowed	d14 f2 Filter must be subtract
+policy/f2-other-ns.xml	false	false	transform_not_allowed	d14 f2:XPath namespace
+policy/f2-other-xpath.xml	true	false	transform_not_allowed	d14 f2 text must be /descendant::ds:Signature
+policy/keyinfo-keyvalue.xml	true	false	malformed	d14 KeyInfo = one X509Data
+policy/keyinfo-other-cert.xml	false	false	cert_digest_mismatch	d14 KeyInfo cert != CertDigest
+policy/keyinfo-text.xml	true	false	malformed	d14 unlisted text
+policy/keyinfo-unknown-attr.xml	true	false	malformed	d14 unlisted attribute
+policy/md5-digest.xml	false	false	algorithm_not_allowed	d14 MD5 digest
+policy/no-signature.xml	false	false	no_signature	d14
+policy/p192.xml	true	false	algorithm_not_allowed	d14 ECDSA curves P-256/384/521 only
+policy/pi-in-content.xml	false	false	digest_mismatch	d13 PIs are part of the canonical form
+policy/prefixlist-c14n.xml	true	false	c14n_not_allowed	d13 InclusiveNamespaces PrefixList rejected
+policy/prefixlist-transform.xml	true	false	transform_not_allowed	d13 PrefixList in a transform
+policy/qp-target-mismatch.xml	true	false	signed_properties_missing	d14 Target = # + Signature Id
+policy/r1-no-exc.xml	true	false	transform_not_allowed	d14 R1 transforms exactly [enveloped, exc-c14n]
+policy/r1-type.xml	true	false	reference_not_allowed	d14 R1 has no Type
+policy/r1-uri-fragment.xml	disputed	false	reference_not_allowed	d14 R1 URI must be ''
+policy/r2-not-signedprops.xml	false	false	reference_not_allowed	d14 R2 must resolve to the one SignedProperties
+policy/r2-unresolved.xml	false	false	unresolved_reference	d14 #x must resolve
+policy/retrieval-method.xml	disputed	false	reference_not_allowed	d14 KeyInfo = one X509Data; RetrievalMethod dereferences
+policy/rsa-sha1.xml	true	false	algorithm_not_allowed	d14 RSA-SHA1 signature
+policy/rsa1024.xml	true	false	key_too_small	d14 RSA at least 2048 bits
+policy/second-qualifyingprops.xml	disputed	false	signed_properties_missing	d14 the only QualifyingProperties
+policy/second-signedprops.xml	disputed	false	signed_properties_missing	d14 the only SignedProperties
+policy/sha1-digest.xml	true	false	algorithm_not_allowed	d14 SHA-1 digest
+policy/sig-in-child.xml	true	false	not_enveloped	d14 a child of the document element
+policy/signing-certificate-missing.xml	true	false	signed_properties_missing	d14 SigningCertificate required
+policy/sigvalue-der-ecdsa.xml	false	false	signature_mismatch	d14 SignatureValue as R||S of the curve length
+policy/three-references.xml	disputed	false	limit	d13 at most 2 References
+policy/two-signatures-dss.xml	disputed	false	multiple_signatures	d14 exactly one ds:Signature
+policy/two-signatures.xml	false	false	multiple_signatures	d14 exactly one ds:Signature
+policy/utf16.xml	disputed	false	malformed	d13 input must be UTF-8
+policy/xpath-transform.xml	true	false	transform_not_allowed	d14 R1 transforms: XPath 1.0
+policy/xslt-transform.xml	disputed	false	transform_not_allowed	d14 R1 transforms: XSLT
+positive/dotnet-ec.xml	true	true	ok	d14 C# shape, P-256
+positive/dotnet-rsa-xmllang.xml	true	true	ok	d13 C# shape, xml:lang on the root (inclusive SignedInfo C14N inherits xml:* per spec)
+positive/dotnet-rsa.xml	true	true	ok	d14 C# shape (inclusive C14N SignedInfo, d13)
+positive/dss-ec.xml	true	true	ok	d14 DSS shape, P-256
+positive/dss-p384.xml	true	true	ok	d14 DSS shape, P-384
+positive/dss-p521.xml	true	true	ok	d14 DSS shape, P-521
+positive/dss-rsa.xml	true	true	ok	d14 DSS shape (Filter2 subtract)
+positive/xmlsec-ec.xml	true	true	ok	d14 our shape, P-256
+positive/xmlsec-f2-rsa.xml	true	true	ok	d14 DSS transform shape made by xmlsec1
+positive/xmlsec-p384-sha384.xml	true	true	ok	d14 ECDSA P-384 SHA-384
+positive/xmlsec-p521-sha512.xml	true	true	ok	d14 ECDSA P-521 SHA-512
+positive/xmlsec-rsa-pss.xml	true	true	ok	d14 RSA-PSS MGF1 SHA-256
+positive/xmlsec-rsa-sha512.xml	true	true	ok	d14 RSA SHA-512, digests SHA-512
+positive/xmlsec-rsa.xml	true	true	ok	d14 our shape (enveloped + exc-c14n SignedInfo)

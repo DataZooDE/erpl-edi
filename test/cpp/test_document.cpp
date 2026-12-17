@@ -18,7 +18,7 @@ static std::vector<ParsedDocument> ParseFile(const std::string &path) {
 	return ParseDocuments(ByteView(bytes), ctx, ParseOptions());
 }
 
-TEST_CASE("Factur-X 1.0 guideline IDs are mapped, ZUGFeRD 1.0 is raw only", "[document]") {
+TEST_CASE("Factur-X 1.0 guideline IDs and ZUGFeRD 1.0 are mapped", "[document]") {
 	// Factur-X 1.0 (urn:factur-x.eu:1p0:basic) is CII D16B: it must map.
 	auto docs = ParseFile("test/data/committed/akretion/xml/factur-x-basic.xml");
 	REQUIRE(docs.size() == 1);
@@ -26,12 +26,12 @@ TEST_CASE("Factur-X 1.0 guideline IDs are mapped, ZUGFeRD 1.0 is raw only", "[do
 	CHECK(docs[0].document_json.find("\"number\":\"F20260023\"") != std::string::npos);
 	CHECK(docs[0].warnings.empty());
 
-	// ZUGFeRD 1.0 (root CrossIndustryDocument) has no mapping yet: raw plus map.not_yet.
+	// ZUGFeRD 1.0 (root CrossIndustryDocument) is mapped through the CII dialect switch (ADR 0009, decision 11).
 	docs = ParseFile("test/data/committed/akretion/xml/zugferd-comfort.xml");
 	REQUIRE(docs.size() == 1);
-	CHECK(docs[0].document_json.empty());
-	REQUIRE(docs[0].warnings.size() == 1);
-	CHECK(docs[0].warnings[0].rule == "map.not_yet");
+	REQUIRE(docs[0].invoice);
+	CHECK(docs[0].document_json.find("\"number\":\"471102\"") != std::string::npos);
+	CHECK(docs[0].warnings.empty());
 	CHECK(!docs[0].raw_json.empty());
 }
 

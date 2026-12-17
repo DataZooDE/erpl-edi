@@ -371,8 +371,8 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 						row.warnings.push_back(NotAClass(*spec, row.detection));
 					}
 				}
-				// A document of the reader's class that we cannot map yet (ZUGFeRD 1.0, KSeF) is a warning here,
-				// not a note: its class columns are NULL.
+				// A document of the reader's class that we cannot map yet (KSeF FA(2)) is a warning here, not a note:
+				// its class columns are NULL.
 				for (auto &w : row.warnings) {
 					if (w.rule == "map.not_yet" && own_class) {
 						w.severity = edi::Severity::Warning;

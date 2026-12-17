@@ -4,10 +4,13 @@
 # ///
 """Differential check of structural validation against libxml2 (local only, needs xmllint):
 for every (file, schema) pair of build/xsd_oracle.csv, validate_document(file, schema := ...) must
-report no violation exactly when xmllint accepts the file. Prints every disagreement.
+report no violation exactly when xmllint accepts the file. Prints every disagreement and a count per
+schema (ksef-fa3 covers the 13 committed FA(3) samples and the FA(3) mutants and valid variants of
+test/data/xsd_mutants/ksef). The same comparison without a DuckDB build: core_tests "[.xsd_diff]".
 
     python3 scripts/xsd_oracle.py && uv run --script scripts/xsd_diff.py [extension path]
 """
+import collections
 import csv
 import os
 import sys
@@ -25,6 +28,8 @@ def main() -> int:
     con.execute(f"LOAD '{EXT}'")
     rows = list(csv.DictReader(open("build/xsd_oracle.csv")))
     bad = 0
+    per_schema = collections.Counter(r["schema"] for r in rows)
+    per_schema_bad = collections.Counter()
     for r in rows:
         found = con.execute("SELECT rule, location, message FROM validate_document(?, schema := ?)",
                             [r["file"], r["schema"]]).fetchall()
@@ -32,8 +37,14 @@ def main() -> int:
         theirs = r["xmllint_valid"] == "true"
         if ours != theirs:
             bad += 1
+            per_schema_bad[r["schema"]] += 1
             detail = found[0] if found else "(no violation)"
             print(f"DIFF {r['file']} [{r['schema']}]: xmllint={'valid' if theirs else 'invalid'}, ours={detail}")
+    for schema in sorted(per_schema):
+        print(f"xsd_diff: {schema}: {per_schema[schema]} checks, {per_schema_bad[schema]} disagreements")
+    if "ksef-fa3" not in per_schema:
+        print("xsd_diff: no FA(3) checks in build/xsd_oracle.csv (run scripts/xsd_oracle.py)")
+        bad += 1
     print(f"xsd_diff: {len(rows)} checks, {bad} disagreements with libxml2")
     return 1 if bad else 0
 

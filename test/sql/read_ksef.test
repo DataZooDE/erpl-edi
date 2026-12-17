@@ -1,0 +1,143 @@
+# name: test/sql/read_ksef.test
+# description: ADR 0009 track D story: a KSeF download folder read with read_invoice, next to the XRechnung inbox. Buckets,
+#   signs and annotations are checked against values read by hand from the XML (test/data/ksef, hand-written and
+#   xmllint-valid; test/data/committed/ksef/fa3, the KSeF clients' MIT templates). The element path is in each comment.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+CREATE TABLE inbox AS SELECT * FROM read_invoice(['test/data/ksef/*.xml', 'test/data/committed/ksef/fa3/*.xml']);
+
+# 10 hand-written + 13 official files, all FA(3), all mapped
+query IIII
+SELECT count(*), count(*) FILTER (format = 'ksef' AND version = 'FA(3)' AND syntax = 'ksef'), count(error),
+       count(*) FILTER (status NOT IN ('ok', 'warning'))
+FROM inbox;
+----
+23	23	0	0
+
+# no warning at all: Rozliczenie/DoZaplaty follows the XSD's rule "P_15 powiększonemu o Obciazenia i pomniejszonemu
+# o Odliczenia" in every file (63279.92 = 64279.92 - 1000 in six templates, 15359.00 = 16334.00 + 25.00 - 1000.00 in
+# mixed.xml), so nothing is map.totals
+query T
+SELECT DISTINCT replace(filename, 'test/data/', '') FROM inbox, unnest(warnings) w WHERE w.unnest.severity <> 'info' ORDER BY 1;
+----
+
+# the same columns as an XRechnung inbox: the KOR reduction (Fa/RodzajFaktury KOR, P_15 -405.90) is a credit note with
+# positive amounts; the increase (P_15 216.00) a corrected invoice of differences
+query TTTTTTT
+SELECT number, type_code, issue_date::VARCHAR, seller.vat_id, buyer.vat_id, totals.tax_inclusive::VARCHAR, totals.payable::VARCHAR
+FROM inbox WHERE filename LIKE 'test/data/ksef/kor_%' ORDER BY number;
+----
+FK/2026/10/001	381	2026-10-02	PL1111111111	PL2222222222	405.9000	405.9000
+FK/2026/10/002	384	2026-10-05	PL1111111111	PL2222222222	216.0000	216.0000
+
+# KOR lines: before lines (StanPrzed) removed, then negated with the credit note; prices stay positive
+query TTTTT
+SELECT l.id, l.quantity::VARCHAR, l.price.net::VARCHAR, l.net_amount::VARCHAR, l.ksef.before_correction
+FROM inbox, unnest(lines) t(l) WHERE number = 'FK/2026/10/001';
+----
+1	3.000000	90.0000000000	270.0000	true
+1	-2.000000	90.0000000000	-180.0000	NULL
+2	5.000000	120.0000000000	600.0000	true
+2	-3.000000	120.0000000000	-360.0000	NULL
+
+# the corrected invoice: DaneFaKorygowanej, PrzyczynaKorekty, TypKorekty
+query TTTTT
+SELECT preceding_invoices[1].number, preceding_invoices[1].issue_date::VARCHAR, preceding_invoices[1].ksef_number,
+       ksef.correction.reason, ksef.correction.type
+FROM inbox WHERE number = 'FK/2026/10/001';
+----
+FV/2026/09/017	2026-09-15	1111111111-20260915-0A1B2C-3D4E5F-A1	Zwrot towaru	2
+
+# buckets -> vat_breakdown, one row per file and bucket (decision 4)
+query TTTTTT
+SELECT replace(filename, 'test/data/ksef/', ''), v.category, v.rate::VARCHAR, v.taxable::VARCHAR, v.tax::VARCHAR, v.exemption_code
+FROM inbox, unnest(vat_breakdown) t(v)
+WHERE filename IN ('test/data/ksef/rc_eu.xml', 'test/data/ksef/rc_pl.xml', 'test/data/ksef/oss.xml', 'test/data/ksef/margin.xml',
+                   'test/data/ksef/mixed.xml')
+ORDER BY 1, v.taxable DESC;
+----
+margin.xml	E	0.0000	1500.0000	0.0000	VATEX-EU-F
+mixed.xml	S	23.0000	12000.0000	2760.0000	NULL
+mixed.xml	S	8.0000	800.0000	64.0000	NULL
+mixed.xml	E	0.0000	500.0000	0.0000	NULL
+mixed.xml	S	5.0000	200.0000	10.0000	NULL
+oss.xml	S	19.0000	200.0000	38.0000	NULL
+rc_eu.xml	AE	0.0000	4000.0000	0.0000	NULL
+rc_pl.xml	AE	0.0000	12000.0000	0.0000	NULL
+
+# annotations (Fa/Adnotacje) as booleans; P_17 1 makes the Java self-billing template a 389
+query TTTTTT
+SELECT replace(filename, 'test/data/', ''), type_code, ksef.annotations.self_billing, ksef.annotations.reverse_charge,
+       ksef.annotations.split_payment, ksef.annotations.margin_scheme
+FROM inbox
+WHERE filename LIKE '%self_invoicing%' OR filename IN ('test/data/ksef/rc_eu.xml', 'test/data/ksef/mixed.xml', 'test/data/ksef/margin.xml')
+ORDER BY 1;
+----
+committed/ksef/fa3/java-invoices-invoice_template_v3_self_invoicing.xml	389	true	false	false	NULL
+ksef/margin.xml	380	false	false	false	second_hand
+ksef/mixed.xml	380	false	false	true	NULL
+ksef/rc_eu.xml	380	false	true	false	NULL
+
+# ROZ: lines at full value, buckets in ksef.remaining, prepaid = 6150.00 - P_15 4920.00; ZAL: 386 with the rate from P_12Z
+query TTTTTTTT
+SELECT number, type_code, ksef.kind, totals.tax_inclusive::VARCHAR, totals.prepaid::VARCHAR, totals.payable::VARCHAR,
+       ksef.remaining[1].taxable::VARCHAR, vat_breakdown[1].rate::VARCHAR
+FROM inbox WHERE filename IN ('test/data/ksef/roz.xml', 'test/data/ksef/zal.xml') ORDER BY number;
+----
+FV/2026/09/002	380	ROZ	6150.0000	1230.0000	4920.0000	4000.0000	23.0000
+FZ/2026/08/004	386	ZAL	1230.0000	NULL	1230.0000	NULL	23.0000
+
+# EUR with the VAT in PLN (P_14_1W 980.97, KursWaluty 4.2651)
+query TTTTTT
+SELECT currency, tax_currency, totals.tax_in_tax_currency::VARCHAR, ksef.exchange_rate::VARCHAR, ksef.vat_pln[1].tax::VARCHAR,
+       lines[1].item.standard_id.id
+FROM inbox WHERE filename = 'test/data/ksef/eur.xml';
+----
+EUR	PLN	980.9700	4.265100	980.9700	05901234123457
+
+# the KSeF number is not in the XML; KSeF names downloads after it, so the filename gives it (guide 09)
+query T
+SELECT regexp_extract('ksef/1111111111-20260915-0A1B2C-3D4E5F-A1.xml', '(\d{10}-\d{8}-[0-9A-F]{6}-?[0-9A-F]{6}-[0-9A-F]{2})');
+----
+1111111111-20260915-0A1B2C-3D4E5F-A1
+
+# Podmiot3 roles, the ksef party fields, the PL-only postcode split; prepaid from Rozliczenie (mixed.xml)
+query TTTTT
+SELECT o.role, o.ksef.role_code, o.ksef.share, o.party.address.postcode, o.party.address.country
+FROM inbox, unnest(other_parties) t(o) WHERE filename = 'test/data/ksef/mixed.xml';
+----
+KSEF-1	1	NULL	00-807	PL
+PR	6	NULL	NULL	CZ
+KSEF-4	4	50.000000	NULL	NULL
+KSEF-OTHER	NULL	NULL	NULL	NULL
+
+query TTTTTTT
+SELECT ksef.generated_at::VARCHAR, ksef.buyer_customer_number, ksef.buyer_jst, totals.prepaid::VARCHAR, totals.payable::VARCHAR,
+       ksef.settlement.charges[1].reason, ksef.payment.factor_accounts[1].account_number
+FROM inbox WHERE filename = 'test/data/ksef/mixed.xml';
+----
+2026-10-12 14:05:09	K-0042	false	1000.0000	15359.0000	Opłata za transport	27114020040000300201355387
+
+# read_document carries the same invoice in its document column, ksef included
+query TT
+SELECT document.number::VARCHAR, document.ksef.kind::VARCHAR FROM read_document('test/data/ksef/zal.xml');
+----
+FZ/2026/08/004	ZAL
+
+# the ksef column is NULL for every other format
+query I
+SELECT count(*) FROM read_invoice('test/data/committed/kosit/standard/*.xml') WHERE ksef IS NOT NULL;
+----
+0
+
+# FA(2) stays detected and unmapped, with a message that says why
+query TTT
+SELECT format, version, warnings[1].message
+FROM read_document('test/data/ksef/fa2/kor_increase_fa2.xml');
+----
+ksef	FA(2)	FA(2) is detected and kept in raw; mapping is planned on request (read_document, or read_invoice with include_raw := true)

@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hand-written (ADR 0009 "Tests"): a KOR that reduces, before and after lines sharing NrWierszaFa as in
+     MF brochure example 23 (return of 1 blanket and 2 sets of linen). Not produced by erpl_edi. -->
+<Faktura xmlns="http://crd.gov.pl/wzor/2025/06/25/13775/">
+	<Naglowek>
+		<KodFormularza kodSystemowy="FA (3)" wersjaSchemy="1-0E">FA</KodFormularza>
+		<WariantFormularza>3</WariantFormularza>
+		<DataWytworzeniaFa>2026-10-02T08:30:00Z</DataWytworzeniaFa>
+		<SystemInfo>handwritten</SystemInfo>
+	</Naglowek>
+	<Podmiot1>
+		<DaneIdentyfikacyjne>
+			<NIP>1111111111</NIP>
+			<Nazwa>Tekstylia Domowe Sp. z o.o.</Nazwa>
+		</DaneIdentyfikacyjne>
+		<Adres>
+			<KodKraju>PL</KodKraju>
+			<AdresL1>ul. Lniana 4</AdresL1>
+			<AdresL2>90-001 Łódź</AdresL2>
+		</Adres>
+	</Podmiot1>
+	<Podmiot2>
+		<DaneIdentyfikacyjne>
+			<NIP>2222222222</NIP>
+			<Nazwa>Hotel Pod Lipami</Nazwa>
+		</DaneIdentyfikacyjne>
+		<Adres>
+			<KodKraju>PL</KodKraju>
+			<AdresL1>ul. Lipowa 7</AdresL1>
+			<AdresL2>30-002 Kraków</AdresL2>
+		</Adres>
+		<JST>2</JST>
+		<GV>2</GV>
+	</Podmiot2>
+	<Fa>
+		<KodWaluty>PLN</KodWaluty>
+		<P_1>2026-10-02</P_1>
+		<P_1M>Łódź</P_1M>
+		<P_2>FK/2026/10/001</P_2>
+		<P_13_1>-330.00</P_13_1>
+		<P_14_1>-75.90</P_14_1>
+		<P_15>-405.90</P_15>
+		<Adnotacje>
+			<P_16>2</P_16>
+			<P_17>2</P_17>
+			<P_18>2</P_18>
+			<P_18A>2</P_18A>
+			<Zwolnienie>
+				<P_19N>1</P_19N>
+			</Zwolnienie>
+			<NoweSrodkiTransportu>
+				<P_22N>1</P_22N>
+			</NoweSrodkiTransportu>
+			<P_23>2</P_23>
+			<PMarzy>
+				<P_PMarzyN>1</P_PMarzyN>
+			</PMarzy>
+		</Adnotacje>
+		<RodzajFaktury>KOR</RodzajFaktury>
+		<PrzyczynaKorekty>Zwrot towaru</PrzyczynaKorekty>
+		<TypKorekty>2</TypKorekty>
+		<DaneFaKorygowanej>
+			<DataWystFaKorygowanej>2026-09-15</DataWystFaKorygowanej>
+			<NrFaKorygowanej>FV/2026/09/017</NrFaKorygowanej>
+			<NrKSeF>1</NrKSeF>
+			<NrKSeFFaKorygowanej>1111111111-20260915-0A1B2C-3D4E5F-A1</NrKSeFFaKorygowanej>
+		</DaneFaKorygowanej>
+		<FaWiersz>
+			<NrWierszaFa>1</NrWierszaFa>
+			<P_6A>2026-09-12</P_6A>
+			<P_7>Koc polarowy</P_7>
+			<P_8A>szt.</P_8A>
+			<P_8B>3</P_8B>
+			<P_9A>90</P_9A>
+			<P_11>270</P_11>
+			<P_12>23</P_12>
+			<StanPrzed>1</StanPrzed>
+		</FaWiersz>
+		<FaWiersz>
+			<NrWierszaFa>1</NrWierszaFa>
+			<P_6A>2026-09-12</P_6A>
+			<P_7>Koc polarowy</P_7>
+			<P_8A>szt.</P_8A>
+			<P_8B>2</P_8B>
+			<P_9A>90</P_9A>
+			<P_11>180</P_11>
+			<P_12>23</P_12>
+		</FaWiersz>
+		<FaWiersz>
+			<NrWierszaFa>2</NrWierszaFa>
+			<P_6A>2026-09-14</P_6A>
+			<P_7>Pościel bawełniana</P_7>
+			<P_8A>kpl.</P_8A>
+			<P_8B>5</P_8B>
+			<P_9A>120</P_9A>
+			<P_11>600</P_11>
+			<P_12>23</P_12>
+			<StanPrzed>1</StanPrzed>
+		</FaWiersz>
+		<FaWiersz>
+			<NrWierszaFa>2</NrWierszaFa>
+			<P_6A>2026-09-14</P_6A>
+			<P_7>Pościel bawełniana</P_7>
+			<P_8A>kpl.</P_8A>
+			<P_8B>3</P_8B>
+			<P_9A>120</P_9A>
+			<P_11>360</P_11>
+			<P_12>23</P_12>
+		</FaWiersz>
+		<Platnosc>
+			<TerminPlatnosci>
+				<Termin>2026-10-16</Termin>
+			</TerminPlatnosci>
+			<FormaPlatnosci>6</FormaPlatnosci>
+			<RachunekBankowy>
+				<NrRB>61109010140000071219812874</NrRB>
+				<SWIFT>WBKPPLPP</SWIFT>
+				<NazwaBanku>Bank Testowy S.A.</NazwaBanku>
+			</RachunekBankowy>
+		</Platnosc>
+	</Fa>
+</Faktura>

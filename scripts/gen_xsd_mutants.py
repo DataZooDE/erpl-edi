@@ -11,6 +11,11 @@ Every mutant must be rejected by libxml2 (xmllint) and both bases accepted: the 
 that and fails otherwise, so the fixtures cannot drift from the real schemas. The variants under
 valid/ are edge cases libxml2 accepts (validate_document must report nothing for them).
 
+KSeF FA(3) (ADR 0009 decision 10): the same under ksef/, from one committed FA(3) sample (MIT,
+test/data/committed/ksef), at least one mutant per facet kind and per pattern the sample reaches, and
+the value-space edge cases libxml2 accepts under ksef/valid/. Their verdicts come from xmllint only;
+test/cpp/test_xsd_ksef.cpp and `make xsd_diff` compare ours with them.
+
     python3 scripts/gen_xsd_mutants.py
 """
 import csv
@@ -166,6 +171,175 @@ VALID = [
 ]
 
 
+# --- KSeF FA(3) ---
+KSEF = os.path.join(ROOT, "test/data/committed/ksef")  # as KSEF_ROOT / KSEF_FA3_XSD in codegen/xsd_codegen.py
+KSEF_XSD = os.path.join(KSEF, "schemy/FA/schemat_FA(3)_v1-0E.xsd")
+KSEF_CATALOG = os.path.join(KSEF, "schemy/FA/catalog.xmlcat")  # the absolute import -> bazowe/
+KSEF_BASE = os.path.join(KSEF, "fa3/cs-KSeF.Client.Tests-invoice-template-fa-3.xml")
+KSEF_OUT = os.path.join(OUT, "ksef")
+F = "/ns1:Faktura[1]"
+NAG = F + "/ns1:Naglowek[1]"
+P1 = F + "/ns1:Podmiot1[1]"
+FA = F + "/ns1:Fa[1]"
+LINE1 = FA + "/ns1:FaWiersz[1]"
+P12 = "<P_12>23</P_12>"
+
+
+def tag(name, old, new, n=1):
+    """<name>old< -> <name>new< (the n-th occurrence)."""
+    return lambda t: nth(t, "<%s>%s<" % (name, old), "<%s>%s<" % (name, new), n)
+
+
+def percent(v):
+    """A P_12_XII (tns:TProcentowy: decimal, totalDigits 9, fractionDigits 6, 0..100) on the first line."""
+    return lambda t: once(t, P12, P12 + "<P_12_XII>%s</P_12_XII>" % v)
+
+
+def prefix(v):
+    """Podmiot1/PrefiksPodatnika (tns:TKodyKrajowUE, fixed="PL")."""
+    return lambda t: once(t, "<Podmiot1>", "<Podmiot1><PrefiksPodatnika>%s</PrefiksPodatnika>" % v)
+
+
+DWF = "DataWytworzeniaFa"  # TDataCzas restricted to 2025-09-01T00:00:00Z .. 2050-01-01T23:59:59Z
+# (file name, mutation, rule, location): rejected by libxml2; rule and location are ours (first finding)
+KSEF_MUTANTS = [
+    # pattern (etd:TNrNIP, tns:TKwotowy, etd:TNrKRS, etd:TAdresEmail, etd:TData), \d is ASCII in both
+    ("ksef_nip_pattern.xml", tag("NIP", "1111111111", "0111111111"), "xsd.pattern",
+     P1 + "/ns1:DaneIdentyfikacyjne[1]/ns1:NIP[1]"),
+    ("ksef_nip_arabic_digits.xml", tag("NIP", "1111111111", "\u0661" * 10), "xsd.pattern",
+     P1 + "/ns1:DaneIdentyfikacyjne[1]/ns1:NIP[1]"),
+    ("ksef_nip_leading_space.xml", tag("NIP", "1111111111", " 1111111111"), "xsd.pattern",
+     P1 + "/ns1:DaneIdentyfikacyjne[1]/ns1:NIP[1]"),
+    ("ksef_amount_leading_zero.xml", tag("P_13_1", "43.60", "043.60"), "xsd.pattern", FA + "/ns1:P_13_1[1]"),
+    ("ksef_amount_three_decimals.xml", tag("P_13_1", "43.60", "43.601"), "xsd.pattern", FA + "/ns1:P_13_1[1]"),
+    ("ksef_krs_letter.xml", tag("KRS", "0000099999", "000009999X"), "xsd.pattern",
+     F + "/ns1:Stopka[1]/ns1:Rejestry[1]/ns1:KRS[1]"),
+    ("ksef_email_no_at.xml", tag("Email", "jan@kowalski.pl", "jan.kowalski.pl"), "xsd.pattern",
+     F + "/ns1:Podmiot2[1]/ns1:DaneKontaktowe[1]/ns1:Email[1]"),
+    ("ksef_date_timezone.xml", tag("P_1", "2025-12-08", "2025-12-08Z"), "xsd.pattern", FA + "/ns1:P_1[1]"),
+    # union (etd:TNrREGON: 9 or 14 digits)
+    ("ksef_regon_ten_digits.xml", tag("REGON", "999999999", "9999999999"), "xsd.union",
+     F + "/ns1:Stopka[1]/ns1:Rejestry[1]/ns1:REGON[1]"),
+    ("ksef_regon_space.xml", tag("REGON", "999999999", " 999999999"), "xsd.union",
+     F + "/ns1:Stopka[1]/ns1:Rejestry[1]/ns1:REGON[1]"),
+    # minInclusive / maxInclusive on dates (tns:TDataT 2006-01-01..2050-01-01 over etd:TData 1900..2050-12-31)
+    ("ksef_date_before_min.xml", tag("P_1", "2025-12-08", "2005-12-31"), "xsd.range", FA + "/ns1:P_1[1]"),
+    ("ksef_date_after_max.xml", tag("P_1", "2025-12-08", "2050-01-02"), "xsd.range", FA + "/ns1:P_1[1]"),
+    # ... on dateTime, with and without timezone (libxml2: equal as written but one has a timezone = fails)
+    ("ksef_datetime_before_min.xml", tag(DWF, "2025-09-01T00:00:00Z", "2025-08-31T23:59:59Z"), "xsd.range",
+     NAG + "/ns1:DataWytworzeniaFa[1]"),
+    ("ksef_datetime_offset_before_min.xml", tag(DWF, "2025-09-01T00:00:00Z", "2025-09-01T00:30:00+01:00"),
+     "xsd.range", NAG + "/ns1:DataWytworzeniaFa[1]"),
+    ("ksef_datetime_no_tz_at_min.xml", tag(DWF, "2025-09-01T00:00:00Z", "2025-09-01T00:00:00"), "xsd.range",
+     NAG + "/ns1:DataWytworzeniaFa[1]"),
+    ("ksef_datetime_fraction_after_max.xml", tag(DWF, "2025-09-01T00:00:00Z", "2050-01-01T23:59:59.5Z"),
+     "xsd.range", NAG + "/ns1:DataWytworzeniaFa[1]"),
+    ("ksef_datetime_no_tz_after_max.xml", tag(DWF, "2025-09-01T00:00:00Z", "2050-01-02T09:59:59"), "xsd.range",
+     NAG + "/ns1:DataWytworzeniaFa[1]"),
+    # minInclusive / maxInclusive / minExclusive on numbers
+    ("ksef_percent_over_max.xml", percent("100.000001"), "xsd.range", LINE1 + "/ns1:P_12_XII[1]"),
+    ("ksef_percent_negative.xml", percent("-1"), "xsd.range", LINE1 + "/ns1:P_12_XII[1]"),
+    ("ksef_line_number_zero.xml", tag("NrWierszaFa", "1", "0"), "xsd.range", LINE1 + "/ns1:NrWierszaFa[1]"),
+    ("ksef_line_number_minus_zero.xml", tag("NrWierszaFa", "1", "-0"), "xsd.range", LINE1 + "/ns1:NrWierszaFa[1]"),
+    # totalDigits / fractionDigits
+    ("ksef_percent_fraction_digits.xml", percent("50.1234567"), "xsd.digits", LINE1 + "/ns1:P_12_XII[1]"),
+    ("ksef_line_number_total_digits.xml", tag("NrWierszaFa", "1", "100000000000000"), "xsd.digits",
+     LINE1 + "/ns1:NrWierszaFa[1]"),
+    # built-ins: byte range, integer, decimal
+    ("ksef_byte_over_range.xml", tag("WariantFormularza", "3", "128"), "xsd.datatype",
+     NAG + "/ns1:WariantFormularza[1]"),
+    ("ksef_integer_with_fraction.xml", tag("NrWierszaFa", "1", "1.0"), "xsd.datatype",
+     LINE1 + "/ns1:NrWierszaFa[1]"),
+    ("ksef_decimal_exponent.xml", percent("1e1"), "xsd.datatype", LINE1 + "/ns1:P_12_XII[1]"),
+    # enumeration (byte values, normalizedString without collapse)
+    ("ksef_byte_enumeration.xml", tag("P_16", "2", "3"), "xsd.enumeration", FA + "/ns1:Adnotacje[1]/ns1:P_16[1]"),
+    ("ksef_currency_spaces.xml", tag("KodWaluty", "PLN", " PLN "), "xsd.enumeration", FA + "/ns1:KodWaluty[1]"),
+    ("ksef_country_unknown.xml", tag("KodKraju", "PL", "XX"), "xsd.enumeration",
+     P1 + "/ns1:Adres[1]/ns1:KodKraju[1]"),
+    # whiteSpace collapse before length
+    ("ksef_place_only_spaces.xml", tag("P_1M", "Warszawa", "  "), "xsd.length", FA + "/ns1:P_1M[1]"),
+    ("ksef_phone_too_long.xml", tag("Telefon", "667444555", "12345678901234567"), "xsd.length",
+     P1 + "/ns1:DaneKontaktowe[1]/ns1:Telefon[1]"),
+    # fixed values
+    ("ksef_fixed_attribute.xml", lambda t: once(t, 'kodSystemowy="FA (3)"', 'kodSystemowy="FA (2)"'), "xsd.fixed",
+     NAG + "/ns1:KodFormularza[1]/@kodSystemowy"),
+    ("ksef_fixed_element.xml", prefix("DE"), "xsd.fixed", P1 + "/ns1:PrefiksPodatnika[1]"),
+    # structure: an unknown element
+    ("ksef_unknown_element.xml", lambda t: once(t, "<Naglowek>", "<Naglowek><Foo/>"), "xsd.unexpected_element",
+     NAG + "/ns1:Foo[1]"),
+]
+
+# (file name, change): accepted by libxml2; written to ksef/valid/
+KSEF_VALID = [
+    ("ksef_regon_fourteen_digits.xml", tag("REGON", "999999999", "99999999999999")),
+    ("ksef_email_collapsed.xml", tag("Email", "jan@kowalski.pl", "  jan@kowalski.pl  ")),
+    ("ksef_email_non_ascii.xml", tag("Email", "jan@kowalski.pl", "\u017c@\u017a")),
+    ("ksef_amount_negative.xml", tag("P_13_1", "43.60", "-43.60")),
+    ("ksef_amount_spaces.xml", tag("P_13_1", "43.60", " 43.60 ")),
+    ("ksef_date_at_min.xml", tag("P_1", "2025-12-08", "2006-01-01")),
+    ("ksef_date_at_max.xml", tag("P_1", "2025-12-08", "2050-01-01")),
+    ("ksef_datetime_offset_at_min.xml", tag(DWF, "2025-09-01T00:00:00Z", "2025-09-01T01:00:00+01:00")),
+    ("ksef_datetime_no_tz_after_min.xml", tag(DWF, "2025-09-01T00:00:00Z", "2025-09-01T13:59:59")),
+    ("ksef_datetime_no_tz_before_max.xml", tag(DWF, "2025-09-01T00:00:00Z", "2050-01-01T20:00:00")),
+    ("ksef_datetime_offset_at_max.xml", tag(DWF, "2025-09-01T00:00:00Z", "2050-01-02T00:00:00+01:00")),
+    ("ksef_datetime_24h.xml", tag(DWF, "2025-09-01T00:00:00Z", "2049-12-31T24:00:00Z")),
+    ("ksef_byte_leading_zero.xml", tag("WariantFormularza", "3", "03")),
+    ("ksef_byte_plus_spaces.xml", tag("WariantFormularza", "3", " +3 ")),
+    ("ksef_enumeration_value_space.xml", tag("P_16", "2", "02")),
+    ("ksef_integer_enumeration_plus.xml", tag("FormaPlatnosci", "6", "+06")),
+    ("ksef_total_digits_leading_zeros.xml", tag("NrWierszaFa", "1", "00000000000000001")),
+    ("ksef_total_digits_at_max.xml", tag("NrWierszaFa", "1", "99999999999999")),
+    ("ksef_percent_trailing_zero.xml", percent("50.1234560")),
+    ("ksef_percent_leading_zeros.xml", percent("0100.00000")),
+    ("ksef_percent_minus_zero.xml", percent("-0.0")),
+    ("ksef_percent_no_integer_part.xml", percent(".5")),
+    ("ksef_percent_no_fraction.xml", percent("5.")),
+    ("ksef_fixed_element_empty.xml", prefix("")),
+    ("ksef_fixed_element_value.xml", prefix("PL")),
+    ("ksef_phone_collapsed_length.xml", tag("Telefon", "667444555", "  1234567890123456  ")),
+    ("ksef_token_enumeration_spaces.xml", tag("RodzajFaktury", "VAT", " VAT ")),
+]
+
+
+def ksef_xmllint_ok(path):
+    r = subprocess.run(["xmllint", "--noout", "--nonet", "--schema", KSEF_XSD, path], capture_output=True, text=True,
+                       env=dict(os.environ, XML_CATALOG_FILES=KSEF_CATALOG))
+    errs = [line for line in r.stderr.splitlines() if "error" in line] or [""]
+    if "failed to compile" in r.stderr or "Failed to locate" in r.stderr:
+        raise SystemExit(f"gen_xsd_mutants: the FA(3) schema does not load: {errs[0]}")
+    return r.returncode == 0, errs[0]
+
+
+def ksef():
+    ok, err = ksef_xmllint_ok(KSEF_BASE)
+    if not ok:
+        raise SystemExit(f"gen_xsd_mutants: FA(3) base is not valid: {err}")
+    with open(KSEF_BASE, encoding="utf-8") as f:
+        text = f.read()
+    os.makedirs(os.path.join(KSEF_OUT, "valid"), exist_ok=True)
+    rows = []
+    for name, fn, rule, location in KSEF_MUTANTS:
+        path = os.path.join(KSEF_OUT, name)
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(fn(text))
+        ok, err = ksef_xmllint_ok(path)
+        if ok:
+            raise SystemExit(f"gen_xsd_mutants: xmllint accepts the FA(3) mutant {name}")
+        rows.append((name, "ksef-fa3", rule, location, err.split(": ", 1)[-1][:160]))
+    for name, fn in KSEF_VALID:
+        path = os.path.join(KSEF_OUT, "valid", name)
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(fn(text))
+        ok, err = ksef_xmllint_ok(path)
+        if not ok:
+            raise SystemExit(f"gen_xsd_mutants: xmllint rejects the FA(3) valid variant {name}: {err}")
+    with open(os.path.join(KSEF_OUT, "expected.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(["file", "schema", "rule", "location", "xmllint_first_error"])
+        w.writerows(rows)
+    return len(rows)
+
+
 def xmllint_ok(path, schema):
     r = subprocess.run(["xmllint", "--noout", "--nonet", "--schema", os.path.join(XSD, SCHEMA_FILES[schema]), path],
                        capture_output=True, text=True)
@@ -205,6 +379,8 @@ def main():
         w.writerow(["file", "schema", "rule", "location", "xmllint_first_error"])
         w.writerows(rows)
     print(f"gen_xsd_mutants: {len(rows)} mutants rejected and {len(VALID)} valid variants accepted by xmllint")
+    n = ksef()
+    print(f"gen_xsd_mutants: FA(3): {n} mutants rejected and {len(KSEF_VALID)} valid variants accepted by xmllint")
 
 
 if __name__ == "__main__":

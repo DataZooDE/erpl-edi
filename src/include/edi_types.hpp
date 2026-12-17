@@ -17,6 +17,9 @@ string EdiItemTypeSql();
 string EdiPriceTypeSql();
 string EdiTotalsTypeSql();
 string EdiEnvelopeTypeSql();
+string EdiKsefTypeSql();
+string EdiInvoiceOtherPartyTypeSql();
+string EdiKsefLineTypeSql();
 string EdiInvoiceTypeSql();
 
 //! One row of erpl_edi_model(): what a path of edi_invoice means.
