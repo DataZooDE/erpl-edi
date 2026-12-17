@@ -342,9 +342,9 @@ Codes in this section are the default mapping rows' targets; the body names the 
 | IDoc | Model | BT | F | Rule |
 |---|---|---|---|---|
 | EDI_DC40 MESTYP, IDOCTYP, DOCREL, CIMTYP | `status`, `syntax`, `version`, `profile` | — | — | INVOIC / INVOIC02, else `not_an_invoice` |
-| EDI_DC40 DOCNUM, SNDPRT/SNDPRN, RCVPRT/RCVPRN, CREDAT+CRETIM, TEST | `envelope.*` | — | yes | decision 9 |
+| EDI_DC40 DOCNUM, SNDPRT/SNDPRN, RCVPRT/RCVPRN, CREDAT+CRETIM, TEST | `envelope.*` | — | no | decision 9; the forward's control record comes from `control :=`, not from `envelope` |
 | E1EDK02 009 BELNR, else E1EDK01 BELNR | `number` | BT-1 | yes | both present and different: `map.repeated` |
-| E1EDK03 012 DATUM, else 026, else E1EDK02 009 DATUM | `issue_date` | BT-2 | yes (012) | |
+| E1EDK03 012 DATUM, else 026, else E1EDK02 009 DATUM | `issue_date` | BT-2 | yes (012, E1EDK02 009) | |
 | E1EDK01 BSART | `type_code` | BT-3 | yes | `document_type` inverse: INVO → 380, CRME → 381; else `mapping.missing` |
 | E1EDK01 CURCY | `currency` | BT-5 | yes | identity |
 | E1EDK01 HWAER, WKURS; E1EDK23 | — | (BT-6) | no | info |
@@ -375,8 +375,8 @@ Codes in this section are the default mapping rows' targets; the body names the 
 
 | E1EDKA1 field | Party field | BT seller / buyer / deliver-to | F |
 |---|---|---|---|
-| PARTN | `vendor` / `buyer_partner` inverse, else `ids[{NULL, PARTN}]` | BT-29/30/31 / BT-46/47/48 | yes |
-| LIFNR | `ids[{NULL, LIFNR}]`, after the PARTN | BT-29 | no |
+| PARTN | `vendor` / `buyer_partner` inverse, else `ids[{NULL, PARTN}]`; the WE's: `ids[{NULL, PARTN}]` | BT-29/30/31 / BT-46/47/48 / BT-71 | yes |
+| LIFNR | `ids[{NULL, LIFNR}]`, after the PARTN | BT-29 / BT-46 / BT-71 | no |
 | ILNNR | `ids[{'0088', ILNNR}]`, last | BT-29 / BT-46 / BT-71 | no |
 | NAME1 | `name` | BT-27 / BT-44 / BT-70 | yes |
 | STRAS, STRS2 | `address.lines[1]`, `[2]` | BT-35, -36 / BT-50, -51 / BT-75, -76 | STRAS |
@@ -402,6 +402,7 @@ Codes in this section are the default mapping rows' targets; the body names the 
 | E1EDP05 | — | (BG-27/28) | no | info; `condition` rows can map it |
 | E1EDP19 002 IDTNR, KTEXT | `item.seller_item_id`, `item.name` | BT-155, BT-153 | yes | name: 002's KTEXT, else any E1EDP19 KTEXT, else the first E1EDPT2 line, else `map.missing` |
 | E1EDP19 001 IDTNR | `item.buyer_item_id` | BT-156 | yes | |
+| E1EDP19 001 KTEXT, E1EDP19 003 KTEXT, E1EDPT2 TDLINE | `item.name` | BT-153 | no | the fallbacks of the E1EDP19 002 row |
 | E1EDP19 003 IDTNR | `item.standard_id {'0160', IDTNR}` | BT-157 | yes (GTIN only) | |
 | E1EDP26 001, 002, 004, 010–014, other E1EDP19, MATNR, weights, WERKS, PSTYV | — | — | no | info |
 

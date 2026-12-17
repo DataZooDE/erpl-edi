@@ -50,6 +50,15 @@ the version you have.
   ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#sap-billing-to-xrechnung)); `make oracle` has the KoSIT validator
   check the file. What an IDoc → invoice → IDoc round trip keeps, and the six things it does not, are listed
   ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#what-a-round-trip-keeps)).
+- **Example 14** ([examples/14_sap_billing_to_xrechnung.sql](examples/14_sap_billing_to_xrechnung.sql)): a file port's
+  billing IDocs into XRechnung files, with master data, `check_invoice`, and only complete invoices written; the US
+  excerpt next to the German invoice is held back. `make examples` runs it against an erpl_idoc with R1/R2 and reports
+  `SKIP-IDOC-R1` without one, as `make check_docs` does for the guides.
+- **Not supported: ORDERS05, ORDRSP and DESADV IDocs.** They wait for a committed definition and a sample SAP produced
+  ([ADR 0011](docs/adr/0011-idoc-to-classes.md), decision 12); the README says so.
+- **`make check_docs` compares ADR 0011's INVOIC02 mapping tables with `invoic02_field_contract()`**
+  (`scripts/check_invoic02_contract.py`): target, BT and direction of every field, and every contract row named by
+  the tables, so the decision record and the code cannot drift apart.
 
 ## v2026.12.17
 

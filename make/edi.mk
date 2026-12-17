@@ -107,8 +107,9 @@ xsd_diff:
 	uv run --script scripts/xsd_diff.py
 
 .PHONY: check_docs examples validate_plugin gate
+# the doc snippets, and ADR 0011's INVOIC02 mapping tables against invoic02_field_contract() (decision 4); both run
 check_docs:
-	python3 scripts/check_doc_snippets.py
+	@rc=0; python3 scripts/check_doc_snippets.py || rc=1; python3 scripts/check_invoic02_contract.py || rc=1; exit $$rc
 
 examples:
 	scripts/run_examples.sh

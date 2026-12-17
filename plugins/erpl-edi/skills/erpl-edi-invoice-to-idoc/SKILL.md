@@ -129,6 +129,14 @@ SELECT w.severity, w.rule, w.location FROM billed, unnest(warnings) AS t(w) ORDE
   IDoc type is `not_an_invoice`. Every rule: guide 03, "IDocs read back".
 - `invoic02_to_invoice needs erpl_idoc >= v2026.12.18 (loaded: …)`: `FORCE INSTALL erpl_idoc FROM community;` and
   restart DuckDB.
+- Only INVOIC02. ORDERS05, ORDRSP and DESADV IDocs are not supported (no committed definition and SAP-produced
+  sample yet, ADR 0011): say so, do not map them by hand into `read_order` columns.
+
+SAP billing to XRechnung: `check_invoice(i, 'xrechnung')` names what an IDoc lacks (BT-10 Leitweg-ID, BT-34/BT-49
+electronic addresses, BT-41/BT-43 seller contact; BT-81 without a `payment_means` row). Ask the user for the master
+data table that holds them (by customer number: the RE's PARTN, `list_filter(buyer.ids, lambda x: x.scheme IS NULL)[1].id`),
+add them with `struct_update` in SQL, set `envelope` and the lines' `despatch_advice_reference` to NULL (XRechnung
+cannot hold them), and write only rows with `status = 'ok'` and an empty `check_invoice`. Never invent a Leitweg-ID.
 
 ## The mapping table
 
@@ -191,5 +199,6 @@ and `invoice.no_lines` need a person; `invoice.unreadable` is the file; `encode.
 | `control has fields EDI_DC40 does not have` (upper or lower case both work) | a typo in `control`, or `idoctyp`/`arckey` (set by the macro) | use `sap_idoc_read_control`'s column names |
 | `sap_idoc_validate` rows | the dictionary or tree does not match the target system | read both from the system with erpl_idoc |
 
-Runnable examples: examples/04_invoic02_mapping.sql (the mapping table, rejections, fields; no erpl_idoc needed) and
-examples/13_invoices_to_idoc_file.sql (records, validation and the IDoc file with erpl_idoc).
+Runnable examples: examples/04_invoic02_mapping.sql (the mapping table, rejections, fields; no erpl_idoc needed),
+examples/13_invoices_to_idoc_file.sql (records, validation and the IDoc file with erpl_idoc) and
+examples/14_sap_billing_to_xrechnung.sql (SAP's billing IDocs into checked XRechnung files).

@@ -23,3 +23,4 @@ duckdb -unsigned -cmd "LOAD erpl_edi" < examples/01_ap_inbox.sql
 | [11_order_to_asn.sql](11_order_to_asn.sql) | follow one purchase order through its confirmation and despatch advice, with the open quantity per line | [08](../docs/guides/08-orders-and-despatch.md) |
 | [12_ksef_login.sql](12_ksef_login.sql) | sign the KSeF login request, verify it, and see what a changed request gives | [09](../docs/guides/09-ksef.md#6-the-ksef-login-xades) |
 | [13_invoices_to_idoc_file.sql](13_invoices_to_idoc_file.sql) | write an INVOIC02 IDoc file from invoices with erpl_idoc, and read it back | [04](../docs/guides/04-invoices-to-sap-idocs.md#4-records-validation-and-the-file) |
+| [14_sap_billing_to_xrechnung.sql](14_sap_billing_to_xrechnung.sql) | turn SAP's INVOIC02 billing IDocs into XRechnung files, completed from master data and checked | [04](../docs/guides/04-invoices-to-sap-idocs.md#sap-billing-to-xrechnung) |
