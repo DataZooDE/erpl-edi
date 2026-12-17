@@ -222,10 +222,33 @@ TaxForCheck StatedOrSummedTax(const Invoice &v);
 //! Where CheckTotals sends a finding: the message, the rule (map.totals, warning; map.totals_unchecked, info).
 using TotalsReport = std::function<void(const std::string &message, const char *rule, Severity severity)>;
 
+//! The outcome of one totals relationship, for callers that weigh the operands (the LLM confidence).
+enum class Relation { NotChecked, Holds, Fails };
+
+struct TotalsOutcome {
+	Relation lines = Relation::NotChecked;    // (1)
+	Relation with_tax = Relation::NotChecked; // (2)
+	Relation payable = Relation::NotChecked;  // (3)
+	//! (3) compared against the computed total with tax, because none is stated: (2)'s operands are its operands.
+	bool with_tax_computed = false;
+};
+
 //! The stated totals against the lines and against each other. Three relationships, each checked on its own when its
 //! operands are known: (1) the lines = the line total; (2) line total - allowances + charges + VAT + other taxes = the
 //! total with tax; (3) total with tax - prepaid + rounding = the amount due. Stated values are never corrected. A check
-//! that cannot be made says why (info map.totals_unchecked), so no warning means checked and fine.
-void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &report);
+//! that cannot be made says why (info map.totals_unchecked), so no warning means checked and fine. `outcome`, if
+//! given, receives which relationships held and which failed (the findings are the same either way).
+void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &report,
+                 TotalsOutcome *outcome = nullptr);
+
+//! Where CheckVatRows sends a finding: the 0-based row, the message, the rule, the severity.
+using VatRowReport =
+    std::function<void(size_t row, const std::string &message, const char *rule, Severity severity)>;
+
+//! (4) Per VAT breakdown row (ADR 0010 decision 10): tax = taxable x rate / 100, rounded half away from zero to 2
+//! places, within +-0.01; a larger difference is map.totals (warning). A row with some but not all of taxable, rate
+//! and tax as amounts is map.totals_unchecked (info); a row with none of them is skipped. `outcome`, if given, gets
+//! one entry per row. Only the LLM path runs it: EDI and XML results do not change (opt-in, see llm::CheckTotals).
+void CheckVatRows(const Invoice &v, const VatRowReport &report, std::vector<Relation> *outcome = nullptr);
 
 } // namespace edi

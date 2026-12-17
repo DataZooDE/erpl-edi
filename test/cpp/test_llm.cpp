@@ -5,6 +5,7 @@
 #include "edi_core.hpp"
 #include "edi_document.hpp"
 #include "edi_llm.hpp"
+#include "edi_llm_confidence.hpp"
 
 #include <atomic>
 #include <cstdlib>
@@ -884,13 +885,31 @@ bool OnlyEdiError(const std::string &bytes, std::string &why) {
 		why = std::string("ParseGeminiResponse: ") + e.what();
 		return false;
 	}
+	Extraction x;
+	bool parsed = false;
 	try {
 		ParseContext b(l);
-		ParseInvoiceJson(ByteView(bytes), b);
+		x = ParseInvoiceJson(ByteView(bytes), b);
+		parsed = true;
 	} catch (const EdiError &) {
 	} catch (const std::exception &e) {
 		why = std::string("ParseInvoiceJson: ") + e.what();
 		return false;
+	}
+	// the confidence step never throws, also with the hostile bytes themselves as the page text
+	if (parsed) {
+		try {
+			for (auto &pages : {std::vector<std::string> {}, std::vector<std::string> {bytes}}) {
+				auto c = Assess(x, pages);
+				if (c.fields.size() != x.raw.size() || c.document < 0 || c.document > 1) {
+					why = "Assess: keys or range";
+					return false;
+				}
+			}
+		} catch (const std::exception &e) {
+			why = std::string("Assess: ") + e.what();
+			return false;
+		}
 	}
 	return true;
 }

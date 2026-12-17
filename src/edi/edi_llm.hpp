@@ -156,8 +156,9 @@ Extraction ParseInvoiceJson(ByteView text, ParseContext &ctx);
 //! llm.schema. Parts marked "thought" are skipped; the text parts of the first candidate are joined.
 Extraction ParseGeminiResponse(ByteView body, ParseContext &ctx);
 
-//! The totals checker of edi_map_common on an LLM invoice: findings as Diagnostics (kind Mapping, location
-//! "totals"). ParseInvoiceJson calls it; exposed for the confidence step.
+//! The totals checker of edi_map_common on an LLM invoice: findings as Diagnostics (kind Mapping), location "totals"
+//! for the three document relationships, then the per-row VAT relation of CheckVatRows (LLM path only), location
+//! "vat_breakdown[N]" (1-based). ParseInvoiceJson calls it; exposed for the confidence step.
 void CheckTotals(const Invoice &invoice, std::vector<Diagnostic> &out);
 
 } // namespace llm

@@ -1210,6 +1210,16 @@ void CheckTotals(const Invoice &invoice, std::vector<Diagnostic> &out) {
 		                   d.message = message;
 		                   out.push_back(std::move(d));
 	                   });
+	// (4), the per-row VAT relation: LLM rows only, so EDI and XML findings stay as they are
+	CheckVatRows(invoice, [&](size_t row, const std::string &message, const char *rule, Severity severity) {
+		Diagnostic d;
+		d.kind = DiagKind::Mapping;
+		d.severity = severity;
+		d.rule = rule;
+		d.location = "vat_breakdown[" + std::to_string(row + 1) + "]";
+		d.message = message;
+		out.push_back(std::move(d));
+	});
 }
 
 Extraction ParseInvoiceJson(ByteView text, ParseContext &ctx) {

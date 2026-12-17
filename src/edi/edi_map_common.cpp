@@ -505,7 +505,10 @@ TaxForCheck StatedOrSummedTax(const Invoice &v) {
 	return t;
 }
 
-void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &report) {
+void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &report, TotalsOutcome *outcome) {
+	TotalsOutcome ignored;
+	auto &out = outcome ? *outcome : ignored;
+	out = TotalsOutcome();
 	auto mismatch = [&](const std::string &what) {
 		report(what + "; both are kept as written", "map.totals", Severity::Warning);
 	};
@@ -531,7 +534,10 @@ void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &r
 	}
 	if (line_net.Invalid()) {
 		unchecked(not_amount(line_net, "line total", "it is"));
-	} else if (have_sum && line_net.ok && sum != line_net.value) {
+	} else if (have_sum && line_net.ok && sum == line_net.value) {
+		out.lines = Relation::Holds;
+	} else if (have_sum && line_net.ok) {
+		out.lines = Relation::Fails;
 		mismatch("the lines add up to " + sum.ToString(2) + ", the invoice states a line total of " +
 		         line_net.value.ToString(2));
 	}
@@ -570,7 +576,11 @@ void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &r
 		} else if (!inclusive_s.ok) {
 			inclusive = expected;
 			have_inclusive = true;
-		} else if (inclusive != expected) {
+			out.with_tax_computed = true;
+		} else if (inclusive == expected) {
+			out.with_tax = Relation::Holds;
+		} else {
+			out.with_tax = Relation::Fails;
 			mismatch("the line total " + base.ToString(2) + " with allowances, charges and tax gives " +
 			         expected.ToString(2) + ", the invoice states " + inclusive.ToString(2) + " as total with tax");
 		}
@@ -587,10 +597,49 @@ void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &r
 		}
 	}
 	Decimal expected = inclusive - prepaid.value + rounding.value;
+	out.payable = payable.value == expected ? Relation::Holds : Relation::Fails;
 	if (payable.value != expected) {
 		mismatch(std::string(inclusive_s.ok ? "the total with tax " : "the lines with allowances, charges and tax, ") +
 		         inclusive.ToString(2) + ", less prepaid and plus rounding give " + expected.ToString(2) +
 		         " to pay, the invoice states " + payable.value.ToString(2));
+	}
+}
+
+void CheckVatRows(const Invoice &v, const VatRowReport &report, std::vector<Relation> *outcome) {
+	if (outcome) {
+		outcome->assign(v.vat_breakdown.size(), Relation::NotChecked);
+	}
+	static Decimal hundred(100), tolerance = [] {
+		Decimal d;
+		Decimal::Parse("0.01", d);
+		return d;
+	}();
+	for (size_t i = 0; i < v.vat_breakdown.size(); i++) {
+		auto &row = v.vat_breakdown[i];
+		if (row.taxable.empty() && row.rate.empty() && row.tax.empty()) {
+			continue;
+		}
+		const std::string name = "VAT row " + std::to_string(i + 1);
+		Decimal taxable, rate, tax;
+		const char *missing = !ParseAmount(row.taxable, taxable) ? "taxable amount"
+		                      : !ParseAmount(row.rate, rate)     ? "rate"
+		                      : !ParseAmount(row.tax, tax)       ? "tax amount"
+		                                                         : nullptr;
+		if (missing) {
+			report(i, name + " has no " + missing + ", so its tax is not checked", "map.totals_unchecked", Severity::Info);
+			continue;
+		}
+		Decimal expected = Decimal::Divide(taxable * rate, hundred, 2);
+		bool holds = !(tolerance < (tax - expected).Abs());
+		if (outcome) {
+			(*outcome)[i] = holds ? Relation::Holds : Relation::Fails;
+		}
+		if (!holds) {
+			report(i,
+			       name + ": " + taxable.ToString(2) + " at " + rate.ToString() + " % gives " + expected.ToString(2) +
+			           " tax, the invoice states " + tax.ToString(2) + "; both are kept as written",
+			       "map.totals", Severity::Warning);
+		}
 	}
 }
 
