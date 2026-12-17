@@ -60,6 +60,8 @@ ak = {
 for name, (fmt, syn, prof, cls) in ak.items():
     add(C / "akretion" / "xml" / name, fmt, syn, "xml", prof, cls)
 add(C / "akretion" / "pdf" / "invoice_EN16931.pdf", "zugferd", "cii", "pdf", "EN16931")
+# The same PDF with its factur-x.xml removed (test/data/committed/llm/README.md): a PDF with no e-invoice.
+add(C / "llm" / "invoice_EN16931-stripped.pdf", "none", "", "pdf", "", "")
 
 # KSeF client templates: the clients are KSeF's own (CIRFMF), the file names say FA(3) ("fa-3", "v3"). FA(3) has no
 # profile (its version, FA(3), is not a column here), so the profile is empty (NULL).

@@ -44,8 +44,8 @@ What the code offers:
 ## The surface
 
 ```sql
-CREATE TEMPORARY SECRET gem (TYPE llm, PROVIDER gemini, API_KEY '…');            -- model: the release's Gemini Flash
-CREATE TEMPORARY SECRET gpt (TYPE llm, PROVIDER openai, API_KEY '…', MODEL 'gpt-…');
+CREATE TEMPORARY SECRET gem (TYPE datazoo_ai, SERVICE 'gemini', API_KEY '…');     -- model: the release's Gemini Flash
+CREATE TEMPORARY SECRET gpt (TYPE datazoo_ai, SERVICE 'openai', API_KEY '…');     -- llm_model := 'gpt-…' per query
 
 SELECT filename, status, number, issue_date, seller.vat_id, totals.payable,
        extraction.provider, extraction.model, extraction.confidence,
@@ -59,7 +59,8 @@ WHERE status = 'extracted' AND w.severity <> 'info';
 ```
 
 Arguments (only `read_invoice` and `read_document`; every other reader rejects them with `[read.option]`):
-`llm` (`'off'` default, `'fallback'`), `llm_secret`, `llm_input` (`'pdf'` default, `'images'`), `llm_concurrency`
+`llm` (`'off'` default, `'fallback'`), `llm_secret`, `llm_model` (default: the release's model of the provider),
+`llm_input` (`'pdf'` default, `'images'`), `llm_concurrency`
 (default 4, at most 32), `llm_timeout` (default 300 s per file), `llm_max_pages` (default 20), `llm_min_confidence`
 (default 0.8).
 
@@ -84,9 +85,9 @@ A test checks that `WHERE status = 'ok'` over a mixed inbox returns no LLM row.
 
 ## Decisions
 
-1. **Two keys, both required.** Nothing leaves the machine unless the query says `llm := 'fallback'` *and* an `llm`
-   secret exists. No setting turns it on globally. A missing secret, two secrets without `llm_secret`, an unknown
-   provider, DuckDB-Wasm, or a reader other than the two above are bind errors, never rows. A view over
+1. **Two keys, both required.** Nothing leaves the machine unless the query says `llm := 'fallback'` *and* a `datazoo_ai`
+   secret for the service exists. No setting turns it on globally. A missing secret, two secrets without `llm_secret`, an unknown
+   service, DuckDB-Wasm, or a reader other than the two above are bind errors, never rows. A view over
    `read_invoice(…, llm := 'fallback')` enables it for its readers; guide 10 says so.
 
 2. **Only after a clean "no e-invoice".** The hook sits in `ParseFile` after `ParseDocuments`, for a PDF document with
@@ -112,22 +113,34 @@ A test checks that `WHERE status = 'ok'` over a mixed inbox returns no LLM row.
    `httpfs` installed over the network and logs requests; Rust `ureq`/`rustls` adds dependencies and moves the key
    across the FFI.
 
-5. **Secret `TYPE llm`, key bound to one origin (F10).** Secret providers `gemini` (default) and `openai`; options
-   `API_KEY`, `MODEL`, `ENDPOINT`. `anthropic` and `openai_compatible` are deferred: they are two more secret providers
-   and two more dialect emitters behind the same interfaces, no other change.
-   - The origin (scheme, host, port) for `gemini` and `openai` is a constant (`https://generativelanguage.googleapis.com`,
-     `https://api.openai.com`). `ENDPOINT` is accepted only as plain HTTP to a literal loopback IP (replay, a local
-     gateway). A canonical parser in the core rejects userinfo, fragments, control characters and anything not a
-     literal IP for plaintext; it runs at `CREATE SECRET` and again when the secret is resolved at execution.
-     Catch2 table: `localhost@evil.com`, `evil.com#@127.0.0.1`, `0.0.0.0`, `api.openai.com.evil.com`, `127.1`,
-     `[::1]`, `[::ffff:127.0.0.1]`, `HTTP://LOCALHOST`, `localhost.` with their expected verdicts.
+5. **Secret `TYPE datazoo_ai`, key bound to one origin (F10; revised 2026-12-17, PO).** `TYPE llm` clashes with the
+   community extension `duckdb-llm`, which registers that type (a second registration is an InternalException). The
+   key lives in the secret type **`datazoo_ai`**, shared by every DataZooDE extension (anofox-decide adopts it later):
+   header-only in `datazoo-ai-secret/include/datazoo_ai_secret.hpp` (DuckDB headers only, to become a shared
+   repository like posthog-telemetry). `RegisterIfAbsent` registers the type and its providers only when no other
+   extension did, in either load order.
+   - Parameters: `SERVICE` (required; `gemini`, `openai`, `anthropic`, and anofox-decide's `typesafe`, `liquid`,
+     `cloudflare`, `openrouter`, `huggingface`, `microsoft`, `systemone`; case-insensitive, stored lower-case),
+     `API_KEY`, `ACCOUNT_ID` (cloudflare), and DuckDB's standard `SCOPE`. Provider `config` (default) takes
+     `API_KEY`; provider `env` reads the service's variable (`GEMINI_API_KEY`, …) once at `CREATE`, and its errors
+     name the variable, never a value. There is no implicit environment fallback: no secret is `llm.config`.
+   - `SCOPE` binds the key to an origin: without it the secret's scope is the service's default origin
+     (`https://generativelanguage.googleapis.com`, `https://api.openai.com`); with it (replay at
+     `http://127.0.0.1:<port>`, a local gateway) only that. erpl_edi takes the endpoint from the secret's one `SCOPE`
+     entry and validates it with the core's canonical parser at every execution: the provider's own `https` origin,
+     or plain HTTP to a literal loopback IP (userinfo, fragments, control characters and host names for plaintext are
+     rejected). Catch2 table: `localhost@evil.com`, `evil.com#@127.0.0.1`, `0.0.0.0`, `api.openai.com.evil.com`,
+     `127.1`, `[::1]`, `[::ffff:127.0.0.1]`, `HTTP://LOCALHOST`, `localhost.` with their expected verdicts.
+   - Which secret: `llm_secret := 'name'`, else the only `datazoo_ai` secret for the service, else the one whose
+     `SCOPE` covers the official origin best (DuckDB's prefix match, `BaseSecret::MatchScore`, filtered by
+     `SERVICE`); a tie is `llm.config`. The model is the argument `llm_model` (default: the release's pinned
+     Gemini Flash), not a secret option, since the shared type knows no models.
    - The key goes in a header (`x-goog-api-key`, `Authorization: Bearer`), never in a URL.
-   - `API_KEY` is in `redact_keys`. The bind data holds the secret's name only; the secret is resolved per execution
-     (crew F3 of ADR 0009).
+   - `API_KEY` and `ACCOUNT_ID` are redacted. The bind data holds the secret's name only; the secret is resolved per
+     execution (crew F3 of ADR 0009).
    - No key in errors, warnings, `EXPLAIN`, recordings or telemetry. Error messages are fixed texts per HTTP status
      and per known provider error code (F14); an unknown code gets a generic text; the body is never quoted. Any
      occurrence of the key in a message is replaced by `***` as a second line of defence.
-   - `MODEL` is optional; the default is the Gemini Flash model pinned in the release.
 
 6. **What is sent (F15, F18).** `llm_input := 'pdf'`: **the whole PDF file**, inline as base64. `format = 'none'` only
    means no e-invoice attachment was chosen: other attachments, metadata, hidden text and layers go to the provider

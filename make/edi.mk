@@ -58,9 +58,11 @@ sql_tests:
 # Story checks that need a process around DuckDB: the hostile battery under ulimit -v, the remote read
 # over loopback http (INSTALL httpfs needs network once; SKIP offline unless ERPL_EDI_REQUIRE_REMOTE=1)
 # the telemetry sentinel (loopback recorder, no network), Connection.interrupt() end to end and the
-# self-test of the LLM replay server (stdlib, loopback only; ADR 0010).
+# self-test of the LLM replay server and the LLM stories against it (stdlib, loopback only; ADR 0010).
 process_tests:
 	python3 -I scripts/test_llm_replay.py
+	uv run --script scripts/test_llm.py
+	uv run --script scripts/test_datazoo_ai_secret.py
 	scripts/test_hostile_ulimit.sh
 	scripts/test_remote.sh
 	scripts/test_telemetry_optout.sh
@@ -124,6 +126,14 @@ llmtools:
 	cd rust && cargo build -p erpl-edi-llmtools --release --locked
 llmtools_check:
 	scripts/llmtools_check.sh
+
+# Real provider responses for CI replay (ADR 0010): GEMINI_API_KEY from the environment, never in CI. Sends only files
+# under test/data/committed or test/data/external (scripts/llm_record.py refuses the rest). Check the new recording
+# for credentials before committing it.
+LLM_RECORD_INPUTS ?= test/data/committed/llm/invoice_EN16931-stripped.pdf
+.PHONY: llm-record
+llm-record:
+	uv run --script scripts/llm_record.py build/release/extension/erpl_edi/erpl_edi.duckdb_extension $(LLM_RECORD_INPUTS)
 
 # The local phase gate (see CLAUDE.md). Oracles join at P1b/P2.
 gate:

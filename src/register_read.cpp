@@ -7,6 +7,7 @@
 #include "edi_files.hpp"
 #include "edi_types.hpp"
 #include "edi_classes_sql.hpp"
+#include "edi_llm_sql.hpp"
 
 #include "edi_document.hpp"
 #include "edi_xml.hpp"
@@ -36,7 +37,7 @@ namespace {
 
 //! Kinds of output column; a class reader's fields are ClassField with their child index.
 enum class Col { Filename, DocumentIndex, Status, Format, Syntax, Container, Version, Profile, Class, SpecificationId,
-	             Document, Raw, Warnings, Error, ClassField };
+	             Document, Raw, Warnings, Error, ClassField, Extraction };
 
 const char *const FORMATS[] = {"auto", "zugferd", "xrechnung", "peppol", "order-x", "ksef",
                                "cii",  "ubl",     "edifact",   "x12",    nullptr};
@@ -63,6 +64,7 @@ struct ReadBindData : public TableFunctionData {
 	bool include_raw = false;
 	vector<std::pair<Col, idx_t>> columns;
 	LogicalType class_type;
+	LlmOptions llm; // ADR 0010: read_invoice and read_document only
 };
 
 struct ReadGlobalState : public GlobalTableFunctionState {
@@ -73,6 +75,8 @@ struct ReadGlobalState : public GlobalTableFunctionState {
 	//! read_document runs the class reader's value checks (map.value, map.missing) when status or warnings is
 	//! selected, so one file has one status in both functions.
 	bool need_value_checks = false;
+	//! llm := 'fallback': the provider access of this execution (the secret resolved when the scan starts).
+	shared_ptr<const LlmSession> llm;
 	idx_t MaxThreads() const override {
 		return max_threads;
 	}
@@ -88,6 +92,8 @@ struct ReadRow {
 	string document_json, raw_json;
 	vector<edi::Diagnostic> warnings;
 	edi::Diagnostic error;
+	bool extracted = false; // the invoice came from the LLM (status 'extracted')
+	bool llm = false;       // the LLM was asked: the extraction column is filled
 };
 
 struct ReadLocalState : public LocalTableFunctionState {
@@ -131,6 +137,12 @@ unique_ptr<FunctionData> ReadBind(ClientContext &context, TableFunctionBindInput
 			bind->include_raw = BooleanValue::Get(kv.second);
 		} else if (key == "allow_empty") {
 			allow_empty = BooleanValue::Get(kv.second);
+		} else if (IsLlmOption(key)) {
+			if (cls && string(cls->info->name) != "invoice") {
+				throw BinderException("%s: %s is an argument of read_invoice and read_document only [read.option]",
+				                      bind->caller, key);
+			}
+			LlmParseOption(bind->caller, key, kv.second, bind->llm);
 		}
 	}
 	bool known = false;
@@ -143,6 +155,8 @@ unique_ptr<FunctionData> ReadBind(ClientContext &context, TableFunctionBindInput
 		throw BinderException("%s: unknown format '%s' (use one of: %s) [read.option]", bind->caller, bind->format,
 		                      list);
 	}
+	// before the files: a usage mistake of the llm arguments names itself, and nothing is listed or sent
+	LlmBindCheck(context, bind->caller, bind->format, bind->llm);
 	bind->files = ResolvePaths(context, input.inputs[0], bind->caller, allow_empty);
 
 	auto add = [&](const char *name, Col col, LogicalType type) {
@@ -176,6 +190,9 @@ unique_ptr<FunctionData> ReadBind(ClientContext &context, TableFunctionBindInput
 	}
 	add("warnings", Col::Warnings, LogicalType::LIST(DiagnosticType()));
 	add("error", Col::Error, DiagnosticType());
+	if (bind->llm.mode != "off") { // only then (ADR 0004: a new top-level column breaks stored tables)
+		add("extraction", Col::Extraction, ExtractionType());
+	}
 	return std::move(bind);
 }
 
@@ -193,6 +210,10 @@ unique_ptr<GlobalTableFunctionState> ReadInitGlobal(ClientContext &context, Tabl
 	auto &bind = input.bind_data->Cast<ReadBindData>();
 	auto state = make_uniq<ReadGlobalState>();
 	state->max_threads = MaxValue<idx_t>(1, bind.files.size());
+	if (bind.llm.Enabled()) { // the thread is the permit (ADR 0010 decision 8)
+		state->max_threads = MaxValue<idx_t>(1, MinValue<idx_t>(bind.files.size(), bind.llm.concurrency));
+		state->llm = LlmResolve(context, bind.caller, bind.llm);
+	}
 	state->column_ids = input.column_ids;
 	for (auto id : state->column_ids) {
 		if (id < bind.columns.size()) {
@@ -256,7 +277,7 @@ bool HasWarnings(const vector<edi::Diagnostic> &warnings) {
 	return false;
 }
 
-//! ok | warning | unmapped | not_a_<class> | unrecognised | error (see the README).
+//! ok | warning | extracted | unmapped | not_a_<class> | unrecognised | error (see the README).
 string Status(const ReadBindData &bind, const ReadRow &row, bool mapped) {
 	auto &d = row.detection;
 	if (d.document_class.empty()) {
@@ -267,6 +288,9 @@ string Status(const ReadBindData &bind, const ReadRow &row, bool mapped) {
 	}
 	if (!mapped) {
 		return "unmapped";
+	}
+	if (row.extracted) {
+		return "extracted"; // always, whatever the warnings (ADR 0010, F1)
 	}
 	return HasWarnings(row.warnings) ? "warning" : "ok";
 }
@@ -350,9 +374,36 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 				parsed.push_back(std::move(row));
 				continue;
 			}
+			// ADR 0010 decision 2: only a clean "PDF without an e-invoice" goes to the provider, and only with
+			// llm := 'fallback'. Read errors, encrypted or damaged PDFs and unknown files threw above.
+			bool extracted = false, asked = false;
+			if (global.llm && doc.detection.format == "none" && doc.detection.container == "pdf") {
+				auto ex = LlmExtract(context, *global.llm, bind.llm, bytes);
+				asked = true;
+				for (auto &w : ex.warnings) {
+					doc.warnings.push_back(std::move(w));
+				}
+				if (ex.document_kind == "other") { // the model says: no invoice; the row stays unrecognised
+					edi::Diagnostic d;
+					d.kind = edi::DiagKind::Llm;
+					d.severity = edi::Severity::Info;
+					d.rule = "llm.not_an_invoice";
+					d.message = "the model read the PDF as no invoice; nothing was extracted";
+					doc.warnings.push_back(std::move(d));
+				} else {
+					doc.detection.document_class = "invoice";
+					doc.invoice = std::make_shared<const edi::Invoice>(std::move(ex.invoice));
+					if (global.need_document) {
+						doc.document_json = edi::InvoiceToJson(*doc.invoice);
+					}
+					extracted = true;
+				}
+			}
 			ReadRow row;
 			row.filename = path;
 			row.document_index = index++;
+			row.extracted = extracted;
+			row.llm = asked;
 			row.detection = std::move(doc.detection);
 			row.document_json = std::move(doc.document_json);
 			row.raw_json = std::move(doc.raw_json);
@@ -530,6 +581,9 @@ void ReadFunction(ClientContext &context, TableFunctionInput &input, DataChunk &
 			case Col::Error:
 				v = row.failed ? DiagnosticValue(row.error) : Value(DiagnosticType());
 				break;
+			case Col::Extraction:
+				v = row.llm && global.llm ? ExtractionValue(*global.llm) : Value(ExtractionType());
+				break;
 			case Col::ClassField:
 				v = row.failed || row.value.IsNull() ? Value(StructType::GetChildType(bind.class_type, col.second))
 				                                     : StructValue::GetChildren(row.value)[col.second];
@@ -560,6 +614,14 @@ TableFunctionSet ReadSet(const char *name, table_function_bind_t bind, const Cla
 			kwargs.Add(Identifier("allow_empty"), LogicalType::BOOLEAN);
 			kwargs.Add(Identifier("maximum_object_size"), LogicalType::BIGINT);
 			kwargs.Add(Identifier("include_raw"), LogicalType::BOOLEAN);
+			// LLM extraction (ADR 0010): typed on every reader, so the readers other than read_invoice and
+			// read_document refuse them with [read.option] in their bind instead of an unnamed parameter error.
+			kwargs.Add(Identifier("llm"), LogicalType::VARCHAR);
+			kwargs.Add(Identifier("llm_secret"), LogicalType::VARCHAR);
+			kwargs.Add(Identifier("llm_model"), LogicalType::VARCHAR);
+			kwargs.Add(Identifier("llm_input"), LogicalType::VARCHAR);
+			kwargs.Add(Identifier("llm_concurrency"), LogicalType::BIGINT);
+			kwargs.Add(Identifier("llm_timeout"), LogicalType::DOUBLE);
 		});
 		set.AddFunction(std::move(f));
 	}

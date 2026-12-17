@@ -334,7 +334,7 @@ def main():
 
 # Every rule a user can meet is documented: a rule id written in src/ (as "family.name" or
 # [family.name]) must appear in the errors guide or, for xsd.*, in the validation guide.
-RULE_RE = re.compile(r'["\[]((?:read|detect|xml|pdf|limit|map|xsd|validate)\.[a-z_]+)["\]]'
+RULE_RE = re.compile(r'["\[]((?:read|detect|xml|pdf|limit|map|xsd|validate|llm)\.[a-z_]+)["\]]'
                      r"|'((?:invoice|mapping|encode)\.(?!pdf|xml|csv)[a-z_0-9]+)'")  # the second: rejection codes in the IDoc macros
 RULE_DOCS = ["docs/guides/03-errors.md", "docs/guides/02-validation.md"]
 

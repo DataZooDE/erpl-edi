@@ -13,13 +13,15 @@ releases, rules stay.
 | A file reads, but is no business document we know (other XML, a PDF without an e-invoice) | a row with `status = 'unrecognised'` | the same |
 | A file is a business document of another class (an order in `read_invoice`) | a row with `status = 'not_an_invoice'` (`not_a_<class>` in the other readers) | the same |
 | A file reads, but something in it is off | a row with `status = 'warning'` and the details in `warnings` | the same |
+| A PDF without an e-invoice was read by an LLM (`llm := 'fallback'`) | a row with `status = 'extracted'`, always, also without warnings: the values come from a model, not from XML | the same |
+| The LLM call failed (`llm.*` below) | the query fails: `read_invoice: <file>: <message> [llm.…]` | a row with `status = 'error'`, `error.kind = 'llm'` |
 | A structural (XSD) finding | `validate_document` returns a row per finding; it never fails on content | – |
 
 `error` and every element of `warnings` have the same shape:
 
 | Field | Content |
 |---|---|
-| `kind` | `io`, `parse`, `pdf`, `limit`, `mapping`, `edi-syntax`, `edi-structure` |
+| `kind` | `io`, `parse`, `pdf`, `limit`, `mapping`, `edi-syntax`, `edi-structure`, `llm` |
 | `severity` | `error`, `warning`, `info` (`info` is a note, not a problem; it does not make `status` a warning) |
 | `rule` | the stable id, listed below |
 | `location` | where: an XPath (`/rsm:CrossIndustryInvoice/…`), a column path (`totals.payable`, `lines[3].price.net`) or a PDF position (`pdf:obj 12`, `pdf:attachment factur-x.xml`) |
@@ -281,6 +283,37 @@ none contains key material:
 | `xades.root_not_allowed` | the secret signs KSeF login requests only (its `sign_roots`) | sign `ksef_auth_request(…)`; widen `sign_roots` only on purpose |
 | `xades.multiple_signatures`, `xades.duplicate_id` | the document is already signed, or uses the Ids the signature needs | sign the unsigned request |
 | `xades.bad_option` | an argument KSeF would refuse: a challenge that is not 36 characters, a NIP with a wrong check digit, an unknown `context_type`, both or no key sources in the secret, a `certificate :=` of `xades_verify` that is not an X.509 certificate | the message names the argument |
+
+## LLM extraction
+
+`read_invoice` and `read_document` send a PDF without an e-invoice to an LLM provider only with
+`llm := 'fallback'` and a secret of the shared type `datazoo_ai` (`CREATE TEMPORARY SECRET … (TYPE datazoo_ai,
+SERVICE 'gemini', API_KEY …)`; its `SCOPE` is the endpoint, by default the service's own origin). Such
+a row has `status = 'extracted'` (between `unmapped` and `warning` in the status order), `format = 'none'`,
+`container = 'pdf'`, NULL `syntax`, `version` and `profile`, and the `extraction` column (provider, model,
+prompt version). `WHERE status = 'ok'` never returns one. No message contains the API key or the provider's
+answer text.
+
+| Rule | Means | What to do |
+|---|---|---|
+| `llm.config` | a usage mistake, a query error at bind time, nothing is sent: `llm` other than `'off'`/`'fallback'`; no `datazoo_ai` secret for SERVICE `'gemini'`, two that cover its origin equally without `llm_secret :=`, an unknown `llm_secret`, a secret of a service that is not available yet (`openai`); a secret whose `SCOPE` is not the provider's own `https://` origin or `http://` to a literal loopback IP; `llm_model` that is not 1-64 letters, digits, `.`, `_`, `-`; `llm_input := 'images'` (not available yet); `llm_concurrency` outside 1-32; `llm_timeout` not above 0; `format :=` other than `'auto'` with `llm := 'fallback'` | the message names the argument or the secret |
+| `llm.http` | error row: the provider could not be reached (connection, TLS certificate, proxy), answered with a redirect (never followed), an unexpected status, a compressed answer, or failed (HTTP 500, 502, 503, 504) on every attempt | check the network and `http_proxy`; for a TLS failure point `SSL_CERT_FILE` at a PEM bundle; a 404 names the model |
+| `llm.auth` | error row: the provider refused the API key (HTTP 401, 403, or 400 with `API_KEY_INVALID`) | check the secret's `API_KEY` and what the key may use |
+| `llm.rate_limit` | error row: HTTP 429 on every attempt (three retries, honouring `Retry-After`), or a `Retry-After` longer than `llm_timeout` leaves | lower `llm_concurrency`, or read again later |
+| `llm.timeout` | error row: no complete answer within `llm_timeout` seconds (default 300) for the file, over all attempts | raise `llm_timeout`, or read again later |
+| `llm.refused` | error row: the provider blocked the request or stopped without a complete answer (safety, recitation) | read the invoice by hand |
+| `llm.truncated` | error row: the answer was cut off at the model's output limit (an invoice with very many lines) | read it by hand, or split the PDF |
+| `llm.schema` | error row: the answer is not the JSON the output schema asks for (not JSON, a list where a value belongs, a value longer than its column allows: never cut). As info: a key the schema does not know was dropped | read the invoice again; if it repeats, report it |
+| `llm.limit` | error row: the answer is larger than 8 MiB, or the request larger than the provider accepts (HTTP 413) | read the invoice by hand |
+| `llm.not_an_invoice` | info: the model read the PDF as no invoice; the row stays `unrecognised` with `read.not_an_invoice` | nothing |
+
+Errors of `CREATE SECRET (TYPE datazoo_ai)` name the option (`SERVICE`, `API_KEY`, `SCOPE`, `ACCOUNT_ID`) or, for
+`PROVIDER env`, the environment variable it reads; never a value.
+
+Retries: HTTP 429, 500, 502, 503, 504 and a reset connection, at most three, after 1, 2 and 4 seconds or the
+`Retry-After` the provider sends, all within `llm_timeout`. An interrupt (Ctrl-C) stops the query, never as an
+error row. A value the model returns that does not fit its column is NULL with `map.value`, as for XML; totals that
+do not add up give `map.totals`.
 
 ## `internal`
 

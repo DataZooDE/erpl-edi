@@ -58,8 +58,8 @@ def connect(port, secret=True):
     con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
     con.execute(f"LOAD '{EXT}'")
     if secret:
-        con.execute(f"CREATE TEMPORARY SECRET llm_test (TYPE llm, PROVIDER gemini, API_KEY '{DUMMY_KEY}', "
-                    f"ENDPOINT 'http://127.0.0.1:{port}')")
+        con.execute(f"CREATE TEMPORARY SECRET llm_test (TYPE datazoo_ai, SERVICE 'gemini', API_KEY '{DUMMY_KEY}', "
+                    f"SCOPE 'http://127.0.0.1:{port}')")
     return con
 
 
@@ -73,7 +73,7 @@ def main():
         try:
             row = con.execute(
                 "SELECT format, container, status, number, issue_date::VARCHAR, seller.name, buyer.name, currency, "
-                "totals.payable::VARCHAR, totals.tax_total::VARCHAR, len(lines), extraction.provider "
+                "totals.payable::VARCHAR, totals.tax::VARCHAR, len(lines), extraction.provider "
                 "FROM read_invoice(?, llm := 'fallback')", [STRIPPED]).fetchall()
             seen_text.append(repr(row))
             check("story 1: one row", len(row) == 1, row)
@@ -82,7 +82,8 @@ def main():
                 check("story 1: format none, container pdf, status extracted", r[0:3] == ("none", "pdf", "extracted"), r[0:3])
                 check("story 1: number, date, parties, currency as printed",
                       r[3:8] == ("F20260023", "2026-01-31", "LE FOURNISSEUR", "LE CLIENT", "EUR"), r[3:8])
-                check("story 1: payable 104.90, tax 4.90", (r[8], r[9]) == ("104.90", "4.90"), r[8:10])
+                # totals are DECIMAL(19,4): 104.90 reads back as '104.9000'
+                check("story 1: payable 104.90, tax 4.90", (r[8], r[9]) == ("104.9000", "4.9000"), r[8:10])
                 check("story 1: three lines", r[10] == 3, r[10])
                 check("story 1: provider gemini", r[11] == "gemini", r[11])
         except Exception as e:

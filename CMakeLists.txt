@@ -20,6 +20,7 @@ include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/duckdb/third_party
     ${CMAKE_CURRENT_SOURCE_DIR}/duckdb/third_party/httplib
     posthog-telemetry/include
+    datazoo-ai-secret/include
     rust/include
 )
 

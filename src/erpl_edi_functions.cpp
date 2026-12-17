@@ -11,6 +11,7 @@ void RegisterEdiFunctions(ExtensionLoader &loader) {
 	RegisterIdocFunctions(loader);
 	RegisterWriteFunctions(loader);
 	RegisterXadesFunctions(loader);
+	RegisterLlmSecrets(loader);
 }
 
 } // namespace duckdb
