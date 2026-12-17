@@ -4,7 +4,7 @@ What changed in each release of `erpl_edi`, newest first. Where a change needs s
 or a scheduled query, the entry says what. The release text on GitHub repeats each section. `SELECT erpl_edi_version()` shows
 the version you have.
 
-## Unreleased
+## v2026.12.17
 
 New since v2026.12.15:
 
