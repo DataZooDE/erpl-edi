@@ -57,7 +57,7 @@ edi_xades	core source file name (src/edi/edi_xades.*), XAdES (ADR 0009)
 edi_xsd	core source file name (src/edi/edi_xsd.*), the XSD checker
 invoic02_to_invoice	planned IDoc reader (docs/adr/0011, proposed), not registered yet
 invoic02_to_invoice_fields	planned IDoc reader seam (docs/adr/0011, proposed), not registered yet
-invoic02_field_map	planned field contract of both INVOIC02 directions (docs/adr/0011, proposed), not registered yet
+invoic02_field_contract	planned field contract of both INVOIC02 directions (docs/adr/0011, proposed), not registered yet
 invoic02_fields_to_records	planned F24 step fields -> records (docs/adr/0011, proposed), not registered yet
 invoic02_read	planned sqllogictest file name (test/sql/invoic02_read.test, docs/adr/0011)
 invoic02_read_blueseer	planned golden file name (test/data/golden/invoic02_read_blueseer.csv, docs/adr/0011)
