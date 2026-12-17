@@ -301,8 +301,9 @@ SELECT DISTINCT document_key, filename, document_index, number FROM recs ORDER B
 ## 5. Before the first real posting
 
 The INVOIC02 definition here is transcribed from documentation, and some qualifiers are only
-fixed values of their domain (see the `note` column and
-[ADR 0003](../adr/0003-invoic02-mapping-macros.md)). On the target system, check:
+fixed values of their domain (see the `note` column and the
+[design note on the mapping](../adr/0003-invoic02-mapping-macros.md), which lists which qualifiers are documented and
+which are assumptions). On the target system, check:
 - the dictionary and segment tree (`sap_idoc_dictionary`, `sap_idoc_structure`) against the committed ones;
 - which partner role identifies the vendor (RS or LF) and that SAP finds the company code from RE's PARTN;
 - that SAP's ISO unit codes are the targets of your `unit` rows (T006/T006I);

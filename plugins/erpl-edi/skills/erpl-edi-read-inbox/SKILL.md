@@ -1,13 +1,14 @@
 ---
 name: erpl-edi-read-inbox
 description: >
-  Read a folder of e-invoices (ZUGFeRD/Factur-X PDFs, XRechnung CII or UBL, Peppol BIS Billing 3, EDIFACT
-  INVOIC, X12 810) into DuckDB with the erpl_edi extension: one typed row per invoice in the EN 16931 model
+  Read a folder of e-invoices (ZUGFeRD/Factur-X PDFs and XML incl. ZUGFeRD 1.0, XRechnung CII or UBL, Peppol BIS
+  Billing 3, KSeF FA(3), EDIFACT INVOIC, X12 810) into DuckDB with the erpl_edi extension: one typed row per invoice in the EN 16931 model
   with a status, format
   and profile detection, line items, totals checks, error rows for files that do not read, a scheduled
   inbox job, and the raw source tree for fields outside the model. Use when the user wants to load,
   inspect, reconcile or export supplier invoices, build a daily inbox job, asks what format or profile an
-  e-invoice file is, why an e-invoice will not read, or what is in an EDIFACT or X12 file.
+  e-invoice file is, why an e-invoice will not read, or what is in an EDIFACT or X12 file. For orders, despatch
+  advices (ASN) and forecasts use the erpl-edi-orders-despatch skill.
 ---
 
 # Read an e-invoice inbox with erpl_edi
@@ -25,11 +26,7 @@ LOAD erpl_edi;
 | Need | Use |
 |---|---|
 | Invoices as typed rows: number, dates, parties, totals, lines | `read_invoice(files)` |
-| Despatch advices (ASN, DESADV, 856): packages, SSCCs and lines (preview) | `read_despatch_advice(files)`, see guide 08 |
-| Purchase orders (ORDERS, 850, UBL Order): buyer, seller, lines (preview) | `read_order(files)`, see guide 08 |
-| Order changes (UBL OrderChange): sequence number, line status (preview) | `read_order_change(files)` |
-| Order confirmations (855, UBL OrderResponse): response and line status (preview) | `read_order_response(files)` |
-| Forecasts and schedules (X12 830): demand per article and period (preview) | `read_delivery_schedule(files)`, week recipe in guide 08 |
+| Orders, order confirmations, despatch advices (ASN), X12 830 forecasts (preview) | the erpl-edi-orders-despatch skill |
 | Any document, with what was detected, the canonical document and the raw tree as VARIANT | `read_document(files)` |
 | Bytes that are not files (BLOB columns, mail attachments) | `document_detect(content)`, `document_parse(content)`, `pdf_attachments(content)` |
 | EDIFACT or X12 segments as rows, for values the model has no column for | `edi_segments(files)` |
@@ -48,11 +45,11 @@ is detected from the content, never from the file name. Three habits for real in
 |---|---|
 | `ok` | an invoice, read and mapped, no warnings; number, issue date, currency and amount due are there (parsed, not approved) |
 | `warning` | read and mapped, with warnings (a value that did not fit its column is NULL; see `warnings`) |
-| `unmapped` | recognised but not mapped yet (ZUGFeRD 1.0, KSeF FA(2); in `read_document` also orders); use `raw` |
-| `not_an_invoice` | `read_invoice` only: another document class (an Order-X order) |
+| `unmapped` | recognised but not mapped yet (Order-X, KSeF FA(2), EDIFACT ORDRSP and other messages without a reader); use `raw` |
+| `not_an_invoice` | `read_invoice` only: another document class (an order, a despatch advice: read it with its own reader) |
 | `not_a_<class>` | the other class readers: `not_an_order`, `not_an_order_change`, `not_an_order_response`, `not_a_despatch_advice`, `not_a_delivery_schedule` |
-| `unrecognised` | readable, but no business document: a PDF without an e-invoice, other XML |
-| `error` | the file could not be read; `error.rule` and `error.message` say why |
+| `unrecognised` | readable, but no business document: a PDF without an e-invoice, other well-formed XML |
+| `error` | the file could not be read, or is not XML, PDF or EDI (a text file, an HTML page); `error.rule` and `error.message` say why |
 
 ## Recipes
 
@@ -122,28 +119,19 @@ WHERE file NOT IN (SELECT filename FROM ingested))`, then `INSERT INTO ingested 
 read_invoice(getvariable('new_files'), ignore_errors := true, allow_empty := true)`; a NULL list with
 `allow_empty` reads nothing.
 
-## Orders, ASNs and forecasts (preview)
+## Orders, ASNs and forecasts
 
-Each class has its own reader with the arguments and fixed columns of `read_invoice`. Units are UN/ECE Rec 20,
-with the code as written in `unit_source` (X12 EA becomes C62, CA becomes XCS). Order confirmations: `response`
-is accepted, rejected or conditionally_accepted; an X12 855 line without ACK has `line_status` NULL (silence is
-not acceptance), so filter with `IS DISTINCT FROM 'accepted'`. `unnest(lines)` drops a confirmation without lines,
-and a rejection often has none: ask `WHERE response IS DISTINCT FROM 'accepted'` at the header first. Forecasts keep
-quantities as written: never sum `period_total`, and use guide 08's week recipe, which leaves monthly, flexible and
-cumulative periods out; for what it left out use `eligible IS NOT TRUE`, never `NOT (...)`, which loses the lines
-whose condition is NULL.
-
-```sql
-SELECT order_reference, response, l.order_line_id, l.line_status, l.status_detail
-FROM read_order_response('test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi'), unnest(lines) AS u(l)
-WHERE l.line_status IS DISTINCT FROM 'accepted';
-```
+Orders, order confirmations, despatch advices and X12 830 forecasts have their own readers (`read_order`,
+`read_order_response`, `read_order_change`, `read_despatch_advice`, `read_delivery_schedule`; preview). Use the
+erpl-edi-orders-despatch skill for them.
 
 ## EDIFACT and X12
 
 `read_invoice` gives one row per message, so an EDI file with three invoices gives three rows (`document_index` 0,
-1, 2). A file may mix EDIFACT and X12; `format := 'x12'` keeps one syntax. INVOIC and 810 map into the same
-columns as XML; other messages are `not_an_invoice` in `read_invoice` (`unmapped` in `read_document`). Stated totals
+1, 2). `format := 'x12'` insists that every file holds X12 (`detect.format_mismatch` otherwise) and, in a file that mixes
+EDIFACT and X12, returns only the X12 messages; to keep one syntax from a mixed folder, use `WHERE format = 'x12'`.
+INVOIC and 810 map into the same columns as XML; other messages are `not_an_invoice` in `read_invoice` (orders,
+ASNs and 830 forecasts have their own readers: erpl-edi-orders-despatch). Stated totals
 are kept and checked: a mismatch gives `map.totals`, a check that could not be made the info `map.totals_unchecked`.
 A message cut off before UNT/SE, or over a limit, is an error row that keeps its `document_index`, and the file's
 other messages are still read. An X12 810 without `CUR` is in USD (info `map.assumed`).
@@ -186,8 +174,9 @@ FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
 
 ## Reading the detection columns
 
-- **`format`**: `zugferd`, `xrechnung`, `peppol`, `cii`, `ubl`, `order-x`, `ksef`, `unknown` (XML that is
-  no business document) or `none` (a PDF without an e-invoice).
+- **`format`**: `zugferd`, `xrechnung`, `peppol`, `cii`, `ubl`, `order-x`, `ksef`, `edifact`, `x12`, `unknown` (XML
+  that is no business document) or `none` (a PDF without an e-invoice). `version` `1.0` is Factur-X 1.0 or
+  ZUGFeRD 1.0; `specification_id LIKE 'urn:ferd:%'` tells ZUGFeRD 1.0 apart.
   - A CII invoice inside a PDF is always `zugferd`; an XRechnung-profile one has `profile = 'XRECHNUNG'`.
   - An XRechnung is recognised by its specification identifier (BT-24), not by the file name.
   - `format := '…'` is an assertion that fails on other files (`detect.format_mismatch`), not a filter:

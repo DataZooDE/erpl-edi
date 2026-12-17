@@ -1,4 +1,4 @@
-# 06 EDIFACT and X12 invoices
+# 06 EDIFACT and X12
 
 `read_invoice` reads EDIFACT INVOIC and X12 810 next to ZUGFeRD, XRechnung and Peppol. Each message becomes a row
 in the same invoice model, so one query covers an inbox that holds all of them. `COPY … (FORMAT edifact)` and
@@ -11,7 +11,11 @@ What works today:
 |---|---|---|---|
 | EDIFACT INVOIC | D93A to D20B, EANCOM; tested on D93A, D96A, D97B, D01B, D03B | ✅ | ✅ D96A, D01B (plain UN, UNOC) |
 | X12 810 | 003010 to 008010; tested on 004010 | ✅ | ✅ 004010, 005010 |
-| EDIFACT ORDERS, ORDRSP, DESADV, …, X12 850, 855, 856, … | any | detected, `raw` and `edi_segments()` only (`map.not_yet`) | planned |
+| EDIFACT ORDERS, X12 850 | any | `read_order` (preview, [guide 08](08-orders-and-despatch.md)) | planned |
+| X12 855 | any | `read_order_response` (preview) | planned |
+| EDIFACT DESADV, X12 856 | any | `read_despatch_advice` (preview) | planned |
+| X12 830 | any | `read_delivery_schedule` (preview) | planned |
+| EDIFACT ORDRSP, ORDCHG, DELFOR, DELJIT, RECADV, X12 860 to 862, others | any | recognised; `raw` and `edi_segments()` only (`map.not_yet`) | – |
 
 The test files are real files from public projects (staedi, smooks, stupidedi, EDI.Net; see
 [fixture sources](../dev/FIXTURE-SOURCES.md)), not files we wrote ourselves.
@@ -32,10 +36,13 @@ ORDER BY filename, document_index;
 - `format` and `syntax` are `edifact` or `x12`, `container` is `edi`.
 - `version` is the directory (`D97B`) or the X12 version (`004010`).
 - `profile` is the association code (`EAN008`) or the X12 implementation reference (`X348`), when the file has one.
-- `format := 'edifact'` or `format := 'x12'` keeps only that syntax's messages; `document_index` stays the position in
-  the file. A file with no such message fails with `detect.format_mismatch`, as for XML formats.
-- Messages other than invoices (ORDERS, 850, …) are rows of `read_document` with their `class` (`order`, …) and the
-  info `map.not_yet`; `read_invoice` returns them with status `not_an_invoice`.
+- `format := 'edifact'` or `format := 'x12'` insists on that syntax, as for XML formats: every file must hold such a
+  message, or the query fails with `detect.format_mismatch`. In a file that holds both syntaxes, only that syntax's
+  messages are returned; `document_index` stays the position in the file. To keep one syntax from a mixed folder, use
+  `WHERE format = 'x12'` instead.
+- Messages other than invoices are rows of `read_invoice` with status `not_an_invoice`. Orders, order responses,
+  despatch advices and X12 830 forecasts have their own readers ([guide 08](08-orders-and-despatch.md));
+  `read_document` gives every message with its `class`, and messages without a reader yet as `unmapped`.
 
 XML, PDF and EDI files can share one call:
 

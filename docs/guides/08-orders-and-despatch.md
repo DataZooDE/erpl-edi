@@ -1,8 +1,8 @@
 # 08 Orders and despatch advices
 
-> **Preview.** The order, order change, order response, despatch advice and delivery schedule classes
-> (ADR 0008) are a preview until E2 writing lands: fields may still be renamed. `erpl_edi_model()` marks
-> their top-level fields so.
+> **Preview.** The order, order change, order response, despatch advice and delivery schedule classes may still
+> rename fields before writing them ships. Pin the extension version in integrations. `erpl_edi_model()` marks
+> their top-level fields as preview.
 
 Buyers and suppliers who read invoices with `read_invoice` also exchange orders, order confirmations,
 despatch advices (ASNs) and forecasts, in the same syntaxes. Each class has its own reader, with the same

@@ -1,11 +1,20 @@
 # Release notes
 
-Changes a user of a stored table has to act on (ADR 0004 decision 2). The release text on GitHub repeats them.
+What changed in each release, and what a user of a stored table or a scheduled query has to act on. The release text
+on GitHub repeats it.
 
 ## Unreleased
 
+- **Orders, order responses, order changes, despatch advices and forecasts are read (preview):** `read_order`,
+  `read_order_response`, `read_order_change`, `read_despatch_advice`, `read_delivery_schedule`
+  ([guide 08](guides/08-orders-and-despatch.md)). In `read_document`, these EDIFACT, X12 and UBL documents now have
+  status `ok` or `warning` and their class columns, instead of `unmapped`. A job that routed `unmapped` rows to manual
+  handling now sees them as read; filter on `class` to keep them apart.
+- **ZUGFeRD 1.0 is read** into the invoice model (BASIC, COMFORT, EXTENDED). Its rows change from `unmapped` to `ok`
+  or `warning`, with the invoice columns filled. `version` is `1.0`, as for Factur-X 1.0; to tell them apart, use
+  `specification_id LIKE 'urn:ferd:%'`.
 - **New top-level column `ksef`** in `read_invoice` (and the `document` of `read_document`): the KSeF FA(3) data
-  without an EN 16931 term (ADR 0009 decision 9). It is NULL for every format except KSeF. A table stored with
+  without an EN 16931 term. It is NULL for every format except KSeF. A table stored with
   `CREATE TABLE … AS SELECT * FROM read_invoice(…)` before this release lacks the column, so
   `INSERT INTO … SELECT * FROM read_invoice(…)` fails with a binder error. Rebuild the table once as in
   [guide 01](guides/01-reading-an-inbox.md) ("After an update of the extension").

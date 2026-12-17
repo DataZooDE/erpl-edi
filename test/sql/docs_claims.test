@@ -1,0 +1,109 @@
+# name: test/sql/docs_claims.test
+# description: What the README promises a user, pinned: the output tables it prints, the billing row it writes, and
+#   selected rows of "What is supported".
+#   When this fails, the README (and the guide or skill that repeats the claim) is wrong, or the code changed. Expected
+#   values were read by hand from the files; the element or segment is in each comment.
+# group: [erpl_edi]
+
+require erpl_edi
+
+# README "Your first query": four invoices in four formats, one result.
+# invoic_d97b.edi: BGM+380+342459, DTM+3:20060515, NAD+SE ... BÜTTNER WIDGET COMPANY, CUX+1:USD, MOA+39:2137.58.
+# KSeF template: P_2 FA/GRQMB-1/05/2025, P_1 2025-09-01, Podmiot1 Nazwa Elektrownia S.A., KodWaluty PLN, P_15 53.63.
+# KoSIT 01.01a UBL: cbc:ID 123456XX, cbc:IssueDate 2016-04-04, RegistrationName [Seller name], PayableAmount 336.9.
+# akretion invoice_EN16931.pdf: the embedded factur-x.xml, number F20260023, 2026-01-31, LE FOURNISSEUR, 104.90.
+query IIIIIIR
+SELECT format, container, number, issue_date, seller.name, currency, totals.payable
+FROM read_invoice(['test/data/committed/akretion/pdf/invoice_EN16931.pdf',
+                   'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml',
+                   'test/data/committed/staedi/invoic_d97b.edi',
+                   'test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-custom-Subject2.xml'])
+ORDER BY format;
+----
+edifact	edi	342459	2006-05-15	BÜTTNER WIDGET COMPANY	USD	2137.58
+ksef	xml	FA/GRQMB-1/05/2025	2025-09-01	Elektrownia S.A.	PLN	53.63
+xrechnung	xml	123456XX	2016-04-04	[Seller name]	EUR	336.9
+zugferd	pdf	F20260023	2026-01-31	LE FOURNISSEUR	EUR	104.9
+
+# README "Read an accounts payable inbox": the broken files of test/data/debris (described in its README.md).
+query III
+SELECT regexp_extract(filename, '[^/]+$') AS file, status, coalesce(error.rule, warnings[1].rule) AS rule
+FROM read_invoice('test/data/debris/*', ignore_errors := true)
+ORDER BY file;
+----
+README.md	error	detect.unknown
+catalog.xml	unrecognised	read.not_an_invoice
+empty.xml	error	read.empty
+header_only.pdf	error	pdf.malformed
+login_page.xml	error	detect.unknown
+truncated_invoice.pdf	error	pdf.damaged
+truncated_invoice.xml	error	xml.malformed
+truncated_tail.pdf	warning	pdf.damaged
+xhtml_page.xml	error	detect.unknown
+
+# "What is supported": ZUGFeRD 1.0 is read. zugferd-comfort.xml: GuidelineSpecifiedDocumentContextParameter
+# urn:ferd:CrossIndustryDocument:invoice:1p0:comfort, ram:ID 471102, IssueDateTime 20130305, DuePayableAmount 529.87.
+query IIIIIIR
+SELECT status, format, version, profile, number, issue_date, totals.payable
+FROM read_invoice('test/data/committed/akretion/xml/zugferd-comfort.xml');
+----
+ok	zugferd	1.0	COMFORT	471102	2013-03-05	529.87
+
+# The README and guide 01 tell ZUGFeRD 1.0 from Factur-X 1.0 by specification_id.
+query I
+SELECT count(*) FROM read_document('test/data/committed/akretion/xml/zugferd-*.xml', include_raw := false)
+WHERE specification_id LIKE 'urn:ferd:%' AND status IN ('ok', 'warning');
+----
+3
+
+# "What is supported": orders, confirmations, despatch advices and forecasts have readers; Order-X and EDIFACT ORDRSP
+# are recognised and unmapped. 004010__X357__basic-po.edi: ST*850; 004010__PR855__pass__1.edi: ST*855;
+# 03-typical-desadv-d01b.edi: UNH ... DESADV:D:01B; 004010__PS830__pass__1.edi: ST*830; order-x-basic.xml: root
+# rsm:SCRDMCCBDACIOMessageStructure (Order-X); edinet/edifact.ORDRSP.edi: UNH ... ORDRSP.
+query III
+SELECT regexp_extract(filename, '[^/]+$') AS file, class,
+       CASE WHEN status IN ('ok', 'warning') THEN 'read' ELSE status END AS outcome
+FROM read_document(['test/data/committed/stupidedi/004010__X357__basic-po.edi',
+                    'test/data/committed/stupidedi/004010__PR855__pass__1.edi',
+                    'test/data/committed/apiome/03-typical-desadv-d01b.edi',
+                    'test/data/committed/stupidedi/004010__PS830__pass__1.edi',
+                    'test/data/committed/akretion/xml/order-x-basic.xml',
+                    'test/data/committed/edinet/edifact.ORDRSP.edi'], include_raw := false)
+ORDER BY file;
+----
+004010__PR855__pass__1.edi	order_response	read
+004010__PS830__pass__1.edi	delivery_schedule	read
+004010__X357__basic-po.edi	order	read
+03-typical-desadv-d01b.edi	despatch_advice	read
+edifact.ORDRSP.edi	order_response	unmapped
+order-x-basic.xml	order	unmapped
+
+# KSeF FA(2) is recognised and kept in raw. kor_increase_fa2.xml: root Faktura in the FA(2) namespace
+# http://crd.gov.pl/wzor/2023/06/29/12648/ (FA(3) is .../2025/06/25/13775/).
+query III
+SELECT format, status, raw IS NOT NULL
+FROM read_document('test/data/ksef/fa2/kor_increase_fa2.xml');
+----
+ksef	unmapped	true
+
+# README "Write e-invoices": the billing row writes XRechnung as it is; Peppol wants an EAS scheme instead of EM, and
+# EDIFACT has no place for buyer_reference (the README says both).
+statement ok
+CREATE TABLE billing AS
+SELECT 'RE-2026-0001' AS number, DATE '2026-12-15' AS issue_date, DATE '2027-01-14' AS due_date, 'EUR' AS currency,
+       '04011000-12345-34' AS buyer_reference,
+       {'name': 'Muster GmbH', 'vat_id': 'DE123456789', 'address': {'city': 'Berlin', 'postcode': '10115', 'country': 'DE'},
+        'contact': {'name': 'Erika Muster', 'phone': '+49 30 123', 'email': 'rechnung@muster.example'},
+        'electronic_address': {'scheme': 'EM', 'id': 'rechnung@muster.example'}} AS seller,
+       {'name': 'Kunde AG', 'address': {'city': 'Hamburg', 'postcode': '20095', 'country': 'DE'},
+        'electronic_address': {'scheme': 'EM', 'id': 'eingang@kunde.example'}} AS buyer,
+       {'means_code': '58', 'accounts': [{'iban': 'DE02120300000000202051'}]} AS payment,
+       [{'quantity': 3, 'unit': 'H87', 'price': {'net': 19.99}, 'vat': {'category': 'S', 'rate': 19}, 'item': {'name': 'Pumpe'}}] AS lines;
+
+query III
+SELECT len(check_invoice(b, 'xrechnung')),
+       list_sort([p.location FOR p IN check_invoice(b, 'peppol') IF p.severity = 'error']),
+       list_sort([p.location FOR p IN check_invoice(b, 'edifact') IF p.severity = 'error'])
+FROM billing b;
+----
+0	[buyer.electronic_address.scheme, seller.electronic_address.scheme]	[buyer_reference]
