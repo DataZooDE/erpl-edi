@@ -105,7 +105,8 @@ Rules:
   and `buyer_partner` it means "not filled in yet" and rejects;
 - a value with no row and no fallback rejects the invoice with the reason;
 - a broken table stops the query and names the row: an unknown `kind` or `source`, a NULL target, two rows for one
-  `(kind, source)`, two sources with the same qualifier.
+  `(kind, source)`, two sources with the same qualifier, an unknown `direction`
+  ([Writing and reading back](#writing-and-reading-back-the-direction-column)).
 
 The mapping can be a table, a view, a `.csv` file (an empty cell is an empty target) or a query in parentheses.
 Several company codes: keep one mapping per company code and make one call for each.
@@ -223,6 +224,87 @@ SELECT number, line, kind, content
 FROM invoice_to_invoic02_omitted('(FROM read_invoice(''test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml''))')
 ORDER BY ALL;
 ```
+
+### Writing and reading back: the direction column
+
+The same mapping table also serves the other direction: reading INVOIC02 IDocs that SAP writes (SD billing output)
+back into invoices. An optional `direction` column says which way a row is used:
+
+| direction | Used when |
+|---|---|
+| `both` | writing an IDoc and reading one |
+| `out` | only writing (invoice → INVOIC02) |
+| `in` | only reading (INVOIC02 → invoice) |
+
+A row **without a direction** (no column, NULL or empty) takes the direction of the shipped row with the same
+`kind` and `source`, and is `out` when there is none. So every table written before the column existed means what it
+meant: your `('unit', 'XPP', 'PCE')` above is written only. A row you also want read back says `in` or `both`.
+
+Most shipped rows are `both`. These are not:
+
+```sql
+SELECT kind, source, target, direction FROM invoic02_default_mapping()
+WHERE direction <> 'both' AND kind <> 'not_carried' ORDER BY ALL;
+```
+
+- `in`: what SD billing writes and the invoice inbound does not read: the dates 026 (billing date), 028 (due date)
+  and 001 (delivery date), the sales order (002) and delivery note (012) references, the partners LF and AG (the
+  seller and buyer when RS or RE is missing) and WE (deliver-to), the line's delivery note 012 and the net value 005.
+  Their codes are fixed values of SAP's domains, not documented for the invoice inbound.
+- `out`: every `not_carried` row (they only decide what is written), the tax code fallback, and `C62` → `PCE`, so
+  that `PCE` reads back as one unit, `H87`.
+
+Each direction has its own key, and your row replaces a shipped row only on the sides both rows have, by that side's
+key:
+- **writing:** one row per `kind` and `source`, as above;
+- **reading:** one row per SAP code, that is per `kind` and `target`. The read-only kinds below are keyed by the SAP
+  code in `source`.
+
+An `in` row never removes a row that is written, and an `out` row never removes one that is read. `('unit', 'H87',
+'ST', 'in')` adds "ST is H87" to the reading and leaves the writing of `H87` as `PCE` alone:
+
+```sql
+CREATE TABLE sd_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR, note VARCHAR);
+INSERT INTO sd_map VALUES
+  ('unit', 'H87', 'ST', 'in', 'our SD bills pieces as ST'),
+  ('partner_role', 'buyer', 'AG', 'in', 'the sold-to party is the buyer'),
+  ('partner_role', 'buyer_alt', 'RE', 'in', 'the bill-to party only when there is no AG'),
+  ('condition', 'ZFHF', 'charge:FC', NULL, 'freight'),
+  ('condition', 'ZFR1', 'charge:FC', NULL, 'freight, second condition type'),
+  ('text_id', '0001', '*', NULL, 'header text: a note without a subject'),
+  ('payment_means', '*', '58', NULL, 'SEPA credit transfer to the accounts in E1EDK28');
+
+-- none of these rows is written: the IDoc fields are the same with them as without (rejection texts aside,
+-- which name the mapping)
+SELECT count(*) AS differences FROM (
+  SELECT * EXCLUDE (rejection) FROM invoice_to_invoic02_fields('inv', mapping := 'my_map')
+  EXCEPT SELECT * EXCLUDE (rejection) FROM invoice_to_invoic02_fields('inv', mapping := '(FROM my_map UNION ALL BY NAME FROM sd_map)'));
+```
+
+Kinds that are only read (their rows are `in`; without a direction they are `in`, and `out` or `both` stops the query):
+
+| kind | source | target |
+|---|---|---|
+| `condition` | an SD condition type in E1EDK05 (KSCHL) | `charge:<UNCL 7161 code>`, `allowance:<UNCL 5189 code>`, or `skip` for a subtotal. Several condition types may share one code |
+| `text_id` | a text ID in E1EDKT1 (TDID) | a UNCL 4451 subject code, or `*` for a note without one. Texts are internal by default: only text IDs with a row are read |
+| `payment_means` | `*` | the UNCL 4461 payment means code for the bank accounts of E1EDK28 (`58` SEPA credit transfer, `30` credit transfer) |
+
+**One code, one meaning.** Reading needs each SAP code to mean one thing:
+- For a qualifier, a partner role or a document type, two rows that are read with one code stop the reading query
+  with `mapping.ambiguous`, naming the mapping and both rows:
+  `mapping sd_map: partner_role 'AG' inverts to buyer and buyer_alt; mark one of them 'out' [mapping.ambiguous]`.
+  Writing does not check it: many document types may be written as `INVO`, but `INVO` reads back as one.
+- For a unit, a tax code or a PO number, the one code is ambiguous, not the table: it is read as NULL with a
+  `mapping.ambiguous` warning, `mapping sd_map: unit 'PCE' inverts to C62 and H87; mark one of them 'out'`.
+- Partner rows (`vendor`, `buyer_partner`) of one partner number all apply: each gives the partner one identifier
+  (`VAT:` its VAT id, `TAX:` its tax number, `LEGAL:` its legal id, any other scheme an id). Two that fill one of the
+  first three are `mapping.ambiguous`. A `*` row cannot be read back.
+- A `condition` or `text_id` read two ways (two rows for one KSCHL or TDID) stops the query with `mapping.ambiguous`.
+
+**One table per flow.** Invoices you receive (the invoice inbound: your vendors, your input tax codes) and invoices
+SAP sends (SD billing: your customers, your output tax codes) are two different mappings. Keep two tables and pass
+each to the calls of its flow. The `direction` column is for codes that differ by direction (C62 and H87 are both
+written as PCE, PCE is read as H87) and for reading back what you wrote, not for holding both flows in one table.
 
 ## 3. Only what may be booked
 

@@ -4,6 +4,19 @@ What changed in each release of `erpl_edi`, newest first. Where a change needs s
 or a scheduled query, the entry says what. The release text on GitHub repeats each section. `SELECT erpl_edi_version()` shows
 the version you have.
 
+## Unreleased
+
+- **The INVOIC02 mapping has a `direction` column** (`both`, `out`, `in`), so one table can also serve reading SAP's
+  IDocs back into invoices ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#writing-and-reading-back-the-direction-column)).
+  A row without one keeps its meaning (written only, or the shipped row's direction). `invoic02_default_mapping()`
+  gains the column after `target`, and ten read-only (`in`) rows: the dates 026/028/001, the references 002/012, the
+  partners LF/AG/WE, E1EDP02 012 and E1EDP26 005. **A full copy of it** that is extended with positional
+  `INSERT … VALUES (kind, source, target, note)` needs a column list now; a copy unioned by position with a
+  four-column table needs `UNION ALL BY NAME`.
+- **Two concepts with one item reference or line amount qualifier** (E1EDP02, E1EDP26) now stop the query, as the other
+  qualifier kinds always did. New mapping kinds `condition`, `text_id`, `payment_means` (read only), and the message
+  codes `[mapping.invalid]` and `[mapping.ambiguous]` ([guide 03](docs/guides/03-errors.md#rejections-an-invoice-that-cannot-become-an-idoc)).
+
 ## v2026.12.17
 
 New since v2026.12.15:

@@ -62,3 +62,4 @@ invoic02_fields_to_records	planned F24 step fields -> records (docs/adr/0011, pr
 invoic02_read	planned sqllogictest file name (test/sql/invoic02_read.test, docs/adr/0011)
 invoic02_read_blueseer	planned golden file name (test/data/golden/invoic02_read_blueseer.csv, docs/adr/0011)
 invoic02_roundtrip	planned sqllogictest file name (test/sql/invoic02_roundtrip.test, docs/adr/0011)
+invoic02_de_sd_billing	sample file name (test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc, docs/adr/0011)

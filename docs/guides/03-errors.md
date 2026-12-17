@@ -22,7 +22,7 @@ releases, rules stay.
 | `kind` | `io`, `parse`, `pdf`, `limit`, `mapping`, `edi-syntax`, `edi-structure` |
 | `severity` | `error`, `warning`, `info` (`info` is a note, not a problem; it does not make `status` a warning) |
 | `rule` | the stable id, listed below |
-| `location` | where: an XPath (`/rsm:CrossIndustryInvoice/…`), a column path (`totals.payable`, `lines[3].price.net`) or a PDF position (`pdf:obj 12`, `pdf:attachment factur-x.xml`) |
+| `location` | where: an XPath (`/rsm:CrossIndustryInvoice/…`), a column path (`totals.payable`, `lines[3].price.net`), a PDF position (`pdf:obj 12`, `pdf:attachment factur-x.xml`), an EDI segment (`segment 7 NAD+SU`) or an IDoc record (`segnum 83 E1EDP26+003 BETRG`: the record's SEGNUM, the segment type, `+` and the qualifier when the segment has one, and the field) |
 | `message` | what is wrong and, where there is one, what to do |
 
 Group the problems of an inbox by rule:
@@ -212,6 +212,7 @@ give one row per problem with a stable `code`. For a mapping gap, `kind` and `so
 |---|---|---|
 | `mapping.missing` | a value has no row in your mapping or the shipped one | yours to fix: add a row for `kind`, `source` |
 | `mapping.invalid` | a row has a target the mapping does not know (a misspelt `po_item_rule`, a `not_carried` other than `reject`/`accept`) | yours to fix: correct the row |
+| `mapping.ambiguous` | reading an IDoc back: one SAP code inverts to two rows of your mapping (`mapping sd_map: unit 'PCE' inverts to C62 and H87; mark one of them 'out'`). For a unit, tax code or PO number only that value is NULL, with this warning | yours to fix: give one of the rows `direction` `out` ([guide 04](04-invoices-to-sap-idocs.md#writing-and-reading-back-the-direction-column)) |
 | `invoice.incomplete` | no number, issue date, document type, currency, seller, buyer, net total, gross total or amount due | ask the supplier for a correct invoice |
 | `invoice.no_lines` | a header-only invoice (Factur-X MINIMUM, BASIC WL) | book it by hand, or ask for a profile with lines |
 | `invoice.lines_total` | the lines do not add up to the line total | ask the supplier |
@@ -221,6 +222,16 @@ give one row per problem with a stable `code`. For a mapping gap, `kind` and `so
 | `invoice.unmapped` | a recognised format without a mapping yet (KSeF FA(2), an order) | book it by hand |
 | `invoice.not_an_invoice` | another document, or a PDF without an e-invoice | nothing, or file it elsewhere |
 | `encode.value` | a value does not fit its SAP field (too long); it is never cut | shorten it at the source, or book it by hand |
+
+A broken mapping table is no row: it stops the query with `mapping <name>: <what is wrong>`, naming the row. Two
+cases end in their code, so a job can tell them apart:
+- `[mapping.invalid]`: a `direction` other than `both`, `out` or `in`; a direction a kind cannot have (`condition`,
+  `text_id` and `payment_means` are only read, `not_carried` only written); a target the read-only kinds do not take
+  (`condition 'ZFHF' has the target 'FC'; use charge:<UNCL 7161 code>, allowance:<UNCL 5189 code> or skip`).
+- `[mapping.ambiguous]`: reading an IDoc back, two rows are read with one code of a qualifier, partner role or document
+  type, or two rows with one `condition` or `text_id`:
+  `mapping sd_map: partner_role 'AG' inverts to buyer and buyer_alt; mark one of them 'out' [mapping.ambiguous]`.
+  A query that only writes IDocs does not check this.
 
 Content that the IDoc leaves out without a rejection (bank accounts, notes, accepted `not_carried` kinds) is no
 problem row: `invoice_to_invoic02_omitted` lists it. Internally those rows carry the code `invoice.omitted`, which

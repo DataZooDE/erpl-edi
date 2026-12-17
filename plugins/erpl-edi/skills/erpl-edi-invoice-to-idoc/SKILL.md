@@ -71,6 +71,10 @@ SELECT field_name, value, rejection FROM invoice_to_invoic02_fields('inv', mappi
 WHERE field_name IN ('PARVW', 'PARTN', 'ZEILE') ORDER BY ALL;
 ```
 
+The mapping's optional `direction` column (`both`, `out`, `in`) says whether a row is written, read back from an
+IDoc, or both; a row without one is written only (or takes the shipped row's direction). Keep the receiving mapping
+(vendors) and an SD billing mapping (customers) as two tables (guide 04, "Writing and reading back").
+
 **Before building records: the pre-booking checks.** No rejection means encodable, not approved. The macros (and
 `skip_rejected`) do not look for duplicates, VAT arithmetic or schema errors: run the checks of
 erpl-edi-read-inbox first and pass only the approved invoices.

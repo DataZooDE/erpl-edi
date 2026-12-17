@@ -5,7 +5,7 @@
 //   bind the body at load. (A SQL CREATE MACRO binds its body on DuckDB 2.0.1 and would fail without it.)
 // - The erpl_idoc macros start with __erpl_edi_require_extension, whose bind names what is missing; DuckDB binds
 //   the FROM clause left to right, so that error comes before any "function does not exist".
-// - Qualifiers and code conversions come from a mapping table (kind, source, target, note), never from the
+// - Qualifiers and code conversions come from a mapping table (kind, source, target, direction, note), never from the
 //   macro bodies. invoic02_default_mapping() is the shipped default.
 
 #include "erpl_edi_functions.hpp"
@@ -287,91 +287,209 @@ const DefaultMacro HELPER_MACROS[] = {
 
 // The shipped mapping. Every row says whether its code is documented (SAP Help, Logistics Invoice
 // Verification inbound, SOURCE-4 in docs/dev/FIXTURE-SOURCES.md), only a domain fixed value, or a choice.
+// direction (ADR 0011 decision 3): 'both' rows are written and read, 'out' rows only written (invoice ->
+// INVOIC02), 'in' rows only read (INVOIC02 -> invoice: the concepts of SD billing output that the LIV inbound
+// does not know).
 const char *DEFAULT_MAPPING_SQL = R"SQL(
 SELECT * FROM (VALUES
-  ('document_type', '380', 'INVO', 'E1EDK01-BSART. Documented: LIV inbound, INVO = invoice'),
-  ('document_type', '381', 'CRME', 'E1EDK01-BSART. Documented: LIV inbound, CRME = credit memo'),
+  ('document_type', '380', 'INVO', 'both', 'E1EDK01-BSART. Documented: LIV inbound, INVO = invoice'),
+  ('document_type', '381', 'CRME', 'both', 'E1EDK01-BSART. Documented: LIV inbound, CRME = credit memo'),
   -- no vendor, buyer_partner and po_number rows: every customer maps its own partners and how each quotes PO
   -- numbers; a party or a quoted order reference without a row is a rejection
-  ('partner_role', 'seller', 'RS', 'E1EDKA1-PARVW. Documented: LIV inbound uses LF/RS/RE; RS = invoicing party (domain EDIF3035). Assumption: RS rather than LF identifies the vendor'),
-  ('partner_role', 'buyer', 'RE', 'E1EDKA1-PARVW. Documented: LIV inbound uses RE = invoice recipient (domain EDIF3035)'),
-  ('po_item_rule', '*', 'as_is', 'E1EDP02-ZEILE. Choice: an order line reference that is 1-6 digits is the PO item; add rules per vendor (as_is, po_dot_item, lookup)'),
-  ('reference_qualifier', 'invoice_number', '009', 'E1EDK02-QUALF. Documented: LIV inbound, 009 = invoice number'),
-  ('reference_qualifier', 'purchase_order_reference', '001', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 001 = customer purchase order); LIV reads the PO per item (E1EDP02)'),
-  ('date_qualifier', 'issue_date', '012', 'E1EDK03-IDDAT. Documented: LIV inbound, 012 = document date'),
-  ('date_qualifier', 'baseline_date', '024', 'E1EDK03-IDDAT. Documented: LIV inbound, 024 = baseline date for payment; the issue date is written, the terms count from it'),
-  ('payment_term_qualifier', 'discount_1', '001', 'E1EDK18-QUALF. Documented: LIV inbound, 001 = days and percentage of cash discount 1'),
-  ('payment_term_qualifier', 'discount_2', '002', 'E1EDK18-QUALF. Documented: LIV inbound, 002 = days and percentage of cash discount 2'),
-  ('payment_term_qualifier', 'net', '003', 'E1EDK18-QUALF. Documented: LIV inbound, 003 = net days; without values in E1EDK18 SAP takes the vendor''s terms'),
-  ('item_reference_qualifier', 'purchase_order_reference', '001', 'E1EDP02-QUALF. Documented: LIV inbound, 001 = purchase order number and item'),
-  ('item_reference_qualifier', 'despatch_advice_reference', '016', 'E1EDP02-QUALF. Documented: LIV inbound, 016 = delivery note number: finds the goods receipt and, without a PO item, the item by EAN or vendor material'),
-  ('item_id_qualifier', 'seller_item_id', '002', 'E1EDP19-QUALF. Documented: LIV inbound, 002 = vendor material number'),
-  ('item_id_qualifier', 'standard_item_id', '003', 'E1EDP19-QUALF. Documented: LIV inbound, 003 = EAN, used to find the item of a delivery note; written for GTINs (scheme 0160) only'),
-  ('item_id_qualifier', 'buyer_item_id', '001', 'E1EDP19-QUALF. Domain fixed value only (EDI_QUALFI 001 = customer material number)'),
-  ('line_amount_qualifier', 'net_amount', '003', 'E1EDP26-QUALF. Documented: LIV inbound, 003 = net value'),
-  ('summary_qualifier', 'tax', '005', 'E1EDS01-SUMID. Domain fixed value only (SUMID 005 = sales tax total)'),
-  ('summary_qualifier', 'tax_exclusive', '010', 'E1EDS01-SUMID. Documented: LIV inbound, 010 = net invoice value'),
-  ('summary_qualifier', 'tax_inclusive', '011', 'E1EDS01-SUMID. Documented: LIV inbound, 011 = invoiced (gross) value'),
-  ('not_carried', 'allowance_charge', 'reject', 'Document-level allowances and charges. The documented LIV inbound reads no E1EDK05, so the lines would not add up to the net total. reject or accept'),
-  ('not_carried', 'payee', 'reject', 'A payee other than the seller (factoring). The documented LIV inbound reads none: SAP would pay the vendor. reject or accept'),
-  ('not_carried', 'prepaid', 'reject', 'A prepaid amount. SAP would post and pay the gross amount. reject or accept'),
-  ('not_carried', 'rounding', 'reject', 'A rounding amount: payable differs from gross. reject or accept'),
-  ('not_carried', 'payable', 'reject', 'An amount due that gross, prepaid and rounding do not explain (third-party payments). reject or accept'),
-  ('not_carried', 'reader_warning', 'reject', 'A warning of read_invoice: a value it could not take over, or a doubtful file. reject or accept'),
-  ('not_carried', 'negative_amount', 'reject', 'A negative gross or line amount. Undocumented for the LIV inbound; a credit belongs in a credit memo. reject or accept'),
-  ('not_carried', 'payment_terms', 'reject', 'Payment terms as text without a due date. SAP would take the vendor''s terms. reject or accept'),
-  ('not_carried', 'cash_discount', 'reject', 'A cash discount that is only text, has a basis amount of its own, is the third or ends after the due date. SAP would pay without it. reject or accept'),
-  ('not_carried', 'due_date', 'reject', 'A due date on or before the issue date. SAP may read 0 net days as no terms and take the vendor''s. reject, or accept to write 0 days'),
-  ('not_carried', 'seller_collects', 'reject', 'Direct debit or card payment (UNCL 4461 48, 49, 54, 55, 59): the seller collects the amount and SAP would pay it again. reject or accept'),
-  ('tax_code', '*', '', 'E1EDK04/E1EDP04-MWSKZ, source <category>/<rate>. Choice: empty, SAP derives the tax code from the rate (assumption)'),
-  ('unit', 'C62', 'PCE', 'E1EDP01-MENEE. UN/ECE Rec 20 C62 (one) -> PCE. Assumption: PCE is the ISO code of the SAP piece unit (check T006/T006I)'),
-  ('unit', 'H87', 'PCE', 'E1EDP01-MENEE. UN/ECE Rec 20 H87 (piece) -> PCE. Assumption as for C62'),
-  ('currency', '*', '*', 'E1EDK01-CURCY. Choice: ISO 4217 passes through'),
-  ('country', '*', '*', 'E1EDKA1-LAND1. Choice: ISO 3166 alpha-2 passes through')
-) t(kind, source, target, note)
+  ('partner_role', 'seller', 'RS', 'both', 'E1EDKA1-PARVW. Documented: LIV inbound uses LF/RS/RE; RS = invoicing party (domain EDIF3035). Assumption: RS rather than LF identifies the vendor'),
+  ('partner_role', 'buyer', 'RE', 'both', 'E1EDKA1-PARVW. Documented: LIV inbound uses RE = invoice recipient (domain EDIF3035)'),
+  ('partner_role', 'seller_alt', 'LF', 'in', 'E1EDKA1-PARVW. Domain fixed value only (EDIF3035 LF = vendor); the seller when there is no RS. Read only (in)'),
+  ('partner_role', 'buyer_alt', 'AG', 'in', 'E1EDKA1-PARVW. Domain fixed value only (EDIF3035 AG = sold-to party); the buyer when there is no RE. Read only (in)'),
+  ('partner_role', 'delivery', 'WE', 'in', 'E1EDKA1-PARVW. Domain fixed value only (EDIF3035 WE = goods recipient); the deliver-to party (BG-13). Read only (in)'),
+  ('po_item_rule', '*', 'as_is', 'both', 'E1EDP02-ZEILE. Choice: an order line reference that is 1-6 digits is the PO item; add rules per vendor (as_is, po_dot_item, lookup)'),
+  ('reference_qualifier', 'invoice_number', '009', 'both', 'E1EDK02-QUALF. Documented: LIV inbound, 009 = invoice number'),
+  ('reference_qualifier', 'purchase_order_reference', '001', 'both', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 001 = customer purchase order); LIV reads the PO per item (E1EDP02)'),
+  ('reference_qualifier', 'sales_order_reference', '002', 'in', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 002 = vendor order: the sales order of SD billing, BT-14). Read only (in)'),
+  ('reference_qualifier', 'despatch_advice_reference', '012', 'in', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 012 = delivery note number, BT-16). Read only (in)'),
+  ('date_qualifier', 'issue_date', '012', 'both', 'E1EDK03-IDDAT. Documented: LIV inbound, 012 = document date'),
+  ('date_qualifier', 'baseline_date', '024', 'both', 'E1EDK03-IDDAT. Documented: LIV inbound, 024 = baseline date for payment; the issue date is written, the terms count from it'),
+  ('date_qualifier', 'billing_date', '026', 'in', 'E1EDK03-IDDAT. Domain fixed value only (IDDAT 026 = billing date); the issue date when there is no 012. Read only (in)'),
+  ('date_qualifier', 'due_date', '028', 'in', 'E1EDK03-IDDAT. Domain fixed value only (IDDAT 028 = due date, BT-9). Read only (in)'),
+  ('date_qualifier', 'delivery_date', '001', 'in', 'E1EDK03-IDDAT. Domain fixed value only (IDDAT 001 = delivery date (supplier), BT-72). Read only (in)'),
+  ('payment_term_qualifier', 'discount_1', '001', 'both', 'E1EDK18-QUALF. Documented: LIV inbound, 001 = days and percentage of cash discount 1'),
+  ('payment_term_qualifier', 'discount_2', '002', 'both', 'E1EDK18-QUALF. Documented: LIV inbound, 002 = days and percentage of cash discount 2'),
+  ('payment_term_qualifier', 'net', '003', 'both', 'E1EDK18-QUALF. Documented: LIV inbound, 003 = net days; without values in E1EDK18 SAP takes the vendor''s terms'),
+  ('item_reference_qualifier', 'purchase_order_reference', '001', 'both', 'E1EDP02-QUALF. Documented: LIV inbound, 001 = purchase order number and item'),
+  ('item_reference_qualifier', 'despatch_advice_reference', '016', 'both', 'E1EDP02-QUALF. Documented: LIV inbound, 016 = delivery note number: finds the goods receipt and, without a PO item, the item by EAN or vendor material'),
+  ('item_reference_qualifier', 'despatch_advice_alt', '012', 'in', 'E1EDP02-QUALF. Domain fixed value only (EDI_QUALFR 012 = delivery note number); the line''s delivery note when there is no 016. Read only (in)'),
+  ('item_id_qualifier', 'seller_item_id', '002', 'both', 'E1EDP19-QUALF. Documented: LIV inbound, 002 = vendor material number'),
+  ('item_id_qualifier', 'standard_item_id', '003', 'both', 'E1EDP19-QUALF. Documented: LIV inbound, 003 = EAN, used to find the item of a delivery note; written for GTINs (scheme 0160) only'),
+  ('item_id_qualifier', 'buyer_item_id', '001', 'both', 'E1EDP19-QUALF. Domain fixed value only (EDI_QUALFI 001 = customer material number)'),
+  ('line_amount_qualifier', 'net_amount', '003', 'both', 'E1EDP26-QUALF. Documented: LIV inbound, 003 = net value'),
+  ('line_amount_qualifier', 'net_amount_alt', '005', 'in', 'E1EDP26-QUALF. Domain fixed value only (QUAL_BETRG 005 = absolute net value of item); the line net amount when there is no 003. Read only (in)'),
+  ('summary_qualifier', 'tax', '005', 'both', 'E1EDS01-SUMID. Domain fixed value only (SUMID 005 = sales tax total)'),
+  ('summary_qualifier', 'tax_exclusive', '010', 'both', 'E1EDS01-SUMID. Documented: LIV inbound, 010 = net invoice value'),
+  ('summary_qualifier', 'tax_inclusive', '011', 'both', 'E1EDS01-SUMID. Documented: LIV inbound, 011 = invoiced (gross) value'),
+  ('not_carried', 'allowance_charge', 'reject', 'out', 'Document-level allowances and charges. The documented LIV inbound reads no E1EDK05, so the lines would not add up to the net total. reject or accept'),
+  ('not_carried', 'payee', 'reject', 'out', 'A payee other than the seller (factoring). The documented LIV inbound reads none: SAP would pay the vendor. reject or accept'),
+  ('not_carried', 'prepaid', 'reject', 'out', 'A prepaid amount. SAP would post and pay the gross amount. reject or accept'),
+  ('not_carried', 'rounding', 'reject', 'out', 'A rounding amount: payable differs from gross. reject or accept'),
+  ('not_carried', 'payable', 'reject', 'out', 'An amount due that gross, prepaid and rounding do not explain (third-party payments). reject or accept'),
+  ('not_carried', 'reader_warning', 'reject', 'out', 'A warning of read_invoice: a value it could not take over, or a doubtful file. reject or accept'),
+  ('not_carried', 'negative_amount', 'reject', 'out', 'A negative gross or line amount. Undocumented for the LIV inbound; a credit belongs in a credit memo. reject or accept'),
+  ('not_carried', 'payment_terms', 'reject', 'out', 'Payment terms as text without a due date. SAP would take the vendor''s terms. reject or accept'),
+  ('not_carried', 'cash_discount', 'reject', 'out', 'A cash discount that is only text, has a basis amount of its own, is the third or ends after the due date. SAP would pay without it. reject or accept'),
+  ('not_carried', 'due_date', 'reject', 'out', 'A due date on or before the issue date. SAP may read 0 net days as no terms and take the vendor''s. reject, or accept to write 0 days'),
+  ('not_carried', 'seller_collects', 'reject', 'out', 'Direct debit or card payment (UNCL 4461 48, 49, 54, 55, 59): the seller collects the amount and SAP would pay it again. reject or accept'),
+  ('tax_code', '*', '', 'out', 'E1EDK04/E1EDP04-MWSKZ, source <category>/<rate>. Choice: empty, SAP derives the tax code from the rate (assumption)'),
+  ('unit', 'C62', 'PCE', 'out', 'E1EDP01-MENEE. UN/ECE Rec 20 C62 (one) -> PCE. Assumption: PCE is the ISO code of the SAP piece unit (check T006/T006I)'),
+  ('unit', 'H87', 'PCE', 'both', 'E1EDP01-MENEE. UN/ECE Rec 20 H87 (piece) -> PCE. Assumption as for C62'),
+  ('currency', '*', '*', 'both', 'E1EDK01-CURCY. Choice: ISO 4217 passes through'),
+  ('country', '*', '*', 'both', 'E1EDKA1-LAND1. Choice: ISO 3166 alpha-2 passes through')
+) t(kind, source, target, direction, note)
+)SQL";
+
+// The mapping of both directions (ADR 0011 decision 3), after the checks every row must pass: one row per side
+// ('out' = invoice -> INVOIC02, 'in' = INVOIC02 -> invoice) with the caller's rows over the shipped ones. With an
+// overlay a typo would silently mean "the default", so anything unknown stops the query, whichever side reads it.
+// - direction: 'both', 'out' or 'in'. A row without one (no column, NULL, empty) takes the direction of the shipped
+//   row with the same (kind, source), else 'out' ('in' for the read-only kinds condition, text_id, payment_means):
+//   every mapping written before the column existed keeps its meaning.
+// - Overlay per side, by that side's key: on the 'out' side (kind, source); on the 'in' side the SAP code
+//   (kind, target), except for the kinds keyed by the code itself (condition, text_id, payment_means,
+//   po_item_rule), where it is (kind, source). An 'in' row never removes an 'out' row, nor the other way round.
+// - Uniqueness is each side's own business: the forward's in __erpl_edi_invoic02_content, the reverse's in
+//   __erpl_edi_invoic02_reverse_mapping. Only two rows of one (kind, source) on the 'out' side stop here.
+const char *MAPPING_SQL = R"SQL(
+WITH
+dm AS MATERIALIZED (SELECT kind, source, target, direction FROM invoic02_default_mapping()),
+m0 AS (SELECT CAST(kind AS VARCHAR) AS kind, CAST(source AS VARCHAR) AS source, CAST(target AS VARCHAR) AS target,
+              nullif(lower(trim(CAST(direction AS VARCHAR))), '') AS direction
+       FROM (SELECT * FROM query(__erpl_edi_relation_sql(mapping, 'mapping'))
+             UNION ALL BY NAME
+             SELECT NULL::VARCHAR AS kind, NULL::VARCHAR AS source, NULL::VARCHAR AS target, NULL::VARCHAR AS direction
+             WHERE false)),
+m1 AS (SELECT m0.*, coalesce(m0.direction, dm.direction,
+                             CASE WHEN m0.kind IN ('condition', 'text_id', 'payment_means') THEN 'in' ELSE 'out' END) AS dir
+       FROM m0 LEFT JOIN dm ON dm.kind = m0.kind AND dm.source = m0.source
+       WHERE (m0.kind = '' AND m0.source = '' AND m0.target = '') IS NOT TRUE),
+m1n AS (SELECT *, count(*) OVER (PARTITION BY kind, source, dir IN ('both', 'out')) AS n FROM m1),
+cls AS (SELECT kind AS ckind, list(source ORDER BY source) AS sources FROM dm
+        WHERE ends_with(kind, '_qualifier') OR kind IN ('partner_role', 'not_carried') GROUP BY kind),
+m2 AS MATERIALIZED (SELECT m1n.*, CASE
+         WHEN coalesce(kind, '') = '' THEN 'a row has no kind; a mapping needs the columns kind, source and target'
+         WHEN kind NOT IN (SELECT kind FROM dm)
+              AND kind NOT IN ('vendor', 'buyer_partner', 'po_number', 'po_item', 'condition', 'text_id', 'payment_means')
+           THEN 'unknown kind ''' || kind || ''' (kinds: ' || (SELECT string_agg(DISTINCT k, ', ' ORDER BY k) FROM
+                (SELECT kind AS k FROM dm UNION ALL SELECT unnest(['vendor', 'buyer_partner', 'po_number', 'po_item',
+                                                                   'condition', 'text_id', 'payment_means']))) || ')'
+         WHEN coalesce(source, '') = '' THEN 'a ' || kind || ' row has no source'
+         WHEN dir NOT IN ('both', 'out', 'in')
+           THEN kind || ' ''' || source || ''' has the direction ''' || dir || ''' (directions: both, out, in; none '
+                || 'takes the shipped row''s) [mapping.invalid]'
+         WHEN n > 1 AND dir IN ('both', 'out') THEN kind || ' ''' || source || ''' has ' || n || ' targets'
+         WHEN target IS NULL THEN kind || ' ''' || source || ''' has a NULL target; an empty one ('''') writes nothing'
+         WHEN cls.sources IS NOT NULL AND NOT list_contains(cls.sources, source)
+           THEN kind || ' has no source ''' || source || ''' (sources: ' || array_to_string(cls.sources, ', ') || ')'
+         WHEN kind IN ('condition', 'text_id', 'payment_means') AND dir <> 'in'
+           THEN kind || ' ''' || source || ''' has the direction ''' || dir || ''', but ' || kind
+                || ' rows are only read: direction in [mapping.invalid]'
+         WHEN kind = 'not_carried' AND dir <> 'out'
+           THEN 'not_carried ''' || source || ''' has the direction ''' || dir || ''', but not_carried rows are only '
+                || 'written: direction out [mapping.invalid]'
+         WHEN kind = 'po_number' AND NOT contains(source, '|')
+           THEN 'po_number ''' || source || ''' is not <vendor>|<order reference> (* for any)'
+         WHEN target = '' AND kind IN ('document_type', 'currency', 'po_item_rule')
+           THEN kind || ' ''' || source || ''' has an empty target, and SAP needs this value'
+         WHEN kind = 'condition' AND NOT regexp_full_match(target, '(charge|allowance):[0-9A-Z]{1,3}|skip')
+           THEN 'condition ''' || source || ''' has the target ''' || target || '''; use charge:<UNCL 7161 code>, '
+                || 'allowance:<UNCL 5189 code> or skip (a subtotal) [mapping.invalid]'
+         WHEN kind = 'text_id' AND NOT regexp_full_match(target, '[A-Z]{3}|\*')
+           THEN 'text_id ''' || source || ''' has the target ''' || target || '''; use a UNCL 4451 subject code '
+                || '(AAI, SUR, ...) or * for a note without one [mapping.invalid]'
+         WHEN kind = 'payment_means' AND source <> '*'
+           THEN 'payment_means has the one source * (the accounts of E1EDK28), not ''' || source || ''' [mapping.invalid]'
+         WHEN kind = 'payment_means' AND NOT regexp_full_match(target, '[0-9]{1,2}|ZZZ')
+           THEN 'payment_means ''*'' has the target ''' || target || '''; use a UNCL 4461 code (58 SEPA credit '
+                || 'transfer, 30 credit transfer, ...) [mapping.invalid]'
+         END AS why
+       FROM m1n LEFT JOIN cls ON cls.ckind = m1n.kind),
+-- every row is checked, whichever side the caller reads: an aggregate over all rows, not a filter a side could skip
+chk AS (SELECT max(CASE WHEN why IS NOT NULL
+                        THEN CAST(error('mapping ' || coalesce(mapping, 'invoic02_default_mapping()') || ': ' || why) AS VARCHAR)
+                   END) AS bad FROM m2),
+m3 AS MATERIALIZED (SELECT kind, source, target, dir FROM m2 WHERE (SELECT bad FROM chk) IS NULL),
+rk AS (SELECT kind, source, target, dir,
+              CASE WHEN kind IN ('condition', 'text_id', 'payment_means', 'po_item_rule') THEN source ELSE target END AS rkey
+       FROM m3),
+drk AS (SELECT kind, source, target, direction,
+               CASE WHEN kind IN ('condition', 'text_id', 'payment_means', 'po_item_rule') THEN source ELSE target END AS rkey
+        FROM dm)
+SELECT 'out' AS side, kind, source, target, dir AS direction, false AS shipped FROM m3 WHERE dir IN ('both', 'out')
+UNION ALL
+SELECT 'out', kind, source, target, direction, true FROM dm
+WHERE direction IN ('both', 'out')
+  AND NOT EXISTS (SELECT 1 FROM m3 WHERE m3.dir IN ('both', 'out') AND m3.kind = dm.kind AND m3.source = dm.source)
+UNION ALL
+SELECT 'in', kind, source, target, dir, false FROM rk WHERE dir IN ('both', 'in')
+UNION ALL
+SELECT 'in', kind, source, target, direction, true FROM drk
+WHERE direction IN ('both', 'in')
+  AND NOT EXISTS (SELECT 1 FROM rk WHERE rk.dir IN ('both', 'in') AND rk.kind = drk.kind AND rk.rkey = drk.rkey)
+)SQL";
+
+// The reverse side of the mapping (INVOIC02 -> invoice), for the reverse to look codes up in: one row per row it
+// can invert, oriented as ADR 0011 decision 3 says. Left out, because it cannot be inverted: an empty target
+// (writes nothing) and a * source of a concept -> code kind (a fallback for any value).
+// - Closed kinds (*_qualifier, partner_role, document_type) and the code-keyed kinds (condition, text_id,
+//   payment_means, po_item_rule): two rows with one reverse key stop the query with mapping.ambiguous. A call that
+//   only writes never reads this macro, so it never checks it.
+// - Open kinds (unit, tax_code, po_number): a code that inverts to two rows gives those rows the code
+//   mapping.ambiguous and the message; the reverse leaves that value NULL with a warning. A po_number target of *
+//   (the identity) is no code.
+// - Parties (vendor, buyer_partner): the rows of one PARTN merge, each gives an identifier; two that fill one
+//   field (VAT: -> vat_id, TAX: -> tax_number, LEGAL: -> legal_id) are mapping.ambiguous on those rows.
+const char *REVERSE_MAPPING_SQL = R"SQL(
+WITH
+r AS MATERIALIZED (
+  SELECT kind, source, target, direction,
+         CASE WHEN kind IN ('condition', 'text_id', 'payment_means', 'po_item_rule') THEN source ELSE target END AS rkey,
+         CASE WHEN kind IN ('condition', 'text_id', 'payment_means', 'po_item_rule') THEN 'code'
+              WHEN ends_with(kind, '_qualifier') OR kind IN ('partner_role', 'document_type') THEN 'closed'
+              WHEN kind IN ('unit', 'tax_code', 'po_number') THEN 'open'
+              WHEN kind IN ('vendor', 'buyer_partner') THEN 'party' ELSE 'identity' END AS orient,
+         CASE WHEN kind IN ('vendor', 'buyer_partner')
+              THEN CASE split_part(source, ':', 1) WHEN 'VAT' THEN 'vat_id' WHEN 'TAX' THEN 'tax_number'
+                                                   WHEN 'LEGAL' THEN 'legal_id' END END AS pfield
+  FROM __erpl_edi_invoic02_mapping(mapping)
+  WHERE side = 'in'
+    AND (kind IN ('condition', 'text_id', 'payment_means', 'po_item_rule') OR (target <> '' AND source <> '*'))),
+-- the rows one reverse key (one SAP code; for a party one PARTN and field) inverts to, where that is more than one
+grp AS (SELECT kind, rkey, pfield, any_value(orient) AS orient,
+               list(CASE WHEN orient = 'code' THEN target ELSE source END
+                    ORDER BY CASE WHEN orient = 'code' THEN target ELSE source END) AS l
+        FROM r
+        WHERE orient <> 'identity' AND NOT (kind = 'po_number' AND rkey = '*') AND (orient <> 'party' OR pfield IS NOT NULL)
+        GROUP BY kind, rkey, pfield HAVING count(*) > 1),
+msg AS (SELECT *, 'mapping ' || coalesce(mapping, 'invoic02_default_mapping()') || ': ' || kind || ' ''' || rkey || ''' '
+                  || CASE WHEN orient = 'code' THEN 'reads as ' ELSE 'inverts to ' END
+                  || array_to_string(l[1:len(l) - 1], ', ') || ' and ' || l[len(l)]
+                  || CASE WHEN orient = 'party' THEN ', each a ' || pfield ELSE '' END
+                  || CASE WHEN orient = 'code' THEN '; keep one of them' ELSE '; mark one of them ''out''' END AS message
+        FROM grp),
+chk AS (SELECT max(CASE WHEN orient IN ('closed', 'code') THEN CAST(error(message || ' [mapping.ambiguous]') AS VARCHAR) END) AS bad
+        FROM msg)
+SELECT r.kind, r.source, r.target, r.direction,
+       CASE WHEN msg.message IS NOT NULL THEN 'mapping.ambiguous' END AS code, msg.message
+FROM r LEFT JOIN msg ON msg.kind = r.kind AND msg.rkey = r.rkey AND msg.pfield IS NOT DISTINCT FROM r.pfield
+WHERE (SELECT bad FROM chk) IS NULL
 )SQL";
 
 // The dictionary-free half: one row per segment field the mapping will write.
 const char *FIELDS_SQL = R"SQL(
 WITH
--- the mapping: the caller's rows over the shipped ones. A row replaces the shipped row of the same (kind,
--- source). With an overlay a typo would silently mean "the default", so anything unknown stops the query.
-dm AS MATERIALIZED (SELECT kind, source, target FROM invoic02_default_mapping()),
-m0 AS (SELECT CAST(kind AS VARCHAR) AS kind, CAST(source AS VARCHAR) AS source, CAST(target AS VARCHAR) AS target
-       FROM (SELECT * FROM query(__erpl_edi_relation_sql(mapping, 'mapping'))
-             UNION ALL BY NAME
-             SELECT NULL::VARCHAR AS kind, NULL::VARCHAR AS source, NULL::VARCHAR AS target WHERE false)),
-m1 AS (SELECT *, count(*) OVER (PARTITION BY kind, source) AS n FROM m0
-       WHERE (kind = '' AND source = '' AND target = '') IS NOT TRUE),
-cls AS (SELECT kind AS ckind, list(source ORDER BY source) AS sources FROM dm
-        WHERE ends_with(kind, '_qualifier') OR kind IN ('partner_role', 'not_carried') GROUP BY kind),
-m2 AS (SELECT m1.*, CASE
-         WHEN coalesce(kind, '') = '' THEN 'a row has no kind; a mapping needs the columns kind, source and target'
-         WHEN kind NOT IN (SELECT kind FROM dm) AND kind NOT IN ('vendor', 'buyer_partner', 'po_number', 'po_item')
-           THEN 'unknown kind ''' || kind || ''' (kinds: ' || (SELECT string_agg(DISTINCT k, ', ' ORDER BY k) FROM
-                (SELECT kind AS k FROM dm UNION ALL SELECT unnest(['vendor', 'buyer_partner', 'po_number', 'po_item']))) || ')'
-         WHEN coalesce(source, '') = '' THEN 'a ' || kind || ' row has no source'
-         WHEN n > 1 THEN kind || ' ''' || source || ''' has ' || n || ' targets'
-         WHEN target IS NULL THEN kind || ' ''' || source || ''' has a NULL target; an empty one ('''') writes nothing'
-         WHEN cls.sources IS NOT NULL AND NOT list_contains(cls.sources, source)
-           THEN kind || ' has no source ''' || source || ''' (sources: ' || array_to_string(cls.sources, ', ') || ')'
-         WHEN kind = 'po_number' AND NOT contains(source, '|')
-           THEN 'po_number ''' || source || ''' is not <vendor>|<order reference> (* for any)'
-         WHEN target = '' AND kind IN ('document_type', 'currency', 'po_item_rule')
-           THEN kind || ' ''' || source || ''' has an empty target, and SAP needs this value'
-         END AS why
-       FROM m1 LEFT JOIN cls ON cls.ckind = m1.kind),
-m3 AS MATERIALIZED (SELECT kind, source, target FROM m2
-       WHERE CASE WHEN why IS NOT NULL THEN CAST(error('mapping ' || coalesce(mapping, 'invoic02_default_mapping()') || ': ' || why) AS BOOLEAN)
-                  ELSE true END),
-eff AS (SELECT * FROM m3
-        UNION ALL
-        SELECT * FROM dm WHERE NOT EXISTS (SELECT 1 FROM m3 WHERE m3.kind = dm.kind AND m3.source = dm.source)),
+-- the forward side of the mapping (direction both or out), checked and overlaid by __erpl_edi_invoic02_mapping
+eff AS (SELECT kind, source, target FROM __erpl_edi_invoic02_mapping(mapping) WHERE side = 'out'),
 -- one segment per qualifier: two sources must not share one
 rows AS MATERIALIZED (SELECT kind, source, target FROM (SELECT *, count(*) OVER (PARTITION BY kind, target) AS same FROM eff)
        WHERE CASE WHEN same > 1 AND target <> ''
                        AND kind IN ('partner_role', 'reference_qualifier', 'date_qualifier', 'payment_term_qualifier', 'item_id_qualifier',
-                                'summary_qualifier')
+                                'item_reference_qualifier', 'line_amount_qualifier', 'summary_qualifier')
                   THEN CAST(error('mapping ' || coalesce(mapping, 'invoic02_default_mapping()') || ': ' || kind || ' maps ' || same
                                   || ' sources to ''' || target || '''; each needs a qualifier of its own') AS BOOLEAN)
                   ELSE true END),
@@ -927,11 +1045,21 @@ void RegisterIdocFunctions(ExtensionLoader &loader) {
 
 	RegisterTableMacro(loader, "invoic02_default_mapping", {}, {}, DEFAULT_MAPPING_SQL,
 	                   "The mapping table invoice_to_invoic02 uses by default: one row per qualifier or code "
-	                   "conversion (kind, source, target, note). Your own table (mapping := 'name') needs only your rows: "
-	                   "each replaces the shipped row of the same kind and source. A source of * is the fallback, a "
-	                   "target of * passes the value through, an empty target leaves the field or segment out; a value "
-	                   "without a row rejects the invoice.",
-	                   "SELECT kind, source, target, note FROM invoic02_default_mapping()");
+	                   "conversion (kind, source, target, direction, note). Your own table (mapping := 'name') needs only "
+	                   "your rows: each replaces the shipped row of the same kind and source. A source of * is the "
+	                   "fallback, a target of * passes the value through, an empty target leaves the field or segment out; "
+	                   "a value without a row rejects the invoice. direction is both, out (only written) or in (only read "
+	                   "back from an IDoc); a row without one takes the shipped row's, else out.",
+	                   "SELECT kind, source, target, direction, note FROM invoic02_default_mapping()");
+	RegisterTableMacro(loader, "__erpl_edi_invoic02_mapping", {"mapping"}, {}, MAPPING_SQL,
+	                   "Internal to the INVOIC02 macros; may change without notice. The checked mapping of both "
+	                   "directions: one row per side (out, in) with the caller's rows over the shipped ones.",
+	                   "SELECT * FROM __erpl_edi_invoic02_mapping(NULL)");
+	RegisterTableMacro(loader, "__erpl_edi_invoic02_reverse_mapping", {"mapping"}, {}, REVERSE_MAPPING_SQL,
+	                   "Internal to the INVOIC02 macros; may change without notice. The reverse side of the mapping "
+	                   "(INVOIC02 to invoice): the rows that can be inverted, mapping.ambiguous on open-kind codes that "
+	                   "invert to two rows; two rows for one code of a closed kind stop the query.",
+	                   "SELECT * FROM __erpl_edi_invoic02_reverse_mapping(NULL)");
 	RegisterTableMacro(loader, "__erpl_edi_invoic02_content", {"invoices", "mapping"}, {}, FIELDS_SQL,
 	                   "Internal to invoice_to_invoic02; may change without notice. The segment fields, the rejections "
 	                   "and the omitted content (code invoice.omitted) of invoices.",

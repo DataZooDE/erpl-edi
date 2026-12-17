@@ -48,6 +48,12 @@ ifneq ($(wildcard $(IDOC_EXT_DIR)/*/*/erpl_idoc.duckdb_extension),)
 export ERPL_EDI_IDOC_EXT_DIR ?= $(IDOC_EXT_DIR)
 endif
 
+# ADR 0011 decision 11: invoice_to_invoic02 still writes the frozen records (test/data/golden/invoic02_records) byte
+# for byte. Needs erpl_idoc like invoic02_records.test (ERPL_EDI_IDOC_EXT_DIR, or ERPL_EDI_IDOC_EXT for a local build).
+.PHONY: invoic02_golden_check
+invoic02_golden_check:
+	scripts/freeze_invoic02_golden.sh --check
+
 .PHONY: sql_tests process_tests
 # The sqllogictests: offline, no ports.
 sql_tests:
@@ -125,6 +131,7 @@ gate:
 	$(MAKE) rust_tests
 	$(MAKE) idoc_extension
 	ERPL_EDI_REQUIRE_FIXTURES=1 ERPL_EDI_REQUIRE_IDOC=1 $(MAKE) sql_tests
+	$(MAKE) invoic02_golden_check
 	ERPL_EDI_REQUIRE_REMOTE=1 $(MAKE) process_tests
 	$(MAKE) fuzz
 	$(MAKE) xsd_diff

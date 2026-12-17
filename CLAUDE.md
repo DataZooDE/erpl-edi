@@ -35,6 +35,8 @@ The design is in the HLD and BRD at
 - `make idoc_extension`: INSTALLs the signed community erpl_idoc into `build/erpl_idoc_ext`. The
   INVOIC02 records test (`test/sql/invoic02_records.test`) runs only with it; otherwise it is skipped
   (docs/adr/0003).
+- `make invoic02_golden_check` (`scripts/freeze_invoic02_golden.sh --check`): `invoice_to_invoic02` still writes the
+  frozen records of `test/data/golden/invoic02_records` byte for byte (ADR 0011). Never regenerate them.
 - `make process_tests`: checks that need a process around DuckDB: the hostile battery under
   `ulimit -v`, the remote read over loopback http (needs network once for `INSTALL httpfs`; SKIP
   offline unless `ERPL_EDI_REQUIRE_REMOTE=1`), the telemetry sentinel and an interrupt test

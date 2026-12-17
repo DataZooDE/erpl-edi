@@ -29,7 +29,7 @@ SELECT count(rejection) FROM invoice_to_invoic02_fields('inv', mapping := 'my_ma
 
 # the same fields as with a full copy of the defaults plus these rows
 statement ok
-CREATE TABLE full_map AS FROM invoic02_default_mapping() WHERE (kind, source) NOT IN (SELECT (kind, source) FROM my_map) UNION ALL FROM my_map;
+CREATE TABLE full_map AS SELECT kind, source, target, note FROM invoic02_default_mapping() WHERE (kind, source) NOT IN (SELECT (kind, source) FROM my_map) UNION ALL FROM my_map;
 
 query I
 SELECT count(*) FROM (FROM invoice_to_invoic02_fields('inv', mapping := 'my_map') EXCEPT FROM invoice_to_invoic02_fields('inv', mapping := 'full_map'));
@@ -95,7 +95,7 @@ unknown kind 'vendr'
 statement error
 SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''partner_role'' AS kind, ''seler'' AS source, ''LF'' AS target)');
 ----
-partner_role has no source 'seler' (sources: buyer, seller)
+partner_role has no source 'seler' (sources: buyer, buyer_alt, delivery, seller, seller_alt)
 
 statement error
 SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''unit'' AS kind, ''XPP'' AS source, NULL::VARCHAR AS target)');
