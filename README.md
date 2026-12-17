@@ -1,10 +1,20 @@
 <a name="top"></a>
 
-[![License: BSL 1.1](https://img.shields.io/badge/License-BSL%201.1-blue.svg)](LICENSE)
-[![DuckDB](https://img.shields.io/badge/DuckDB-2.0.1-green.svg)](https://duckdb.org)
-[![CI](https://github.com/DataZooDE/erpl-edi/actions/workflows/ci.yml/badge.svg)](https://github.com/DataZooDE/erpl-edi/actions/workflows/ci.yml)
+<p align="center">
+  <img src="docs/assets/erpl-logo.png" alt="ERPL logo" width="96" height="96">
+</p>
 
-# ERPL EDI: e-invoices and EDI in DuckDB, in plain SQL
+<h1 align="center">ERPL EDI</h1>
+<p align="center"><strong>E-invoices and EDI in DuckDB, in plain SQL</strong></p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-BSL%201.1-blue.svg" alt="License: BSL 1.1"></a>
+  <a href="https://duckdb.org"><img src="https://img.shields.io/badge/DuckDB-2.0.1-green.svg" alt="DuckDB 2.0.1"></a>
+  <a href="https://github.com/DataZooDE/erpl-edi/actions/workflows/ci.yml"><img src="https://github.com/DataZooDE/erpl-edi/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="#claude-code-plugin"><img src="https://img.shields.io/badge/Claude_Code-skills_plugin-8A2BE2.svg" alt="Claude Code plugin"></a>
+</p>
+
+<p align="center"><img src="docs/assets/header.svg" alt="Invoices and EDI files from many formats are read into one typed DuckDB table, and written back out as XRechnung, ZUGFeRD, KSeF, EDIFACT, X12 or SAP IDocs" width="860"></p>
 
 `erpl_edi` is a DuckDB extension that reads business documents into tables and writes them from tables.
 
@@ -31,8 +41,8 @@ INSTALL erpl_edi FROM 'https://get.erpl.io';
 LOAD erpl_edi;
 ```
 
-`SELECT erpl_edi_version()` shows which version you have; the [release notes](docs/RELEASE-NOTES.md) say what is new
-and not yet released.
+`SELECT erpl_edi_version()` shows which version you have; the [changelog](CHANGELOG.md) says what is new and
+not yet released.
 
 The builds on get.erpl.io are not signed by DuckDB, so DuckDB loads them only with unsigned extensions allowed. In
 Python:
@@ -279,7 +289,7 @@ PDFs without embedded XML (scans) is planned.
 | [08 Orders and despatch](docs/guides/08-orders-and-despatch.md) | orders, confirmations, ASNs with packages and SSCCs, forecasts per week |
 | [09 KSeF](docs/guides/09-ksef.md) | reading and writing FA(3), corrections, the KSeF login |
 | [Function reference](docs/reference.md) | every function, its arguments and columns, and the settings |
-| [Release notes](docs/RELEASE-NOTES.md) | what changed |
+| [Changelog](CHANGELOG.md) | what changed in each release, and what to act on |
 
 **Examples.** [`examples/`](examples/README.md) holds one runnable script per task, from an AP inbox to KSeF. Each
 shows its results and ends with checks. Run one from a checkout with

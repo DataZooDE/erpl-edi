@@ -154,3 +154,6 @@ and `invoice.no_lines` need a person; `invoice.unreadable` is the file; `encode.
 | `invoice_to_invoic02: N invoice(s) rejected` | at least one rejection | list them with `invoice_to_invoic02_rejections`, or `skip_rejected := true` |
 | `control has fields EDI_DC40 does not have` (upper or lower case both work) | a typo in `control`, or `idoctyp`/`arckey` (set by the macro) | use `sap_idoc_read_control`'s column names |
 | `sap_idoc_validate` rows | the dictionary or tree does not match the target system | read both from the system with erpl_idoc |
+
+Runnable examples: examples/04_invoic02_mapping.sql (the mapping table, rejections, fields; no erpl_idoc needed) and
+examples/13_invoices_to_idoc_file.sql (records, validation and the IDoc file with erpl_idoc).

@@ -56,7 +56,8 @@ The design is in the HLD and BRD at
 - **No mocks.** Something is done when it works end to end on real files.
 - **A public SQL surface change updates the README, the guide, the example and the plugin skill** in the
   same commit. `make check_docs` fails on a name that no longer exists.
-- **At release**, set `plugins/erpl-edi/.claude-plugin/plugin.json` `version` to the tag date.
+- **At release**, set `plugins/erpl-edi/.claude-plugin/plugin.json` `version` to the tag date and rename the
+  `## Unreleased` section of `CHANGELOG.md` to `## vYYYY.MM.DD` (check_docs fails when the two differ).
 - **Hostile input:** a new parser gets hostile fixtures under `test/data/hostile` and fuzz seeds under
   `test/fuzz`. A limit violation is an error row, never a crash and never unbounded memory.
 - **Network:** only the VFS (user paths), telemetry (allowlisted fields) and, later, explicitly enabled LLM

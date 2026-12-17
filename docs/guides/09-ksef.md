@@ -183,6 +183,8 @@ tax advice.
 To open a KSeF session, your system asks the KSeF API for a challenge, signs an `AuthTokenRequest` with a qualified
 seal or signature (XAdES), and sends it back. erpl_edi builds and signs the request and checks signatures; the calls to
 the API stay in your system: erpl_edi makes no network access.
+[`examples/12_ksef_login.sql`](../../examples/12_ksef_login.sql) signs a request, verifies it, and shows what a changed
+request gives.
 
 ```sql
 -- the key, in a TEMPORARY secret (a persistent secret stores the password in plain text)
