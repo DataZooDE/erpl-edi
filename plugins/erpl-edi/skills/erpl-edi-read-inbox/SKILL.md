@@ -51,7 +51,8 @@ is detected from the content, never from the file name. Three habits for real in
 | `unmapped` | recognised but not mapped yet (Order-X, KSeF FA(2), EDIFACT ORDRSP and other messages without a reader); use `raw` |
 | `not_an_invoice` | `read_invoice` only: another document class (an order, a despatch advice: read it with its own reader) |
 | `not_a_<class>` | the other class readers: `not_an_order`, `not_an_order_change`, `not_an_order_response`, `not_a_despatch_advice`, `not_a_delivery_schedule` |
-| `unrecognised` | readable, but no business document: a PDF without an e-invoice, other well-formed XML |
+| `extracted` | only with `llm := 'fallback'`: a PDF without an e-invoice read by an LLM (preview); always this status, never `ok` |
+| `unrecognised` | readable, but no business document: a PDF without an e-invoice (unless read with an LLM), other well-formed XML |
 | `error` | the file could not be read, or is not XML, PDF or EDI (a text file, an HTML page); `error.rule` and `error.message` say why |
 
 ## Recipes
@@ -159,6 +160,35 @@ WHERE tag = 'MOA';
 are errors that a partner's translator would reject. Guide 06 (docs/guides/06-edi.md) has the mapping table and
 every partner quirk.
 
+## PDFs without XML: LLM extraction (preview)
+
+A plain or scanned PDF has no e-invoice to read. With `llm := 'fallback'` and a `datazoo_ai` secret, `read_invoice`
+and `read_document` send such a PDF to Gemini or OpenAI and read the answer into the invoice columns. Nothing is sent
+without both; a PDF that carries XML is never sent. Every call costs money and hands the file to the provider: only
+do this when the user asked for it, and never paste an API key into a query.
+
+```sql
+-- requires: secret
+CREATE TEMPORARY SECRET gemini (TYPE datazoo_ai, PROVIDER env, SERVICE 'gemini');  -- key from GEMINI_API_KEY
+SELECT filename, status, number, totals.payable, extraction.confidence
+FROM read_invoice('inbox/*.pdf', llm := 'fallback', ignore_errors := true)
+WHERE status = 'extracted' AND extraction.confidence < 0.8;   -- the rows a person must check
+```
+
+- `SERVICE 'openai'` with `OPENAI_API_KEY` works the same; with secrets of both, `llm_secret := '…'` picks one.
+- Always `ignore_errors := true`: otherwise the first failed file aborts the query and the paid extractions are lost.
+- `status = 'extracted'` always (never `ok`); `extraction` = STRUCT(method, provider, model, prompt_version,
+  confidence, field_confidence), only in a query with `llm := 'fallback'`.
+- `llm_input := 'pdf'` (default) sends the whole file; `'images'` sends page images plus the text layer only.
+- Other arguments: `llm_model`, `llm_concurrency` (4), `llm_timeout` (300 s per file), `llm_max_pages` (20),
+  `llm_min_confidence` (0.8). Any `llm_*` argument without `llm := 'fallback'` is the bind error `llm.config`.
+- No cache: store the rows and read only new files (anti-join on `filename`).
+- Rules: `llm.inspect`/`llm.limit` (not sent), `llm.auth`, `llm.model`, `llm.quota` (stop the scan after one
+  request), `llm.rate_limit`, `llm.timeout`, `llm.low_confidence`, `llm.missing`, `llm.not_on_page`, `llm.no_text`.
+  Verify payment details of an extracted row independently.
+
+Guide: `docs/guides/10-llm-extraction.md`; rules: `docs/guides/03-errors.md#llm-extraction`.
+
 ## Fields outside the model: `raw`
 
 `raw` is the source tree as VARIANT, built only when selected. `read_document` has the column by
@@ -245,5 +275,4 @@ Warnings (the file reads; `status = 'warning'` unless the note is `info`):
 | `pdf.hybrid_override` | a hybrid-reference PDF read as PDF 1.5 readers do; older viewers see another file |
 
 `internal` means a bug in erpl_edi: report it with the file. A cancelled query (Ctrl-C) stops; it is
-never an error row. PDFs without XML need extraction from the page, which is planned for a later
-release.
+never an error row. PDFs without XML can be read with an LLM (preview): see "PDFs without XML" below.

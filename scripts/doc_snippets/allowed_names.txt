@@ -59,3 +59,5 @@ edi_llm	core source file name (src/edi/edi_llm.*), ADR 0010
 edi_model_catalog	DuckDB-layer source file name (src/edi_model_catalog.cpp), ADR 0010
 edi_fields	the field registry (src/edi/edi_fields.*), ADR 0010
 document_kind	a key of the LLM output schema v1, ADR 0010
+edi_llm_confidence	source file name (src/edi/edi_llm_confidence.cpp), cited in the pilot report
+erpl-edi-llmtools	dev-only crate rust/erpl-edi-llmtools, cited in the pilot report

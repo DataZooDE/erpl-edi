@@ -21,9 +21,14 @@
 //   4. schema    c = 0 if map.value rejected the value (the column is NULL)
 //
 // Every step only keeps or lowers the value of the step before (except the documented 0.8 -> 0.9 raise without text),
-// so the score is monotone in the number of failed checks. Document confidence = the minimum over the booking fields
-// present (number, issue_date, seller.name, seller.vat_id, currency, totals.tax, totals.payable); 0 when none is.
-// A field below min_confidence gets the warning llm.low_confidence, unless map.value already warns at its location.
+// so the score is monotone in the number of failed checks. Step 4 sees every rejection the SQL layer would make
+// (shape, calendar, year range, DECIMAL width: edi_value_check.hpp), because the reader runs the same checks.
+//
+// Document confidence = the minimum over the booking fields. The required ones (number, issue_date, seller.name,
+// currency, totals.payable) count as 0 when the answer has no value for them (the info llm.missing, location = the
+// field); seller.vat_id and totals.tax count only when present (a small-business invoice has neither).
+// A field below min_confidence gets the warning llm.low_confidence, unless map.value already warns at its location;
+// a document below it gets one more llm.low_confidence with an empty location, naming the lowest booking field.
 
 #include "edi_core.hpp"
 #include "edi_llm.hpp"
@@ -42,6 +47,9 @@ constexpr double kEvidenceNoText = 0.8;
 constexpr double kEvidenceNoTextRelationHolds = 0.9;
 constexpr double kFailedCheckFactor = 0.5;
 constexpr double kFailedTotalsCap = 0.3;
+//! Below these lengths a value must stand as a token on the page (PageText::HasText, HasId).
+constexpr size_t kMinPlainText = 6;
+constexpr size_t kMinPlainId = 5;
 //! The default of llm_min_confidence.
 constexpr double kDefaultMinConfidence = 0.8;
 
@@ -57,9 +65,11 @@ public:
 		return !text_.empty();
 	}
 	//! Text: the normalised value is a substring of the normalised page text (case-insensitive, whitespace-collapsed).
+	//! A value shorter than kMinPlainText characters must stand as a token: no letter or digit right before or after
+	//! it, nor a '.', ',' or '\'' that joins it to a digit ("1" is not found in "12" or "1,00").
 	bool HasText(const std::string &value) const;
 	//! Identifier (IBAN, BIC, VAT id, tax number): as HasText with all whitespace removed on both sides, so
-	//! "FR11123456782" matches "FR 11 123 456 782".
+	//! "FR11123456782" matches "FR 11 123 456 782". Shorter than kMinPlainId characters without spaces: as HasText.
 	bool HasId(const std::string &value) const;
 	//! Amount (a plain decimal "1234.50", as the model returns it): equal in value, ignoring the sign, to a number
 	//! printed with a decimal point or comma and optional thousands separators ('.', ',', '\'', or a space before
@@ -97,10 +107,11 @@ struct Confidence {
 };
 
 //! The confidence of every value of `x` (formula above). `page_texts` is the helper's text layer, one string per page;
-//! empty when there is none (a scan, or the helper failed: the caller adds llm.no_text with the cause). Reads
-//! x.warnings for map.value and re-runs the totals relations of edi_map_common on x.invoice.
+//! empty when there is none (a scan: the caller adds llm.no_text). Reads x.warnings for map.value and re-runs the
+//! totals relations of edi_map_common on x.invoice. `ctx` (optional): CheckCancel() before and after the page text is
+//! indexed and per value, so a deadline or an interrupt stops the rating (limit.cancelled).
 Confidence Assess(const Extraction &x, const std::vector<std::string> &page_texts,
-                  double min_confidence = kDefaultMinConfidence);
+                  double min_confidence = kDefaultMinConfidence, const ParseContext *ctx = nullptr);
 
 } // namespace llm
 } // namespace edi

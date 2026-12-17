@@ -238,8 +238,13 @@ struct TotalsOutcome {
 //! total with tax; (3) total with tax - prepaid + rounding = the amount due. Stated values are never corrected. A check
 //! that cannot be made says why (info map.totals_unchecked), so no warning means checked and fine. `outcome`, if
 //! given, receives which relationships held and which failed (the findings are the same either way).
+//! `signs`: AsWritten (XML, EDI) uses every amount with its sign. Magnitudes (LLM rows, prompt invoice-v2) takes
+//! allowances, charges and the prepaid amount without their sign and applies them in the direction of the document:
+//! allowances reduce and charges increase the size of the line total (on a credit note printed with negative lines,
+//! an allowance of 15.00 takes -150.00 to -135.00), the prepaid amount reduces the size of the total with tax.
+enum class TotalsSigns { AsWritten, Magnitudes };
 void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &report,
-                 TotalsOutcome *outcome = nullptr);
+                 TotalsOutcome *outcome = nullptr, TotalsSigns signs = TotalsSigns::AsWritten);
 
 //! Where CheckVatRows sends a finding: the 0-based row, the message, the rule, the severity.
 using VatRowReport =

@@ -42,10 +42,21 @@ struct LlmSession {
 	string model;      // llm_model or the release's default
 	string schema;     // the provider dialect's response schema
 	string ca_bundle;  // https: the PEM bundle used ("" = the platform store through httplib)
-	string helper_dir; // the guarded helper's directory for the text layer and page images ("" = none: llm.no_text)
+	string helper_dir; // the guarded helper's directory for the text layer and page images
+	string helper_error; // why there is none (HelperDir's message): every PDF is then llm.inspect, nothing is sent
 	string proxy_host; // https only; loopback never goes through a proxy
 	idx_t proxy_port = 0;
 	string proxy_user, proxy_password;
+
+	// Per scan (crew review F6): the first request goes alone; until a provider answered one, the other files wait for
+	// it. After an llm.auth, llm.model or llm.quota answer every later file of the scan fails at once with that rule,
+	// nothing more is sent.
+	enum class Probe { Open, Probing, Answered };
+	mutable std::mutex mutex;
+	mutable std::condition_variable cv;
+	mutable Probe probe = Probe::Open;
+	mutable string tripped; // the rule that stops the scan, "" while none did
+
 	~LlmSession() {
 		if (!proxy_password.empty()) {
 			OPENSSL_cleanse(&proxy_password[0], proxy_password.size());
@@ -73,6 +84,9 @@ bool IsLlmOption(const string &key) {
 }
 
 void LlmParseOption(const string &caller, const string &key, const Value &value, LlmOptions &o) {
+	if (key != "llm") {
+		o.given.push_back(key); // F8: named when llm := 'fallback' is missing
+	}
 	if (key == "llm") {
 		o.mode = StringUtil::Lower(value.ToString());
 		if (o.mode != "off" && o.mode != "fallback") {
@@ -125,6 +139,9 @@ void LlmParseOption(const string &caller, const string &key, const Value &value,
 
 void LlmBindCheck(ClientContext &context, const string &caller, const string &format, const LlmOptions &o) {
 	if (!o.Enabled()) {
+		if (!o.given.empty()) { // never silently ignored: the user believes the LLM ran (crew review F8)
+			Config(caller, o.given[0] + " has no effect without llm := 'fallback'");
+		}
 		return;
 	}
 	if (format != "auto") {
@@ -220,7 +237,8 @@ struct Reply {
 	int status = 0;
 	string body;
 	string retry_after;
-	bool too_large = false, compressed = false, interrupted = false, timed_out = false;
+	bool too_large = false, compressed = false, interrupted = false, timed_out = false; // the last two: the Watcher
+	bool got_bytes = false; // a status line arrived: the provider has the request (no retry after a read error, F11)
 };
 
 //! Calls stop() on the client when the query is interrupted or the file's deadline passes (decision 4: a watcher that
@@ -235,15 +253,14 @@ public:
 			      if (done_) {
 				      break;
 			      }
-			      if (context.IsInterrupted()) {
+			      // stop() only closes a socket that is open: called before the request started it does nothing, so
+			      // it is repeated every 100 ms until the request returns (crew review F12)
+			      if (reply.interrupted || context.IsInterrupted()) {
 				      reply.interrupted = true;
 				      client.stop();
-				      break;
-			      }
-			      if (Clock::now() >= deadline) {
+			      } else if (reply.timed_out || Clock::now() >= deadline) {
 				      reply.timed_out = true;
 				      client.stop();
-				      break;
 			      }
 		      }
 	      }) {
@@ -303,13 +320,22 @@ Reply Post(ClientContext &context, const LlmSession &s, const string &path, cons
 	req.method = "POST";
 	req.path = e.base_path + path;
 	bool openai = s.secret->provider == edi::llm::Provider::OpenAi;
-	req.headers = {{openai ? "Authorization" : "x-goog-api-key", (openai ? "Bearer " : "") + s.secret->api_key},
+	const char *auth_header = openai ? "Authorization" : "x-goog-api-key";
+	string auth;
+	auth.reserve(16 + s.secret->api_key.size()); // one buffer, built in place and cleansed below (F14)
+	if (openai) {
+		auth += "Bearer ";
+	}
+	auth += s.secret->api_key;
+	req.headers = {{auth_header, auth},
 	               {"Content-Type", "application/json"},
 	               {"Accept", "application/json"},
 	               {"Accept-Encoding", "identity"},
 	               {"User-Agent", "erpl_edi"}};
+	OPENSSL_cleanse(&auth[0], auth.size());
 	req.body = body;
 	req.response_handler = [&reply](const http::Response &r) {
+		reply.got_bytes = true;
 		reply.status = r.status;
 		auto encoding = StringUtil::Lower(r.get_header_value("Content-Encoding"));
 		StringUtil::Trim(encoding);
@@ -338,6 +364,11 @@ Reply Post(ClientContext &context, const LlmSession &s, const string &path, cons
 	{
 		Watcher watcher(context, *client, deadline, reply);
 		ok = client->send(req, res, error);
+	}
+	for (auto &h : req.headers) { // the key's copy in the request (F14)
+		if (h.first == auth_header && !h.second.empty()) {
+			OPENSSL_cleanse(&h.second[0], h.second.size());
+		}
 	}
 	reply.answered = ok;
 	reply.error = error;
@@ -376,17 +407,18 @@ string StatusText(const Reply &r, const edi::llm::ProviderError &e) {
 	return "HTTP " + std::to_string(r.status) + (e.code.empty() ? "" : " " + e.code);
 }
 
-//! A refusal for want of credit or a spending limit (OpenAI's insufficient_quota family): no retry can cure it.
+//! A refusal for want of credit or a spending limit (OpenAI's insufficient_quota family, Gemini's spending cap and
+//! Prepay credit, HTTP 402): no retry can cure it, so it is llm.quota, never llm.rate_limit (crew review F7).
 [[noreturn]] void FailQuota(const LlmSession &s, const Reply &r, const edi::llm::ProviderError &e) {
-	Fail(s, "llm.rate_limit", "the provider refuses for lack of quota (" + StatusText(r, e) +
-	                              "): the account has no credit left or reached a spending limit; not retried. Add "
-	                              "credit or raise the limit for the key of the datazoo_ai secret " + s.secret->name);
+	Fail(s, "llm.quota", "the provider refuses for lack of quota (" + StatusText(r, e) +
+	                         "): the account has no credit left or reached a spending limit; not retried. Add "
+	                         "credit or raise the limit for the key of the datazoo_ai secret " + s.secret->name);
 }
 
 [[noreturn]] void FailStatus(const LlmSession &s, const Reply &r) {
 	auto e = edi::llm::ParseErrorBody(s.secret->provider, edi::ByteView(r.body));
 	bool key_invalid = e.key_invalid;
-	if (e.quota) {
+	if (e.quota || r.status == 402) {
 		FailQuota(s, r, e);
 	}
 	auto status = StatusText(r, e);
@@ -400,9 +432,9 @@ string StatusText(const Reply &r, const edi::llm::ProviderError &e) {
 		Fail(s, "llm.auth", "the API key of the datazoo_ai secret " + s.secret->name +
 		                        " may not use this API or model (" + status + ")");
 	}
-	if (r.status == 404) {
-		Fail(s, "llm.http", "the provider does not know the model " + s.model + " (" + status +
-		                        "); check llm_model");
+	if (r.status == 404) { // a configuration error like llm.auth: it stops the scan (F6)
+		Fail(s, "llm.model", "the provider does not know the model " + s.model + " (" + status +
+		                         "); check llm_model");
 	}
 	if (r.status == 413) {
 		Fail(s, "llm.limit", "the request is larger than the provider accepts (" + status + ")");
@@ -432,9 +464,13 @@ shared_ptr<const LlmSession> LlmResolve(ClientContext &context, const string &ca
 	s->model = o.model.empty() ? string(edi::llm::DefaultModel(provider)) : o.model;
 	s->schema = provider == edi::llm::Provider::OpenAi ? edi::llm::OpenAiResponseSchema()
 	                                                   : edi::llm::GeminiResponseSchema();
-	try { // no helper directory: the text layer is llm.no_text, page images llm.render (the helper says so)
+	try { // no helper directory: kept as the reason; every PDF is then llm.inspect (or llm.render), nothing is sent
 		s->helper_dir = HelperDir(context, caller);
-	} catch (Exception &) {
+	} catch (Exception &e) {
+		s->helper_error = ErrorData(e).RawMessage();
+		if (s->helper_error.empty()) {
+			s->helper_error = "no helper directory";
+		}
 	}
 	if (s->secret->endpoint.scheme == "https") {
 		s->ca_bundle = FindCaBundle();
@@ -450,23 +486,64 @@ shared_ptr<const LlmSession> LlmResolve(ClientContext &context, const string &ca
 
 namespace {
 
-//! Sends one request (generateContent or responses) with retries until `deadline` and parses the answer.
+//! "300 s" for the configured llm_timeout.
+string Seconds(double v) {
+	char buf[32];
+	snprintf(buf, sizeof buf, "%g s", v);
+	return buf;
+}
+
+//! A ParseContext whose CheckCancel also stops at the file's deadline (crew review F10): parsing the answer and
+//! rating it count against llm_timeout like the network time.
+struct DeadlineCheck {
+	ClientContext &context;
+	Clock::time_point deadline;
+	bool interrupted = false, timed_out = false;
+	void Arm(edi::ParseContext &ctx) {
+		ctx.SetCancelCheck([this] {
+			if (context.IsInterrupted()) {
+				interrupted = true;
+				return true;
+			}
+			if (Clock::now() >= deadline) {
+				timed_out = true;
+				return true;
+			}
+			return false;
+		});
+	}
+	//! After a limit.cancelled: an interrupt throws, a passed deadline is llm.timeout.
+	[[noreturn]] void Raise(const LlmSession &s, double timeout, const char *what) {
+		if (interrupted || !timed_out) {
+			throw InterruptException();
+		}
+		Fail(s, "llm.timeout", string(what) + " was not done within llm_timeout = " + Seconds(timeout) +
+		                           "; raise llm_timeout");
+	}
+};
+
+//! Sends one request (generateContent or responses) with retries until `deadline` and parses the answer. `answered`
+//! is set once the provider sent a status line (it has the request).
 edi::llm::Extraction Send(ClientContext &context, const LlmSession &s, const string &path, const string &body,
-                          Clock::time_point deadline) {
+                          Clock::time_point deadline, double timeout, bool &answered) {
+	auto timeout_message = [&](int attempts) {
+		return "no complete answer within llm_timeout = " + Seconds(timeout) + " (" + std::to_string(attempts) +
+		       (attempts > 1 ? " attempts" : " attempt") + "); raise llm_timeout or lower llm_concurrency";
+	};
 	for (int attempt = 0;; attempt++) {
 		if (context.IsInterrupted()) {
 			throw InterruptException();
 		}
 		if (Clock::now() >= deadline) {
-			Fail(s, "llm.timeout", "no complete answer within llm_timeout");
+			Fail(s, "llm.timeout", timeout_message(attempt));
 		}
 		auto r = Post(context, s, path, body, deadline);
+		answered |= r.got_bytes;
 		if (r.interrupted || context.IsInterrupted()) {
 			throw InterruptException();
 		}
 		if (r.timed_out || (!r.answered && Clock::now() >= deadline)) {
-			Fail(s, "llm.timeout", "no complete answer within llm_timeout (" + std::to_string(attempt + 1) +
-			                           (attempt ? " attempts)" : " attempt)"));
+			Fail(s, "llm.timeout", timeout_message(attempt + 1));
 		}
 		if (r.compressed) {
 			Fail(s, "llm.http", "the provider sent a compressed answer, which is refused");
@@ -477,8 +554,11 @@ edi::llm::Extraction Send(ClientContext &context, const LlmSession &s, const str
 		}
 		auto backoff = std::chrono::duration<double>(double(1 << attempt)); // 1, 2, 4 s
 		if (!r.answered) {
-			// a connection reset (read or write failed) is retried; the rest fails now
-			bool retry = r.error == http::Error::Read || r.error == http::Error::Write;
+			// Retried only while no byte of an answer arrived: the connection failed, or it was closed before a status
+			// line. A failure after the status line (a read error mid-answer) is never retried: the provider has the
+			// request and may bill it (crew review F11).
+			bool retry = !r.got_bytes && (r.error == http::Error::Connection || r.error == http::Error::Write ||
+			                              r.error == http::Error::Read);
 			if (retry && attempt < kMaxRetries && Clock::now() + backoff < deadline) {
 				Sleep(context, Clock::now() + std::chrono::duration_cast<Clock::duration>(backoff));
 				continue;
@@ -487,24 +567,25 @@ edi::llm::Extraction Send(ClientContext &context, const LlmSession &s, const str
 		}
 		if (r.status >= 200 && r.status < 300) {
 			edi::ParseContext ctx;
-			ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
+			DeadlineCheck check {context, deadline};
+			check.Arm(ctx);
 			try {
 				return edi::llm::ParseResponse(s.secret->provider, edi::ByteView(r.body), ctx);
 			} catch (edi::EdiError &e) {
 				if (e.diag.rule == "limit.cancelled") {
-					throw InterruptException();
+					check.Raise(s, timeout, "reading the provider's answer");
 				}
 				e.diag.message = Scrub(e.diag.message, s.secret->api_key);
 				throw;
 			}
 		}
-		if (r.status == 429) {
+		if (r.status == 429 || r.status == 402) {
 			auto e = edi::llm::ParseErrorBody(s.secret->provider, edi::ByteView(r.body));
-			if (e.quota) {
+			if (e.quota || r.status == 402) {
 				FailQuota(s, r, e);
 			}
 		}
-		if (Retryable(r.status)) {
+		if (Retryable(r.status)) { // a complete answer that asks to come back: nothing was done, nothing billed
 			const char *rule = r.status == 429 ? "llm.rate_limit" : "llm.http";
 			auto what = r.status == 429 ? string("the provider limits the rate (HTTP 429)")
 			                            : "the provider failed (HTTP " + std::to_string(r.status) + ")";
@@ -517,8 +598,9 @@ edi::llm::Extraction Send(ClientContext &context, const LlmSession &s, const str
 			if (until >= deadline) {
 				Fail(s, rule,
 				     what + (asked ? ", and the wait it asks for (Retry-After " + std::to_string(int64_t(wait)) +
-				                         " s) passes llm_timeout"
-				                   : ", and the next attempt would pass llm_timeout"));
+				                         " s) passes llm_timeout = " + Seconds(timeout)
+				                   : ", and the next attempt would pass llm_timeout = " + Seconds(timeout)) +
+				         "; raise llm_timeout or lower llm_concurrency");
 			}
 			Sleep(context, until);
 			continue;
@@ -526,7 +608,6 @@ edi::llm::Extraction Send(ClientContext &context, const LlmSession &s, const str
 		FailStatus(s, r);
 	}
 }
-
 
 // ---- the guarded helper: text layer and page images (decision 7) --------------------------------------------------
 
@@ -625,6 +706,13 @@ string ErrorField(const edi::llm::JsonValue &json, const char *key) {
 PdfOutcome CallPdf(bool pages, ClientContext &context, const LlmSession &s, const LlmOptions &o, const string &pdf,
                    Clock::time_point deadline) {
 	PdfOutcome r;
+	if (s.helper_dir.empty() && !s.helper_error.empty()) { // HelperDir failed when the scan started (F1)
+		r.status = ERPL_PDF_FAILED;
+		r.rule = "llm.render";
+		r.cause = "helper";
+		r.message = s.helper_error.size() > 300 ? s.helper_error.substr(0, 300) + "..." : s.helper_error;
+		return r;
+	}
 	static const bool abi_ok = erpl_edi_rs_abi_version() == ERPL_EDI_RS_ABI;
 	if (!abi_ok) {
 		r.rule = "internal";
@@ -671,42 +759,86 @@ PdfOutcome CallPdf(bool pages, ClientContext &context, const LlmSession &s, cons
 	return r;
 }
 
-//! The text layer for the confidence (and for 'images', the request). `refuse_limits` ('pdf': read before sending,
-//! decision 6): a limit of the helper (no pages, more than llm_max_pages, an image or drawing bomb) is the error row
-//! llm.limit and nothing is sent, nor is anything sent once the deadline passed. Any other failure is the info
-//! llm.no_text with its cause, and no text: the provider reads the PDF itself. An interrupt throws.
+//! The guarded helper inspects every PDF before anything is sent (ADR 0010 decision 6, fail closed since crew review
+//! F1): its page count and size within the limits, and its text layer, for the confidence and for 'images'. A limit
+//! (no pages, more than llm_max_pages, an image or drawing bomb, more than 64 MiB) is the error row llm.limit; a
+//! passed deadline llm.timeout; anything else that keeps the helper from reading the PDF (no helper directory, a
+//! noexec directory, a crash, its memory or time limit, a damaged PDF, a bug) is llm.inspect. Each says that nothing
+//! was sent. An inspected PDF without any text (a scan) gives the info llm.no_text and no pages. An interrupt throws.
 vector<string> TextLayer(ClientContext &context, const LlmSession &s, const LlmOptions &o, const string &pdf,
-                         Clock::time_point deadline, bool refuse_limits, vector<edi::Diagnostic> &notes) {
+                         Clock::time_point deadline, vector<edi::Diagnostic> &notes) {
 	auto r = CallPdf(false, context, s, o, pdf, deadline);
 	if (r.interrupted || context.IsInterrupted()) {
 		throw InterruptException();
 	}
 	if (r.status == ERPL_PDF_OK) {
+		bool any = false;
+		for (auto &page : r.items) {
+			any |= page.find_first_not_of(" \t\r\n\f\v") != string::npos;
+		}
+		if (!any) {
+			edi::Diagnostic d;
+			d.kind = edi::DiagKind::Llm;
+			d.severity = edi::Severity::Info;
+			d.rule = "llm.no_text";
+			d.message = "the PDF has no text layer (a scan?); the values are rated without text evidence";
+			notes.push_back(std::move(d));
+			return {};
+		}
 		return std::move(r.items);
 	}
-	if (refuse_limits && r.timed_out) {
-		Fail(s, "llm.timeout", "the PDF's text layer was not read within llm_timeout; nothing was sent");
+	if (r.timed_out) {
+		Fail(s, "llm.timeout", "the PDF was not inspected within llm_timeout = " + Seconds(o.timeout) +
+		                           "; nothing was sent; raise llm_timeout");
 	}
-	if (refuse_limits && r.status == ERPL_PDF_LIMIT) {
-		Fail(s, "llm.limit", "the PDF was not sent (cause: " + r.cause + ")" +
-		                         (r.message.empty() ? string() : ": " + r.message));
+	auto detail = r.message.empty() ? string() : ": " + r.message;
+	if (r.status == ERPL_PDF_LIMIT) {
+		Fail(s, "llm.limit", "the PDF was not sent (cause: " + r.cause + ")" + detail);
 	}
-	edi::Diagnostic d;
-	d.kind = edi::DiagKind::Llm;
-	d.severity = edi::Severity::Info;
-	d.rule = "llm.no_text";
-	auto cause = r.timed_out ? string("time") : r.cause;
-	d.message = "the PDF's text layer could not be read (cause: " + cause + ")" +
-	            (r.timed_out ? string(": llm_timeout passed") : r.message.empty() ? string() : ": " + r.message) +
-	            "; the values are rated without text evidence";
-	d.message = Scrub(d.message, s.secret->api_key);
-	notes.push_back(std::move(d));
-	return {};
+	Fail(s, "llm.inspect", "could not inspect the PDF (cause: " + r.cause + ")" + detail + "; nothing was sent" +
+	                           (r.status == ERPL_PDF_INTERNAL ? "; this is a bug in erpl_edi, please report it" : ""));
 }
 
-} // namespace
+//! The scan's gate (F6): waits while another file's first request is out, then fails at once when an earlier file got
+//! llm.auth, llm.model or llm.quota. Returns true when this call is the one to probe the provider.
+bool Enter(ClientContext &context, const LlmSession &s) {
+	std::unique_lock<std::mutex> lock(s.mutex);
+	while (s.tripped.empty() && s.probe == LlmSession::Probe::Probing) {
+		s.cv.wait_for(lock, std::chrono::milliseconds(100));
+		if (context.IsInterrupted()) {
+			throw InterruptException();
+		}
+	}
+	if (!s.tripped.empty()) {
+		auto rule = s.tripped;
+		lock.unlock();
+		Fail(s, rule.c_str(), "this file was not sent (not sent: an earlier file got " + rule +
+		                          "); fix the cause named there and read the files again");
+	}
+	if (s.probe == LlmSession::Probe::Open) {
+		s.probe = LlmSession::Probe::Probing;
+		return true;
+	}
+	return false;
+}
 
-LlmResult LlmRead(ClientContext &context, const LlmSession &s, const LlmOptions &o, const string &pdf) {
+//! Leaves the gate: an answered request opens it for good; a probe that sent nothing passes the role on. A
+//! configuration rule stops the scan.
+void Leave(const LlmSession &s, bool probing, bool answered, const string &rule) {
+	{
+		std::lock_guard<std::mutex> lock(s.mutex);
+		if (s.tripped.empty() && (rule == "llm.auth" || rule == "llm.model" || rule == "llm.quota")) {
+			s.tripped = rule;
+		}
+		if (probing) {
+			s.probe = answered ? LlmSession::Probe::Answered : LlmSession::Probe::Open;
+		}
+	}
+	s.cv.notify_all();
+}
+
+LlmResult LlmReadOne(ClientContext &context, const LlmSession &s, const LlmOptions &o, const string &pdf,
+                     bool &answered) {
 	auto deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(o.timeout));
 	LlmResult result;
 	vector<string> texts;
@@ -723,7 +855,8 @@ LlmResult LlmRead(ClientContext &context, const LlmSession &s, const LlmOptions 
 			throw InterruptException();
 		}
 		if (pages.timed_out) {
-			Fail(s, "llm.timeout", "the page images were not ready within llm_timeout");
+			Fail(s, "llm.timeout", "the page images were not ready within llm_timeout = " + Seconds(o.timeout) +
+			                           "; nothing was sent; raise llm_timeout");
 		}
 		if (pages.status != ERPL_PDF_OK) {
 			const char *rule = pages.status == ERPL_PDF_LIMIT ? "llm.limit"
@@ -731,34 +864,64 @@ LlmResult LlmRead(ClientContext &context, const LlmSession &s, const LlmOptions 
 			                                                     : "internal";
 			Fail(s, rule,
 			     "the page images could not be made (cause: " + pages.cause + ")" +
-			         (pages.message.empty() ? string() : ": " + pages.message) +
+			         (pages.message.empty() ? string() : ": " + pages.message) + "; nothing was sent" +
 			         (pages.status == ERPL_PDF_INTERNAL ? "; this is a bug in erpl_edi, please report it" : ""));
 		}
-		texts = TextLayer(context, s, o, pdf, deadline, false, result.notes);
+		texts = TextLayer(context, s, o, pdf, deadline, result.notes);
 		try {
-			body = openai ? edi::llm::OpenAiImagesRequestBody(s.model, pages.items, texts, edi::llm::PromptV1(), s.schema)
-			              : edi::llm::GeminiImagesRequestBody(pages.items, texts, edi::llm::PromptV1(), s.schema);
+			body = openai ? edi::llm::OpenAiImagesRequestBody(s.model, pages.items, texts, edi::llm::Prompt(), s.schema)
+			              : edi::llm::GeminiImagesRequestBody(pages.items, texts, edi::llm::Prompt(), s.schema);
 		} catch (edi::EdiError &e) {
 			Fail(s, e.diag.rule.c_str(), e.diag.message);
 		}
 	} else {
-		// bounds before sending (decision 6): the text layer first; the same page texts serve the confidence
-		texts = TextLayer(context, s, o, pdf, deadline, true, result.notes);
+		// bounds before sending (decision 6): the helper inspects the PDF first; the same page texts serve the confidence
+		texts = TextLayer(context, s, o, pdf, deadline, result.notes);
 		try {
-			body = openai ? edi::llm::OpenAiRequestBody(s.model, edi::ByteView(pdf), edi::llm::PromptV1(), s.schema)
-			              : edi::llm::GeminiRequestBody(edi::ByteView(pdf), edi::llm::PromptV1(), s.schema);
+			body = openai ? edi::llm::OpenAiRequestBody(s.model, edi::ByteView(pdf), edi::llm::Prompt(), s.schema)
+			              : edi::llm::GeminiRequestBody(edi::ByteView(pdf), edi::llm::Prompt(), s.schema);
 		} catch (edi::EdiError &e) {
 			Fail(s, e.diag.rule.c_str(), e.diag.message);
 		}
 	}
-	result.extraction = Send(context, s, path, body, deadline);
+	result.extraction = Send(context, s, path, body, deadline, o.timeout, answered);
 	if (result.extraction.document_kind == "other") {
 		result.notes.clear(); // no invoice: nothing extracted, nothing to rate
 		return result;
 	}
-	result.confidence = edi::llm::Assess(result.extraction, texts, o.min_confidence);
+	edi::ParseContext ctx;
+	DeadlineCheck check {context, deadline};
+	check.Arm(ctx);
+	try {
+		result.confidence = edi::llm::Assess(result.extraction, texts, o.min_confidence, &ctx);
+	} catch (edi::EdiError &e) {
+		if (e.diag.rule == "limit.cancelled") {
+			check.Raise(s, o.timeout, "rating the answer");
+		}
+		throw;
+	}
 	result.assessed = true;
 	return result;
+}
+
+} // namespace
+
+LlmResult LlmRead(ClientContext &context, const LlmSession &s, const LlmOptions &o, const string &pdf) {
+	bool probing = Enter(context, s);
+	bool answered = false;
+	string rule;
+	try {
+		auto result = LlmReadOne(context, s, o, pdf, answered);
+		Leave(s, probing, answered, rule);
+		return result;
+	} catch (edi::EdiError &e) {
+		rule = e.diag.rule;
+		Leave(s, probing, answered, rule);
+		throw;
+	} catch (...) {
+		Leave(s, probing, answered, rule);
+		throw;
+	}
 }
 
 LogicalType ExtractionType() {

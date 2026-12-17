@@ -131,6 +131,9 @@ overlap:
 | `erpl-edi-replay-stall` | `stall.json`: the answer after 60 s | `scripts/test_interrupt.py` |
 | `erpl-edi-replay-429-wait60` | `rate_limit_retry_after_60.json`: 429 `RESOURCE_EXHAUSTED`, `Retry-After: 60`, every time | `scripts/test_interrupt.py` |
 | `erpl-edi-replay-429-wait1` | `rate_limit_retry_after_1.json`: the same with `Retry-After: 1` | `scripts/test_interrupt.py` |
+| `erpl-edi-replay-no-such-model` | `model_not_found.json`: 404 `NOT_FOUND` (an unknown model, copied from the Gemini API troubleshooting page) | `scripts/test_llm.py` story 18 (`llm.model`, one request per scan) |
+| `erpl-edi-replay-spend-cap` | `spending_cap.json`: 429 `RESOURCE_EXHAUSTED`, "Your project has exceeded its monthly spending cap.", `Retry-After: 60` (troubleshooting page) | `scripts/test_llm.py` stories 19, 21 (`llm.quota`, never retried) |
+| `erpl-edi-replay-empty` | `empty_answer.json`: 200 with the answer text `{}` (no `document_kind`) | `scripts/test_llm.py` story 22 (`llm.schema`) |
 
 ### The committed fault files (`faults/openai/`)
 
@@ -140,7 +143,7 @@ Selected by `llm_model` on the OpenAI route (`POST /v1/responses`), for any docu
 | `llm_model` | File | Copies |
 |---|---|---|
 | `erpl-edi-replay-openai-401` | `auth_invalid_key.json`: 401 `invalid_api_key` | guides/error-codes |
-| `erpl-edi-replay-openai-quota` | `insufficient_quota.json`: 429 `insufficient_quota` (billing, never retried) | guides/error-codes |
+| `erpl-edi-replay-openai-quota` | `insufficient_quota.json`: 429 `insufficient_quota` (`llm.quota`, never retried; stories 13, 20) | guides/error-codes |
 | `erpl-edi-replay-openai-refusal` | `refusal.json`: 200 with a `refusal` content item | guides/structured-outputs |
 | `erpl-edi-replay-openai-incomplete` | `incomplete.json`: 200, status `incomplete`, reason `max_output_tokens` | guides/structured-outputs |
 

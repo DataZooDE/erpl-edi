@@ -1,7 +1,7 @@
 #pragma once
 
 // LLM extraction, the core part (ADR 0010 decision 3): endpoint validation, the output schema v1 in each provider's
-// dialect, the prompt invoice-v1, the Gemini and OpenAI request bodies and the response -> edi::Invoice parser. No DuckDB headers, no sockets: the
+// dialect, the prompt invoice-v2, the Gemini and OpenAI request bodies and the response -> edi::Invoice parser. No DuckDB headers, no sockets: the
 // DuckDB layer (register_llm.cpp) owns secrets, HTTP and settings and hands bytes in and out.
 //
 // The response is hostile input (partly written by whoever wrote the PDF): it is bounded before parsing
@@ -9,6 +9,7 @@
 // allowlist. Hard failures are EdiError{kind = DiagKind::Llm, rule = "llm.*"}; values are never truncated.
 
 #include "edi_core.hpp"
+#include "edi_map_common.hpp"
 #include "edi_model.hpp"
 
 #include <cstdint>
@@ -55,7 +56,8 @@ enum class ValueKind {
 	Date,     // DATE: "YYYY-MM-DD"
 	Flag,     // BOOLEAN: "true" / "false"
 	TextList, // VARCHAR[] (address lines)
-	Kind      // document_kind: not a model field
+	Kind,     // document_kind: not a model field
+	Control   // other_taxes: "true" / "false", an answer about the document, not a model field
 };
 
 //! One allowlisted leaf of the invoice model, by its SQL path ("lines[].price.net"), with the description the schema
@@ -64,12 +66,15 @@ struct FieldSpec {
 	const char *path;
 	ValueKind kind;
 	const char *description;
+	//! Decimal only: the DECIMAL(width, scale) of the SQL column (src/edi_types.cpp). A value with more digits before
+	//! the point is map.value in the core, before the confidence step (edi_value_check.hpp).
+	int width = 0, scale = 0;
 };
 
 //! The allowlist of schema v1, in schema order. `document_kind` is first.
 const std::vector<FieldSpec> &InvoiceFieldsV1();
 
-//! "invoice-fields-v1".
+//! "invoice-fields-v2".
 extern const char *const kSchemaVersion;
 
 //! The JSON Schema of the response in Gemini's dialect (type/properties/required/items/description only; every scalar
@@ -86,12 +91,13 @@ std::string OpenAiResponseSchema();
 
 // ---- prompt (decision 13) ------------------------------------------------------------------------------------------
 
-//! "invoice-v1".
+//! "invoice-v2". Only the current version is kept; earlier ones are in the history.
 extern const char *const kPromptVersion;
-//! The embedded prompt text (src/edi/llm/prompts/invoice_v1.inc).
-const std::string &PromptV1();
-//! Lower-case hex SHA-256 of PromptV1().
-std::string PromptV1Sha256();
+//! The embedded prompt text (src/edi/llm/prompts/invoice_v2.inc).
+const std::string &Prompt();
+//! Lower-case hex SHA-256 of what the version stands for: Prompt(), "\n", GeminiResponseSchema(), "\n",
+//! OpenAiResponseSchema() (the schema descriptions are part of the prompt).
+std::string PromptSha256();
 
 // ---- requests ------------------------------------------------------------------------------------------------------
 
@@ -177,6 +183,9 @@ constexpr size_t kMaxListItems = 10000;
 struct Extraction {
 	Invoice invoice;
 	std::string document_kind; // "invoice", "credit_note", "other" or "" (as returned, trimmed)
+	//! other_taxes: the totals include a tax other than VAT (also when the answer is neither "true" nor "false"); the
+	//! total with tax and the amount due are then not checked.
+	bool other_taxes = false;
 	//! map.value (a value that does not convert: the field stays empty), llm.schema infos (unknown keys dropped),
 	//! map.totals / map.totals_unchecked (CheckTotals).
 	std::vector<Diagnostic> warnings;
@@ -205,14 +214,17 @@ Extraction ParseGeminiResponse(ByteView body, ParseContext &ctx);
 //! items are joined (reasoning items are skipped); none is llm.schema.
 Extraction ParseOpenAiResponse(ByteView body, ParseContext &ctx);
 
-//! ParseGeminiResponse or ParseOpenAiResponse.
+//! ParseGeminiResponse or ParseOpenAiResponse. Both require document_kind to be invoice, credit_note or other (else
+//! llm.schema: an empty or kind-less answer never becomes an 'extracted' row); ParseInvoiceJson alone does not.
 Extraction ParseResponse(Provider provider, ByteView body, ParseContext &ctx);
 
 //! What an error body (non-2xx) may tell, by fixed words only. Gemini: `code` is a google.rpc status word
 //! (error.status), `key_invalid` from a detail with reason API_KEY_INVALID. OpenAI: `code` is error.code (else
 //! error.type) when it is a known word (invalid_api_key, insufficient_quota, rate_limit_exceeded, ...), `key_invalid`
 //! for invalid_api_key, `quota` for a billing refusal that a retry cannot cure (type or code insufficient_quota,
-//! credit_balance_exhausted, project_spend_limit_exceeded, organization_spend_limit_exceeded). Never throws; an
+//! credit_balance_exhausted, project_spend_limit_exceeded, organization_spend_limit_exceeded). Gemini `quota`: code
+//! 402 or payment_required (Prepay credit depleted), or a message naming the project's spending cap or Prepay credit
+//! (the spending-cap 429 is RESOURCE_EXHAUSTED like a rate limit; only its message differs). Never throws; an
 //! unknown or unparsable body gives an empty `code`.
 struct ProviderError {
 	std::string code;
@@ -224,7 +236,12 @@ ProviderError ParseErrorBody(Provider provider, ByteView body);
 //! The totals checker of edi_map_common on an LLM invoice: findings as Diagnostics (kind Mapping), location "totals"
 //! for the three document relationships, then the per-row VAT relation of CheckVatRows (LLM path only), location
 //! "vat_breakdown[N]" (1-based). ParseInvoiceJson calls it; exposed for the confidence step.
-void CheckTotals(const Invoice &invoice, std::vector<Diagnostic> &out);
+//! The tax the LLM rows' totals check uses: StatedOrSummedTax, or not known (the total with tax and the amount due are
+//! not checked) when the answer says the totals include a tax other than VAT (other_taxes).
+TaxForCheck TaxForTotals(const Invoice &invoice, bool other_taxes);
+//! The LLM rows' totals check: the shared checker with TotalsSigns::Magnitudes (prompt invoice-v2) and TaxForTotals,
+//! then the per-row VAT relation.
+void CheckTotals(const Invoice &invoice, std::vector<Diagnostic> &out, bool other_taxes = false);
 
 } // namespace llm
 } // namespace edi

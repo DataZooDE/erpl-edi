@@ -1,5 +1,6 @@
 // LLM extraction, the core part (ADR 0010). See edi_llm.hpp.
 #include "edi_llm.hpp"
+#include "edi_value_check.hpp"
 
 #include "edi_decimal.hpp"
 #include "edi_map_common.hpp"
@@ -14,8 +15,8 @@
 namespace edi {
 namespace llm {
 
-const char *const kSchemaVersion = "invoice-fields-v1";
-const char *const kPromptVersion = "invoice-v1";
+const char *const kSchemaVersion = "invoice-fields-v2";
+const char *const kPromptVersion = "invoice-v2";
 const char *const kDefaultGeminiModel = "gemini-3.8-flash";
 // developers.openai.com/api/docs/guides/deployment-checklist: GPT-6.1 Terra for visual tasks, lower cost
 const char *const kDefaultOpenAiModel = "gpt-6.1-terra";
@@ -603,6 +604,10 @@ const Row ROWS[] = {
       "What the document is: invoice, credit_note, or other when it is neither (an order, a delivery note, a reminder, "
       "a quote, a letter)"},
      nullptr},
+    {{"other_taxes", ValueKind::Control,
+      "Whether the totals include a tax or levy other than VAT, such as insurance tax (Versicherungsteuer) or an excise "
+      "duty"},
+     nullptr},
     {{"type_code", ValueKind::Text,
       "UNTDID 1001 document type: 380 invoice, 381 credit note, 384 corrected invoice, 389 self-billed, 326 partial"},
      TOP(type_code)},
@@ -664,44 +669,44 @@ const Row ROWS[] = {
     // document allowances and charges
     {{"allowances_charges[].is_charge", ValueKind::Flag, "true for a charge, false for an allowance"},
      [](Invoice &v, const size_t *i) { return F(At(v.allowances_charges, i[0]).is_charge); }},
-    {{"allowances_charges[].amount", ValueKind::Decimal, "Amount without VAT, always positive"},
+    {{"allowances_charges[].amount", ValueKind::Decimal, "Amount without VAT, without its sign: is_charge says whether it is subtracted or added", 19, 4},
      IN(allowances_charges, amount)},
     {{"allowances_charges[].reason", ValueKind::Text, "Reason as text"}, IN(allowances_charges, reason)},
     {{"allowances_charges[].vat_category", ValueKind::Text, "VAT category, see vat_breakdown"},
      IN(allowances_charges, vat_category)},
-    {{"allowances_charges[].vat_rate", ValueKind::Decimal, "VAT rate in percent"}, IN(allowances_charges, vat_rate)},
+    {{"allowances_charges[].vat_rate", ValueKind::Decimal, "VAT rate in percent", 7, 4}, IN(allowances_charges, vat_rate)},
     // VAT breakdown
     {{"vat_breakdown[].category", ValueKind::Text,
       "S standard, Z zero rated, E exempt, AE reverse charge, K intra-community, G export, O not subject to VAT"},
      IN(vat_breakdown, category)},
-    {{"vat_breakdown[].rate", ValueKind::Decimal, "VAT rate in percent"}, IN(vat_breakdown, rate)},
-    {{"vat_breakdown[].taxable", ValueKind::Decimal, "Amount the VAT is calculated on"}, IN(vat_breakdown, taxable)},
-    {{"vat_breakdown[].tax", ValueKind::Decimal, "VAT amount"}, IN(vat_breakdown, tax)},
+    {{"vat_breakdown[].rate", ValueKind::Decimal, "VAT rate in percent", 7, 4}, IN(vat_breakdown, rate)},
+    {{"vat_breakdown[].taxable", ValueKind::Decimal, "Amount the VAT is calculated on", 19, 4}, IN(vat_breakdown, taxable)},
+    {{"vat_breakdown[].tax", ValueKind::Decimal, "VAT amount", 19, 4}, IN(vat_breakdown, tax)},
     {{"vat_breakdown[].exemption_reason", ValueKind::Text, "Why no VAT is charged"},
      IN(vat_breakdown, exemption_reason)},
     // totals
-    {{"totals.line_net", ValueKind::Decimal, "Sum of the line net amounts"}, TOP(totals.line_net)},
-    {{"totals.allowances", ValueKind::Decimal, "Sum of the allowances on the whole invoice"},
+    {{"totals.line_net", ValueKind::Decimal, "Sum of the line net amounts", 19, 4}, TOP(totals.line_net)},
+    {{"totals.allowances", ValueKind::Decimal, "Sum of the allowances on the whole invoice, without its sign", 19, 4},
      TOP(totals.allowances)},
-    {{"totals.charges", ValueKind::Decimal, "Sum of the charges on the whole invoice"}, TOP(totals.charges)},
-    {{"totals.tax_exclusive", ValueKind::Decimal, "Invoice total without VAT"}, TOP(totals.tax_exclusive)},
-    {{"totals.tax", ValueKind::Decimal, "Total VAT"}, TOP(totals.tax)},
-    {{"totals.tax_inclusive", ValueKind::Decimal, "Invoice total with VAT"}, TOP(totals.tax_inclusive)},
-    {{"totals.prepaid", ValueKind::Decimal, "Amount already paid"}, TOP(totals.prepaid)},
-    {{"totals.rounding", ValueKind::Decimal, "Rounding of the amount due"}, TOP(totals.rounding)},
-    {{"totals.payable", ValueKind::Decimal, "Amount due for payment"}, TOP(totals.payable)},
+    {{"totals.charges", ValueKind::Decimal, "Sum of the charges on the whole invoice, without its sign", 19, 4}, TOP(totals.charges)},
+    {{"totals.tax_exclusive", ValueKind::Decimal, "Invoice total without VAT", 19, 4}, TOP(totals.tax_exclusive)},
+    {{"totals.tax", ValueKind::Decimal, "Total VAT", 19, 4}, TOP(totals.tax)},
+    {{"totals.tax_inclusive", ValueKind::Decimal, "Invoice total with VAT", 19, 4}, TOP(totals.tax_inclusive)},
+    {{"totals.prepaid", ValueKind::Decimal, "Amount already paid (a prepayment), without its sign, also when printed with a minus", 19, 4}, TOP(totals.prepaid)},
+    {{"totals.rounding", ValueKind::Decimal, "Rounding of the amount due", 19, 4}, TOP(totals.rounding)},
+    {{"totals.payable", ValueKind::Decimal, "Amount due for payment", 19, 4}, TOP(totals.payable)},
     // lines
     {{"lines[].id", ValueKind::Text, "Line number"}, IN(lines, id)},
     {{"lines[].item.name", ValueKind::Text, "Name of the item"}, IN(lines, item.name)},
-    {{"lines[].quantity", ValueKind::Decimal, "Invoiced quantity"}, IN(lines, quantity)},
-    {{"lines[].unit", ValueKind::Text, "Unit of measure, UN/ECE Rec 20: H87 piece, KGM kilogram, HUR hour"},
+    {{"lines[].quantity", ValueKind::Decimal, "Invoiced quantity", 19, 6}, IN(lines, quantity)},
+    {{"lines[].unit", ValueKind::Text, "Unit of measure as a UN/ECE Rec 20 code, e.g. C62 one (a plain count), H87 piece, KGM kilogram, HUR hour; else as printed"},
      IN(lines, unit)},
-    {{"lines[].price.net", ValueKind::Decimal, "Net unit price, after any discount on the price"},
+    {{"lines[].price.net", ValueKind::Decimal, "Net unit price, after any discount on the price", 28, 10},
      IN(lines, price.net)},
-    {{"lines[].net_amount", ValueKind::Decimal, "Line total without VAT, after allowances and charges of the line"},
+    {{"lines[].net_amount", ValueKind::Decimal, "Line total without VAT, after allowances and charges of the line", 19, 4},
      IN(lines, net_amount)},
     {{"lines[].vat.category", ValueKind::Text, "VAT category, see vat_breakdown"}, IN(lines, vat.category)},
-    {{"lines[].vat.rate", ValueKind::Decimal, "VAT rate in percent"}, IN(lines, vat.rate)},
+    {{"lines[].vat.rate", ValueKind::Decimal, "VAT rate in percent", 7, 4}, IN(lines, vat.rate)},
 };
 
 #undef TOP
@@ -745,6 +750,7 @@ const char *FormatHint(ValueKind kind) {
 	case ValueKind::Date:
 		return ". As YYYY-MM-DD.";
 	case ValueKind::Flag:
+	case ValueKind::Control:
 		return ". \"true\" or \"false\".";
 	default:
 		return "";
@@ -817,7 +823,8 @@ void EmitNode(std::string &out, const Node &n, Dialect dialect) {
 			out += ",\"items\":{\"type\":\"string\"}}";
 			return;
 		}
-		bool nullable = dialect == Dialect::OpenAiStrict && n.leaf->spec.kind != ValueKind::Kind;
+		bool nullable = dialect == Dialect::OpenAiStrict && n.leaf->spec.kind != ValueKind::Kind &&
+		                n.leaf->spec.kind != ValueKind::Control;
 		out += nullable ? "{\"type\":[\"string\",\"null\"],\"description\":" : "{\"type\":\"string\",\"description\":";
 		Str(out, std::string(n.leaf->spec.description) + FormatHint(n.leaf->spec.kind));
 		out += '}';
@@ -901,8 +908,8 @@ std::string OpenAiResponseSchema() {
 // =====================================================================================================================
 
 namespace {
-const char kPromptV1[] =
-#include "llm/prompts/invoice_v1.inc"
+const char kPrompt[] =
+#include "llm/prompts/invoice_v2.inc"
     ;
 
 std::string Sha256Hex(const std::string &data) {
@@ -921,13 +928,13 @@ std::string Sha256Hex(const std::string &data) {
 }
 } // namespace
 
-const std::string &PromptV1() {
-	static const std::string prompt(kPromptV1);
+const std::string &Prompt() {
+	static const std::string prompt(kPrompt);
 	return prompt;
 }
 
-std::string PromptV1Sha256() {
-	static const std::string hash = Sha256Hex(PromptV1());
+std::string PromptSha256() {
+	static const std::string hash = Sha256Hex(Prompt() + "\n" + GeminiResponseSchema() + "\n" + OpenAiResponseSchema());
 	return hash;
 }
 
@@ -1160,15 +1167,6 @@ std::string Trim(const std::string &s) {
 	return s.substr(a, b - a);
 }
 
-//! The readers' date rule: YYYY-MM-DD digits with a month and day that exist in some month (edi_map_common's
-//! PlausibleDate on the digits). The calendar and the year range are checked where the value becomes a DATE.
-bool IsoDate(const std::string &s) {
-	if (s.size() != 10 || s[4] != '-' || s[7] != '-') {
-		return false;
-	}
-	return PlausibleDate(s.substr(0, 4) + s.substr(5, 2) + s.substr(8, 2));
-}
-
 class Reader {
 public:
 	explicit Reader(Extraction &x) : x_(x) {
@@ -1313,22 +1311,51 @@ private:
 			x_.document_kind = s;
 			return;
 		}
+		if (kind == ValueKind::Control) { // other_taxes: anything but "false" leaves the total with tax unchecked
+			x_.other_taxes = s != "false";
+			if (s != "true" && s != "false") {
+				Diagnostic d;
+				d.kind = DiagKind::Llm;
+				d.severity = Severity::Info;
+				d.rule = "llm.schema";
+				d.location = loc;
+				d.message = "'" + Snippet(s) + "' is not true or false; the total with tax is not checked";
+				x_.warnings.push_back(std::move(d));
+			}
+			return;
+		}
 		x_.raw[loc] = s;
 		auto slot = row.slot(x_.invoice, idx.data());
 		switch (kind) {
 		case ValueKind::Decimal: {
+			// the SQL layer's checks, here, so that a value that would be NULL is rated 0 (crew review F5)
 			Decimal d;
-			if (!Decimal::Parse(s, d)) {
+			auto fit = CheckDecimal(s, row.spec.width, row.spec.scale);
+			if (!Decimal::Parse(s, d) || fit.problem == DecimalProblem::Shape) {
 				MapValue(loc, s, "is not a decimal number (expected digits with a '.' as decimal separator)");
 				return;
 			}
-			*slot.text = s;
+			if (fit.problem == DecimalProblem::TooLarge) {
+				MapValue(loc, s, "is too large for " + loc + " (at most " + std::to_string(row.spec.width - row.spec.scale) +
+				                     " digits before the decimal point)");
+				return;
+			}
+			*slot.text = s; // more places than the column: the SQL layer rounds it, with its own warning
 			return;
 		}
 		case ValueKind::Date:
-			if (!IsoDate(s)) {
+			switch (CheckIsoDate(s)) {
+			case DateProblem::Shape:
 				MapValue(loc, s, "is not a date as YYYY-MM-DD");
 				return;
+			case DateProblem::Calendar:
+				MapValue(loc, s, "is not a valid calendar date");
+				return;
+			case DateProblem::Year:
+				MapValue(loc, s, "is not a plausible date (the year is outside 1900-2999)");
+				return;
+			case DateProblem::None:
+				break;
 			}
 			*slot.text = s;
 			return;
@@ -1378,13 +1405,27 @@ Extraction FromAnswerText(const std::string &text, ParseContext &ctx) {
 		Fail("llm.schema", "the provider's answer has no text");
 	}
 	ctx.ChargeDecoded(text.size());
-	return ParseInvoiceJson(ByteView(text), ctx);
+	auto x = ParseInvoiceJson(ByteView(text), ctx);
+	// only these three: an empty answer ({}), a missing, null or other kind can never become an 'extracted' row (F3)
+	if (x.document_kind != "invoice" && x.document_kind != "credit_note" && x.document_kind != "other") {
+		Fail("llm.schema", "the answer's document_kind is missing or not one of invoice, credit_note, other");
+	}
+	return x;
 }
 
 } // namespace
 
-void CheckTotals(const Invoice &invoice, std::vector<Diagnostic> &out) {
-	::edi::CheckTotals(invoice, StatedOrSummedTax(invoice),
+TaxForCheck TaxForTotals(const Invoice &invoice, bool other_taxes) {
+	auto t = StatedOrSummedTax(invoice);
+	if (other_taxes) {
+		t.known = false;
+		t.why_unknown = "the totals include a tax other than VAT, which has no field, so the total with tax is not checked";
+	}
+	return t;
+}
+
+void CheckTotals(const Invoice &invoice, std::vector<Diagnostic> &out, bool other_taxes) {
+	::edi::CheckTotals(invoice, TaxForTotals(invoice, other_taxes),
 	                   [&](const std::string &message, const char *rule, Severity severity) {
 		                   Diagnostic d;
 		                   d.kind = DiagKind::Mapping;
@@ -1393,7 +1434,8 @@ void CheckTotals(const Invoice &invoice, std::vector<Diagnostic> &out) {
 		                   d.location = "totals";
 		                   d.message = message;
 		                   out.push_back(std::move(d));
-	                   });
+	                   },
+	                   nullptr, TotalsSigns::Magnitudes);
 	// (4), the per-row VAT relation: LLM rows only, so EDI and XML findings stay as they are
 	CheckVatRows(invoice, [&](size_t row, const std::string &message, const char *rule, Severity severity) {
 		Diagnostic d;
@@ -1415,7 +1457,33 @@ Extraction ParseInvoiceJson(ByteView text, ParseContext &ctx) {
 	Reader reader(x);
 	std::vector<size_t> idx;
 	reader.Object(root, "", "", idx);
-	CheckTotals(x.invoice, x.warnings);
+	// An allowance or charge without a valid is_charge has no sign: it is left out of the totals relation (2), which is
+	// then not checked, instead of being counted as an allowance (crew review F15). One with values is map.value.
+	for (size_t i = 0; i < x.invoice.allowances_charges.size(); i++) {
+		auto at = "allowances_charges[" + std::to_string(i + 1) + "]";
+		auto flag = x.raw.find(at + ".is_charge");
+		bool rejected = flag != x.raw.end() && flag->second != "true" && flag->second != "false";
+		if (flag != x.raw.end() && !rejected) {
+			continue;
+		}
+		x.invoice.allowances_charges[i].is_charge_unknown = true;
+		bool has_values = false;
+		for (auto it = x.raw.lower_bound(at + "."); it != x.raw.end() && it->first.compare(0, at.size() + 1, at + ".") == 0;
+		     ++it) {
+			has_values = true;
+		}
+		if (has_values && !rejected) {
+			Diagnostic d;
+			d.kind = DiagKind::Mapping;
+			d.severity = Severity::Warning;
+			d.rule = "map.value";
+			d.location = at + ".is_charge";
+			d.message = at + " does not say whether it is an allowance or a charge; " + at +
+			            ".is_charge is NULL and the element is left out of the totals check";
+			x.warnings.push_back(std::move(d));
+		}
+	}
+	CheckTotals(x.invoice, x.warnings, x.other_taxes);
 	return x;
 }
 
@@ -1588,6 +1656,23 @@ ProviderError ParseErrorBody(Provider provider, ByteView body) {
 			if (auto *c = Known(err->Get("status"), kGoogleCodes)) {
 				out.code = c;
 			}
+			// No credit (crew review F7): HTTP 402 / payment_required ("Your Prepay credit balance is depleted.",
+			// aistudio.google.com/docs/api-errors) and the project's spending cap, a 429 RESOURCE_EXHAUSTED whose
+			// message says "exceeded its monthly spending cap". A plain RESOURCE_EXHAUSTED is a rate limit. The
+			// message is only matched against fixed words, never quoted.
+			auto *code = err->Get("code");
+			bool payment = code && ((code->type == JsonValue::Number && code->text == "402") ||
+			                        (code->type == JsonValue::String && code->text == "payment_required"));
+			std::string message;
+			if (auto *m = err->Get("message")) {
+				if (m->type == JsonValue::String) {
+					for (char ch : m->text) {
+						message += (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+					}
+				}
+			}
+			out.quota = payment || message.find("spending cap") != std::string::npos ||
+			            message.find("prepay credit") != std::string::npos;
 			return out;
 		}
 		auto *code = Known(err->Get("code"), kOpenAiCodes);

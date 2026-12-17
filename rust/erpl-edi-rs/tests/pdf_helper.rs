@@ -196,6 +196,20 @@ fn limits_from_the_options() {
 }
 
 #[test]
+fn an_oversized_pdf_is_a_limit_before_the_helper_is_needed() {
+    // 64 MiB + 1 byte: llm.limit (pdf_size), so it is never sent, also when no helper directory is configured
+    // (crew review F1: the size check ran after the options and was skipped without one).
+    let big = vec![b' '; (64 << 20) + 1];
+    for options in [json!({"helper_dir": ""}).to_string(), opts(json!({}))] {
+        let e = text(&big, &options).unwrap_err();
+        assert_eq!((e.status, e.cause.as_str()), (ERPL_PDF_LIMIT, "pdf_size"), "{options}: {e:?}");
+        assert!(e.message.contains("67108865 bytes, more than the limit of 64 MiB"), "{e:?}");
+        let e = pages(&big, &options).unwrap_err();
+        assert_eq!((e.status, e.cause.as_str()), (ERPL_PDF_LIMIT, "pdf_size"), "{options}: {e:?}");
+    }
+}
+
+#[test]
 fn unreadable_pdfs_are_llm_render_not_a_crash() {
     for (name, bytes) in [("garbage", b"%PDF-1.7\nthis is not a PDF".to_vec()), ("empty", Vec::new())] {
         for r in [text(&bytes, &opts(json!({}))).map(|_| ()), pages(&bytes, &opts(json!({}))).map(|_| ())] {

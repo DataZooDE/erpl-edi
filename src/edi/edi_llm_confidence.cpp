@@ -334,13 +334,14 @@ struct RelationMarks {
 
 //! Runs the shared checker (1)-(3) and the per-row relation (4) on `v` and maps each outcome to the operands
 //! CheckTotals actually used (a stated total, else what it sums).
-RelationMarks Relations(const Invoice &v) {
+RelationMarks Relations(const Invoice &v, bool other_taxes) {
 	auto at = [](const char *list, size_t i, const char *field) {
 		return std::string(list) + "[" + std::to_string(i + 1) + "]." + field;
 	};
 	RelationMarks marks;
 	TotalsOutcome o;
-	CheckTotals(v, StatedOrSummedTax(v), [](const std::string &, const char *, Severity) {}, &o);
+	CheckTotals(v, TaxForTotals(v, other_taxes), [](const std::string &, const char *, Severity) {}, &o,
+	            TotalsSigns::Magnitudes); // as the row's own check (edi_llm.cpp)
 	// (1) the lines = the line total
 	std::vector<std::string> lines;
 	for (size_t i = 0; i < v.lines.size(); i++) {
@@ -395,8 +396,36 @@ RelationMarks Relations(const Invoice &v) {
 	return marks;
 }
 
-const char *const kBookingFields[] = {"number",   "issue_date", "seller.name",   "seller.vat_id",
-                                      "currency", "totals.tax", "totals.payable"};
+//! The booking fields in the order they are named; `required` ones count as 0 when missing (F4).
+struct BookingField {
+	const char *path;
+	bool required;
+};
+const BookingField kBookingFields[] = {{"number", true},         {"issue_date", true}, {"seller.name", true},
+                                       {"seller.vat_id", false}, {"currency", true},   {"totals.tax", false},
+                                       {"totals.payable", true}};
+
+bool IsAlnum(char c) {
+	return IsDigit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+//! `needle` occurs in `text` as a token: no letter or digit right before or after, nor a '.', ',' or '\'' that joins
+//! it to a digit on the other side ("1" in "1,00", "7" in "0.7").
+bool FindToken(const std::string &text, const std::string &needle) {
+	auto sep = [](char c) { return c == '.' || c == ',' || c == '\''; };
+	bool digit_first = IsDigit(needle.front()), digit_last = IsDigit(needle.back());
+	for (size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
+		size_t end = at + needle.size();
+		bool before = at > 0 && (IsAlnum(text[at - 1]) ||
+		                         (digit_first && at > 1 && sep(text[at - 1]) && IsDigit(text[at - 2])));
+		bool after = end < text.size() && (IsAlnum(text[end]) ||
+		                                   (digit_last && end + 1 < text.size() && sep(text[end]) && IsDigit(text[end + 1])));
+		if (!before && !after) {
+			return true;
+		}
+	}
+	return false;
+}
 
 } // namespace
 
@@ -416,12 +445,21 @@ PageText::PageText(const std::vector<std::string> &pages) {
 
 bool PageText::HasText(const std::string &value) const {
 	auto needle = Normalise(value);
-	return Available() && !needle.empty() && text_.find(needle) != std::string::npos;
+	if (!Available() || needle.empty()) {
+		return false;
+	}
+	return needle.size() < kMinPlainText ? FindToken(text_, needle) : text_.find(needle) != std::string::npos;
 }
 
 bool PageText::HasId(const std::string &value) const {
 	auto needle = WithoutSpaces(Normalise(value));
-	return Available() && !needle.empty() && compact_.find(needle) != std::string::npos;
+	if (!Available() || needle.empty()) {
+		return false;
+	}
+	if (needle.size() < kMinPlainId) {
+		return HasText(value);
+	}
+	return compact_.find(needle) != std::string::npos;
 }
 
 bool PageText::HasAmount(const std::string &value) const {
@@ -522,10 +560,18 @@ bool VatIdPlausible(const std::string &vat_id) {
 
 // ---- Assess --------------------------------------------------------------------------------------------------------
 
-Confidence Assess(const Extraction &x, const std::vector<std::string> &page_texts, double min_confidence) {
+Confidence Assess(const Extraction &x, const std::vector<std::string> &page_texts, double min_confidence,
+                  const ParseContext *ctx) {
+	auto poll = [ctx] {
+		if (ctx) {
+			ctx->CheckCancel();
+		}
+	};
+	poll();
 	Confidence out;
 	PageText page(page_texts);
-	auto marks = Relations(x.invoice);
+	poll();
+	auto marks = Relations(x.invoice, x.other_taxes);
 	std::set<std::string> rejected; // map.value locations: the column is NULL
 	for (auto &w : x.warnings) {
 		if (w.rule == "map.value") {
@@ -536,6 +582,7 @@ Confidence Assess(const Extraction &x, const std::vector<std::string> &page_text
 	bool dates_wrong =
 	    !x.invoice.issue_date.empty() && !x.invoice.due_date.empty() && x.invoice.due_date < x.invoice.issue_date;
 	for (auto &kv : x.raw) {
+		poll();
 		const std::string &key = kv.first, &value = kv.second;
 		auto generic = Generic(key);
 		auto how = HowFor(generic);
@@ -582,16 +629,33 @@ Confidence Assess(const Extraction &x, const std::vector<std::string> &page_text
 			out.warnings.push_back(LlmDiag(Severity::Warning, "llm.low_confidence", key, buf));
 		}
 	}
-	bool any = false;
 	double document = 1.0;
-	for (auto *f : kBookingFields) {
-		auto it = out.fields.find(f);
+	const char *lowest = nullptr;
+	for (auto &f : kBookingFields) {
+		auto it = out.fields.find(f.path);
+		double c;
 		if (it != out.fields.end()) {
-			any = true;
-			document = std::min(document, it->second);
+			c = it->second;
+		} else if (f.required) {
+			c = 0.0;
+			out.warnings.push_back(LlmDiag(Severity::Info, "llm.missing", f.path,
+			                               "the model returned no value for this booking field; the document "
+			                               "confidence counts it as 0"));
+		} else {
+			continue;
+		}
+		if (!lowest || c < document) {
+			document = c;
+			lowest = f.path;
 		}
 	}
-	out.document = any ? document : 0.0;
+	out.document = document;
+	if (document < min_confidence) {
+		char buf[160];
+		snprintf(buf, sizeof buf, "document confidence %.2f is below llm_min_confidence %.2f (lowest booking field: %s)",
+		         document, min_confidence, lowest);
+		out.warnings.push_back(LlmDiag(Severity::Warning, "llm.low_confidence", "", buf));
+	}
 	return out;
 }
 

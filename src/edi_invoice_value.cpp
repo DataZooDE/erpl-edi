@@ -3,6 +3,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "edi_files.hpp"
 #include "edi_fields.hpp"
+#include "edi_value_check.hpp"
 
 namespace duckdb {
 
@@ -87,43 +88,17 @@ public:
 		if (text.empty()) {
 			return Value(type);
 		}
-		size_t i = 0;
-		if (text[i] == '+' || text[i] == '-') {
-			i++;
-		}
-		size_t int_digits = 0, frac_digits = 0, significant_int = 0;
-		bool dot = false, ok = i < text.size(), leading = true, dropped_nonzero = false;
-		const auto max_frac = DecimalType::GetScale(type);
-		for (; i < text.size() && ok; i++) {
-			char c = text[i];
-			if (c >= '0' && c <= '9') {
-				if (dot) {
-					frac_digits++;
-					if (frac_digits > max_frac && c != '0') {
-						dropped_nonzero = true; // 10.000000 fits exactly; 336.90005 is rounded
-					}
-				} else {
-					int_digits++;
-					if (c != '0' || !leading) {
-						leading = false;
-						significant_int++;
-					}
-				}
-			} else if (c == '.' && !dot) {
-				dot = true;
-			} else {
-				ok = false;
-			}
-		}
-		ok = ok && (int_digits + frac_digits) > 0;
-		if (!ok) {
+		// the same checks as the core's LLM reader (edi_value_check.hpp), so both reject the same values
+		auto width = DecimalType::GetWidth(type);
+		auto scale = DecimalType::GetScale(type);
+		auto fit = edi::CheckDecimal(text, width, scale);
+		bool dropped_nonzero = fit.rounded;
+		if (fit.problem == edi::DecimalProblem::Shape) {
 			Warn(path, "'" + Snippet(text) + "' is not a decimal number (expected digits with a '.' as decimal "
 			                                 "separator); " + path + " is NULL");
 			return Value(type);
 		}
-		auto width = DecimalType::GetWidth(type);
-		auto scale = DecimalType::GetScale(type);
-		if (significant_int > static_cast<size_t>(width - scale)) {
+		if (fit.problem == edi::DecimalProblem::TooLarge) {
 			Warn(path, "'" + Snippet(text) + "' is too large for " + path + " (at most " +
 			               std::to_string(width - scale) + " digits before the decimal point); " + path +
 			               " is NULL");
@@ -146,21 +121,18 @@ public:
 		if (text.empty()) {
 			return Value(LogicalType::DATE);
 		}
-		bool shape = text.size() == 10 && text[4] == '-' && text[7] == '-';
-		for (size_t i = 0; shape && i < text.size(); i++) {
-			shape = (i == 4 || i == 7) || (text[i] >= '0' && text[i] <= '9');
-		}
+		// the same checks as the core's LLM reader (edi_value_check.hpp); a real calendar date can still be no invoice
+		// date: year 0000 would become 1 BC
+		auto problem = edi::CheckIsoDate(text);
 		optional<Value> cast;
-		if (shape) {
+		if (problem == edi::DateProblem::None || problem == edi::DateProblem::Year) {
 			cast = Value(text).DefaultTryCastAs(LogicalType::DATE);
 		}
-		if (!cast) {
+		if (!cast || problem == edi::DateProblem::Shape || problem == edi::DateProblem::Calendar) {
 			Warn(path, "'" + Snippet(text) + "' is not a valid calendar date; " + path + " is NULL");
 			return Value(LogicalType::DATE);
 		}
-		// A real calendar date can still be no invoice date: year 0000 would become 1 BC.
-		auto year = duckdb::Date::ExtractYear(cast->GetValue<date_t>());
-		if (year < 1900 || year > 2999) {
+		if (problem == edi::DateProblem::Year) {
 			Warn(path, "'" + Snippet(text) + "' is not a plausible date (the year is outside 1900-2999); " + path +
 			               " is NULL");
 			return Value(LogicalType::DATE);

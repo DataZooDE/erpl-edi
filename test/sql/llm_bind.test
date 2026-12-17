@@ -80,6 +80,27 @@ FROM duckdb_secrets() WHERE name = 'llm_cf';
 true	false	false
 
 # --- arguments ------------------------------------------------------------------------------------------------------
+# an llm_* argument without llm := 'fallback' is never silently ignored (the user would think the LLM ran)
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm_secret := 'llm_a');
+----
+read_invoice: llm_secret has no effect without llm := 'fallback' [llm.config]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'off', llm_model := 'gemini-x');
+----
+read_invoice: llm_model has no effect without llm := 'fallback' [llm.config]
+
+statement error
+SELECT * FROM read_document('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm_timeout := 30);
+----
+read_document: llm_timeout has no effect without llm := 'fallback' [llm.config]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm_min_confidence := 0.5);
+----
+read_invoice: llm_min_confidence has no effect without llm := 'fallback' [llm.config]
+
 statement error
 SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'force');
 ----

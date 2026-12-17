@@ -34,14 +34,14 @@ BOMB = os.path.join(ROOT, "test/data/hostile/pdf_render/image_bomb.pdf")        
 NO_PAGES = os.path.join(ROOT, "test/data/hostile/pdf/plain.pdf")                 # a clean PDF with /Count 0
 
 
-def pdf_with_pages(path, n):
-    """A plain PDF of n pages, each with the text "Page i" (no e-invoice)."""
+def pdf_with_pages(path, n, text=True):
+    """A plain PDF of n pages, each with the text "Page i" (no e-invoice); text=False: blank pages, no text layer."""
     objs = {1: b"<< /Type /Catalog /Pages 2 0 R >>",
             2: b"<< /Type /Pages /Kids [" + b" ".join(b"%d 0 R" % (10 + 2 * i) for i in range(n)) +
                b"] /Count %d >>" % n,
             3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}
     for i in range(n):
-        content = b"BT /F1 24 Tf 72 720 Td (Page %d) Tj ET" % (i + 1)
+        content = b"BT /F1 24 Tf 72 720 Td (Page %d) Tj ET" % (i + 1) if text else b"0 0 1 rg 72 72 200 200 re f"
         objs[10 + 2 * i] = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R"
                             b" >> >> /Contents %d 0 R >>" % (11 + 2 * i))
         objs[11 + 2 * i] = b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream"
@@ -211,7 +211,7 @@ def openai_stories(port, seen_text):
     # Stories 12-15: what goes wrong at OpenAI, from hand-written fault files citing its documentation.
     for story, model, rule, text, n in [
         ("story 12 (openai): a refused key", "erpl-edi-replay-openai-401", "llm.auth", "HTTP 401 invalid_api_key", 1),
-        ("story 13 (openai): no quota left is not retried", "erpl-edi-replay-openai-quota", "llm.rate_limit",
+        ("story 13 (openai): no quota left is llm.quota, not retried", "erpl-edi-replay-openai-quota", "llm.quota",
          "insufficient_quota", 1),
         ("story 14 (openai): a refusal", "erpl-edi-replay-openai-refusal", "llm.refused", "refused", 1),
         ("story 15 (openai): cut off at the output limit", "erpl-edi-replay-openai-incomplete", "llm.truncated",
@@ -258,12 +258,101 @@ def openai_stories(port, seen_text):
     con.close()
 
 
+def scan_stories(port, tmp, seen_text):
+    """Crew review F3, F6, F7, F17: what stops a scan, what is quota, what is never 'extracted'."""
+    third = os.path.join(tmp, "two-pages.pdf")
+    pdf_with_pages(third, 2)
+    files = [STRIPPED, HUGE, third]
+    # Story 17: a configuration failure costs one request per query, not one per file (F6). Three PDFs against a
+    # refused key: the first file's request is the only one; the others fail at once with the same rule.
+    for story, services, model, rule in [
+        ("story 17 (openai): a refused key", ("openai",), "erpl-edi-replay-openai-401", "llm.auth"),
+        ("story 18 (gemini): an unknown model is llm.model", ("gemini",), "erpl-edi-replay-no-such-model", "llm.model"),
+        ("story 19 (gemini): the spending cap is llm.quota", ("gemini",), "erpl-edi-replay-spend-cap", "llm.quota"),
+        ("story 20 (openai): no quota left", ("openai",), "erpl-edi-replay-openai-quota", "llm.quota"),
+    ]:
+        reset(port)
+        con = connect(port, services=services)
+        try:
+            rows = con.execute("SELECT filename, status, error FROM read_invoice(?, llm := 'fallback', "
+                               "ignore_errors := true, llm_model := ?) ORDER BY filename", [files, model]).fetchall()
+            seen_text.append(repr(rows))
+            rules = [(r[1], (r[2] or {}).get("rule")) for r in rows]
+            skipped = [r for r in rows if "(not sent: an earlier file got " + rule + ")" in (r[2] or {}).get("message", "")]
+            check(f"{story}: three error rows {rule}", rules == [("error", rule)] * 3, rules)
+            check(f"{story}: exactly one request", requests(port) == 1, requests(port))
+            check(f"{story}: the two other files say they were not sent because of {rule}", len(skipped) == 2,
+                  [(r[2] or {}).get("message") for r in rows])
+        except Exception as e:
+            check(story, False, f"{type(e).__name__}: {e}")
+        con.close()
+    # Story 21: the spending cap is not retried and its message says what to do (F7).
+    reset(port)
+    con = connect(port)
+    r = extracted_row(con, STRIPPED, llm_model="erpl-edi-replay-spend-cap")[0]
+    e = r["error"] or {}
+    check("story 21: spending cap -> llm.quota after one request, names the secret, never quotes the provider",
+          e.get("rule") == "llm.quota" and requests(port) == 1 and "credit" in e.get("message", "") and
+          "llm_test" in e.get("message", "") and "spending cap" not in e.get("message", ""), (e, requests(port)))
+    # Story 22: an answer without document_kind ({}) is llm.schema, never 'extracted' (F3).
+    reset(port)
+    r = extracted_row(con, STRIPPED, llm_model="erpl-edi-replay-empty")[0]
+    e = r["error"] or {}
+    check("story 22: the answer {} -> error row llm.schema, not extracted",
+          r["status"] == "error" and e.get("rule") == "llm.schema" and "document_kind" in e.get("message", ""),
+          (r["status"], e))
+    # Story 23: a stalled provider: the timeout names the configured value and what to do (F17).
+    reset(port)
+    r = extracted_row(con, STRIPPED, llm_model="erpl-edi-replay-stall", llm_timeout=1)[0]
+    e = r["error"] or {}
+    check("story 23: llm_timeout := 1 -> llm.timeout naming 'llm_timeout = 1 s' and the next step",
+          e.get("rule") == "llm.timeout" and "llm_timeout = 1 s (1 attempt)" in e.get("message", "") and
+          "raise llm_timeout or lower llm_concurrency" in e.get("message", ""), e)
+    con.close()
+
+
+def schema_matches_catalogue():
+    """F16: every leaf of the response schema the model is given (the reviewed snapshot, which the core tests pin to
+    the code) is a column of edi_invoice in erpl_edi_model() with the same type."""
+    with open(os.path.join(ROOT, "test/data/llm/snapshots/gemini_schema_invoice_v2.json")) as f:
+        schema = json.load(f)
+    found = {}
+
+    def walk(node, path):
+        if node.get("type") == "object":
+            for k, v in node["properties"].items():
+                walk(v, f"{path}.{k}" if path else k)
+        elif node.get("type") == "array" and node["items"].get("type") == "object":
+            walk(node["items"], path + "[]")
+        elif node.get("type") == "array":
+            found[path] = "VARCHAR[]"
+        else:
+            d = node.get("description", "")
+            found[path] = ("DECIMAL" if "Plain decimal" in d else "DATE" if "As YYYY-MM-DD" in d
+                           else "BOOLEAN" if '"true" or "false"' in d else "VARCHAR")
+    walk(schema, "")
+    found.pop("document_kind")
+    found.pop("other_taxes")  # invoice-v2: an answer about the totals, no model field
+    con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
+    con.execute(f"LOAD '{EXT}'")
+    catalogue = dict(con.execute("SELECT path, type FROM erpl_edi_model() WHERE class = 'invoice'").fetchall())
+    con.close()
+    wrong = {p: (t, catalogue.get(p)) for p, t in found.items()
+             if p not in catalogue or not (catalogue[p] == t or (t == "DECIMAL" and catalogue[p].startswith("DECIMAL(")))}
+    check(f"the {len(found)} schema paths are edi_invoice columns of the same type (erpl_edi_model())",
+          len(found) == 62 and not wrong, wrong)
+
+
 def main():
     import tempfile
     tmp = tempfile.mkdtemp(prefix="erpl-llm-test-")
     global twenty_one
     twenty_one = os.path.join(tmp, "twenty-one-pages.pdf")
     pdf_with_pages(twenty_one, 21)
+    global blank
+    blank = os.path.join(tmp, "blank.pdf")
+    pdf_with_pages(blank, 1, text=False)
+    schema_matches_catalogue()
     server, port = start_replay()
     seen_text = []
     try:
@@ -373,6 +462,10 @@ def main():
             check("story 7: coded values are not looked up on the page (currency 1.0)", fc.get("currency") == 1.0,
                   fc.get("currency"))
             check("story 7: document confidence 0.5", r["extraction"]["confidence"] == 0.5, r["extraction"]["confidence"])
+            doc = [w for w in warnings_of(r, "llm.low_confidence") if w["location"] is None]
+            check("story 7: one document-level llm.low_confidence (location NULL) naming the lowest booking field",
+                  len(doc) == 1 and doc[0]["message"].startswith("document confidence 0.50 is below llm_min_confidence 0.80")
+                  and "lowest booking field: number" in doc[0]["message"], doc)
 
             # Story 8: bounds before sending (ADR 0010 decision 6). With llm_input 'pdf' the text layer is read
             # first; a PDF the helper refuses for a limit is never sent: llm.limit with its cause, zero requests.
@@ -432,13 +525,28 @@ def main():
             check("story 9: no helper -> llm.render (cause: helper), nothing sent",
                   r["status"] == "error" and r["error"]["rule"] == "llm.render" and
                   "cause: helper" in r["error"]["message"] and requests(port) == 0, (r["error"], requests(port)))
-            # The text layer fails for another reason than a limit: the provider reads the PDF itself, so it is
-            # still sent; the row is extracted with llm.no_text, values rated without text evidence (0.8).
+            # Fail closed (crew review F1): a PDF the helper could not inspect is never sent, with llm_input 'pdf' too:
+            # the error row llm.inspect names the cause, zero requests.
             r = extracted_row(con, STRIPPED, llm_model=VALID)[0]
+            e = r["error"] or {}
+            check("story 9: no helper with llm_input 'pdf' -> llm.inspect (cause: helper), nothing sent",
+                  r["status"] == "error" and e.get("rule") == "llm.inspect" and e.get("kind") == "llm" and
+                  "could not inspect the PDF (cause: helper)" in e.get("message", "") and
+                  "nothing was sent" in e.get("message", "") and requests(port) == 0,
+                  (r["status"], e, requests(port)))
+            # The reviewer's case: no helper and more pages than llm_max_pages -> still nothing leaves the machine.
+            r = extracted_row(con, twenty_one, llm_model=VALID)[0]
+            check("story 9: no helper and 21 pages -> an error row, zero requests",
+                  r["status"] == "error" and (r["error"] or {}).get("rule") == "llm.inspect" and requests(port) == 0,
+                  (r["status"], r["error"], requests(port)))
+            con.execute("RESET erpl_edi_helper_dir")
+            # An inspected PDF without any text (a scan): the info llm.no_text, sent, rated without text evidence:
+            # every printed value 0.8, operands of a relation that holds 0.9, so the document is 0.8.
+            r = extracted_row(con, blank, llm_model=VALID)[0]
             nt = warnings_of(r, "llm.no_text")
-            check("story 9: no helper with llm_input 'pdf' -> sent, extracted with llm.no_text (cause: helper), 0.8",
-                  r["status"] == "extracted" and len(nt) == 1 and "cause: helper" in nt[0]["message"] and
-                  nt[0]["severity"] == "info" and r["extraction"]["confidence"] == 0.8 and
+            check("story 9: a PDF without a text layer -> sent once, extracted, llm.no_text (info), confidence 0.8",
+                  r["status"] == "extracted" and len(nt) == 1 and nt[0]["severity"] == "info" and
+                  "no text layer" in nt[0]["message"] and r["extraction"]["confidence"] == 0.8 and
                   warnings_of(r, "llm.not_on_page") == [] and requests(port) == 1,
                   (r["status"], r["error"], nt, r["extraction"]["confidence"], requests(port)))
         except Exception as e:
@@ -446,6 +554,7 @@ def main():
         con.close()
 
         openai_stories(port, seen_text)
+        scan_stories(port, tmp, seen_text)
 
         # Story 5: llm := 'fallback' without an llm secret fails at bind with llm.config; zero requests.
         reset(port)

@@ -1,0 +1,31 @@
+{
+  "comment": "HTTP 200 whose answer text is the empty object {}: no document_kind, no field. It must never become an 'extracted' row (llm.schema). llm_model := 'erpl-edi-replay-empty'.",
+  "cites": "https://ai.google.dev/api/generate-content#v1beta.GenerateContentResponse",
+  "match": {
+    "model": "erpl-edi-replay-empty"
+  },
+  "responses": [
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json; charset=UTF-8"
+      },
+      "body": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{}"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ]
+      }
+    }
+  ]
+}

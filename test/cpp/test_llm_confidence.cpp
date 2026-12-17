@@ -567,12 +567,166 @@ TEST_CASE("confidence: code lists, VAT id shape, dates and map.value", "[llm][co
 		CHECK(Find(c.warnings, "llm.low_confidence", "issue_date") == nullptr);
 		CHECK(c.document == Approx(0.0)); // a booking field that did not convert
 	}
-	SECTION("absent booking fields are not counted; none at all is 0") {
+	SECTION("a missing required booking field counts as 0, with the info llm.missing") {
+		// number and payable are printed (1.0 each); issue_date, seller.name and currency are required for booking and
+		// missing: each counts as 0 in the minimum, so the document is 0. seller.vat_id and totals.tax may be absent
+		// (a small-business invoice has neither): no llm.missing for them.
 		auto x = Parse(R"({"number": "F20260023", "totals": {"payable": "104.90"}})");
 		auto c = Assess(x, Page());
-		CHECK(c.fields.size() == 2);
-		CHECK(c.document == Approx(1.0));
+		CHECK(c.fields.size() == 2); // the keys stay exactly the values returned
+		CHECK(c.document == Approx(0.0));
+		CHECK(Count(c.warnings, "llm.missing") == 3);
+		for (auto *f : {"issue_date", "seller.name", "currency"}) {
+			INFO(f);
+			auto *m = Find(c.warnings, "llm.missing", f);
+			REQUIRE(m != nullptr);
+			CHECK(m->severity == Severity::Info);
+			CHECK(m->kind == DiagKind::Llm);
+			CHECK(m->message == "the model returned no value for this booking field; the document confidence counts it as 0");
+		}
+		CHECK(Find(c.warnings, "llm.missing", "seller.vat_id") == nullptr);
+		CHECK(Find(c.warnings, "llm.missing", "totals.tax") == nullptr);
+		// nothing at all: the five required fields are missing
 		auto empty = Parse(R"({"lines": [{"item": {"name": "APPEL"}}]})");
-		CHECK(Assess(empty, Page()).document == Approx(0.0));
+		auto e = Assess(empty, Page());
+		CHECK(e.document == Approx(0.0));
+		CHECK(Count(e.warnings, "llm.missing") == 5);
+	}
+	SECTION("seller.vat_id and totals.tax may be absent: the document stays 1.0") {
+		// Without the stated total tax the VAT rows' 2.20 + 0 + 2.70 + 0 = 4.90 stand in for it, and (2) still holds.
+		auto x = Parse(With(With(kAkretion, R"("vat_id": "FR11123456782",)", ""), R"("tax": "4.90", )", ""));
+		REQUIRE(x.invoice.seller.vat_id.empty());
+		REQUIRE(x.invoice.totals.tax.empty());
+		auto c = Assess(x, Page());
+		CHECK(c.document == Approx(1.0));
+		CHECK(Count(c.warnings, "llm.missing") == 0);
 	}
 }
+
+TEST_CASE("confidence: a document below the threshold warns once at document level", "[llm][confidence]") {
+	// payable 114.90 fails (3): payable 0.3 is the lowest booking field, so the document is 0.3 (hand-computed above).
+	auto x = Parse(With(kAkretion, R"("payable": "104.90")", R"("payable": "114.90")"));
+	auto c = Assess(x, Page());
+	REQUIRE(c.document == Approx(0.3));
+	auto *d = Find(c.warnings, "llm.low_confidence", "");
+	REQUIRE(d != nullptr);
+	CHECK(d->severity == Severity::Warning);
+	CHECK(d->kind == DiagKind::Llm);
+	CHECK(d->message == "document confidence 0.30 is below llm_min_confidence 0.80 (lowest booking field: totals.payable)");
+	// at or above the threshold: no document warning
+	CHECK(Find(Assess(x, Page(), 0.3).warnings, "llm.low_confidence", "") == nullptr);
+	CHECK(Find(Assess(Parse(kAkretion), Page()).warnings, "llm.low_confidence", "") == nullptr);
+	// a missing required field is named as the lowest
+	auto m = Assess(Parse(R"({"number": "F20260023", "totals": {"payable": "104.90"}})"), Page());
+	auto *dm = Find(m.warnings, "llm.low_confidence", "");
+	REQUIRE(dm != nullptr);
+	CHECK(dm->message == "document confidence 0.00 is below llm_min_confidence 0.80 (lowest booking field: issue_date)");
+}
+
+TEST_CASE("confidence: values the SQL layer would reject are 0 before the rating", "[llm][confidence]") {
+	SECTION("30 February: map.value in the core, confidence 0") {
+		// "2026-02-30" has the shape of a date and day <= 31, but no calendar has it
+		auto x = Parse(With(kAkretion, R"("issue_date": "2026-01-31")", R"("issue_date": "2026-02-30")"));
+		auto *w = Find(x.warnings, "map.value", "issue_date");
+		REQUIRE(w != nullptr);
+		CHECK(w->message == "'2026-02-30' is not a valid calendar date; issue_date is NULL");
+		CHECK(x.invoice.issue_date.empty());
+		auto c = Assess(x, Page());
+		CHECK(c.fields.at("issue_date") == Approx(0.0));
+		CHECK(c.document == Approx(0.0));
+		CHECK(Find(c.warnings, "llm.not_on_page", "issue_date") == nullptr);
+		CHECK(Find(c.warnings, "llm.low_confidence", "issue_date") == nullptr);
+	}
+	SECTION("a 20-digit amount does not fit DECIMAL(19,4): map.value, confidence 0") {
+		auto x = Parse(With(kAkretion, R"("payable": "104.90")", R"("payable": "12345678901234567890.00")"));
+		auto *w = Find(x.warnings, "map.value", "totals.payable");
+		REQUIRE(w != nullptr);
+		CHECK(w->message == "'12345678901234567890.00' is too large for totals.payable (at most 15 digits before the "
+		                    "decimal point); totals.payable is NULL");
+		CHECK(x.invoice.totals.payable.empty());
+		auto c = Assess(x, Page());
+		CHECK(c.fields.at("totals.payable") == Approx(0.0));
+		CHECK(c.document == Approx(0.0));
+	}
+	SECTION("the year range and the width of a rate") {
+		auto x = Parse(With(With(kAkretion, R"("due_date": "2026-03-02")", R"("due_date": "1850-03-02")"),
+		                    R"("rate": "20", "taxable": "11.00")", R"("rate": "12345.5", "taxable": "11.00")"));
+		auto *d = Find(x.warnings, "map.value", "due_date");
+		REQUIRE(d != nullptr);
+		CHECK(d->message == "'1850-03-02' is not a plausible date (the year is outside 1900-2999); due_date is NULL");
+		// vat_breakdown[].rate is DECIMAL(7,4): at most 3 digits before the point
+		auto *r = Find(x.warnings, "map.value", "vat_breakdown[1].rate");
+		REQUIRE(r != nullptr);
+		CHECK(r->message == "'12345.5' is too large for vat_breakdown[1].rate (at most 3 digits before the decimal "
+		                    "point); vat_breakdown[1].rate is NULL");
+		auto c = Assess(x, Page());
+		CHECK(c.fields.at("due_date") == Approx(0.0));
+		CHECK(c.fields.at("vat_breakdown[1].rate") == Approx(0.0));
+	}
+	SECTION("a real 29 February and more decimal places than the column are not rejected here") {
+		auto x = Parse(With(With(kAkretion, R"("period_start": "2026-01-01")", R"("period_start": "2028-02-29")"),
+		                    R"("payable": "104.90")", R"("payable": "104.900001")"));
+		CHECK(Find(x.warnings, "map.value", "period_start") == nullptr);
+		CHECK(x.invoice.period_start == "2028-02-29");
+		CHECK(Find(x.warnings, "map.value", "totals.payable") == nullptr); // rounded by the SQL layer, with its warning
+		CHECK(x.invoice.totals.payable == "104.900001");
+		auto y = Parse(With(kAkretion, R"("period_start": "2026-01-01")", R"("period_start": "2100-02-29")"));
+		CHECK(Find(y.warnings, "map.value", "period_start") != nullptr); // 2100 is no leap year
+	}
+}
+
+TEST_CASE("confidence: an allowance or charge without is_charge is left out of relation (2)", "[llm][confidence]") {
+	// Element 5 (the 10.00 FRAIS DEPLACEMENT charge) without is_charge. Read as an allowance it would make (2) fail
+	// (95 - 19 + 4 + 4.90 = 84.90 != 104.90) and cap its 15 operands at 0.3. Its sign is unknown, so (2) is not checked
+	// at all: map.value at its is_charge, and every printed value keeps 1.0; (3) still holds.
+	for (auto *replacement : {R"({"amount": "10.00", "reason": "FRAIS DEPLACEMENT")",
+	                          R"({"is_charge": null, "amount": "10.00", "reason": "FRAIS DEPLACEMENT")"}) {
+		INFO(replacement);
+		auto x = Parse(With(kAkretion, R"({"is_charge": "true", "amount": "10.00", "reason": "FRAIS DEPLACEMENT")",
+		                    replacement));
+		auto *w = Find(x.warnings, "map.value", "allowances_charges[5].is_charge");
+		REQUIRE(w != nullptr);
+		CHECK(w->message == "allowances_charges[5] does not say whether it is an allowance or a charge; "
+		                    "allowances_charges[5].is_charge is NULL and the element is left out of the totals check");
+		CHECK(x.invoice.allowances_charges[4].is_charge_unknown);
+		CHECK_FALSE(x.invoice.allowances_charges[0].is_charge_unknown);
+		CHECK(Find(x.warnings, "map.totals", "totals") == nullptr);
+		auto c = Assess(x, Page());
+		CHECK(c.fields.at("lines[2].net_amount") == Approx(1.0));
+		CHECK(c.fields.at("allowances_charges[5].amount") == Approx(1.0));
+		CHECK(c.fields.at("totals.tax") == Approx(1.0));
+		CHECK(c.fields.at("totals.payable") == Approx(1.0));
+		CHECK(c.document == Approx(1.0));
+	}
+}
+
+TEST_CASE("page text: short values need token boundaries, short ids too", "[llm][confidence]") {
+	PageText p({"Facture No. 12  Total 7,00 EUR  Ref A1B2C  SIRET 123 456 789"});
+	CHECK(p.HasText("12"));
+	CHECK_FALSE(p.HasText("1"));  // only inside "12" and "123"
+	CHECK_FALSE(p.HasText("7"));  // only inside the amount "7,00"
+	CHECK_FALSE(p.HasText("B2")); // only inside "A1B2C"
+	CHECK(p.HasText("A1B2C"));
+	CHECK(p.HasText("no"));       // "No." ends at the '.' before a space
+	CHECK(p.HasText("Facture No. 12"));
+	CHECK_FALSE(p.HasText("ctur")); // shorter than 6 characters: inside a word is no evidence
+	CHECK(p.HasText("acture"));     // 6 characters and more: a plain substring, as before
+	CHECK(p.HasId("123456789"));    // ids ignore spaces ...
+	CHECK_FALSE(p.HasId("1234"));   // ... but a short one must stand on its own
+	CHECK(p.HasId("A1B2C"));
+}
+
+TEST_CASE("confidence: a deadline or interrupt stops the rating", "[llm][confidence]") {
+	auto x = Parse(kAkretion);
+	ParseContext ctx;
+	int calls = 0;
+	ctx.SetCancelCheck([&calls] { return ++calls > 3; });
+	try {
+		Assess(x, Page(), kDefaultMinConfidence, &ctx);
+		FAIL("no EdiError");
+	} catch (const EdiError &e) {
+		CHECK(e.diag.rule == "limit.cancelled");
+	}
+	CHECK(calls == 4);
+}
+

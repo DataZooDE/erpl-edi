@@ -1,5 +1,5 @@
 #pragma once
-// LLM extraction, the DuckDB layer (ADR 0010 decision 3): the secret type llm, the llm* arguments of read_invoice and
+// LLM extraction, the DuckDB layer (ADR 0010 decision 3): the datazoo_ai secret, the llm* arguments of read_invoice and
 // read_document, the HTTPS transport and the extraction column. The core (src/edi/edi_llm.hpp) builds the request and
 // parses the answer; this layer owns secrets, sockets, deadlines and interrupts.
 //
@@ -22,6 +22,7 @@ struct LlmOptions {
 	double timeout = 300;  // llm_timeout: seconds per file, over the helper, every attempt and every wait
 	idx_t max_pages = 20;  // llm_max_pages: 1..1000; more pages (or none) are llm.limit, nothing is sent
 	double min_confidence = edi::llm::kDefaultMinConfidence; // llm_min_confidence: 0..1, llm.low_confidence below
+	vector<string> given; // the llm_* arguments named (not llm itself): without llm := 'fallback' a bind error (F8)
 	bool Enabled() const {
 		return mode == "fallback";
 	}
@@ -35,8 +36,8 @@ struct LlmOptions {
 bool IsLlmOption(const string &key);
 //! Takes one llm* argument; a value out of range is the bind error [llm.config].
 void LlmParseOption(const string &caller, const string &key, const Value &value, LlmOptions &options);
-//! The checks of a bind with llm := 'fallback': format := 'auto', one llm secret (or the one named), a provider that is
-//! available. Errors are BinderException [llm.config]. Sends nothing.
+//! The checks of a bind: an llm_* argument without llm := 'fallback'; with it, format := 'auto', one datazoo_ai secret
+//! (or the one named), a provider that is available. Errors are BinderException [llm.config]. Sends nothing.
 void LlmBindCheck(ClientContext &context, const string &caller, const string &format, const LlmOptions &options);
 
 //! One execution's provider access: resolved from the secret when the scan starts (decision 5).
@@ -51,14 +52,17 @@ struct LlmResult {
 	vector<edi::Diagnostic> notes;
 };
 
-//! Reads one PDF with the provider (ADR 0010 decisions 6-10), all under one deadline (llm_timeout):
-//! - llm_input := 'pdf': reads the text layer in the guarded helper first; a helper limit (no pages, more than
-//!   llm_max_pages, an image or drawing bomb) is the error row llm.limit and nothing is sent; then sends the whole file;
-//! - llm_input := 'images': renders the pages in the helper (a failure is the error row llm.limit or llm.render with
-//!   its cause), reads the text layer, and sends the page PNGs plus the text layer.
-//! A text layer the helper cannot read is the info llm.no_text naming the cause; the values are then rated without
-//! text evidence. EdiError{Llm, llm.*} for a failed extraction (an error row under ignore_errors);
-//! InterruptException on interrupt, also inside the helper (never an error row).
+//! Reads one PDF with the provider (ADR 0010 decisions 6-10), all under one deadline (llm_timeout, which covers the
+//! helper, every attempt and wait, parsing the answer and rating it):
+//! - nothing is sent before the guarded helper inspected the PDF (fail closed): a limit (no pages, more than
+//!   llm_max_pages, an image or drawing bomb, more than 64 MiB) is the error row llm.limit; a helper that cannot read
+//!   it (none configured, noexec, crash, memory, time, damaged PDF) llm.inspect; an inspected PDF without any text
+//!   is the info llm.no_text and is rated without text evidence;
+//! - llm_input := 'pdf' then sends the whole file; 'images' renders the pages (a failure is llm.limit or llm.render
+//!   with its cause) and sends the page PNGs plus the text layer.
+//! Per scan: the first request goes alone; after llm.auth, llm.model or llm.quota every later file fails at once with
+//! the same rule and nothing more is sent. EdiError{Llm, llm.*} for a failed extraction (an error row under
+//! ignore_errors); InterruptException on interrupt, also inside the helper (never an error row).
 LlmResult LlmRead(ClientContext &context, const LlmSession &session, const LlmOptions &options, const string &pdf);
 
 //! extraction STRUCT(method, provider, model, prompt_version, confidence, field_confidence) (decision 9, v1).

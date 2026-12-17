@@ -134,7 +134,9 @@ Templates may have at most 256 KB.
 - **The helper** (about 27 MB) is written once per version to the per-user cache directory: `~/.cache/erpl_edi`
   (or `$XDG_CACHE_HOME/erpl_edi`), `~/Library/Caches/erpl_edi` on macOS, `%LOCALAPPDATA%\erpl_edi` on Windows. Another
   place is `SET erpl_edi_helper_dir = '…'`; it must be a directory only you can write, and on a file system that
-  allows running programs. The helper's hash is checked before every start; older helpers are removed.
+  allows running programs. The helper's hash is checked before every start; older helpers are removed. The same
+  helper inspects a PDF before it is sent to an LLM ([guide 10](10-llm-extraction.md)); where it cannot run, no PDF
+  is sent.
 - **On Windows** the helper's hash is checked before every start; a directory you set must be private to you (its
   access rights are not checked, only that it is no link).
 - **Many rows at once:** at most 4 helpers run at a time per process; other rows wait, so a template that hits the

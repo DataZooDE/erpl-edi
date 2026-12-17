@@ -146,16 +146,22 @@ A test checks that `WHERE status = 'ok'` over a mixed inbox returns no LLM row.
    means no e-invoice attachment was chosen: other attachments, metadata, hidden text and layers go to the provider
    too. Guide 10 says this plainly. `llm_input := 'images'`: PNG pages from the helper (at most 2000 px on the long
    edge) plus the text layer as marked data; nothing else of the file leaves. The input mode is a request policy, so it
-   is an argument, not a secret option. Bounds before sending: `llm_max_pages` (more is `llm.limit`; totals sit on the
-   last page) and the provider's inline size limit (to verify per provider; `maximum_object_size` stays 16 MiB).
+   is an argument, not a secret option. **Fail closed** (revised after the L1 review, PO): a PDF is sent only after
+   the guarded helper has inspected it, whatever `llm_input` is: its size (at most 64 MiB, checked before anything
+   else), its page count (`llm_max_pages`; more, or none, is `llm.limit`; totals sit on the last page) and its text
+   layer. When the helper cannot inspect it (no helper directory, a noexec directory, a crash, its memory or time
+   limit, a PDF it cannot parse) the row is the error `llm.inspect` ("could not inspect the PDF (cause: X); nothing
+   was sent"); the PDF is never sent unchecked. `llm.no_text` is only the info for an inspected PDF without a text
+   layer (a scan), which is sent and rated without text evidence. The provider's inline size limit is still to verify
+   per provider (`maximum_object_size` stays 16 MiB).
 
 7. **hayro in the guarded helper (F3, PO).** The ADR 0007 helper gets two request kinds in its framed stdin protocol,
    `pages` and `text`, next to `render`; no second executable. Same OS limits, same `erpl_edi_helper_dir` checks.
    The parent's wait loop gets a cancel callback, polled every 100 ms, that kills the child on interrupt. The text
    layer is read for every fallback PDF (decision 10 needs it); pages only for `llm_input := 'images'`. CPU and wall
    limits for these kinds are set from measurement on the pilot (20 pages at 150 dpi). A helper failure is an error
-   row `llm.render` for images; for the text layer the row is still extracted, without text evidence, with the info
-   `llm.no_text` naming the cause (time, memory, crash, noexec directory). `hayro = "=0.7.1"`, `hayro-interpret =
+   row: `llm.render` for the page images, `llm.inspect` for the text layer (decision 6: nothing is sent), each naming
+   the cause (pdf, time, memory, crash, noexec directory, helper). `hayro = "=0.7.1"`, `hayro-interpret =
    "=0.7.0"`, pinned to what `typst-svg` resolves. Hostile fixtures (image bomb, deep XObject recursion, a 200 000 pt
    page box, broken fonts) and fuzz seeds for both kinds; `scripts/test_hostile_ulimit.sh` runs the hostile battery a
    second time with `llm := 'fallback'` against the replay server.
@@ -163,17 +169,23 @@ A test checks that `WHERE status = 'ok'` over a mixed inbox returns no LLM row.
 8. **Concurrency and deadlines (F9).** With `llm` on, `max_threads = min(files, llm_concurrency)`: no semaphore, no
    idle scheduler threads; the thread itself is the permit, taken before the helper runs. Default 4 (the pilot
    reports 429 count and p95 latency; the owner adjusts it). `llm_timeout` is one deadline per file over helper,
-   connect, request, retries and backoff (connect at most 10 s). Retries: 429, 500, 502, 503, 504, connection reset;
+   connect, request, retries and backoff (connect at most 10 s), parsing the answer and rating it. Retries: 429, 500,
+   502, 503, 504 with a complete answer, and a connection that failed or closed before any byte of an answer
+   arrived; never after a read error once the answer started (the provider has the request and may bill it again);
    at most 3, exponential backoff, `Retry-After` honoured within the deadline. Every sleep is interruptible. A failed
-   extraction follows `ignore_errors` like a read error.
+   extraction follows `ignore_errors` like a read error. A configuration failure stops the scan (revised after the
+   L1 review): the first request of a query goes alone, and after an `llm.auth`, `llm.model` or `llm.quota` answer
+   every later file is an error row with the same rule, "(not sent: an earlier file got …)", and no request.
 
 9. **The `extraction` column (F12, F13).** `extraction STRUCT(method VARCHAR, provider VARCHAR, model VARCHAR,
    prompt_version VARCHAR, confidence DOUBLE, field_confidence MAP(VARCHAR, DOUBLE))`, present only when `llm` is not
    `'off'` (ADR 0004: a new top-level column breaks stored tables), NULL on non-LLM rows. Frozen as v1 under ADR 0004
    and added to the model snapshot test. `field_confidence` keys are exactly `map.value` locations (`totals.payable`,
-   `lines[3].net`, 1-based); a test checks every key against that grammar and against the row's non-NULL fields
-   (FR-L2: every value has one). `confidence` is the minimum over the booking fields: number, issue date, seller name
-   and VAT id, currency, tax total, payable.
+   `lines[3].net_amount`, 1-based); a test checks every key against that grammar and against the row's non-NULL
+   fields (FR-L2: every value has one). `confidence` is the minimum over the booking fields: number, issue date,
+   seller name and VAT id, currency, tax total, payable. The required ones (number, issue date, seller name,
+   currency, payable) count as 0 when the answer has none, with the info `llm.missing` at the field; the seller's VAT
+   id and the tax total count only when present (a small-business invoice has neither).
 
 10. **Confidence: consistency evidence, honestly named.**
     - **Totals.** The EDI totals checker moves to `edi_map_common` and runs on LLM rows, so a mismatch is the same
@@ -183,9 +195,12 @@ A test checks that `WHERE status = 'ok'` over a mixed inbox returns no LLM row.
     - **Text layer** (from the helper): a value found on the page after normalisation is raised, a value not found is
       capped at 0.5 with the info `llm.not_on_page`. A scan has no text layer; its values start lower.
     - **Checks**: IBAN mod 97, VAT id shape and prefix, ISO 4217 and our code lists, issue date not after due date.
-    - **Schema**: a value `map.value` rejects is NULL with confidence 0.
+    - **Schema**: a value `map.value` rejects is NULL with confidence 0. The reader runs the SQL layer's checks (calendar
+      date, year 1900-2999, DECIMAL width) itself, from one core helper both use, so the rating sees every rejection.
     No log-probabilities, no self-reported confidence. The weights are heuristics; the guide quotes measured accuracy
-    per bucket, not weights. Below `llm_min_confidence` a field gets `llm.low_confidence` (warning).
+    per bucket, not weights. Below `llm_min_confidence` a field gets `llm.low_confidence` (warning), and a document
+    below it one more `llm.low_confidence` without a location, naming its lowest booking field. `document_kind` must
+    be `invoice`, `credit_note` or `other`; anything else, missing or empty is `llm.schema`.
 
 11. **Output schema: a versioned core subset.** About 70 leaves listed in `src/edi/llm/invoice_fields_v1.txt`:
     `type_code`, `number`, `issue_date`, `due_date`, `currency`, `buyer_reference`, order and contract references,
@@ -194,17 +209,32 @@ A test checks that `WHERE status = 'ok'` over a mixed inbox returns no LLM row.
     item name, quantity, unit, net price, net amount, VAT category and rate); plus `document_kind`. Types and
     descriptions come from the invoice catalogue, which moves from `src/edi_model_catalog.cpp` into the core (it has
     no DuckDB dependency) so the core can build the schema; a test checks every allowlisted path exists in
-    `erpl_edi_model()`. Every scalar is a string (amount pattern, `YYYY-MM-DD`); a field not printed must be `null`.
+    `erpl_edi_model()`. As built, the descriptions stay in the core's field table and `scripts/test_llm.py` checks
+    every path of the schema snapshot against `erpl_edi_model()` with the same type (decimal fields carry their
+    column's width and scale, checked in `core_tests`). Every scalar is a string (amount pattern, `YYYY-MM-DD`); a field not printed must be `null`.
     One snapshot per provider dialect (Gemini `responseSchema`, OpenAI strict `json_schema`) in `core_tests`; the
     dialects' restrictions are checked against the providers' documentation at implementation.
 
-12. **Error rules (kind `llm`).** Bind: `llm.config`. Error rows: `llm.http`, `llm.auth` (401, 403), `llm.rate_limit`
-    (429 after retries), `llm.timeout` (the file's deadline), `llm.refused`, `llm.truncated`, `llm.schema`, `llm.limit`,
-    `llm.render`. Warning: `llm.low_confidence`. Info: `llm.not_on_page`, `llm.no_text`, `llm.not_an_invoice`,
-    `llm.schema` (an unknown key dropped). Totals use `map.totals`.
+12. **Error rules (kind `llm`).** Bind: `llm.config` (also any `llm_*` argument without `llm := 'fallback'`). Error
+    rows: `llm.http`, `llm.auth` (401, 403), `llm.model` (404: no such model), `llm.quota` (no credit, a spending
+    limit or cap: never retried), `llm.rate_limit` (429 after retries), `llm.timeout` (the file's deadline),
+    `llm.refused`, `llm.truncated`, `llm.schema`, `llm.limit`, `llm.inspect`, `llm.render`. Warning:
+    `llm.low_confidence`. Info: `llm.not_on_page`, `llm.no_text`, `llm.missing`, `llm.not_an_invoice`, `llm.schema`
+    (an unknown key dropped). Totals use `map.totals`.
 
-13. **Prompts are files, versioned, embedded.** `src/edi/llm/prompts/invoice_v1.md`, compiled in;
-    `prompt_version = 'invoice-v1'` on the row. English instructions with a DE/EN/FR glossary (Rechnungsnummer /
+13. **Prompts are files, versioned, embedded.** `src/edi/llm/prompts/invoice_v2.inc`, compiled in;
+    `prompt_version = 'invoice-v2'` on the row. The version covers the instructions and the schema descriptions (its
+    hash is taken over the prompt and both schema dialects); a change to either is a new version and new recordings.
+    Only the current version is kept in the code; earlier ones are in the history. invoice-v2 (after the OpenAI pilot,
+    `docs/dev/llm-pilot-v1.md`): **signs**: amounts as printed (a credit note printed with negative lines keeps them),
+    except allowances and charges (the amount without its sign; `is_charge` gives the direction) and `totals.prepaid`
+    (the amount already paid, without its sign); the LLM rows' totals check applies these in the direction of the
+    document (the sign of the line total, and of the total with tax for the prepayment), XML and EDI keep their signs
+    as written. **Other taxes**: the answer says in `other_taxes` (no model field) whether the totals include a tax
+    other than VAT (insurance tax, excise); then the total with tax and the amount due are `map.totals_unchecked`.
+    A field for such taxes was not added: EN 16931 has none (it would be a model field no XML fills, and the writers
+    could not place it), and the relation would only hold when the model also splits every such tax correctly.
+    **Units**: Rec 20 is described with C62 (one) and H87 (piece) side by side, no single example code. English instructions with a DE/EN/FR glossary (Rechnungsnummer /
     numéro de facture, USt-IdNr. / n° TVA, Leistungszeitraum, Skonto, Gutschrift → 381) and normalisation rules
     (1.234,56 → 1234.56, ISO dates). Temperature 0 where the provider allows it.
 
@@ -307,7 +337,7 @@ allowlisted path has a term binding) runs in `make gate`.
 - Whole invoice files go to a third party when the user enables it; the provider's retention rules apply.
 - The LLM path is not deterministic (NFR-4); `status = 'extracted'` and `extraction` mark it.
 - Every fallback PDF starts a helper process for its text layer: process start-up per file, bounded by the OS limits,
-  killable on interrupt. Where the helper cannot run (noexec, policy), rows are extracted without text evidence.
+  killable on interrupt. Where the helper cannot run (noexec, policy), nothing is sent: those rows are `llm.inspect`.
 - Recordings must be refreshed when the prompt, schema or model changes; that is the intended tripwire.
 
 ## Follow-up doc changes (same PRs as the code)
@@ -324,3 +354,13 @@ allowlisted path has a term binding) runs in `make gate`.
    both providers if approved, since both count for done.
 2. **Helper CPU and wall limits for `text`/`pages`.** The render limits (10 s CPU, 15 s wall) may be too tight for a
    20-page scan. Recommendation: measure on the pilot, set per kind, record the values in ADR 0007.
+
+## Decision log
+- 2026-12-17 (PO, after the L1 review crew run 20261217_140717, F1–F17): the pre-send guard fails closed (decision 6,
+  new rule `llm.inspect`; `llm.no_text` only for an inspected PDF without a text layer); `document_kind` is validated;
+  missing required booking fields count as 0 (`llm.missing`); the reader runs the SQL layer's value checks before
+  rating; `llm.model` and `llm.quota` are new rules and, with `llm.auth`, stop the scan after one request; any `llm_*`
+  argument without `llm := 'fallback'` is `llm.config`; no retry after an answer started; `llm_timeout` also covers
+  parsing and rating.
+- 2026-12-17 (PO, after the OpenAI pilot): prompt invoice-v2 (decision 13): one sign convention, `other_taxes`,
+  neutral unit codes. The scan confidence without a text layer stays 0.8.

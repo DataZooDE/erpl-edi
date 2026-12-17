@@ -1,0 +1,22 @@
+{
+  "comment": "HTTP 404 NOT_FOUND: the model of llm_model does not exist (or is not offered for generateContent). llm_model := 'erpl-edi-replay-no-such-model'. Written by hand in the google.rpc error shape of the troubleshooting page.",
+  "cites": "https://ai.google.dev/gemini-api/docs/troubleshooting",
+  "match": {
+    "model": "erpl-edi-replay-no-such-model"
+  },
+  "responses": [
+    {
+      "status": 404,
+      "headers": {
+        "content-type": "application/json; charset=UTF-8"
+      },
+      "body": {
+        "error": {
+          "code": 404,
+          "message": "models/erpl-edi-replay-no-such-model is not found for API version v1beta, or is not supported for generateContent.",
+          "status": "NOT_FOUND"
+        }
+      }
+    }
+  ]
+}

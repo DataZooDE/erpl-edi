@@ -120,15 +120,16 @@ pub fn parse_options(options_json: &[u8]) -> Result<PdfOptions, PdfFailure> {
 }
 
 fn read(kind: PdfKind, pdf: &[u8], options_json: &[u8], cancel: &mut dyn FnMut() -> bool) -> Result<Vec<Vec<u8>>, PdfFailure> {
-    let o = parse_options(options_json)?;
-    if o.test_panic {
-        panic!("test_panic: a panic forced inside erpl_edi_pdf_{}", kind.name());
-    }
+    // The size first: a PDF over the limit is llm.limit (never sent) also when there is no helper directory.
     if pdf.len() as u64 > erpl_edi_render::frame::MAX_PDF {
         return Err(PdfFailure::limit(
             "pdf_size",
             format!("the PDF has {} bytes, more than the limit of {} MiB", pdf.len(), erpl_edi_render::frame::MAX_PDF >> 20),
         ));
+    }
+    let o = parse_options(options_json)?;
+    if o.test_panic {
+        panic!("test_panic: a panic forced inside erpl_edi_pdf_{}", kind.name());
     }
     let job = PdfJob { kind, limits: o.limits, pdf: pdf.to_vec() };
     helper::pdf(Path::new(&o.helper_dir), &job, cancel)

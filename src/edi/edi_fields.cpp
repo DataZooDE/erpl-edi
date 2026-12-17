@@ -235,7 +235,7 @@ const FieldTable &PriceFields() {
 const FieldTable &AllowanceChargeFields() {
 	static const FieldTable t =
 	    FieldsOf<AllowanceCharge>()
-	        .Bool("is_charge", [](const AllowanceCharge &a) { return std::string(a.is_charge ? "true" : "false"); }, "true for a charge, false for an allowance")
+	        .Bool("is_charge", [](const AllowanceCharge &a) { return std::string(a.is_charge_unknown ? "" : a.is_charge ? "true" : "false"); }, "true for a charge, false for an allowance")
 	        .Dec("amount", &AllowanceCharge::amount, "DECIMAL(19,4)", "Amount")
 	        .Dec("base_amount", &AllowanceCharge::base_amount, "DECIMAL(19,4)", "Amount the percent applies to")
 	        .Dec("percent", &AllowanceCharge::percent, "DECIMAL(18,6)", "Percent of base_amount")

@@ -505,7 +505,10 @@ TaxForCheck StatedOrSummedTax(const Invoice &v) {
 	return t;
 }
 
-void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &report, TotalsOutcome *outcome) {
+void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &report, TotalsOutcome *outcome,
+                 TotalsSigns signs) {
+	const bool magnitudes = signs == TotalsSigns::Magnitudes;
+	auto sized = [&](const Decimal &d) { return magnitudes ? d.Abs() : d; };
 	TotalsOutcome ignored;
 	auto &out = outcome ? *outcome : ignored;
 	out = TotalsOutcome();
@@ -547,7 +550,9 @@ void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &r
 	if (inclusive_s.Invalid()) {
 		unchecked(not_amount(inclusive_s, "total with tax", "it and the amount due are"));
 	} else if (have_sum || line_net.ok) {
-		Decimal base = line_net.ok ? line_net.value : sum, allowances = allowances_s.value, charges = charges_s.value;
+		Decimal base = line_net.ok ? line_net.value : sum, allowances = sized(allowances_s.value),
+		        charges = sized(charges_s.value);
+		const bool reversed = magnitudes && base < Decimal(); // a document printed with negative amounts
 		bool known = tax.known;
 		std::string why = tax.why_unknown;
 		if (allowances_s.Invalid() || charges_s.Invalid()) {
@@ -557,7 +562,15 @@ void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &r
 		}
 		for (auto &a : v.allowances_charges) {
 			Decimal d;
-			if (!known || (a.is_charge ? charges_s.present : allowances_s.present)) {
+			if (!known) {
+				continue;
+			}
+			if (a.is_charge_unknown && !(charges_s.present && allowances_s.present)) { // LLM path: no sign
+				known = false;
+				why = "a document allowance or charge does not say which it is, so the total with tax is not checked";
+				break;
+			}
+			if (a.is_charge ? charges_s.present : allowances_s.present) {
 				continue;
 			}
 			if (!ParseAmount(a.amount, d)) {
@@ -566,9 +579,9 @@ void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &r
 				      " has no amount, so the total with tax is not checked";
 				break;
 			}
-			(a.is_charge ? charges : allowances) = (a.is_charge ? charges : allowances) + d;
+			(a.is_charge ? charges : allowances) = (a.is_charge ? charges : allowances) + sized(d);
 		}
-		Decimal expected = base - allowances + charges + tax.vat + tax.other;
+		Decimal expected = (reversed ? base + allowances - charges : base - allowances + charges) + tax.vat + tax.other;
 		if (!known) {
 			if (inclusive_s.ok || payable.present) {
 				unchecked(why);
@@ -596,7 +609,8 @@ void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &r
 			return;
 		}
 	}
-	Decimal expected = inclusive - prepaid.value + rounding.value;
+	Decimal paid = sized(prepaid.value);
+	Decimal expected = (magnitudes && inclusive < Decimal() ? inclusive + paid : inclusive - paid) + rounding.value;
 	out.payable = payable.value == expected ? Relation::Holds : Relation::Fails;
 	if (payable.value != expected) {
 		mismatch(std::string(inclusive_s.ok ? "the total with tax " : "the lines with allowances, charges and tax, ") +

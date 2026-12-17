@@ -6,6 +6,7 @@
 #include "edi_document.hpp"
 #include "edi_llm.hpp"
 #include "edi_llm_confidence.hpp"
+#include "edi_map_common.hpp"
 
 #include <atomic>
 #include <cstdlib>
@@ -257,10 +258,12 @@ TEST_CASE("llm endpoint: parts and defaults", "[llm][endpoint]") {
 
 TEST_CASE("llm schema: the allowlist", "[llm][schema]") {
 	auto &fields = InvoiceFieldsV1();
-	CHECK(std::string(kSchemaVersion) == "invoice-fields-v1");
-	// about 70 leaves (ADR): 62 model fields plus document_kind
-	CHECK(fields.size() == 63);
+	CHECK(std::string(kSchemaVersion) == "invoice-fields-v2");
+	// about 70 leaves (ADR): 62 model fields plus document_kind and other_taxes (invoice-v2), which are no model fields
+	CHECK(fields.size() == 64);
 	CHECK(std::string(fields[0].path) == "document_kind");
+	CHECK(std::string(fields[1].path) == "other_taxes");
+	CHECK(fields[1].kind == ValueKind::Control);
 	std::set<std::string> paths;
 	for (auto &f : fields) {
 		INFO(f.path);
@@ -327,7 +330,7 @@ TEST_CASE("llm schema: every allowlisted path is a field of the invoice model", 
 	// (the model's own serialisation, whose keys are the SQL column paths) must hold the marker at that path.
 	int n = 0;
 	for (auto &f : InvoiceFieldsV1()) {
-		if (f.kind == ValueKind::Kind) {
+		if (f.kind == ValueKind::Kind || f.kind == ValueKind::Control) {
 			continue;
 		}
 		INFO(f.path);
@@ -372,7 +375,10 @@ TEST_CASE("llm schema: every allowlisted path is a field of the invoice model", 
 		auto x = ParseText(open + literal + close);
 		for (auto &w : x.warnings) {
 			CHECK(w.rule != "llm.schema"); // the path is known to the parser
-			CHECK(w.rule != "map.value");
+			// an allowance or charge with only this value has no is_charge: that one map.value is expected (F15)
+			bool no_sign = w.location == "allowances_charges[1].is_charge" &&
+			               std::string(f.path) != "allowances_charges[].is_charge";
+			CHECK((w.rule != "map.value" || no_sign));
 		}
 		auto json = InvoiceToJson(x.invoice);
 		ParseContext ctx;
@@ -395,6 +401,33 @@ TEST_CASE("llm schema: every allowlisted path is a field of the invoice model", 
 	CHECK(n == 62);
 }
 
+TEST_CASE("llm schema: every decimal field carries the width and scale of its SQL column", "[llm][schema]") {
+	// Hand-copied from the edi_invoice type text (src/edi_types.cpp): amounts DECIMAL(19,4), rates DECIMAL(7,4),
+	// quantities DECIMAL(19,6), unit prices DECIMAL(28,10).
+	std::map<std::string, std::pair<int, int>> want = {
+	    {"allowances_charges[].amount", {19, 4}}, {"allowances_charges[].vat_rate", {7, 4}},
+	    {"vat_breakdown[].rate", {7, 4}},         {"vat_breakdown[].taxable", {19, 4}},
+	    {"vat_breakdown[].tax", {19, 4}},         {"totals.line_net", {19, 4}},
+	    {"totals.allowances", {19, 4}},           {"totals.charges", {19, 4}},
+	    {"totals.tax_exclusive", {19, 4}},        {"totals.tax", {19, 4}},
+	    {"totals.tax_inclusive", {19, 4}},        {"totals.prepaid", {19, 4}},
+	    {"totals.rounding", {19, 4}},             {"totals.payable", {19, 4}},
+	    {"lines[].quantity", {19, 6}},            {"lines[].price.net", {28, 10}},
+	    {"lines[].net_amount", {19, 4}},          {"lines[].vat.rate", {7, 4}}};
+	size_t n = 0;
+	for (auto &f : InvoiceFieldsV1()) {
+		if (f.kind != ValueKind::Decimal) {
+			continue;
+		}
+		INFO(f.path);
+		REQUIRE(want.count(f.path));
+		CHECK(int(f.width) == want[f.path].first);
+		CHECK(int(f.scale) == want[f.path].second);
+		n++;
+	}
+	CHECK(n == want.size());
+}
+
 TEST_CASE("llm schema: Gemini dialect snapshot", "[llm][schema]") {
 	auto schema = GeminiResponseSchema();
 	CHECK(schema == GeminiResponseSchema()); // byte-stable
@@ -412,7 +445,7 @@ TEST_CASE("llm schema: Gemini dialect snapshot", "[llm][schema]") {
 	CHECK(schema.find(R"("lines":{"type":"array","description":"Street, house number, post box and additions, in the order given","items":{"type":"string"}})") != std::string::npos);
 	CHECK(schema.find(R"("required":["line_net","allowances","charges","tax_exclusive","tax","tax_inclusive","prepaid","rounding","payable"]})") != std::string::npos);
 	// snapshot (EDI_UPDATE_SNAPSHOTS=1 rewrites it; review the diff by hand, then re-record test/data/llm)
-	const std::string snap = "test/data/llm/snapshots/gemini_schema_invoice_v1.json";
+	const std::string snap = "test/data/llm/snapshots/gemini_schema_invoice_v2.json";
 	if (getenv("EDI_UPDATE_SNAPSHOTS")) {
 		fs::create_directories(fs::path(snap).parent_path());
 		std::ofstream(snap, std::ios::binary) << schema;
@@ -479,7 +512,9 @@ struct SchemaWalk {
 			REQUIRE(items);
 			Walk(*items, path + "[]", depth, strict);
 		} else if (t == "string|null" || t == "string") {
-			if (strict && t == "string" && path != "document_kind" && path.find("[]") != path.size() - 2) {
+			// document_kind and other_taxes (invoice-v2) are answers about the document: never null
+			if (strict && t == "string" && path != "document_kind" && path != "other_taxes" &&
+			    path.find("[]") != path.size() - 2) {
 				problems.push_back(path + ": a scalar that is not nullable");
 			}
 		} else {
@@ -533,7 +568,7 @@ TEST_CASE("llm schema: OpenAI strict dialect snapshot", "[llm][schema]") {
 	}
 	CHECK(leaves == InvoiceFieldsV1().size());
 	// snapshot (EDI_UPDATE_SNAPSHOTS=1 rewrites it; review the diff by hand, then re-record test/data/llm)
-	const std::string snap = "test/data/llm/snapshots/openai_schema_invoice_v1.json";
+	const std::string snap = "test/data/llm/snapshots/openai_schema_invoice_v2.json";
 	if (getenv("EDI_UPDATE_SNAPSHOTS")) {
 		fs::create_directories(fs::path(snap).parent_path());
 		std::ofstream(snap, std::ios::binary) << schema;
@@ -545,9 +580,9 @@ TEST_CASE("llm schema: OpenAI strict dialect snapshot", "[llm][schema]") {
 // Prompt (decision 13) and request
 // ---------------------------------------------------------------------------------------------------------------------
 
-TEST_CASE("llm prompt: invoice-v1 is embedded, versioned and hashed", "[llm][prompt]") {
-	CHECK(std::string(kPromptVersion) == "invoice-v1");
-	auto &p = PromptV1();
+TEST_CASE("llm prompt: invoice-v2 is embedded, versioned and hashed", "[llm][prompt]") {
+	CHECK(std::string(kPromptVersion) == "invoice-v2");
+	auto &p = Prompt();
 	CHECK(p.rfind("You extract data from one invoice document", 0) == 0);
 	// the rules of decision 13 and F6
 	for (auto *s : {"Never compute", "guess", "empty string", "\"1.234,56\" -> \"1234.56\"", "YYYY-MM-DD",
@@ -556,11 +591,43 @@ TEST_CASE("llm prompt: invoice-v1 is embedded, versioned and hashed", "[llm][pro
 		INFO(s);
 		CHECK(p.find(s) != std::string::npos);
 	}
-	// sha256 of the text between the delimiters of the .inc, computed with `sha256sum` (independent of the code)
-	auto inc = Slurp("src/edi/llm/prompts/invoice_v1.inc");
+	// invoice-v2, from the OpenAI pilot (docs/dev/llm-pilot-v1.md): one sign convention, other taxes, neutral units
+	for (auto *s : {"without its sign", "is_charge says", "totals.prepaid", "other_taxes", "Versicherungsteuer",
+	                "C62 one", "H87 piece"}) {
+		INFO(s);
+		CHECK(p.find(s) != std::string::npos);
+	}
+	CHECK(p.find("H87 for pieces") == std::string::npos); // v1's bias towards H87
+	// The version covers the instructions and the schema descriptions: sha256 of the text between the delimiters of
+	// the .inc, a newline, the Gemini snapshot, a newline, the OpenAI snapshot, computed with `sha256sum` from the files
+	// (independent of the code)
+	auto inc = Slurp("src/edi/llm/prompts/invoice_v2.inc");
 	auto a = inc.find("R\"PROMPT(") + 9, b = inc.rfind(")PROMPT\"");
 	CHECK(inc.substr(a, b - a) == p);
-	CHECK(PromptV1Sha256() == "9130bc4ae87f3855671bebb1686256f546a45df93cdfd7c52783dd519292f811");
+	CHECK(PromptSha256() == "6553bb56ebc97a8a55187b9f522c6e2fe620e2c605766cb505057330da1d3782");
+}
+
+TEST_CASE("llm schema: invoice-v2 descriptions of signs and units", "[llm][schema]") {
+	auto schema = GeminiResponseSchema();
+	auto desc = [&](const char *path) {
+		for (auto &f : InvoiceFieldsV1()) {
+			if (std::string(f.path) == path) {
+				return std::string(f.description);
+			}
+		}
+		return std::string();
+	};
+	CHECK(desc("allowances_charges[].amount").find("always positive") == std::string::npos);
+	CHECK(desc("allowances_charges[].amount").find("without its sign") != std::string::npos);
+	CHECK(desc("totals.allowances").find("without its sign") != std::string::npos);
+	CHECK(desc("totals.charges").find("without its sign") != std::string::npos);
+	CHECK(desc("totals.prepaid").find("without its sign") != std::string::npos);
+	// Rec 20 named neutrally: both count codes with their meaning, no single example
+	CHECK(desc("lines[].unit").find("C62 one") != std::string::npos);
+	CHECK(desc("lines[].unit").find("H87 piece") != std::string::npos);
+	CHECK(desc("other_taxes").find("other than VAT") != std::string::npos);
+	CHECK(schema.find(R"("other_taxes":{"type":"string","description":")") != std::string::npos);
+	CHECK(OpenAiResponseSchema().find(R"("other_taxes":{"type":"string","description":")") != std::string::npos);
 }
 
 TEST_CASE("llm request: base64 (RFC 4648 test vectors)", "[llm][request]") {
@@ -587,8 +654,8 @@ TEST_CASE("llm request: the Gemini body, byte for byte", "[llm][request]") {
 	CHECK(bad.find("a\xef\xbf\xbd" "b") != std::string::npos);
 	// the full v1 request is valid JSON and keeps the schema and prompt
 	std::string pdf("%PDF-1.7\n\x00\x01\xff binary", 20);
-	auto full = GeminiRequestBody(ByteView(pdf), PromptV1(), GeminiResponseSchema());
-	CHECK(full == GeminiRequestBody(ByteView(pdf), PromptV1(), GeminiResponseSchema()));
+	auto full = GeminiRequestBody(ByteView(pdf), Prompt(), GeminiResponseSchema());
+	CHECK(full == GeminiRequestBody(ByteView(pdf), Prompt(), GeminiResponseSchema()));
 	ParseContext ctx;
 	auto tree = ParseJson(ByteView(full), ctx);
 	CHECK(tree.type == JsonValue::Object);
@@ -627,7 +694,7 @@ TEST_CASE("llm request: the Gemini body for page images plus the text layer, byt
 	              R"("generationConfig":{"temperature":0,"responseFormat":{"text":{"mimeType":"APPLICATION_JSON","schema":{}}}}})");
 	CHECK(GeminiImagesRequestBody(pngs, {}, "P", "{}") == scan);
 	// invalid UTF-8 in a page text becomes U+FFFD; the full body is valid JSON
-	auto bad = GeminiImagesRequestBody(pngs, {"a\xff" "b"}, PromptV1(), GeminiResponseSchema());
+	auto bad = GeminiImagesRequestBody(pngs, {"a\xff" "b"}, Prompt(), GeminiResponseSchema());
 	ParseContext ctx;
 	auto tree = ParseJson(ByteView(bad), ctx);
 	REQUIRE(tree.type == JsonValue::Object);
@@ -664,11 +731,11 @@ TEST_CASE("llm request: the OpenAI body, byte for byte", "[llm][request]") {
 	auto bad = OpenAiRequestBody("m", ByteView(std::string("x")), "a\xff" "b", "{}");
 	CHECK(bad.find("a\xef\xbf\xbd" "b") != std::string::npos);
 	std::string pdf("%PDF-1.7\n\x00\x01\xff binary", 20);
-	auto full = OpenAiRequestBody(kDefaultOpenAiModel, ByteView(pdf), PromptV1(), OpenAiResponseSchema());
+	auto full = OpenAiRequestBody(kDefaultOpenAiModel, ByteView(pdf), Prompt(), OpenAiResponseSchema());
 	ParseContext ctx;
 	auto tree = ParseJson(ByteView(full), ctx);
 	REQUIRE(tree.type == JsonValue::Object);
-	CHECK(tree.Get("instructions")->text == PromptV1());
+	CHECK(tree.Get("instructions")->text == Prompt());
 	// no sampling parameters (GPT-6 refuses temperature unless reasoning is off), no tools
 	CHECK(full.find("temperature") == std::string::npos);
 	CHECK(full.find("\"tools\"") == std::string::npos);
@@ -810,8 +877,10 @@ TEST_CASE("llm response: values that do not convert are map.value, never excepti
 	REQUIRE(v.allowances_charges.size() == 1);
 	CHECK_FALSE(v.allowances_charges[0].is_charge);
 	CHECK(v.allowances_charges[0].amount == "5");
-	// the shape is a date: the calendar check is the DuckDB layer's (InvoiceToValue), as for the XML readers
-	CHECK(v.delivery.date == "2026-02-30");
+	// the shape is a date, but no calendar has 30 February: rejected in the core, before the confidence step (F5)
+	CHECK(v.delivery.date.empty());
+	CHECK(Find(x.warnings, "map.value", "delivery.date")->message ==
+	      "'2026-02-30' is not a valid calendar date; delivery.date is NULL");
 	for (auto *loc : {"issue_date", "due_date", "totals.payable", "totals.prepaid", "lines[2].quantity",
 	                  "lines[2].vat.rate", "allowances_charges[1].is_charge"}) {
 		INFO(loc);
@@ -968,6 +1037,111 @@ TEST_CASE("llm response: totals are checked with the EDI checker, nothing is cor
 	CHECK(out[1].message == d->message);
 }
 
+TEST_CASE("llm response: signs as invoice-v2 defines them (pilot: credit notes and prepayments)", "[llm][response]") {
+	// invoice-v2: amounts carry the sign as printed; allowances and charges are amounts without a sign (is_charge says
+	// which way); prepaid is the amount already paid, without a sign. The totals check applies them in the document's
+	// direction. Values worked out by hand.
+	SECTION("a credit note printed with negative lines and a 10 % allowance") {
+		// lines -100.00 and -50.00 = -150.00; allowance 15.00 reduces the credit: -150.00 + 15.00 = -135.00;
+		// VAT 19 % of -135.00 = -25.65; total -135.00 - 25.65 = -160.65 = payable
+		auto x = ParseText(R"({"document_kind":"credit_note","type_code":"381",
+		  "allowances_charges":[{"is_charge":"false","amount":"15.00"}],
+		  "vat_breakdown":[{"category":"S","rate":"19","taxable":"-135.00","tax":"-25.65"}],
+		  "totals":{"line_net":"-150.00","allowances":"15.00","tax_exclusive":"-135.00","tax":"-25.65",
+		            "tax_inclusive":"-160.65","payable":"-160.65"},
+		  "lines":[{"id":"1","net_amount":"-100.00"},{"id":"2","net_amount":"-50.00"}]})");
+		CHECK(Find(x.warnings, "map.totals", "totals") == nullptr);
+		CHECK(Find(x.warnings, "map.totals_unchecked", "totals") == nullptr);
+		CHECK(x.invoice.allowances_charges[0].amount == "15.00"); // kept as returned, nothing corrected
+		// the same without the stated allowance total: the element is summed in the same direction
+		auto y = ParseText(R"({"document_kind":"credit_note",
+		  "allowances_charges":[{"is_charge":"false","amount":"15.00"}],
+		  "totals":{"line_net":"-150.00","tax":"-25.65","tax_inclusive":"-160.65","payable":"-160.65"},
+		  "lines":[{"id":"1","net_amount":"-100.00"},{"id":"2","net_amount":"-50.00"}]})");
+		CHECK(Find(y.warnings, "map.totals", "totals") == nullptr);
+		// a real mismatch on a credit note is still found: -150.00 + 15.00 - 25.65 = -160.65, not -175.65
+		auto z = ParseText(R"({"document_kind":"credit_note",
+		  "allowances_charges":[{"is_charge":"false","amount":"15.00"}],
+		  "totals":{"line_net":"-150.00","tax":"-25.65","tax_inclusive":"-175.65","payable":"-175.65"},
+		  "lines":[{"id":"1","net_amount":"-100.00"},{"id":"2","net_amount":"-50.00"}]})");
+		auto *d = Find(z.warnings, "map.totals", "totals");
+		REQUIRE(d != nullptr);
+		CHECK(d->message.find("gives -160.65") != std::string::npos);
+	}
+	SECTION("a charge on a credit note increases the credit") {
+		// -200.00 lines, freight charge 10.00 credited too: -210.00; no VAT (E): total -210.00
+		auto x = ParseText(R"({"document_kind":"credit_note",
+		  "allowances_charges":[{"is_charge":"true","amount":"10.00"}],
+		  "totals":{"line_net":"-200.00","tax":"0.00","tax_inclusive":"-210.00","payable":"-210.00"},
+		  "lines":[{"id":"1","net_amount":"-200.00"}]})");
+		CHECK(Find(x.warnings, "map.totals", "totals") == nullptr);
+	}
+	SECTION("a prepayment printed with a minus") {
+		// 1000.00 + 190.00 VAT = 1190.00; 500.00 already paid, printed "-500,00": 1190.00 - 500.00 = 690.00 due
+		for (auto *prepaid : {"-500.00", "500.00"}) {
+			INFO(prepaid);
+			auto x = ParseText(std::string(R"({"document_kind":"invoice",
+			  "totals":{"line_net":"1000.00","tax":"190.00","tax_inclusive":"1190.00","prepaid":")") + prepaid +
+			                   R"(","payable":"690.00"},"lines":[{"id":"1","net_amount":"1000.00"}]})");
+			CHECK(Find(x.warnings, "map.totals", "totals") == nullptr);
+			CHECK(x.invoice.totals.prepaid == prepaid); // kept as returned
+		}
+		// a wrong amount due is still found: 1190.00 - 500.00 = 690.00, not 1690.00
+		auto y = ParseText(R"({"document_kind":"invoice",
+		  "totals":{"line_net":"1000.00","tax":"190.00","tax_inclusive":"1190.00","prepaid":"-500.00","payable":"1690.00"},
+		  "lines":[{"id":"1","net_amount":"1000.00"}]})");
+		auto *d = Find(y.warnings, "map.totals", "totals");
+		REQUIRE(d != nullptr);
+		CHECK(d->message.find("give 690.00 to pay") != std::string::npos);
+	}
+	SECTION("XML and EDI keep their signs as written") {
+		// the shared checker without the LLM convention: a negative prepaid is subtracted as written
+		Invoice v;
+		v.totals.line_net = "1000.00";
+		v.totals.tax = "190.00";
+		v.totals.tax_inclusive = "1190.00";
+		v.totals.prepaid = "-500.00";
+		v.totals.payable = "690.00";
+		InvoiceLine l;
+		l.id = "1";
+		l.net_amount = "1000.00";
+		v.lines.push_back(l);
+		TotalsOutcome o;
+		::edi::CheckTotals(v, StatedOrSummedTax(v), [](const std::string &, const char *, Severity) {}, &o);
+		CHECK(o.payable == Relation::Fails); // 1190.00 - (-500.00) = 1690.00
+	}
+}
+
+TEST_CASE("llm response: a tax other than VAT makes the total with tax not checkable", "[llm][response]") {
+	// A car insurance invoice (pilot, E14): premium 500.00, insurance tax 19 % = 95.00, no VAT; 595.00 due.
+	// EN 16931 has no field for the insurance tax, so the total with tax and the amount due cannot be checked.
+	const std::string body = R"(,"totals":{"line_net":"500.00","tax_inclusive":"595.00","payable":"595.00"},
+	  "lines":[{"id":"1","net_amount":"500.00"}]})";
+	auto x = ParseText(R"({"document_kind":"invoice","other_taxes":"true")" + body);
+	CHECK(x.other_taxes);
+	CHECK(Find(x.warnings, "map.totals", "totals") == nullptr);
+	auto *u = Find(x.warnings, "map.totals_unchecked", "totals");
+	REQUIRE(u != nullptr);
+	CHECK(u->message == "the totals include a tax other than VAT, which has no field, so the total with tax is not "
+	                    "checked");
+	CHECK(Find(x.warnings, "llm.schema", "other_taxes") == nullptr); // a key of the schema, not dropped
+	// "false": checked, and 500.00 + 0 VAT is not 595.00
+	auto y = ParseText(R"({"document_kind":"invoice","other_taxes":"false")" + body);
+	CHECK_FALSE(y.other_taxes);
+	CHECK(Find(y.warnings, "map.totals", "totals") != nullptr);
+	// anything else is no answer: not checked either (a total that cannot hold is never a map.totals), with an info
+	auto z = ParseText(R"({"document_kind":"invoice","other_taxes":"maybe")" + body);
+	CHECK(z.other_taxes);
+	CHECK(Find(z.warnings, "map.totals", "totals") == nullptr);
+	auto *s = Find(z.warnings, "llm.schema", "other_taxes");
+	REQUIRE(s != nullptr);
+	CHECK(s->severity == Severity::Info);
+	// the line relation (1) still holds and is checked
+	auto w = ParseText(R"({"document_kind":"invoice","other_taxes":"true","totals":{"line_net":"400.00"},
+	  "lines":[{"id":"1","net_amount":"500.00"}]})");
+	CHECK(Find(w.warnings, "map.totals", "totals") != nullptr);
+}
+
 TEST_CASE("llm response: Gemini finish and block reasons", "[llm][response]") {
 	// MAX_TOKENS: the JSON is cut off
 	std::string inv = kInvoice;
@@ -1003,8 +1177,34 @@ TEST_CASE("llm response: Gemini finish and block reasons", "[llm][response]") {
 		CHECK(DiagOf([&] { ParseBody(body); }).rule == "llm.schema");
 	}
 	// no finish reason (some proxies drop it) with complete JSON is fine
-	auto ok = ParseBody(R"({"candidates":[{"content":{"parts":[{"text":"{\"number\":\"7\"}"}]}}]})");
+	auto ok = ParseBody(
+	    R"({"candidates":[{"content":{"parts":[{"text":"{\"document_kind\":\"invoice\",\"number\":\"7\"}"}]}}]})");
 	CHECK(ok.invoice.number == "7");
+}
+
+TEST_CASE("llm response: document_kind is invoice, credit_note or other, else llm.schema", "[llm][response]") {
+	for (auto *kind : {"invoice", "credit_note", "other"}) {
+		INFO(kind);
+		auto x = ParseBody(GeminiBody(std::string(R"({"document_kind":")") + kind + R"(","number":"7"})"));
+		CHECK(x.document_kind == kind);
+	}
+	// the model answered {} or left the kind out, null, empty, or another word: no row may become 'extracted'
+	for (std::string text : {std::string("{}"), std::string(R"({"number":"7"})"),
+	                         std::string(R"({"document_kind":null,"number":"7"})"),
+	                         std::string(R"({"document_kind":"","number":"7"})"),
+	                         std::string(R"({"document_kind":"receipt","number":"7"})"),
+	                         std::string(R"({"document_kind":"Invoice","number":"7"})")}) {
+		INFO(text);
+		auto d = DiagOf([&] { ParseBody(GeminiBody(text)); });
+		CHECK(d.rule == "llm.schema");
+		CHECK(d.kind == DiagKind::Llm);
+		CHECK(d.message == "the answer's document_kind is missing or not one of invoice, credit_note, other");
+	}
+	// the same through the OpenAI envelope
+	ParseContext ctx;
+	auto body = std::string(R"({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":)") +
+	            Quote("{}") + "}]}]}";
+	CHECK(DiagOf([&] { ParseOpenAiResponse(ByteView(body), ctx); }).rule == "llm.schema");
 }
 
 TEST_CASE("llm response: limits before and while parsing", "[llm][response][limits]") {
@@ -1193,6 +1393,15 @@ TEST_CASE("llm errors: what an error body may name", "[llm][response]") {
 	CHECK(g.key_invalid);
 	CHECK_FALSE(g.quota);
 	CHECK(e(Provider::Gemini, R"({"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}})").code == "RESOURCE_EXHAUSTED");
+	// a rate limit is no quota: retried
+	CHECK_FALSE(e(Provider::Gemini, R"({"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}})").quota);
+	// the project's spending cap (the 429 seen during recording): no retry can cure it
+	auto cap = e(Provider::Gemini, R"({"error":{"code":429,"message":"Your project has exceeded its monthly spending cap.","status":"RESOURCE_EXHAUSTED"}})");
+	CHECK(cap.quota);
+	CHECK(cap.code == "RESOURCE_EXHAUSTED");
+	// Prepay credits depleted (aistudio.google.com/docs/api-errors: payment_required, HTTP 402)
+	CHECK(e(Provider::Gemini, R"({"error":{"code":"payment_required","message":"Your Prepay credit balance is depleted."}})").quota);
+	CHECK(e(Provider::Gemini, R"({"error":{"code":402,"message":"Your Prepay credit balance is depleted.","status":"FAILED_PRECONDITION"}})").quota);
 	CHECK(e(Provider::Gemini, R"({"error":{"status":"NO_SUCH_WORD"}})").code.empty());
 	// the providers' words do not cross
 	CHECK(e(Provider::Gemini, R"({"error":{"code":"invalid_api_key"}})").code.empty());
