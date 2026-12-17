@@ -97,7 +97,8 @@ COPY (SELECT * FROM billing) TO 'out/ksef' (FORMAT ksef,
 - `to_ksef(b, drop := [...], cash_accounting := false, ...)` returns the XML; `check_invoice(b, 'ksef', drop := ...)`
   takes the same named options.
 - All or nothing: one bad invoice writes no file. Every file is checked against the FA(3) schema and read back first.
-- Example: examples/10_billing_to_ksef.sql.
+- Examples: examples/10_billing_to_ksef.sql (writing FA(3)) and examples/12_ksef_login.sql (signing and verifying the
+  login request).
 
 ## Sign the KSeF login (XAdES)
 

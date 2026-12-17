@@ -165,7 +165,8 @@ def check_plugin(add):
         add("FAIL", "CHANGELOG.md", 0, "manifest", "no released version (a heading '## vYYYY.MM.DD')")
     elif str(plugin.get("version", "")) != released[0]:
         add("FAIL", "plugins/erpl-edi/.claude-plugin/plugin.json", 0, "manifest",
-            f"version {plugin.get('version')} is not the newest release in CHANGELOG.md (v{released[0]})")
+            f"version {plugin.get('version')} is not the newest release in CHANGELOG.md (v{released[0]}): at a release, "
+            "rename '## Unreleased' to '## vYYYY.MM.DD' and set plugin.json's version to the same date")
     for kind, sub, fname in (("skill", "skills", "SKILL.md"), ("command", "commands", None)):
         base = os.path.join(PLUGIN_DIR, sub)
         for n in sorted(os.listdir(base)) if os.path.isdir(base) else []:

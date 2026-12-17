@@ -27,7 +27,12 @@ preamble="LOAD '$EXT'; LOAD json;"
 IDOC_INSTALL="INSTALL erpl_idoc FROM community; LOAD erpl_idoc;"
 IDOC_EXT_DIR="${ERPL_EDI_IDOC_EXT_DIR:-build/erpl_idoc_ext}"
 mkdir -p build/example-out/idoc # the IDoc example writes its file here; COPY does not create folders
-IDOC_EXT=$(find "$IDOC_EXT_DIR" -name erpl_idoc.duckdb_extension 2>/dev/null | head -1)
+# only the build for DuckDB v2.0.1 (the DuckDB the examples run on); exactly one is expected
+mapfile -t idoc_found < <(find "$IDOC_EXT_DIR" -path '*v2.0.1*' -name erpl_idoc.duckdb_extension 2>/dev/null)
+IDOC_EXT=""; IDOC_ERR=""
+if [ ${#idoc_found[@]} -eq 1 ]; then IDOC_EXT="${idoc_found[0]}"
+elif [ ${#idoc_found[@]} -eq 0 ]; then IDOC_ERR="erpl_idoc missing: run make idoc_extension"
+else IDOC_ERR="erpl_idoc ambiguous: ${#idoc_found[@]} builds for v2.0.1 under $IDOC_EXT_DIR"; fi
 failed=0
 for f in "${files[@]}"; do
 	want=$(sed -n 's/^-- checks: \([0-9][0-9]*\) *$/\1/p' "$f" | head -1)
@@ -46,8 +51,9 @@ for f in "${files[@]}"; do
 	script=$(cat "$f")
 	if grep -qF -- "$IDOC_INSTALL" "$f"; then
 		if [ -z "$IDOC_EXT" ]; then
-			echo "FAIL $f (erpl_idoc missing: run make idoc_extension)"; failed=1; continue
+			echo "FAIL $f ($IDOC_ERR)"; failed=1; continue
 		fi
+		[ $verbose -eq 1 ] && echo "erpl_idoc: $IDOC_EXT"
 		script=${script//"$IDOC_INSTALL"/"LOAD '$IDOC_EXT';"}
 	fi
 	out=$({ echo ".output /dev/null"; echo "$preamble"; echo ".output"; printf '%s\n' "$script"; } | "$DUCKDB" -unsigned -bail $mode :memory: 2>&1)

@@ -13,6 +13,10 @@
 -- request that is built; the reasons are the ones listed in docs/guides/03-errors.md.
 
 -- Step 1. The key goes into a TEMPORARY secret, so the password is not stored on disk. The key stays inside the secret.
+-- The password 'test' is written here only because this is a throwaway test key. With a real key, do not write the
+-- password into a script (DuckDB's query log keeps statement text). Read it from a file into a variable instead:
+--   SET VARIABLE pw = (SELECT trim(content) FROM read_text('path/to/password.txt'));
+--   CREATE TEMPORARY SECRET ksef_seal (TYPE ksef, pkcs12_path 'path/to/seal.p12', password getvariable('pw'));
 CREATE TEMPORARY SECRET ksef_seal (TYPE ksef, pkcs12_path 'test/data/xades/keys/rsa.p12', password 'test');
 
 -- The secret exists. Only its name and type are shown, with a filter on our own secret.
@@ -31,6 +35,8 @@ FROM request;
 SELECT length(xml) AS signed_bytes, xml LIKE '%<ds:Signature%' AS has_signature FROM signed;
 
 -- Step 4. Check the signature. Intact means the signature fits the document; it does not mean you trust the signer.
+-- The signer's NIP comes from the certificate inside the document. No certificate chain and no revocation list is
+-- checked here (KSeF does that), so do not authorize anyone on this NIP alone.
 SELECT v.intact, v.reason, v.algorithm, v.signing_time, v.signer.nip
 FROM (SELECT xades_verify(xml) AS v FROM signed);
 
@@ -40,9 +46,11 @@ SELECT replace(xml, '<Nip>1111111111</Nip>', '<Nip>2222222222</Nip>') AS xml FRO
 SELECT v.intact, v.reason, v.detail, v.signer IS NULL AS signer_unknown
 FROM (SELECT xades_verify(xml) AS v FROM tampered);
 
--- Step 6. Read values only from what the signature covers (signed_xml), never from the file around it.
-SELECT regexp_extract(v.signed_xml, '<Nip>(\d+)</Nip>', 1) AS nip_in_signed_xml
-FROM (SELECT xades_verify(xml) AS v FROM signed);
+-- Step 6. Read values only from what the signature covers (signed_xml), and only when it is intact.
+-- signed_xml is NULL when the signature is not intact, so a changed file cannot smuggle in 2222222222.
+SELECT which, v.intact, CASE WHEN v.intact THEN regexp_extract(v.signed_xml, '<Nip>(\d+)</Nip>', 1) END AS nip_read
+FROM (SELECT 'signed' AS which, xades_verify(xml) AS v FROM signed
+      UNION ALL SELECT 'tampered', xades_verify(xml) FROM tampered) ORDER BY which DESC;
 
 -- checks (run by scripts/run_examples.sh)
 .mode list
@@ -76,12 +84,21 @@ SELECT CASE WHEN NOT v.intact AND v.reason = 'digest_mismatch' AND v.signer IS N
             THEN 'PASS step 5: a changed NIP is digest_mismatch and gives no signer' ELSE error('FAIL step 5: ' || v.reason) END
 FROM (SELECT xades_verify(xml) AS v FROM tampered);
 
--- step 6: the signed text still says 1111111111; the tampered file says 2222222222 but is not intact
-SELECT CASE WHEN regexp_extract(v.signed_xml, '<Nip>(\d+)</Nip>', 1) = '1111111111'
-            THEN 'PASS step 6: the covered text has the original NIP' ELSE error('FAIL step 6') END
-FROM (SELECT xades_verify(xml) AS v FROM signed);
+-- step 6: the intact file gives 1111111111; the tampered file gives nothing, not 2222222222
+SELECT CASE WHEN list(which || '=' || coalesce(nip_read, 'NULL') ORDER BY which) = ['signed=1111111111', 'tampered=NULL']
+            THEN 'PASS step 6: only the intact file gives a NIP' ELSE error('FAIL step 6') END
+FROM (SELECT 'signed' AS which, CASE WHEN v.intact THEN regexp_extract(v.signed_xml, '<Nip>(\d+)</Nip>', 1) END AS nip_read
+      FROM (SELECT xades_verify(xml) AS v FROM signed)
+      UNION ALL
+      SELECT 'tampered', CASE WHEN v.intact THEN regexp_extract(v.signed_xml, '<Nip>(\d+)</Nip>', 1) END
+      FROM (SELECT xades_verify(xml) AS v FROM tampered));
 
--- the password and key never show up: the signed request holds neither the word 'test' as a password nor key markers
-SELECT CASE WHEN xml NOT LIKE '%PRIVATE KEY%' AND xml NOT LIKE '%pkcs12%'
-            THEN 'PASS the signed request holds no key material' ELSE error('FAIL key material in the output') END
-FROM signed;
+-- the secret shows its password and pkcs12 as redacted (only our own secret is queried), and no line of the base64
+-- body of the test private key appears in the signed XML (the key file is read, never printed)
+SELECT CASE WHEN (SELECT secret_string FROM duckdb_secrets() WHERE name = 'ksef_seal') LIKE '%password=redacted%'
+                 AND (SELECT secret_string FROM duckdb_secrets() WHERE name = 'ksef_seal') LIKE '%pkcs12_base64=redacted%'
+                 AND (SELECT count(*) FROM (SELECT unnest(string_split(content, chr(10))) AS l FROM read_text('test/data/xades/keys/rsa.key'))
+                      WHERE length(trim(l)) >= 20 AND l NOT LIKE '-----%') > 0
+                 AND NOT EXISTS (SELECT 1 FROM (SELECT unnest(string_split(content, chr(10))) AS l FROM read_text('test/data/xades/keys/rsa.key')),
+                                 signed WHERE length(trim(l)) >= 20 AND l NOT LIKE '-----%' AND contains(signed.xml, trim(l)))
+            THEN 'PASS the secret is redacted and no private key line is in the signed request' ELSE error('FAIL key material') END;

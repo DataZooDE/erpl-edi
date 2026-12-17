@@ -15,8 +15,8 @@ New since v2026.12.15:
   ([guide 06](docs/guides/06-edi.md#write-edifact-and-x12)).
 - **ZUGFeRD / Factur-X PDFs are written:** `COPY … (FORMAT zugferd)` and `to_zugferd_pdf`, PDF/A-3 with the CII XML
   inside, in German, English or French, with your logo or your own template ([guide 07](docs/guides/07-zugferd-pdf.md)).
-- **Documentation:** a new README, a [function reference](docs/reference.md), examples that show their results, and the
-  Claude Code skill `erpl-edi-orders-despatch`.
+- **Documentation:** a new README, a [function reference](docs/reference.md), a changelog, examples 01 to 13 that show
+  their results and check them (13 needs erpl_idoc), and the Claude Code skill `erpl-edi-orders-despatch`.
 - **Orders, order responses, order changes, despatch advices and forecasts are read (preview):** `read_order`,
   `read_order_response`, `read_order_change`, `read_despatch_advice`, `read_delivery_schedule`
   ([guide 08](docs/guides/08-orders-and-despatch.md)). In `read_document`, these EDIFACT, X12 and UBL documents now have

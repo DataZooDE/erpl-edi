@@ -253,7 +253,8 @@ SELECT count(*) AS approved FROM approved;
 ## 4. Records, validation and the file
 
 With erpl_idoc loaded: check the rejections, build the records, validate them and write the file a
-Unicode file port reads.
+Unicode file port reads. [`examples/13_invoices_to_idoc_file.sql`](../../examples/13_invoices_to_idoc_file.sql) runs
+this section end to end and reads the file back.
 
 ```sql
 INSTALL erpl_idoc FROM community; LOAD erpl_idoc;

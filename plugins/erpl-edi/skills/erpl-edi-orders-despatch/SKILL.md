@@ -134,4 +134,5 @@ GROUP BY ALL ORDER BY ALL;
 forecast: number, an item), `map.value` a value that did not fit, `map.totals` quantities that do not add up. The
 erpl-edi-read-inbox skill explains the rules and `edi_segments`.
 
-Guide: docs/guides/08-orders-and-despatch.md. Runnable example: examples/09_asn_and_forecast.sql.
+Guide: docs/guides/08-orders-and-despatch.md. Runnable examples: examples/09_asn_and_forecast.sql (ASNs, confirmations, weekly demand) and
+examples/11_order_to_asn.sql (one purchase order through confirmation and ASN: ordered, confirmed, shipped, open).

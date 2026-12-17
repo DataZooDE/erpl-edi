@@ -14,36 +14,44 @@
 CREATE TABLE ordered AS
 SELECT number AS po, l.id AS line, l.quantity AS ordered
 FROM read_order('test/data/examples/po-4711-850.edi'), unnest(lines) AS u(l);
-SELECT * FROM ordered ORDER BY line;
+SELECT po, line, ordered::INTEGER AS ordered FROM ordered ORDER BY try_cast(line AS INTEGER), line;
 
 -- Step 2. The confirmation. Line 2 was changed and line 3 was rejected. A line the supplier accepted
--- without a number keeps the ordered quantity.
+-- without a number keeps the ordered quantity (step 4).
 CREATE TABLE confirmed AS
 SELECT order_reference AS po, l.order_line_id AS line, l.line_status AS status, l.quantity AS confirmed_quantity
 FROM read_order_response('test/data/examples/po-4711-855.edi'), unnest(lines) AS u(l);
-SELECT * FROM confirmed ORDER BY line;
+SELECT po, line, status, confirmed_quantity::INTEGER AS confirmed_quantity FROM confirmed ORDER BY try_cast(line AS INTEGER), line;
 
 -- Step 3. The despatch advice: what is on the pallet, with its SSCC, per order and order line.
 CREATE TABLE shipped AS
 SELECT l.order_reference AS po, l.order_line_id AS line, l.quantity AS shipped, l.ssccs[1] AS pallet
 FROM read_despatch_advice('test/data/examples/po-4711-856.edi'), unnest(lines) AS u(l);
-SELECT * FROM shipped ORDER BY line;
+SELECT po, line, shipped::INTEGER AS shipped, pallet FROM shipped ORDER BY try_cast(line AS INTEGER), line;
 
 -- Step 4. All three side by side. Open = what the supplier will still deliver: confirmed minus shipped.
--- A rejected line has nothing left to deliver.
+-- Rules: a rejected line is confirmed 0. An accepted line is confirmed with the quantity of the first ACK that gives
+-- one, else as ordered. A line with no answer, or with a status this example does not know, stays NULL: silence is
+-- not acceptance. This assumes one shipment row per order line; with several despatch advices per line, sum
+-- shipped per po and line first.
 CREATE TABLE chain AS
 SELECT o.po, o.line, o.ordered, c.status,
-       CASE WHEN c.status = 'rejected' THEN 0 ELSE coalesce(c.confirmed_quantity, o.ordered) END AS confirmed,
+       CASE WHEN c.status = 'rejected' THEN 0
+            WHEN c.status = 'accepted' THEN coalesce(c.confirmed_quantity, o.ordered)
+            ELSE c.confirmed_quantity END AS confirmed,
        coalesce(s.shipped, 0) AS shipped
 FROM ordered o
 LEFT JOIN confirmed c ON c.po = o.po AND c.line = o.line
 LEFT JOIN shipped s ON s.po = o.po AND s.line = o.line;
-SELECT po, line, ordered, status, confirmed, shipped, confirmed - shipped AS open FROM chain ORDER BY line;
+SELECT po, line, ordered::INTEGER AS ordered, status, confirmed::INTEGER AS confirmed, shipped::INTEGER AS shipped,
+       (confirmed - shipped)::INTEGER AS open
+FROM chain ORDER BY try_cast(line AS INTEGER), line;
 
 -- Step 5. Where the supplier and you disagree: lines where the supplier confirmed less than you ordered.
-SELECT line, ordered, confirmed, ordered - confirmed AS short FROM chain WHERE confirmed < ordered ORDER BY line;
+SELECT line, ordered::INTEGER AS ordered, confirmed::INTEGER AS confirmed, (ordered - confirmed)::INTEGER AS short
+FROM chain WHERE confirmed < ordered ORDER BY try_cast(line AS INTEGER), line;
 
--- Step 6. Each file is a sound X12 document: no rows means no problem found.
+-- Step 6. Check each file's envelopes and control counts: no rows means no problem found.
 SELECT * FROM validate_document(['test/data/examples/po-4711-850.edi', 'test/data/examples/po-4711-855.edi',
                                  'test/data/examples/po-4711-856.edi']);
 
@@ -62,7 +70,7 @@ SELECT CASE WHEN list(line || ' ' || status || ' ' || coalesce(confirmed_quantit
             THEN 'PASS step 2: line 2 changed to 30, line 3 rejected' ELSE error('FAIL step 2') END
 FROM confirmed;
 
--- 856: PRF*PO-4711; HL item 1 has SN1*1*100*EA with LIN*1*VP*DICHT-01; item 2 has SN1*2*20*EA with LIN*2*VP*PUMPE-40;
+-- 856: PRF*PO-4711; item 1 is LIN*1*VP*DICHT-01 then SN1*1*100*EA; item 2 is LIN*2*VP*PUMPE-40 then SN1*2*20*EA;
 -- both under the pallet MAN*GM*340123450000000017. Line 3 is not on the despatch advice.
 SELECT CASE WHEN list(po || '/' || line || '=' || shipped::INTEGER ORDER BY line) = ['PO-4711/1=100', 'PO-4711/2=20']
                  AND count(DISTINCT pallet) = 1 AND min(pallet) = '340123450000000017'
@@ -80,8 +88,8 @@ SELECT CASE WHEN list(line || ':' || (ordered - confirmed)::INTEGER ORDER BY lin
             THEN 'PASS step 5: lines 2 and 3 are short by 10' ELSE error('FAIL step 5') END
 FROM chain WHERE confirmed < ordered;
 
--- each file's envelope counts are right (SE01, GE01, IEA01, control numbers), so validation finds nothing
-SELECT CASE WHEN count(*) = 0 THEN 'PASS step 6: the three files validate without a finding'
+-- each file's envelope counts are right (SE01, GE01, IEA01, control numbers); validation checks those, not segment order
+SELECT CASE WHEN count(*) = 0 THEN 'PASS step 6: envelopes and control counts of the three files show no finding'
             ELSE error('FAIL step 6: ' || count(*) || ' findings') END
 FROM validate_document(['test/data/examples/po-4711-850.edi', 'test/data/examples/po-4711-855.edi',
                         'test/data/examples/po-4711-856.edi']);

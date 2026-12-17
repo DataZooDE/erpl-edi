@@ -6,7 +6,7 @@
 -- read the file back to see its segments. It follows docs/guides/04-invoices-to-sap-idocs.md, section 4.
 --
 -- Run it from a checkout of the repository. It writes build/example-out/idoc/invoices.idoc, and DuckDB does not
--- create the folder, so make it first:
+-- create the folder, so make it first (the error 'Cannot open file ...invoices.idoc.erpl_idoc.tmp' means the folder is missing):
 --   mkdir -p build/example-out/idoc
 --   duckdb -unsigned -cmd "LOAD erpl_edi" < examples/13_invoices_to_idoc_file.sql
 -- Prerequisites: erpl_edi loaded, and the erpl_idoc extension, which the first statement installs from the
@@ -50,7 +50,7 @@ CREATE TABLE recs AS FROM invoice_to_invoic02('inv', 'test/data/committed/idoc/i
 -- One control record (C) and a number of data records (D) per invoice.
 SELECT document_key, number, count(*) FILTER (WHERE record_type = 'C') AS control_records,
        count(*) FILTER (WHERE record_type = 'D') AS data_records
-FROM (SELECT DISTINCT document_key, number FROM recs) JOIN recs USING (document_key, number) GROUP BY ALL ORDER BY document_key;
+FROM recs GROUP BY document_key, number ORDER BY document_key;
 
 -- Step 5. Validate against the type's syntax and the dictionary. No rows means the records are sound.
 SELECT * FROM sap_idoc_validate('recs', 'test/data/committed/idoc/invoic02.structure.csv',

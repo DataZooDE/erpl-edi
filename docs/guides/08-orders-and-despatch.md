@@ -240,3 +240,5 @@ A unit the CASE does not know gives NULL, which `sum` skips: list the units firs
 
 The ASN, confirmation and forecast checks above run as
 [`examples/09_asn_and_forecast.sql`](../../examples/09_asn_and_forecast.sql).
+[`examples/11_order_to_asn.sql`](../../examples/11_order_to_asn.sql) follows one purchase order through its
+confirmation and despatch advice: ordered, confirmed, shipped and open per line.
