@@ -91,9 +91,34 @@ SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf
 [llm.config]
 
 statement error
-SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_input := 'images');
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_input := 'jpeg');
 ----
-llm_input := 'images' is not available yet
+read_invoice: llm_input is 'pdf' (the default: the whole file) or 'images' (page images plus the text layer) [llm.config]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_max_pages := 0);
+----
+read_invoice: llm_max_pages is 1 to 1000 (default 20) [llm.config]
+
+statement error
+SELECT * FROM read_document('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_max_pages := 1001);
+----
+read_document: llm_max_pages is 1 to 1000 (default 20) [llm.config]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_min_confidence := 1.5);
+----
+read_invoice: llm_min_confidence is a number from 0 to 1 (default 0.8) [llm.config]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_min_confidence := -0.1);
+----
+llm_min_confidence is a number from 0 to 1
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_min_confidence := 'nan'::DOUBLE);
+----
+llm_min_confidence is a number from 0 to 1
 
 statement error
 SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_concurrency := 33);
@@ -125,6 +150,16 @@ statement error
 SELECT * FROM read_delivery_schedule('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm_timeout := 5);
 ----
 [read.option]
+
+statement error
+SELECT * FROM read_order('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm_max_pages := 5);
+----
+read_order: llm_max_pages is an argument of read_invoice and read_document only [read.option]
+
+statement error
+SELECT * FROM read_despatch_advice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm_min_confidence := 0.5);
+----
+read_despatch_advice: llm_min_confidence is an argument of read_invoice and read_document only [read.option]
 
 # --- the extraction column (ADR 0010 decision 9, frozen as v1): NULL on a row that was not extracted ---------------
 query TT
@@ -188,3 +223,9 @@ statement error
 SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_secret := 'llm_a', llm_model := 'gemini/../x');
 ----
 llm_model: must be 1 to 64 letters, digits
+
+# the new arguments are accepted together; a file with XML is still never sent
+query T
+SELECT status FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf', llm := 'fallback', llm_secret := 'llm_a', llm_input := 'images', llm_max_pages := 5, llm_min_confidence := 0.5);
+----
+ok

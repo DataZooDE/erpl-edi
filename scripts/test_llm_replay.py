@@ -392,6 +392,7 @@ class Upstream:
 
     def __init__(self):
         self.seen = []
+        self.status = 200  # what the provider answers; 429 = a spending cap
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -408,6 +409,16 @@ class Upstream:
                     self.end_headers()
                     return
                 key = self.headers.get("x-goog-api-key", "")
+                if outer.status != 200:
+                    payload = (b'{"error":{"code":429,"message":"Your project has exceeded its spending cap.",'
+                               b'"status":"RESOURCE_EXHAUSTED"}}')
+                    self.send_response(outer.status)
+                    self.send_header("Content-Type", "application/json; charset=UTF-8")
+                    self.send_header("Retry-After", "60")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
                 payload = ('{"candidates":[{"content":{"parts":[{"text":"{\\"number\\":\\"F1\\"}"}]}}],'
                            '"echo":"' + key + '"}').encode()
                 self.send_response(200)
@@ -454,7 +465,7 @@ class TestRecord(unittest.TestCase):
             self.assertEqual(uh["accept-encoding"], "identity")
             self.assertNotIn("authorization", uh)
 
-            # Redirects are passed back, never followed.
+            # Redirects are passed back, never followed, and not recorded (only 200 is kept).
             n = len(self.upstream.seen)
             st, _, _ = call(rec.port, "POST", "/v1beta/models/redirect-model:generateContent", body,
                             gemini_headers(LIVE_KEY))
@@ -470,7 +481,7 @@ class TestRecord(unittest.TestCase):
         self.assertEqual(out, b"")
 
         files = sorted(os.listdir(os.path.join(self.root, "recordings", "gemini")))
-        self.assertEqual(len(files), 2, files)
+        self.assertEqual(len(files), 1, files)  # the 302 was passed back, not kept
         recs = []
         for name in files:
             with open(os.path.join(self.root, "recordings", "gemini", name), encoding="utf-8") as f:
@@ -491,6 +502,27 @@ class TestRecord(unittest.TestCase):
             self.assertEqual((st, again), (200, got))
         finally:
             rep.stop()
+
+    def test_only_status_200_is_recorded(self):
+        """A spending-cap 429 is passed back but never kept; it also removes an older recording of the same request."""
+        rec = Server(self.root, "--record", "--upstream", "gemini", "--upstream-url", self.url,
+                     env_extra={"LLM_RECORD_ALLOW": "1"})
+        rec_dir = os.path.join(self.root, "recordings", "gemini")
+        try:
+            body = json.dumps(gemini_body()).encode()
+            st, _, _ = call(rec.port, "POST", GEMINI_PATH, body, gemini_headers(LIVE_KEY))
+            self.assertEqual(st, 200)
+            self.assertEqual(len(os.listdir(rec_dir)), 1)
+            self.upstream.status = 429
+            st, hdr, got = call(rec.port, "POST", GEMINI_PATH, body, gemini_headers(LIVE_KEY))
+            self.assertEqual((st, hdr.get("retry-after")), (429, "60"))
+            self.assertIn(b"RESOURCE_EXHAUSTED", got)
+            self.assertEqual(os.listdir(rec_dir), [])   # nothing kept, the stale 200 of this request removed
+            self.assertEqual([e["outcome"] for e in rec.requests()], ["recorded", "not_recorded"])
+        finally:
+            _, err = rec.stop()
+        self.assertIn(b"REFUSED recording gemini/", err)
+        self.assertIn(b"status 429, not 200", err)
 
     def test_record_refusals(self):
         def refused(*args, env=None):

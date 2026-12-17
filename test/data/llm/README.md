@@ -78,7 +78,9 @@ Record mode:
 LLM_RECORD_ALLOW=1 python3 -I scripts/llm_replay.py --dir test/data/llm --record --upstream gemini
 ```
 
-It refuses to start without `LLM_RECORD_ALLOW=1`, forwards each request unchanged over HTTPS (system CA
+Only a `200` answer is stored: any other status (a spending-cap `429`, a `5xx`, a redirect) is passed back to the
+caller, logged on stderr as `REFUSED recording …` and never written (an older file under the same key is deleted);
+`scripts/llm_record.py` then fails. It refuses to start without `LLM_RECORD_ALLOW=1`, forwards each request unchanged over HTTPS (system CA
 store, `Accept-Encoding: identity`, no redirects followed) to the fixed provider origin with the key
 taken from the incoming header, stores and returns the response. It never logs or stores the key.
 
@@ -109,3 +111,18 @@ Hand-written fault injection at the network edge (none of our code is mocked):
 
 Faults win over recordings. Use them for 429 with `Retry-After`, 500 then success, 401, refusal,
 truncation, malformed JSON, schema violation, oversized body, redirect and stall.
+
+### The committed fault files (`faults/gemini/`)
+
+Each is selected by `llm_model`, for any document, so a test picks its case in SQL and the cases never
+overlap:
+
+| `llm_model` | File | Used by |
+|---|---|---|
+| `erpl-edi-replay-valid` | `valid_answer.json`: a complete answer for `committed/llm/invoice_EN16931-stripped.pdf`, written by hand from the values printed on its page (not a recording) | `scripts/test_llm.py` stories 6-9 (confidence, images), `scripts/test_hostile_ulimit.sh`, `scripts/test_llm_tls.py` |
+| `erpl-edi-replay-stall` | `stall.json`: the answer after 60 s | `scripts/test_interrupt.py` |
+| `erpl-edi-replay-429-wait60` | `rate_limit_retry_after_60.json`: 429 `RESOURCE_EXHAUSTED`, `Retry-After: 60`, every time | `scripts/test_interrupt.py` |
+| `erpl-edi-replay-429-wait1` | `rate_limit_retry_after_1.json`: the same with `Retry-After: 1` | `scripts/test_interrupt.py` |
+
+`--tls-cert CERT --tls-key KEY` serves replay over HTTPS (the offline TLS test, `scripts/test_llm_tls.py`, which
+makes a throw-away CA at test time).

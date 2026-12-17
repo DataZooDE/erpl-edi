@@ -103,6 +103,14 @@ std::string GeminiPath(const std::string &model);
 //! the same input. Strings are made valid UTF-8 first.
 std::string GeminiRequestBody(ByteView pdf, const std::string &prompt, const std::string &schema);
 
+//! The JSON body of generateContent for llm_input := 'images' (decision 6): the prompt as systemInstruction; in the user
+//! turn one inline_data image/png part per page (in page order), then, when any page has text, the text layer as
+//! marked data (one text part: a fixed sentence, then a JSON array with one string per page), then the instruction;
+//! the same generationConfig as GeminiRequestBody. Nothing else of the PDF. Fixed bytes for the same input. No pages
+//! is EdiError{Llm, "internal"} (a caller's bug).
+std::string GeminiImagesRequestBody(const std::vector<std::string> &pngs, const std::vector<std::string> &page_texts,
+                                    const std::string &prompt, const std::string &schema);
+
 // ---- JSON ----------------------------------------------------------------------------------------------------------
 
 //! A parsed JSON value. Strings are valid UTF-8 (lone surrogates and invalid bytes become U+FFFD); numbers keep their

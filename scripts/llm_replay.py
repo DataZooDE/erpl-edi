@@ -684,6 +684,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         kb = key.encode()
         body = body.replace(kb, b"***")
         kept = {k: v.replace(key, "***") for k, v in headers.items() if k in ALLOWED_HEADERS}
+        if status != 200:
+            # Only real answers are kept: a 429 of a spending cap, a 5xx or a redirect must never be committed as
+            # a recording (faults/ holds such cases, hand-written). The response still goes back to the caller, and
+            # an older file under the same key is removed, so a stale recording cannot answer for it either.
+            stale = os.path.join(st.root, "recordings", route.provider, rkey + ".json")
+            if os.path.exists(stale):
+                os.unlink(stale)
+            entry["outcome"] = "not_recorded"
+            eprint(f"REFUSED recording {route.provider}/{rkey}.json: status {status}, not 200; nothing kept")
+            return self.respond(status, kept, body, entry)
         rec = {"provider": route.provider, "key": rkey, "request_parts": parts.hashes,
                "request_meta": meta, "status": status, "headers": kept}
         try:
@@ -699,6 +709,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ssl.SSLError, ConnectionError)):
+            eprint(f"TLS/connection error: {type(sys.exc_info()[1]).__name__}")  # a refused certificate, a reset
+            return
+        super().handle_error(request, client_address)
 
 
 def check_upstream_url(u):
@@ -721,6 +737,8 @@ def main(argv=None):
                     help="forward to the real provider and store its responses (needs LLM_RECORD_ALLOW=1)")
     ap.add_argument("--upstream", choices=sorted(UPSTREAMS), help="the provider to record from")
     ap.add_argument("--upstream-url", help=argparse.SUPPRESS)   # tests only: http://127.0.0.1:<port>
+    ap.add_argument("--tls-cert", help="replay over HTTPS with this PEM certificate chain (the offline TLS test)")
+    ap.add_argument("--tls-key", help="the PEM private key of --tls-cert")
     args = ap.parse_args(argv)
 
     if args.upstream_url and not args.record:
@@ -736,9 +754,19 @@ def main(argv=None):
         ap.error("--upstream needs --record")
     if not os.path.isdir(args.dir):
         ap.error(f"--dir {args.dir}: not a directory")
+    if bool(args.tls_cert) != bool(args.tls_key):
+        ap.error("--tls-cert and --tls-key go together")
+    if args.tls_cert and args.record:
+        ap.error("--tls-cert is for replay only")
 
     Handler.state = State(args)
     httpd = Server(("127.0.0.1", args.port), Handler)
+    if args.tls_cert:
+        # The handshake runs in the handler thread (first read), so a client that refuses the certificate costs one
+        # thread, never the accept loop, and reaches no route: it is not in the request log.
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(args.tls_cert, args.tls_key)
+        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
     print(f"LLM_REPLAY_PORT={httpd.server_address[1]}", flush=True)
     if args.record:
         eprint(f"RECORDING from {args.upstream} into {os.path.join(args.dir, 'recordings', args.upstream)}")

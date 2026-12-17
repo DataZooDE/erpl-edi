@@ -12,7 +12,8 @@ use crate::Failure;
 pub const ERPL_PDF_OK: i32 = 0;
 /// A limit of the request (pages, pixels, output, text, image, operations, page_size, pdf_size): `llm.limit`.
 pub const ERPL_PDF_LIMIT: i32 = 1;
-/// The helper could not read the PDF (pdf, time, memory, stack, crash, noexec, helper): `llm.render`.
+/// The helper could not read the PDF (pdf: damaged or encrypted; time, memory, stack, crash, noexec, helper):
+/// `llm.render`. A PDF without pages is ERPL_PDF_LIMIT cause pages.
 pub const ERPL_PDF_FAILED: i32 = 2;
 /// A bug (bad options, a malformed answer, a panic in this crate): `llm.internal`.
 pub const ERPL_PDF_INTERNAL: i32 = 3;

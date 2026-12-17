@@ -92,3 +92,12 @@ fn encrypted_and_garbage_pdfs_are_unreadable_not_panics() {
         }
     }
 }
+
+/// A PDF without pages is a limit `pages` (ADR 0010: refused before sending, like too many pages), not unreadable.
+#[test]
+fn a_pdf_without_pages_is_limit_pages() {
+    let bytes = read("test/data/hostile/pdf/plain.pdf"); // /Pages with /Count 0 and no /Kids entries
+    for r in [pdf::text(&bytes, &PdfLimits::default()).map(|_| ()), pdf::pages(&bytes, &PdfLimits::default()).map(|_| ())] {
+        assert!(matches!(&r, Err(PdfError::Limit("pages", m)) if m == "the PDF has no pages"), "{r:?}");
+    }
+}

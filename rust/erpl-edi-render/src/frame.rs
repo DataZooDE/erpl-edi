@@ -42,7 +42,7 @@ pub const EXIT_REQUEST: i32 = 5;
 /// `text` / `pages`: a limit of the request was hit; stderr is "cause\tmessage" (cause: pages, pixels, output,
 /// image, operations, page_size, text).
 pub const EXIT_LIMIT: i32 = 6;
-/// `text` / `pages`: the PDF cannot be read (damaged, encrypted, no pages).
+/// `text` / `pages`: the PDF cannot be read (damaged, encrypted; no pages is the limit `pages`).
 pub const EXIT_PDF: i32 = 7;
 /// `text` / `pages`: the PDF reader panicked (caught; stderr holds the message).
 pub const EXIT_PANIC: i32 = 8;

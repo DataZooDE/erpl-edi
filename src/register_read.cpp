@@ -94,6 +94,7 @@ struct ReadRow {
 	edi::Diagnostic error;
 	bool extracted = false; // the invoice came from the LLM (status 'extracted')
 	bool llm = false;       // the LLM was asked: the extraction column is filled
+	Value extraction;       // the extraction column of such a row
 };
 
 struct ReadLocalState : public LocalTableFunctionState {
@@ -377,10 +378,21 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 			// ADR 0010 decision 2: only a clean "PDF without an e-invoice" goes to the provider, and only with
 			// llm := 'fallback'. Read errors, encrypted or damaged PDFs and unknown files threw above.
 			bool extracted = false, asked = false;
+			Value llm_value;
 			if (global.llm && doc.detection.format == "none" && doc.detection.container == "pdf") {
-				auto ex = LlmExtract(context, *global.llm, bind.llm, bytes);
+				auto read = LlmRead(context, *global.llm, bind.llm, bytes);
+				auto &ex = read.extraction;
 				asked = true;
+				llm_value = ExtractionValue(*global.llm, &read);
+				// the model's answer (map.value, llm.schema, map.totals), the helper's notes (llm.no_text), then the
+				// rating (llm.not_on_page, llm.low_confidence)
 				for (auto &w : ex.warnings) {
+					doc.warnings.push_back(std::move(w));
+				}
+				for (auto &w : read.notes) {
+					doc.warnings.push_back(std::move(w));
+				}
+				for (auto &w : read.confidence.warnings) {
 					doc.warnings.push_back(std::move(w));
 				}
 				if (ex.document_kind == "other") { // the model says: no invoice; the row stays unrecognised
@@ -404,6 +416,7 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 			row.document_index = index++;
 			row.extracted = extracted;
 			row.llm = asked;
+			row.extraction = std::move(llm_value);
 			row.detection = std::move(doc.detection);
 			row.document_json = std::move(doc.document_json);
 			row.raw_json = std::move(doc.raw_json);
@@ -582,7 +595,7 @@ void ReadFunction(ClientContext &context, TableFunctionInput &input, DataChunk &
 				v = row.failed ? DiagnosticValue(row.error) : Value(DiagnosticType());
 				break;
 			case Col::Extraction:
-				v = row.llm && global.llm ? ExtractionValue(*global.llm) : Value(ExtractionType());
+				v = row.llm ? row.extraction : Value(ExtractionType());
 				break;
 			case Col::ClassField:
 				v = row.failed || row.value.IsNull() ? Value(StructType::GetChildType(bind.class_type, col.second))
@@ -622,6 +635,8 @@ TableFunctionSet ReadSet(const char *name, table_function_bind_t bind, const Cla
 			kwargs.Add(Identifier("llm_input"), LogicalType::VARCHAR);
 			kwargs.Add(Identifier("llm_concurrency"), LogicalType::BIGINT);
 			kwargs.Add(Identifier("llm_timeout"), LogicalType::DOUBLE);
+			kwargs.Add(Identifier("llm_max_pages"), LogicalType::BIGINT);
+			kwargs.Add(Identifier("llm_min_confidence"), LogicalType::DOUBLE);
 		});
 		set.AddFunction(std::move(f));
 	}

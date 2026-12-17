@@ -13,6 +13,9 @@
 
 #include "edi_llm_sql.hpp"
 #include "edi_llm_secret.hpp"
+#include "erpl_edi_rs.h"
+#include "edi_files.hpp"
+#include "edi_raw.hpp"
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/main/config.hpp"
@@ -37,6 +40,7 @@ struct LlmSession {
 	string model;      // llm_model or the release's default
 	string schema;     // the provider dialect's response schema
 	string ca_bundle;  // https: the PEM bundle used ("" = the platform store through httplib)
+	string helper_dir; // the guarded helper's directory for the text layer and page images ("" = none: llm.no_text)
 	string proxy_host; // https only; loopback never goes through a proxy
 	idx_t proxy_port = 0;
 	string proxy_user, proxy_password;
@@ -63,7 +67,7 @@ constexpr double kMaxRetryAfter = 86400;
 
 bool IsLlmOption(const string &key) {
 	return key == "llm" || key == "llm_secret" || key == "llm_model" || key == "llm_input" ||
-	       key == "llm_concurrency" || key == "llm_timeout";
+	       key == "llm_concurrency" || key == "llm_timeout" || key == "llm_max_pages" || key == "llm_min_confidence";
 }
 
 void LlmParseOption(const string &caller, const string &key, const Value &value, LlmOptions &o) {
@@ -86,11 +90,8 @@ void LlmParseOption(const string &caller, const string &key, const Value &value,
 		}
 	} else if (key == "llm_input") {
 		o.input = StringUtil::Lower(value.ToString());
-		if (o.input == "images") {
-			Config(caller, "llm_input := 'images' is not available yet; use 'pdf' (the default)");
-		}
-		if (o.input != "pdf") {
-			Config(caller, "llm_input is 'pdf' (the default)");
+		if (o.input != "pdf" && o.input != "images") {
+			Config(caller, "llm_input is 'pdf' (the default: the whole file) or 'images' (page images plus the text layer)");
 		}
 	} else if (key == "llm_concurrency") {
 		auto v = value.GetValue<int64_t>();
@@ -104,6 +105,18 @@ void LlmParseOption(const string &caller, const string &key, const Value &value,
 			Config(caller, "llm_timeout is a number of seconds per file, more than 0 and at most 86400 (default 300)");
 		}
 		o.timeout = v;
+	} else if (key == "llm_max_pages") {
+		auto v = value.GetValue<int64_t>();
+		if (v < 1 || v > 1000) {
+			Config(caller, "llm_max_pages is 1 to 1000 (default 20)");
+		}
+		o.max_pages = static_cast<idx_t>(v);
+	} else if (key == "llm_min_confidence") {
+		auto v = value.GetValue<double>();
+		if (!(v >= 0 && v <= 1)) {
+			Config(caller, "llm_min_confidence is a number from 0 to 1 (default 0.8)");
+		}
+		o.min_confidence = v;
 	}
 }
 
@@ -443,6 +456,10 @@ shared_ptr<const LlmSession> LlmResolve(ClientContext &context, const string &ca
 	}
 	s->model = o.model.empty() ? string(edi::llm::kDefaultGeminiModel) : o.model;
 	s->schema = edi::llm::GeminiResponseSchema();
+	try { // no helper directory: the text layer is llm.no_text, page images llm.render (the helper says so)
+		s->helper_dir = HelperDir(context, caller);
+	} catch (Exception &) {
+	}
 	if (s->secret->endpoint.scheme == "https") {
 		s->ca_bundle = FindCaBundle();
 		auto proxy = DBConfig::GetConfig(context).options.http_proxy;
@@ -455,15 +472,11 @@ shared_ptr<const LlmSession> LlmResolve(ClientContext &context, const string &ca
 	return std::move(s);
 }
 
-edi::llm::Extraction LlmExtract(ClientContext &context, const LlmSession &s, const LlmOptions &o, const string &pdf) {
-	auto deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(o.timeout));
-	string path, body;
-	try {
-		path = edi::llm::GeminiPath(s.model);
-		body = edi::llm::GeminiRequestBody(edi::ByteView(pdf), edi::llm::PromptV1(), s.schema);
-	} catch (edi::EdiError &e) {
-		Fail(s, e.diag.rule.c_str(), e.diag.message);
-	}
+namespace {
+
+//! Sends one generateContent request with retries until `deadline` and parses the answer.
+edi::llm::Extraction Send(ClientContext &context, const LlmSession &s, const string &path, const string &body,
+                          Clock::time_point deadline) {
 	for (int attempt = 0;; attempt++) {
 		if (context.IsInterrupted()) {
 			throw InterruptException();
@@ -532,6 +545,237 @@ edi::llm::Extraction LlmExtract(ClientContext &context, const LlmSession &s, con
 	}
 }
 
+
+// ---- the guarded helper: text layer and page images (decision 7) --------------------------------------------------
+
+//! What the cancel callback sees: the query's interrupt and the file's deadline. Polled by the Rust side every 100 ms on
+//! this thread.
+struct CancelState {
+	ClientContext *context;
+	Clock::time_point deadline;
+	bool interrupted = false, timed_out = false;
+};
+
+int32_t PollCancel(void *ctx) {
+	auto &c = *static_cast<CancelState *>(ctx);
+	try {
+		if (c.context->IsInterrupted()) {
+			c.interrupted = true;
+			return 1;
+		}
+	} catch (...) { // must not throw across the C ABI
+		c.interrupted = true;
+		return 1;
+	}
+	if (Clock::now() >= c.deadline) {
+		c.timed_out = true;
+		return 1;
+	}
+	return 0;
+}
+
+class RustBuf {
+public:
+	RustBuf() : buf_ {nullptr, 0} {
+	}
+	~RustBuf() {
+		erpl_edi_free_buf(buf_);
+	}
+	RustBuf(const RustBuf &) = delete;
+	RustBuf &operator=(const RustBuf &) = delete;
+	erpl_buf_out *out() {
+		return &buf_;
+	}
+	string str() const {
+		return buf_.ptr ? string(reinterpret_cast<const char *>(buf_.ptr), buf_.len) : string();
+	}
+
+private:
+	erpl_buf_out buf_;
+};
+
+struct PdfOutcome {
+	int32_t status = ERPL_PDF_INTERNAL;
+	vector<string> items; // one per page: UTF-8 text or a PNG
+	string rule, cause, message;
+	bool interrupted = false, timed_out = false;
+};
+
+//! "ERPLP1\n", count u32 LE, per item length u64 LE + bytes (erpl_edi_rs.h); false for anything else.
+bool ParseItems(const string &b, idx_t max_count, vector<string> &out) {
+	static const char magic[] = "ERPLP1\n";
+	if (b.size() < 11 || b.compare(0, 7, magic, 7) != 0) {
+		return false;
+	}
+	auto le = [&](size_t at, int n) {
+		uint64_t v = 0;
+		for (int i = n - 1; i >= 0; i--) {
+			v = (v << 8) | static_cast<unsigned char>(b[at + i]);
+		}
+		return v;
+	};
+	auto count = le(7, 4);
+	if (count > max_count) {
+		return false;
+	}
+	size_t pos = 11;
+	for (uint64_t i = 0; i < count; i++) {
+		if (b.size() - pos < 8) {
+			return false;
+		}
+		auto len = le(pos, 8);
+		pos += 8;
+		if (len > b.size() - pos) {
+			return false;
+		}
+		out.emplace_back(b, pos, static_cast<size_t>(len));
+		pos += static_cast<size_t>(len);
+	}
+	return pos == b.size();
+}
+
+//! A string member of the helper's flat error object; "" when absent or not a string.
+string ErrorField(const edi::llm::JsonValue &json, const char *key) {
+	auto *v = json.Get(key);
+	return v && v->type == edi::llm::JsonValue::String ? v->text : string();
+}
+
+PdfOutcome CallPdf(bool pages, ClientContext &context, const LlmSession &s, const LlmOptions &o, const string &pdf,
+                   Clock::time_point deadline) {
+	PdfOutcome r;
+	static const bool abi_ok = erpl_edi_rs_abi_version() == ERPL_EDI_RS_ABI;
+	if (!abi_ok) {
+		r.rule = "internal";
+		r.cause = "internal";
+		r.message = "the PDF reader linked into erpl_edi has another ABI version";
+		return r;
+	}
+	string options = "{";
+	edi::AppendJsonString(options, "helper_dir");
+	options += ':';
+	edi::AppendJsonString(options, s.helper_dir);
+	options += ",\"max_pages\":" + std::to_string(o.max_pages) + "}";
+	CancelState cancel {&context, deadline};
+	RustBuf out, error;
+	erpl_buf_in in_pdf {reinterpret_cast<const uint8_t *>(pdf.data()), pdf.size()};
+	erpl_buf_in in_options {reinterpret_cast<const uint8_t *>(options.data()), options.size()};
+	r.status = pages ? erpl_edi_pdf_pages(in_pdf, in_options, PollCancel, &cancel, out.out(), error.out())
+	                 : erpl_edi_pdf_text(in_pdf, in_options, PollCancel, &cancel, out.out(), error.out());
+	r.interrupted = cancel.interrupted;
+	r.timed_out = cancel.timed_out;
+	if (r.status == ERPL_PDF_OK) {
+		if (!ParseItems(out.str(), o.max_pages, r.items)) {
+			r.status = ERPL_PDF_INTERNAL;
+			r.rule = "internal";
+			r.cause = "internal";
+			r.message = "the helper's page list is malformed";
+		}
+		return r;
+	}
+	try {
+		edi::ParseContext ctx;
+		auto json = edi::llm::ParseJson(edi::ByteView(error.str()), ctx);
+		r.rule = ErrorField(json, "rule");
+		r.cause = ErrorField(json, "cause");
+		r.message = ErrorField(json, "message");
+	} catch (std::exception &) {
+	}
+	if (r.message.size() > 300) { // CONTRACTS §4: no unbounded text in errors
+		r.message = r.message.substr(0, 300) + "...";
+	}
+	if (r.cause.empty()) {
+		r.cause = "internal";
+	}
+	return r;
+}
+
+//! The text layer for the confidence (and for 'images', the request). `refuse_limits` ('pdf': read before sending,
+//! decision 6): a limit of the helper (no pages, more than llm_max_pages, an image or drawing bomb) is the error row
+//! llm.limit and nothing is sent, nor is anything sent once the deadline passed. Any other failure is the info
+//! llm.no_text with its cause, and no text: the provider reads the PDF itself. An interrupt throws.
+vector<string> TextLayer(ClientContext &context, const LlmSession &s, const LlmOptions &o, const string &pdf,
+                         Clock::time_point deadline, bool refuse_limits, vector<edi::Diagnostic> &notes) {
+	auto r = CallPdf(false, context, s, o, pdf, deadline);
+	if (r.interrupted || context.IsInterrupted()) {
+		throw InterruptException();
+	}
+	if (r.status == ERPL_PDF_OK) {
+		return std::move(r.items);
+	}
+	if (refuse_limits && r.timed_out) {
+		Fail(s, "llm.timeout", "the PDF's text layer was not read within llm_timeout; nothing was sent");
+	}
+	if (refuse_limits && r.status == ERPL_PDF_LIMIT) {
+		Fail(s, "llm.limit", "the PDF was not sent (cause: " + r.cause + ")" +
+		                         (r.message.empty() ? string() : ": " + r.message));
+	}
+	edi::Diagnostic d;
+	d.kind = edi::DiagKind::Llm;
+	d.severity = edi::Severity::Info;
+	d.rule = "llm.no_text";
+	auto cause = r.timed_out ? string("time") : r.cause;
+	d.message = "the PDF's text layer could not be read (cause: " + cause + ")" +
+	            (r.timed_out ? string(": llm_timeout passed") : r.message.empty() ? string() : ": " + r.message) +
+	            "; the values are rated without text evidence";
+	d.message = Scrub(d.message, s.secret->api_key);
+	notes.push_back(std::move(d));
+	return {};
+}
+
+} // namespace
+
+LlmResult LlmRead(ClientContext &context, const LlmSession &s, const LlmOptions &o, const string &pdf) {
+	auto deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(o.timeout));
+	LlmResult result;
+	vector<string> texts;
+	string path, body;
+	try {
+		path = edi::llm::GeminiPath(s.model);
+	} catch (edi::EdiError &e) {
+		Fail(s, e.diag.rule.c_str(), e.diag.message);
+	}
+	if (o.input == "images") {
+		auto pages = CallPdf(true, context, s, o, pdf, deadline);
+		if (pages.interrupted || context.IsInterrupted()) {
+			throw InterruptException();
+		}
+		if (pages.timed_out) {
+			Fail(s, "llm.timeout", "the page images were not ready within llm_timeout");
+		}
+		if (pages.status != ERPL_PDF_OK) {
+			const char *rule = pages.status == ERPL_PDF_LIMIT ? "llm.limit"
+			                   : pages.status == ERPL_PDF_FAILED ? "llm.render"
+			                                                     : "internal";
+			Fail(s, rule,
+			     "the page images could not be made (cause: " + pages.cause + ")" +
+			         (pages.message.empty() ? string() : ": " + pages.message) +
+			         (pages.status == ERPL_PDF_INTERNAL ? "; this is a bug in erpl_edi, please report it" : ""));
+		}
+		texts = TextLayer(context, s, o, pdf, deadline, false, result.notes);
+		try {
+			body = edi::llm::GeminiImagesRequestBody(pages.items, texts, edi::llm::PromptV1(), s.schema);
+		} catch (edi::EdiError &e) {
+			Fail(s, e.diag.rule.c_str(), e.diag.message);
+		}
+	} else {
+		// bounds before sending (decision 6): the text layer first; the same page texts serve the confidence
+		texts = TextLayer(context, s, o, pdf, deadline, true, result.notes);
+		try {
+			body = edi::llm::GeminiRequestBody(edi::ByteView(pdf), edi::llm::PromptV1(), s.schema);
+		} catch (edi::EdiError &e) {
+			Fail(s, e.diag.rule.c_str(), e.diag.message);
+		}
+	}
+	result.extraction = Send(context, s, path, body, deadline);
+	if (result.extraction.document_kind == "other") {
+		result.notes.clear(); // no invoice: nothing extracted, nothing to rate
+		return result;
+	}
+	result.confidence = edi::llm::Assess(result.extraction, texts, o.min_confidence);
+	result.assessed = true;
+	return result;
+}
+
 LogicalType ExtractionType() {
 	child_list_t<LogicalType> s {{"method", LogicalType::VARCHAR},
 	                             {"provider", LogicalType::VARCHAR},
@@ -542,13 +786,24 @@ LogicalType ExtractionType() {
 	return LogicalType::STRUCT(std::move(s));
 }
 
-Value ExtractionValue(const LlmSession &s) {
+Value ExtractionValue(const LlmSession &s, const LlmResult *r) {
+	Value confidence(LogicalType::DOUBLE);
+	Value fields(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::DOUBLE));
+	if (r && r->assessed) {
+		confidence = Value::DOUBLE(r->confidence.document);
+		vector<Value> keys, values;
+		for (auto &kv : r->confidence.fields) {
+			keys.emplace_back(ValidUtf8(kv.first));
+			values.push_back(Value::DOUBLE(kv.second));
+		}
+		fields = Value::MAP(LogicalType::VARCHAR, LogicalType::DOUBLE, std::move(keys), std::move(values));
+	}
 	return Value::STRUCT({{"method", Value("llm")},
 	                      {"provider", Value(s.secret->provider_name)},
 	                      {"model", Value(s.model)},
 	                      {"prompt_version", Value(edi::llm::kPromptVersion)},
-	                      {"confidence", Value(LogicalType::DOUBLE)},
-	                      {"field_confidence", Value(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::DOUBLE))}});
+	                      {"confidence", std::move(confidence)},
+	                      {"field_confidence", std::move(fields)}});
 }
 
 } // namespace duckdb

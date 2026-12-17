@@ -66,10 +66,10 @@ int32_t erpl_edi_render_pdf(erpl_buf_in xml, erpl_buf_in invoice_json, erpl_buf_
 //! Status codes of erpl_edi_pdf_text and erpl_edi_pdf_pages.
 enum {
 	ERPL_PDF_OK = 0,
-	ERPL_PDF_LIMIT = 1,     //!< a limit of the request: rule llm.limit; cause pages, pixels, output, text, image,
-	                        //!< operations, page_size or pdf_size
-	ERPL_PDF_FAILED = 2,    //!< the helper could not read the PDF: rule llm.render; cause pdf (damaged, encrypted,
-	                        //!< no pages), time, memory, stack, crash, noexec or helper (no helper, bad helper_dir)
+	ERPL_PDF_LIMIT = 1,     //!< a limit of the request: rule llm.limit; cause pages (more than max_pages, or none),
+	                        //!< pixels, output, text, image, operations, page_size or pdf_size
+	ERPL_PDF_FAILED = 2,    //!< the helper could not read the PDF: rule llm.render; cause pdf (damaged, encrypted),
+	                        //!< time, memory, stack, crash, noexec or helper (no helper, bad helper_dir)
 	ERPL_PDF_INTERNAL = 3,  //!< a bug (bad options, malformed helper answer, a caught panic): rule llm.internal
 	ERPL_PDF_CANCELLED = 4, //!< the cancel callback returned non-zero; the helper was killed: rule llm.cancelled
 };

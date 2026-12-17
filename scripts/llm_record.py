@@ -12,6 +12,7 @@ through it. Only files under test/data/committed or test/data/external are accep
 to a provider from here. The key is read from the environment inside this process, handed to DuckDB in the
 CREATE SECRET statement and to nobody else; it is never printed (every line printed is scrubbed of it).
 """
+import json
 import os
 import subprocess
 import sys
@@ -50,6 +51,7 @@ def main():
                                "--dir", os.path.join(ROOT, "test/data/llm"), "--record", "--upstream", PROVIDER],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     failed = 0
+    err = ""
     try:
         line = server.stdout.readline().strip()
         if not line.startswith("LLM_REPLAY_PORT="):
@@ -77,6 +79,25 @@ def main():
         _, err = server.communicate(timeout=10)
         for line in err.splitlines():
             say(line)
+    # Only status 200 may be kept (the recorder refuses the rest; this is the second line of defence): a recording
+    # with any other status is deleted, and the run fails loudly, so a spending-cap 429 is never committed.
+    refused = [line for line in err.splitlines() if "REFUSED recording" in line]
+    rec_dir = os.path.join(ROOT, "test", "data", "llm", "recordings", PROVIDER)
+    for name in sorted(os.listdir(rec_dir)) if os.path.isdir(rec_dir) else []:
+        path = os.path.join(rec_dir, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                status = json.load(f).get("status")
+        except (OSError, ValueError, AttributeError):
+            status = None
+        if status != 200:
+            os.unlink(path)
+            refused.append(f"recordings/{PROVIDER}/{name}: status {status}, deleted")
+    if refused:
+        for line in refused:
+            say("FAIL " + line)
+        raise SystemExit(f"FAIL llm-record: {len(refused)} answer(s) were not HTTP 200 and are not kept; nothing to "
+                         f"commit from them (a 429 is often the provider's spending cap)")
     if failed:
         raise SystemExit(f"FAIL llm-record: {failed} file(s) not extracted")
     say("ok   llm-record")

@@ -58,10 +58,12 @@ sql_tests:
 # Story checks that need a process around DuckDB: the hostile battery under ulimit -v, the remote read
 # over loopback http (INSTALL httpfs needs network once; SKIP offline unless ERPL_EDI_REQUIRE_REMOTE=1)
 # the telemetry sentinel (loopback recorder, no network), Connection.interrupt() end to end and the
-# self-test of the LLM replay server and the LLM stories against it (stdlib, loopback only; ADR 0010).
+# self-test of the LLM replay server and the LLM stories against it (stdlib, loopback only; ADR 0010), and the LLM
+# HTTPS path against a loopback TLS replay with a throw-away CA (Linux: an LD_PRELOAD resolver shim, see the script).
 process_tests:
 	python3 -I scripts/test_llm_replay.py
 	uv run --script scripts/test_llm.py
+	uv run --script scripts/test_llm_tls.py
 	uv run --script scripts/test_datazoo_ai_secret.py
 	scripts/test_hostile_ulimit.sh
 	scripts/test_remote.sh

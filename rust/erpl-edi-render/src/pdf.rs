@@ -34,7 +34,7 @@ use crate::frame::PdfLimits;
 pub enum PdfError {
     /// A limit of the request: (cause, message). Causes: pages, pixels, output, text, image, operations, page_size.
     Limit(&'static str, String),
-    /// The PDF cannot be read (damaged, encrypted, no pages).
+    /// The PDF cannot be read (damaged, encrypted). No pages is Limit("pages").
     Unreadable(String),
     /// hayro panicked; caught.
     Panic(String),
@@ -114,7 +114,8 @@ fn open(pdf: &[u8], lim: &PdfLimits) -> Result<Pdf, PdfError> {
     })?;
     let n = doc.pages().len();
     if n == 0 {
-        return Err(PdfError::Unreadable("the PDF has no pages".into()));
+        // A limit, not "unreadable": the LLM path refuses it before sending, like too many pages (ADR 0010).
+        return Err(PdfError::Limit("pages", "the PDF has no pages".into()));
     }
     if n as u64 > lim.max_pages as u64 {
         return Err(PdfError::Limit("pages", format!("the PDF has {n} pages, more than the limit of {}", lim.max_pages)));

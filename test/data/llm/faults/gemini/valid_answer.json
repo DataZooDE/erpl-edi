@@ -1,0 +1,37 @@
+{
+  "comment": "A complete, consistent answer for test/data/committed/llm/invoice_EN16931-stripped.pdf, written by hand from the values printed on its page. Selected by llm_model := 'erpl-edi-replay-valid' for any document (the hostile battery under ulimit -v, the confidence stories). Not a recording.",
+  "cites": "https://ai.google.dev/api/generate-content#v1beta.GenerateContentResponse",
+  "match": {
+    "model": "erpl-edi-replay-valid"
+  },
+  "responses": [
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json; charset=UTF-8"
+      },
+      "body": {
+        "candidates": [
+          {
+            "content": {
+              "parts": [
+                {
+                  "text": "{\"document_kind\":\"invoice\",\"type_code\":\"380\",\"number\":\"F20260023\",\"issue_date\":\"2026-01-31\",\"due_date\":\"2026-03-02\",\"currency\":\"EUR\",\"buyer_reference\":\"SERVEXEC\",\"purchase_order_reference\":\"PO201925478\",\"sales_order_reference\":\"SALES REF 2547\",\"contract_reference\":\"CT2018120802\",\"despatch_advice_reference\":\"DESPADV002\",\"period_start\":\"2026-01-01\",\"period_end\":\"2026-12-31\",\"delivery\":{\"date\":\"2026-01-28\"},\"seller\":{\"name\":\"LE FOURNISSEUR\",\"vat_id\":\"FR 11 123 456 782\",\"tax_number\":\"\",\"address\":{\"lines\":[\"35 rue d'ici\",\"Seller line 2\"],\"city\":\"PARIS\",\"postcode\":\"75018\",\"country\":\"FR\"},\"contact\":{\"email\":\"seller@seller.com\"}},\"buyer\":{\"name\":\"LE CLIENT\",\"vat_id\":\"FR 05 987 654 321\",\"tax_number\":\"\",\"address\":{\"lines\":[\"MON ADRESSE LIGNE 1\",\"Buyer line 2\",\"Buyer line 3\"],\"city\":\"MA VILLE\",\"postcode\":\"06000\",\"country\":\"FR\"},\"contact\":{\"email\":\"buyer@buyer.com\"}},\"payee\":{\"name\":\"PAYEE NAME\"},\"payment\":{\"means_code\":\"30\",\"reference\":\"F20260023BUYER\",\"terms\":\"PAIEMENT 30 JOURS NET\",\"accounts\":[{\"iban\":\"FR20 1254 2547 2569 8542 5874 698\",\"bic\":\"BIC_MONCOMPTE\"}]},\"allowances_charges\":[{\"is_charge\":\"false\",\"amount\":\"5.00\",\"reason\":\"REMISE COMMERCIALE\",\"vat_category\":\"S\",\"vat_rate\":\"20.00\"},{\"is_charge\":\"false\",\"amount\":\"1.00\",\"reason\":\"REMISE COMMERCIALE\",\"vat_category\":\"S\",\"vat_rate\":\"20.00\"},{\"is_charge\":\"false\",\"amount\":\"1.00\",\"reason\":\"REMISE COMMERCIALE\",\"vat_category\":\"S\",\"vat_rate\":\"20.00\"},{\"is_charge\":\"false\",\"amount\":\"2.00\",\"reason\":\"REMISE COMMERCIALE\",\"vat_category\":\"S\",\"vat_rate\":\"10.00\"},{\"is_charge\":\"true\",\"amount\":\"10.00\",\"reason\":\"FRAIS DEPLACEMENT\",\"vat_category\":\"S\",\"vat_rate\":\"20.00\"},{\"is_charge\":\"true\",\"amount\":\"1.00\",\"reason\":\"FRAIS DEPLACEMENT\",\"vat_category\":\"S\",\"vat_rate\":\"20.00\"},{\"is_charge\":\"true\",\"amount\":\"2.00\",\"reason\":\"FRAIS DEPLACEMENT\",\"vat_category\":\"K\",\"vat_rate\":\"0.00\"},{\"is_charge\":\"true\",\"amount\":\"1.00\",\"reason\":\"FRAIS DEPLACEMENT\",\"vat_category\":\"S\",\"vat_rate\":\"10.00\"}],\"vat_breakdown\":[{\"category\":\"S\",\"rate\":\"20.00\",\"taxable\":\"11.00\",\"tax\":\"2.20\",\"exemption_reason\":\"\"},{\"category\":\"E\",\"rate\":\"0.00\",\"taxable\":\"60.00\",\"tax\":\"0.00\",\"exemption_reason\":\"DEBOURS\"},{\"category\":\"S\",\"rate\":\"10.00\",\"taxable\":\"27.00\",\"tax\":\"2.70\",\"exemption_reason\":\"\"},{\"category\":\"K\",\"rate\":\"0.00\",\"taxable\":\"2.00\",\"tax\":\"0.00\",\"exemption_reason\":\"LIVRAISON INTRACOMMUNAUTAIRE\"}],\"totals\":{\"line_net\":\"95.00\",\"allowances\":\"\",\"charges\":\"\",\"tax_exclusive\":\"100.00\",\"tax\":\"4.90\",\"tax_inclusive\":\"104.90\",\"prepaid\":\"0.00\",\"rounding\":\"\",\"payable\":\"104.90\"},\"lines\":[{\"id\":\"1\",\"item\":{\"name\":\"PRESTATION SUPPORT\"},\"quantity\":\"1.00\",\"unit\":\"H87\",\"price\":{\"net\":\"60.00\"},\"net_amount\":\"60.00\",\"vat\":{\"category\":\"E\",\"rate\":\"0.00\"}},{\"id\":\"2\",\"item\":{\"name\":\"FOURNITURES PAPIER\"},\"quantity\":\"3.00\",\"unit\":\"H87\",\"price\":{\"net\":\"30.00\"},\"net_amount\":\"28.00\",\"vat\":{\"category\":\"S\",\"rate\":\"10.00\"}},{\"id\":\"3\",\"item\":{\"name\":\"APPEL\"},\"quantity\":\"1.00\",\"unit\":\"H87\",\"price\":{\"net\":\"7.00\"},\"net_amount\":\"7.00\",\"vat\":{\"category\":\"S\",\"rate\":\"20.00\"}}]}"
+                }
+              ],
+              "role": "model"
+            },
+            "finishReason": "STOP",
+            "index": 0
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 2110,
+          "candidatesTokenCount": 912,
+          "totalTokenCount": 3022
+        },
+        "modelVersion": "erpl-edi-replay-valid"
+      }
+    }
+  ]
+}

@@ -10,6 +10,7 @@
 #include "edi_constant_args.hpp"
 #include "edi_write_ksef.hpp"
 #include "zugferd_pdf.hpp"
+#include "edi_llm_sql.hpp"
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/random_engine.hpp"
@@ -1050,6 +1051,8 @@ string ReadAsset(ClientContext &context, const string &path, idx_t cap, const st
 //! Where the guarded template helper is written once: the setting erpl_edi_helper_dir, else the per-user cache
 //! directory of the platform. Never a directory other users share: the helper is started from there, and the renderer
 //! refuses a directory that is not private (ADR 0007 decision 5).
+} // namespace
+
 string HelperDir(ClientContext &context, const string &caller) {
 	Value setting;
 	if (context.TryGetCurrentSetting(HELPER_DIR_SETTING, setting) && !setting.IsNull() &&
@@ -1088,6 +1091,8 @@ string HelperDir(ClientContext &context, const string &caller) {
 	}
 	return (base / "erpl_edi").string();
 }
+
+namespace {
 
 //! language, accent, footer, template: the same checks for to_zugferd_pdf and COPY (FORMAT zugferd).
 void FinishPdfOptions(ClientContext &context, PdfOptions &pdf, const string &template_path, const string &caller) {
