@@ -457,4 +457,141 @@ std::string Rec20ForX12Unit(const std::string &x12) {
 	return std::string();
 }
 
+// ---- totals (see edi_map_common.hpp) ----------------------------------------------------------------------------
+
+bool ParseAmount(const std::string &text, Decimal &d) {
+	return !text.empty() && Decimal::Parse(text, d);
+}
+
+namespace {
+
+//! A stated amount: absent, a number, or text that is not a number. The last is never read as 0: the relationships it
+//! takes part in are not checked, with map.totals_unchecked naming it.
+struct Stated {
+	bool present = false, ok = false;
+	Decimal value;
+	std::string text;
+	explicit Stated(const std::string &t) : present(!t.empty()), text(t) {
+		ok = present && Decimal::Parse(t, value);
+	}
+	bool Invalid() const {
+		return present && !ok;
+	}
+};
+
+} // namespace
+
+TaxForCheck StatedOrSummedTax(const Invoice &v) {
+	TaxForCheck t;
+	Stated stated(v.totals.tax);
+	if (stated.ok) {
+		t.vat = stated.value;
+		return t;
+	}
+	if (stated.Invalid()) {
+		t.known = false;
+		t.why_unknown = "the total tax '" + stated.text + "' is not an amount, so the total with tax is not checked";
+		return t;
+	}
+	for (auto &b : v.vat_breakdown) {
+		Decimal d;
+		if (!ParseAmount(b.tax, d)) {
+			t.known = false;
+			t.why_unknown = "a VAT breakdown row has no tax amount, so the total with tax is not checked";
+			return t;
+		}
+		t.vat = t.vat + d;
+	}
+	return t;
+}
+
+void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &report) {
+	auto mismatch = [&](const std::string &what) {
+		report(what + "; both are kept as written", "map.totals", Severity::Warning);
+	};
+	auto unchecked = [&](const std::string &why) {
+		report(why, "map.totals_unchecked", Severity::Info);
+	};
+	auto not_amount = [](const Stated &s, const std::string &what, const std::string &skipped) {
+		return "the " + what + " '" + s.text + "' is not an amount, so " + skipped + " not checked";
+	};
+	const Stated line_net(v.totals.line_net), inclusive_s(v.totals.tax_inclusive), allowances_s(v.totals.allowances),
+	    charges_s(v.totals.charges), prepaid(v.totals.prepaid), rounding(v.totals.rounding), payable(v.totals.payable);
+	// (1)
+	Decimal sum;
+	bool have_sum = !v.lines.empty();
+	for (auto &l : v.lines) {
+		Decimal d;
+		if (!ParseAmount(l.net_amount, d)) {
+			unchecked("line " + l.id + " has no amount, so the lines are not added up against the totals");
+			have_sum = false;
+			break;
+		}
+		sum = sum + d;
+	}
+	if (line_net.Invalid()) {
+		unchecked(not_amount(line_net, "line total", "it is"));
+	} else if (have_sum && line_net.ok && sum != line_net.value) {
+		mismatch("the lines add up to " + sum.ToString(2) + ", the invoice states a line total of " +
+		         line_net.value.ToString(2));
+	}
+	// (2); without a stated total with tax, the computed one stands in for (3)
+	Decimal inclusive = inclusive_s.value;
+	bool have_inclusive = inclusive_s.ok;
+	if (inclusive_s.Invalid()) {
+		unchecked(not_amount(inclusive_s, "total with tax", "it and the amount due are"));
+	} else if (have_sum || line_net.ok) {
+		Decimal base = line_net.ok ? line_net.value : sum, allowances = allowances_s.value, charges = charges_s.value;
+		bool known = tax.known;
+		std::string why = tax.why_unknown;
+		if (allowances_s.Invalid() || charges_s.Invalid()) {
+			auto &bad = allowances_s.Invalid() ? allowances_s : charges_s;
+			known = false;
+			why = not_amount(bad, allowances_s.Invalid() ? "allowance total" : "charge total", "the total with tax is");
+		}
+		for (auto &a : v.allowances_charges) {
+			Decimal d;
+			if (!known || (a.is_charge ? charges_s.present : allowances_s.present)) {
+				continue;
+			}
+			if (!ParseAmount(a.amount, d)) {
+				known = false;
+				why = "a document " + std::string(a.is_charge ? "charge" : "allowance") +
+				      " has no amount, so the total with tax is not checked";
+				break;
+			}
+			(a.is_charge ? charges : allowances) = (a.is_charge ? charges : allowances) + d;
+		}
+		Decimal expected = base - allowances + charges + tax.vat + tax.other;
+		if (!known) {
+			if (inclusive_s.ok || payable.present) {
+				unchecked(why);
+			}
+		} else if (!inclusive_s.ok) {
+			inclusive = expected;
+			have_inclusive = true;
+		} else if (inclusive != expected) {
+			mismatch("the line total " + base.ToString(2) + " with allowances, charges and tax gives " +
+			         expected.ToString(2) + ", the invoice states " + inclusive.ToString(2) + " as total with tax");
+		}
+	}
+	// (3)
+	if (!have_inclusive || !payable.present) {
+		return;
+	}
+	for (auto *s : {&payable, &prepaid, &rounding}) {
+		if (s->Invalid()) {
+			unchecked(not_amount(*s, s == &payable ? "amount due" : s == &prepaid ? "prepaid amount" : "rounding amount",
+			                     "the amount due is"));
+			return;
+		}
+	}
+	Decimal expected = inclusive - prepaid.value + rounding.value;
+	if (payable.value != expected) {
+		mismatch(std::string(inclusive_s.ok ? "the total with tax " : "the lines with allowances, charges and tax, ") +
+		         inclusive.ToString(2) + ", less prepaid and plus rounding give " + expected.ToString(2) +
+		         " to pay, the invoice states " + payable.value.ToString(2));
+	}
+}
+
 } // namespace edi

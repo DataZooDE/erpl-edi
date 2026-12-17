@@ -4,12 +4,14 @@
 // time, party, item, note and envelope readers, the role picker (RoleParties), the specification id, the closed unit
 // maps, and the UBL helpers (namespace ubl). The invoice, order, despatch and schedule mappers read the same way.
 
+#include "edi_decimal.hpp"
 #include "edi_groups.hpp"
 #include "edi_map.hpp"
 #include "edi_model.hpp"
 #include "edi_segments.hpp"
 #include "edi_xml.hpp"
 
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <set>
@@ -200,5 +202,30 @@ Address AddressOfLocation(const XmlNode *location);
 //! UN/ECE Rec 20 <-> X12 355, both ways (closed map); "" where there is no entry.
 std::string X12UnitFor(const std::string &rec20);
 std::string Rec20ForX12Unit(const std::string &x12);
+
+// ---- totals (ADR 0006; ADR 0010 decision 10: one checker for EDI and LLM rows) ---------------------------------
+
+//! An amount as the totals checker reads it: non-empty and a plain decimal (Decimal::Parse).
+bool ParseAmount(const std::string &text, Decimal &d);
+
+//! What CheckTotals compares, beyond the invoice's own columns: the tax when no total states it (the sum of the VAT
+//! breakdown rows, or of X12 TXI*VA), and taxes other than VAT that the totals include (X12 TXI*ST).
+struct TaxForCheck {
+	Decimal vat, other;
+	bool known = true;       // false: a tax amount is missing or not a number, so the tax relationships are not checked
+	std::string why_unknown; // for map.totals_unchecked
+};
+
+//! The VAT the totals include: the stated total tax, else the sum of the breakdown rows (each must have an amount).
+TaxForCheck StatedOrSummedTax(const Invoice &v);
+
+//! Where CheckTotals sends a finding: the message, the rule (map.totals, warning; map.totals_unchecked, info).
+using TotalsReport = std::function<void(const std::string &message, const char *rule, Severity severity)>;
+
+//! The stated totals against the lines and against each other. Three relationships, each checked on its own when its
+//! operands are known: (1) the lines = the line total; (2) line total - allowances + charges + VAT + other taxes = the
+//! total with tax; (3) total with tax - prepaid + rounding = the amount due. Stated values are never corrected. A check
+//! that cannot be made says why (info map.totals_unchecked), so no warning means checked and fine.
+void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &report);
 
 } // namespace edi

@@ -1,0 +1,1 @@
+{"candidates":[{"content":{"role":"model","parts":[{"text":"{\"number\": \"1\", \"seller\": [\"Muster GmbH\"], \"lines\": {\"id\": \"1\"}}"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":1234},"modelVersion":"gemini-3.8-flash"}
