@@ -1,0 +1,23 @@
+{
+  "comment": "HTTP 429 insufficient_quota: no credit left (a billing refusal, not a rate limit): not retried. llm_model := 'erpl-edi-replay-openai-quota'.",
+  "cites": "https://developers.openai.com/api/docs/guides/error-codes",
+  "match": {
+    "model": "erpl-edi-replay-openai-quota"
+  },
+  "responses": [
+    {
+      "status": 429,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "error": {
+          "message": "You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors.",
+          "type": "insufficient_quota",
+          "param": null,
+          "code": "insufficient_quota"
+        }
+      }
+    }
+  ]
+}

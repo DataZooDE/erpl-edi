@@ -409,6 +409,21 @@ class Upstream:
                     self.end_headers()
                     return
                 key = self.headers.get("x-goog-api-key", "")
+                if self.path == "/v1/responses":
+                    # the shape of an OpenAI answer, with the account headers a recording must not keep
+                    payload = ('{"id":"resp_1","object":"response","status":"completed","output":[{"type":"message",'
+                               '"content":[{"type":"output_text","text":"{}"}]}]}').encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("openai-organization", "org-erpl-test-77")
+                    self.send_header("openai-project", "proj_erpl_test_77")
+                    self.send_header("x-request-id", "req_erpl_test_77")
+                    self.send_header("openai-processing-ms", "1234")
+                    self.send_header("x-ratelimit-remaining-requests", "4999")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
                 if outer.status != 200:
                     payload = (b'{"error":{"code":429,"message":"Your project has exceeded its spending cap.",'
                                b'"status":"RESOURCE_EXHAUSTED"}}')
@@ -502,6 +517,36 @@ class TestRecord(unittest.TestCase):
             self.assertEqual((st, again), (200, got))
         finally:
             rep.stop()
+
+    def test_record_openai_responses(self):
+        """OpenAI: the key goes upstream as Authorization: Bearer only; account headers are not kept."""
+        rec = Server(self.root, "--record", "--upstream", "openai", "--upstream-url", self.url,
+                     env_extra={"LLM_RECORD_ALLOW": "1"})
+        try:
+            st, hdr, got = call(rec.port, "POST", "/v1/responses", openai_responses_body(), openai_headers(LIVE_KEY))
+            self.assertEqual(st, 200, got)
+            self.assertEqual(set(hdr) & {"openai-organization", "openai-project", "x-request-id"}, set())
+            path, uh, _ = self.upstream.seen[-1]
+            self.assertEqual(path, "/v1/responses")
+            self.assertEqual(uh["authorization"], "Bearer " + LIVE_KEY)
+            self.assertNotIn("x-goog-api-key", uh)
+            # A Gemini request to an OpenAI recorder is refused before anything is sent.
+            n = len(self.upstream.seen)
+            st, _, _ = call(rec.port, "POST", GEMINI_PATH, gemini_body(), gemini_headers(LIVE_KEY))
+            self.assertEqual(st, 400)
+            self.assertEqual(len(self.upstream.seen), n)
+        finally:
+            rec.stop()
+        d = os.path.join(self.root, "recordings", "openai")
+        files = os.listdir(d)
+        self.assertEqual(len(files), 1, files)
+        with open(os.path.join(d, files[0]), encoding="utf-8") as f:
+            r = json.load(f)
+        self.assertEqual(r["headers"], {"content-type": "application/json"})
+        self.assertEqual(r["request_meta"]["endpoint"], "responses")
+        raw = json.dumps(r)
+        for word in ("org-erpl-test-77", "proj_erpl_test_77", "req_erpl_test_77"):
+            self.assertNotIn(word, raw)
 
     def test_only_status_200_is_recorded(self):
         """A spending-cap 429 is passed back but never kept; it also removes an older recording of the same request."""

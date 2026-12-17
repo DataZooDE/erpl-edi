@@ -1,6 +1,7 @@
 // erpl_edi's side of the shared datazoo_ai secret (ADR 0010 decision 5): which secret an LLM call uses, and the
 // endpoint its SCOPE allows. The type itself is datazoo-ai-secret/include/datazoo_ai_secret.hpp, shared with the other
-// DataZooDE extensions. No implicit environment fallback: no secret is llm.config.
+// DataZooDE extensions. No implicit environment fallback: no secret is llm.config. Services with a request path:
+// gemini and openai.
 
 #include "edi_llm_secret.hpp"
 
@@ -12,10 +13,38 @@ namespace duckdb {
 
 namespace {
 
-const char *const SERVICE = "gemini"; // the only service with a request path today (OpenAI is step 4)
+//! The services with a request path, in this order in messages.
+struct Service {
+	const char *id;
+	edi::llm::Provider provider;
+};
+const Service SERVICES[] = {{"gemini", edi::llm::Provider::Gemini}, {"openai", edi::llm::Provider::OpenAi}};
 
 [[noreturn]] void Config(const string &caller, const string &message) {
 	throw InvalidInputException("%s: %s [llm.config]", caller, message);
+}
+
+string Names(const vector<datazoo_ai::ResolvedSecret> &secrets) {
+	string names;
+	for (auto &s : secrets) {
+		names += (names.empty() ? "" : ", ") + s.name;
+	}
+	return names;
+}
+
+//! Among several secrets of one service: the one whose SCOPE covers the official origin best; a tie is llm.config.
+datazoo_ai::ResolvedSecret BestOf(ClientContext &context, const Service &service,
+                                  vector<datazoo_ai::ResolvedSecret> &all, const string &caller) {
+	if (all.size() == 1) {
+		return std::move(all[0]);
+	}
+	auto found = datazoo_ai::Resolve(
+	    context, service.id, string(datazoo_ai::FindService(service.id)->default_origin) + "/", string());
+	if (!found.found) {
+		Config(caller, string("two or more datazoo_ai secrets for SERVICE '") + service.id + "' (" + Names(all) +
+		                   "): name one with llm_secret := '…'");
+	}
+	return found;
 }
 
 } // namespace
@@ -29,50 +58,62 @@ LlmSecret::~LlmSecret() {
 unique_ptr<LlmSecret> ResolveLlmSecret(ClientContext &context, const string &name, const string &caller,
                                        bool with_key) {
 	datazoo_ai::ResolvedSecret found;
+	const Service *service = nullptr;
 	if (!name.empty()) {
-		found = datazoo_ai::Resolve(context, SERVICE, string(), name);
-		if (!found.found) {
-			// a secret of another service: say which, and that only gemini is wired
-			for (auto *other : {"openai", "anthropic"}) {
-				for (auto &s : datazoo_ai::List(context, other)) {
+		for (auto &svc : SERVICES) {
+			for (auto &s : datazoo_ai::List(context, svc.id)) {
+				if (StringUtil::CIEquals(s.name, name)) {
+					found = datazoo_ai::Resolve(context, svc.id, string(), s.name);
+					service = &svc;
+				}
+			}
+		}
+		if (!service) {
+			// a datazoo_ai secret of a service without a request path (anthropic, cloudflare, ...): say which
+			for (auto &info : datazoo_ai::Services()) {
+				for (auto &s : datazoo_ai::List(context, info.id)) {
 					if (StringUtil::CIEquals(s.name, name)) {
-						Config(caller, "datazoo_ai secret " + s.name + ": SERVICE '" + other +
-						                   "' is not available yet; use a secret with SERVICE 'gemini'");
+						Config(caller, "the datazoo_ai secret " + s.name + " is for SERVICE '" + info.id +
+						                   "', which LLM extraction does not use; use a secret with SERVICE 'gemini' "
+						                   "or 'openai'");
 					}
 				}
 			}
-			auto all = datazoo_ai::List(context, SERVICE);
 			string names;
-			for (auto &s : all) {
-				names += (names.empty() ? "" : ", ") + s.name;
+			for (auto &svc : SERVICES) {
+				auto all = datazoo_ai::List(context, svc.id);
+				if (!all.empty()) {
+					names += (names.empty() ? "" : "; ") + string("the ") + svc.id + " secrets are " + Names(all);
+				}
 			}
-			Config(caller, found.message + (names.empty() ? string() : "; the gemini secrets are " + names));
+			Config(caller, "there is no datazoo_ai secret named " + name + (names.empty() ? string() : "; " + names));
+		}
+		if (!found.found) {
+			Config(caller, found.message);
 		}
 	} else {
-		auto all = datazoo_ai::List(context, SERVICE);
-		if (all.empty()) {
-			Config(caller, "llm := 'fallback' needs a datazoo_ai secret for SERVICE 'gemini', and there is none; "
-			               "CREATE TEMPORARY SECRET … (TYPE datazoo_ai, SERVICE 'gemini', API_KEY …) first");
+		// Without llm_secret the service must be unambiguous: secrets of both services is llm.config, never a guess of
+		// which provider may receive the files.
+		vector<datazoo_ai::ResolvedSecret> per[2];
+		for (size_t i = 0; i < 2; i++) {
+			per[i] = datazoo_ai::List(context, SERVICES[i].id);
 		}
-		if (all.size() == 1) {
-			found = std::move(all[0]);
-		} else {
-			found = datazoo_ai::Resolve(context, SERVICE, string(datazoo_ai::FindService(SERVICE)->default_origin) + "/",
-			                            string());
-			if (!found.found) {
-				string names;
-				for (auto &s : all) {
-					names += (names.empty() ? "" : ", ") + s.name;
-				}
-				Config(caller, "two or more datazoo_ai secrets for SERVICE 'gemini' (" + names +
-				                   "): name one with llm_secret := '…'");
-			}
+		if (per[0].empty() && per[1].empty()) {
+			Config(caller, "llm := 'fallback' needs a datazoo_ai secret for SERVICE 'gemini' or 'openai', and there is "
+			               "none; CREATE TEMPORARY SECRET … (TYPE datazoo_ai, SERVICE 'gemini', API_KEY …) first");
 		}
+		if (!per[0].empty() && !per[1].empty()) {
+			Config(caller, "datazoo_ai secrets for SERVICE 'gemini' (" + Names(per[0]) + ") and 'openai' (" +
+			                   Names(per[1]) + "): name the one to send the files to with llm_secret := '…'");
+		}
+		size_t i = per[0].empty() ? 1 : 0;
+		service = &SERVICES[i];
+		found = BestOf(context, *service, per[i], caller);
 	}
 	auto r = make_uniq<LlmSecret>();
 	r->name = found.name;
-	r->provider_name = SERVICE;
-	r->provider = edi::llm::Provider::Gemini;
+	r->provider_name = service->id;
+	r->provider = service->provider;
 	if (found.scope.size() != 1) {
 		Config(caller, "datazoo_ai secret " + r->name + " has " + std::to_string(found.scope.size()) +
 		                   " SCOPE entries; for an LLM call it names one endpoint");

@@ -67,16 +67,24 @@ Real responses, written only by record mode (`make llm-record` with a live key):
 }
 ```
 
-`body_b64` replaces `body_text` when the body is not UTF-8. Only `content-type`, `retry-after` and
-`x-request-id` are kept (and replayed). The recorder replaces every occurrence of the key in the body
+`body_b64` replaces `body_text` when the body is not UTF-8. Only the response headers `content-type` and
+`retry-after` are kept (and replayed); everything else is dropped, in particular request ids (`x-request-id`),
+OpenAI's `openai-organization` and `openai-project`, rate-limit counters and cookies: nothing in a recording names
+the account. The body is kept as the provider sent it (for OpenAI: the response id, model, output and `usage`; the
+request carries `store: false`). The recorder replaces every occurrence of the key in the body
 and headers by `***`; the request itself is never stored, only its part hashes. Refresh a recording
 when the prompt, schema or model changes: the miss diagnostic says which part did.
 
 Record mode:
 
 ```
-LLM_RECORD_ALLOW=1 python3 -I scripts/llm_replay.py --dir test/data/llm --record --upstream gemini
+LLM_RECORD_ALLOW=1 python3 -I scripts/llm_replay.py --dir test/data/llm --record --upstream gemini|openai
 ```
+
+Normally through `make llm-record PROVIDER=gemini|openai LLM_INPUT=pdf|images` (scripts/llm_record.py): the key
+from `GEMINI_API_KEY` resp. `OPENAI_API_KEY`, one `read_invoice` per file with the release's default model, the token
+usage of each new recording printed, any non-200 answer deleted and the run failed. Before committing, check the
+new files for the key and for credential patterns (`sk-`, `AIza`).
 
 Only a `200` answer is stored: any other status (a spending-cap `429`, a `5xx`, a redirect) is passed back to the
 caller, logged on stderr as `REFUSED recording …` and never written (an older file under the same key is deleted);
@@ -123,6 +131,18 @@ overlap:
 | `erpl-edi-replay-stall` | `stall.json`: the answer after 60 s | `scripts/test_interrupt.py` |
 | `erpl-edi-replay-429-wait60` | `rate_limit_retry_after_60.json`: 429 `RESOURCE_EXHAUSTED`, `Retry-After: 60`, every time | `scripts/test_interrupt.py` |
 | `erpl-edi-replay-429-wait1` | `rate_limit_retry_after_1.json`: the same with `Retry-After: 1` | `scripts/test_interrupt.py` |
+
+### The committed fault files (`faults/openai/`)
+
+Selected by `llm_model` on the OpenAI route (`POST /v1/responses`), for any document; used by
+`scripts/test_llm.py` stories 12-15:
+
+| `llm_model` | File | Copies |
+|---|---|---|
+| `erpl-edi-replay-openai-401` | `auth_invalid_key.json`: 401 `invalid_api_key` | guides/error-codes |
+| `erpl-edi-replay-openai-quota` | `insufficient_quota.json`: 429 `insufficient_quota` (billing, never retried) | guides/error-codes |
+| `erpl-edi-replay-openai-refusal` | `refusal.json`: 200 with a `refusal` content item | guides/structured-outputs |
+| `erpl-edi-replay-openai-incomplete` | `incomplete.json`: 200, status `incomplete`, reason `max_output_tokens` | guides/structured-outputs |
 
 `--tls-cert CERT --tls-key KEY` serves replay over HTTPS (the offline TLS test, `scripts/test_llm_tls.py`, which
 makes a throw-away CA at test time).

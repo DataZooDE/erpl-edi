@@ -1,7 +1,7 @@
 #pragma once
 
-// LLM extraction, the core part (ADR 0010 decision 3): endpoint validation, the output schema v1, the prompt
-// invoice-v1, the Gemini request body and the response -> edi::Invoice parser. No DuckDB headers, no sockets: the
+// LLM extraction, the core part (ADR 0010 decision 3): endpoint validation, the output schema v1 in each provider's
+// dialect, the prompt invoice-v1, the Gemini and OpenAI request bodies and the response -> edi::Invoice parser. No DuckDB headers, no sockets: the
 // DuckDB layer (register_llm.cpp) owns secrets, HTTP and settings and hands bytes in and out.
 //
 // The response is hostile input (partly written by whoever wrote the PDF): it is bounded before parsing
@@ -77,6 +77,13 @@ extern const char *const kSchemaVersion;
 //! stable (no whitespace).
 std::string GeminiResponseSchema();
 
+//! The same schema (the same field table, the same tree, the same descriptions) in OpenAI's strict json_schema dialect
+//! (Structured Outputs, https://developers.openai.com/api/docs/guides/structured-outputs): every object has
+//! "additionalProperties":false and lists all its properties in "required"; a scalar leaf is
+//! {"type":["string","null"]} (null or "" for not printed: both read as absent); a list is a non-null array. No
+//! keyword outside type/properties/required/additionalProperties/items/description. Byte-stable, no whitespace.
+std::string OpenAiResponseSchema();
+
 // ---- prompt (decision 13) ------------------------------------------------------------------------------------------
 
 //! "invoice-v1".
@@ -86,16 +93,22 @@ const std::string &PromptV1();
 //! Lower-case hex SHA-256 of PromptV1().
 std::string PromptV1Sha256();
 
-// ---- request (Gemini, native PDF) ----------------------------------------------------------------------------------
+// ---- requests ------------------------------------------------------------------------------------------------------
 
 //! Standard base64 with '=' padding, no line breaks.
 std::string Base64Encode(ByteView bytes);
 
-//! The Gemini model a release pins (decision 5: MODEL is optional).
+//! The model a release pins per provider (llm_model overrides it).
 extern const char *const kDefaultGeminiModel;
+extern const char *const kDefaultOpenAiModel;
+//! kDefaultGeminiModel or kDefaultOpenAiModel.
+const char *DefaultModel(Provider provider);
 
-//! The path of the generateContent call: "/v1beta/models/<model>:generateContent". The model must match
-//! [A-Za-z0-9._-]{1,64}, else EdiError{Llm, "llm.config"}.
+//! A model id must match [A-Za-z0-9._-]{1,64} and not be "." or "..", else EdiError{Llm, "llm.config"} (the message
+//! never quotes it). Every provider: Gemini puts it into the URL path, OpenAI into the body.
+void CheckModelId(const std::string &model);
+
+//! The path of the generateContent call: "/v1beta/models/<model>:generateContent" (CheckModelId first).
 std::string GeminiPath(const std::string &model);
 
 //! The JSON body of generateContent: the prompt as systemInstruction, the PDF as inline_data in the user turn,
@@ -110,6 +123,26 @@ std::string GeminiRequestBody(ByteView pdf, const std::string &prompt, const std
 //! is EdiError{Llm, "internal"} (a caller's bug).
 std::string GeminiImagesRequestBody(const std::vector<std::string> &pngs, const std::vector<std::string> &page_texts,
                                     const std::string &prompt, const std::string &schema);
+
+//! The path of OpenAI's Responses API: "/v1/responses".
+const char *OpenAiPath();
+
+//! The JSON body of POST /v1/responses (https://developers.openai.com/api/reference/resources/responses/methods/create)
+//! for the whole PDF: {"model", "instructions": prompt, "input": [one user message: an input_file part (filename
+//! "document.pdf", never the user's file name; file_data a data:application/pdf;base64 URL), then the instruction as
+//! input_text], "text": {"format": {"type":"json_schema","name":"invoice","strict":true,"schema"}}, "store":false}.
+//! No temperature: GPT-6 models refuse it unless reasoning effort is "none", and the default model reasons; no tools.
+//! Fixed key order, no whitespace; CheckModelId(model) first.
+std::string OpenAiRequestBody(const std::string &model, ByteView pdf, const std::string &prompt,
+                              const std::string &schema);
+
+//! The same for llm_input := 'images': one input_image part per page (image_url a data:image/png;base64 URL, detail
+//! "high"), in page order; then, when any page has text, the text layer as marked data in one input_text part (the
+//! same sentence and JSON array of page strings as GeminiImagesRequestBody); then the instruction. No pages is
+//! EdiError{Llm, "internal"}.
+std::string OpenAiImagesRequestBody(const std::string &model, const std::vector<std::string> &pngs,
+                                    const std::vector<std::string> &page_texts, const std::string &prompt,
+                                    const std::string &schema);
 
 // ---- JSON ----------------------------------------------------------------------------------------------------------
 
@@ -163,6 +196,30 @@ Extraction ParseInvoiceJson(ByteView text, ParseContext &ctx);
 //! a body that is not the generateContent shape, has no candidate text, or whose text is not schema JSON is
 //! llm.schema. Parts marked "thought" are skipped; the text parts of the first candidate are joined.
 Extraction ParseGeminiResponse(ByteView body, ParseContext &ctx);
+
+//! A whole Responses API body (https://developers.openai.com/api/docs/guides/structured-outputs, "handle incomplete or
+//! refused responses") -> an Extraction, with the caps and rules of ParseGeminiResponse. status "incomplete":
+//! incomplete_details.reason "content_filter" is llm.refused, any other reason (max_output_tokens, ...) llm.truncated;
+//! status "failed" is llm.http; another status that is not "completed" is llm.schema. A content item of type
+//! "refusal" in an output message is llm.refused (its text is never quoted). The output_text parts of the "message"
+//! items are joined (reasoning items are skipped); none is llm.schema.
+Extraction ParseOpenAiResponse(ByteView body, ParseContext &ctx);
+
+//! ParseGeminiResponse or ParseOpenAiResponse.
+Extraction ParseResponse(Provider provider, ByteView body, ParseContext &ctx);
+
+//! What an error body (non-2xx) may tell, by fixed words only. Gemini: `code` is a google.rpc status word
+//! (error.status), `key_invalid` from a detail with reason API_KEY_INVALID. OpenAI: `code` is error.code (else
+//! error.type) when it is a known word (invalid_api_key, insufficient_quota, rate_limit_exceeded, ...), `key_invalid`
+//! for invalid_api_key, `quota` for a billing refusal that a retry cannot cure (type or code insufficient_quota,
+//! credit_balance_exhausted, project_spend_limit_exceeded, organization_spend_limit_exceeded). Never throws; an
+//! unknown or unparsable body gives an empty `code`.
+struct ProviderError {
+	std::string code;
+	bool key_invalid = false;
+	bool quota = false;
+};
+ProviderError ParseErrorBody(Provider provider, ByteView body);
 
 //! The totals checker of edi_map_common on an LLM invoice: findings as Diagnostics (kind Mapping), location "totals"
 //! for the three document relationships, then the per-row VAT relation of CheckVatRows (LLM path only), location

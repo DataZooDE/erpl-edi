@@ -4,16 +4,20 @@
 # ///
 """Record real provider responses for CI replay (ADR 0010, "CI replay"; `make llm-record`).
 
-    GEMINI_API_KEY=… uv run --script scripts/llm_record.py <extension> [file.pdf …]
+    GEMINI_API_KEY=… uv run --script scripts/llm_record.py <extension> [--provider gemini] [--input pdf] [file.pdf …]
+    OPENAI_API_KEY=… uv run --script scripts/llm_record.py <extension> --provider openai [--input images] [file.pdf …]
 
 Starts scripts/llm_replay.py in record mode (it forwards to the provider's fixed https origin and writes
-test/data/llm/recordings/gemini/<key>.json) and reads each file once with read_invoice(…, llm := 'fallback')
-through it. Only files under test/data/committed or test/data/external are accepted: nothing else may be sent
+test/data/llm/recordings/<provider>/<key>.json) and reads each file once with read_invoice(…, llm := 'fallback',
+llm_input := <input>) through it, with the release's default model of the provider. One request per file: there is
+no loop and no retry here (a non-200 answer is never kept; see below). Only files under test/data/committed or test/data/external are accepted: nothing else may be sent
 to a provider from here. The key is read from the environment inside this process, handed to DuckDB in the
 CREATE SECRET statement and to nobody else; it is never printed (every line printed is scrubbed of it).
 """
+import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -22,8 +26,7 @@ import duckdb
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 ALLOWED = [os.path.join(ROOT, "test", "data", "committed"), os.path.join(ROOT, "test", "data", "external")]
 DEFAULT_INPUT = os.path.join(ROOT, "test/data/committed/llm/invoice_EN16931-stripped.pdf")
-PROVIDER = "gemini"
-KEY_ENV = "GEMINI_API_KEY"
+KEY_ENVS = {"gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY"}
 
 
 def allowed(path):
@@ -32,9 +35,14 @@ def allowed(path):
 
 
 def main():
-    if len(sys.argv) < 2:
-        raise SystemExit("usage: llm_record.py <extension> [file.pdf …]")
-    ext, inputs = sys.argv[1], [os.path.abspath(p) for p in sys.argv[2:]] or [DEFAULT_INPUT]
+    ap = argparse.ArgumentParser(description="record real provider answers for CI replay")
+    ap.add_argument("extension")
+    ap.add_argument("--provider", choices=sorted(KEY_ENVS), default="gemini")
+    ap.add_argument("--input", choices=["pdf", "images"], default="pdf", help="llm_input of the read")
+    ap.add_argument("files", nargs="*")
+    args = ap.parse_args()
+    PROVIDER, KEY_ENV = args.provider, KEY_ENVS[args.provider]
+    ext, inputs = args.extension, [os.path.abspath(p) for p in args.files] or [DEFAULT_INPUT]
     bad = [p for p in inputs if not allowed(p)]
     if bad:
         raise SystemExit(f"FAIL llm-record sends only files under test/data/committed or test/data/external; refused: {bad}")
@@ -69,8 +77,9 @@ def main():
             row = con.execute(
                 "SELECT status, error.rule, error.message, number, issue_date::VARCHAR, seller.name, buyer.name, "
                 "currency, totals.payable::VARCHAR, totals.tax::VARCHAR, len(lines), "
-                "list_transform(warnings, lambda w: w.rule) "
-                "FROM read_invoice(?, llm := 'fallback', ignore_errors := true)", [path]).fetchone()
+                "list_transform(warnings, lambda w: w.rule), extraction.provider, extraction.model "
+                "FROM read_invoice(?, llm := 'fallback', llm_input := ?, ignore_errors := true)",
+                [path, args.input]).fetchone()
             failed += row[0] != "extracted"
             say(f"{os.path.relpath(path, ROOT)}: {row}")
         con.close()
@@ -81,6 +90,16 @@ def main():
             say(line)
     # Only status 200 may be kept (the recorder refuses the rest; this is the second line of defence): a recording
     # with any other status is deleted, and the run fails loudly, so a spending-cap 429 is never committed.
+    # What the recorded answers say about their cost (token counts as the provider reports them).
+    for name in re.findall(rf"recorded {PROVIDER}/([0-9a-f]{{64}}\.json)", err):
+        try:
+            with open(os.path.join(ROOT, "test", "data", "llm", "recordings", PROVIDER, name), encoding="utf-8") as f:
+                body = json.loads(json.load(f).get("body_text") or "{}")
+        except (OSError, ValueError, AttributeError):
+            continue
+        usage = body.get("usage") or body.get("usageMetadata") or {}
+        say(f"usage {PROVIDER}/{name[:12]}…: model {body.get('model') or body.get('modelVersion')}, "
+            f"{json.dumps(usage, sort_keys=True)}")
     refused = [line for line in err.splitlines() if "REFUSED recording" in line]
     rec_dir = os.path.join(ROOT, "test", "data", "llm", "recordings", PROVIDER)
     for name in sorted(os.listdir(rec_dir)) if os.path.isdir(rec_dir) else []:

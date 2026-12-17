@@ -50,7 +50,9 @@ import urllib.request
 MISS_STATUS = 599              # not retried by the extension: a miss fails the test, never hides
 MAX_REQUEST = 64 << 20
 MAX_UPSTREAM_RESPONSE = 16 << 20
-ALLOWED_HEADERS = ("content-type", "retry-after", "x-request-id")
+# Response headers a recording keeps (and replays). Everything else is dropped: request ids, OpenAI's
+# openai-organization / openai-project, rate-limit counters, cookies, anything that could identify the account.
+ALLOWED_HEADERS = ("content-type", "retry-after")
 DOCUMENT_KINDS = {"inline_data", "file_data", "file", "image_url", "input_file", "input_image"}
 FAULT_MATCH_KEYS = {"key", "document_sha256", "model", "endpoint"}
 HEX64 = re.compile(r"^[0-9a-f]{64}$")

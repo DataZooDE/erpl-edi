@@ -2,8 +2,10 @@
 // httplib + OpenSSL, deadlines, retries and interrupts, and the extraction column. The secret is in
 // register_llm_secret.cpp, the hook in register_read.cpp (ParseFile), request and response in the core (edi_llm).
 //
-// The key goes into the x-goog-api-key header and nowhere else. Every error is a fixed text per HTTP status, transport
-// error or provider error code; a response body is never quoted, and any message is scrubbed of the key once more.
+// The key goes into the provider's auth header (Gemini x-goog-api-key, OpenAI Authorization: Bearer) and nowhere
+// else. One transport for both providers; only the request body, path, auth header and response envelope differ.
+// Every error is a fixed text per HTTP status, transport error or provider error code; a response body is never
+// quoted, and any message is scrubbed of the key once more.
 
 // httplib with OpenSSL first, as in posthog-telemetry/src/telemetry.cpp (the same macros: one definition of its
 // inline functions across both translation units).
@@ -79,12 +81,13 @@ void LlmParseOption(const string &caller, const string &key, const Value &value,
 	} else if (key == "llm_secret") {
 		o.secret = value.ToString();
 		if (o.secret.empty()) {
-			Config(caller, "llm_secret names a datazoo_ai secret; leave it out to use the only one for SERVICE 'gemini'");
+			Config(caller, "llm_secret names a datazoo_ai secret; leave it out to use the only one for SERVICE 'gemini' or "
+			               "'openai'");
 		}
 	} else if (key == "llm_model") {
 		o.model = value.ToString();
 		try {
-			edi::llm::GeminiPath(o.model); // the model id shape, never quoted back
+			edi::llm::CheckModelId(o.model); // the model id shape, never quoted back
 		} catch (edi::EdiError &e) {
 			Config(caller, "llm_model: must be 1 to 64 letters, digits, '.', '_' or '-'");
 		}
@@ -128,15 +131,10 @@ void LlmBindCheck(ClientContext &context, const string &caller, const string &fo
 		Config(caller, "format := '" + format +
 		                   "' asserts an embedded e-invoice, llm := 'fallback' reads PDFs without one: use one of them");
 	}
-	unique_ptr<LlmSecret> secret;
 	try {
-		secret = ResolveLlmSecret(context, o.secret, caller, false);
+		ResolveLlmSecret(context, o.secret, caller, false);
 	} catch (InvalidInputException &e) { // a bind error, never a row (decision 1)
 		throw BinderException(ErrorData(e).RawMessage());
-	}
-	if (secret->provider != edi::llm::Provider::Gemini) {
-		Config(caller, "datazoo_ai secret " + secret->name + ": SERVICE '" + secret->provider_name +
-		                   "' is not available yet; use SERVICE 'gemini'");
 	}
 }
 
@@ -304,7 +302,8 @@ Reply Post(ClientContext &context, const LlmSession &s, const string &path, cons
 	http::Request req;
 	req.method = "POST";
 	req.path = e.base_path + path;
-	req.headers = {{"x-goog-api-key", s.secret->api_key},
+	bool openai = s.secret->provider == edi::llm::Provider::OpenAi;
+	req.headers = {{openai ? "Authorization" : "x-goog-api-key", (openai ? "Bearer " : "") + s.secret->api_key},
 	               {"Content-Type", "application/json"},
 	               {"Accept", "application/json"},
 	               {"Accept-Encoding", "identity"},
@@ -372,45 +371,25 @@ bool Retryable(int status) {
 	return status == 429 || status == 500 || status == 502 || status == 503 || status == 504;
 }
 
-//! Google's canonical error codes (google.rpc.Code): the one part of an error body that may be named.
-const char *const kGoogleCodes[] = {"INVALID_ARGUMENT", "FAILED_PRECONDITION", "OUT_OF_RANGE", "UNAUTHENTICATED",
-                                    "PERMISSION_DENIED", "NOT_FOUND",          "RESOURCE_EXHAUSTED", "INTERNAL",
-                                    "UNAVAILABLE",      "DEADLINE_EXCEEDED",   "UNIMPLEMENTED",      nullptr};
+//! The words an error body may name (fixed lists in the core, edi::llm::ParseErrorBody), as "HTTP 429 code".
+string StatusText(const Reply &r, const edi::llm::ProviderError &e) {
+	return "HTTP " + std::to_string(r.status) + (e.code.empty() ? "" : " " + e.code);
+}
 
-//! The google.rpc status word and whether a detail says the key is invalid, from an error body. Never throws.
-string GoogleCode(const string &body, bool &key_invalid) {
-	key_invalid = false;
-	try {
-		edi::ParseContext ctx;
-		auto json = edi::llm::ParseJson(edi::ByteView(body), ctx);
-		auto *err = json.Get("error");
-		if (!err) {
-			return string();
-		}
-		if (auto *details = err->Get("details")) {
-			for (auto &d : details->items) {
-				auto *reason = d.Get("reason");
-				key_invalid |= reason && reason->type == edi::llm::JsonValue::String && reason->text == "API_KEY_INVALID";
-			}
-		}
-		auto *status = err->Get("status");
-		if (status && status->type == edi::llm::JsonValue::String) {
-			for (auto c = kGoogleCodes; *c; c++) {
-				if (status->text == *c) {
-					return *c;
-				}
-			}
-		}
-	} catch (std::exception &) {
-	}
-	return string();
+//! A refusal for want of credit or a spending limit (OpenAI's insufficient_quota family): no retry can cure it.
+[[noreturn]] void FailQuota(const LlmSession &s, const Reply &r, const edi::llm::ProviderError &e) {
+	Fail(s, "llm.rate_limit", "the provider refuses for lack of quota (" + StatusText(r, e) +
+	                              "): the account has no credit left or reached a spending limit; not retried. Add "
+	                              "credit or raise the limit for the key of the datazoo_ai secret " + s.secret->name);
 }
 
 [[noreturn]] void FailStatus(const LlmSession &s, const Reply &r) {
-	auto code = std::to_string(r.status);
-	bool key_invalid = false;
-	auto word = GoogleCode(r.body, key_invalid);
-	auto status = "HTTP " + code + (word.empty() ? "" : " " + word);
+	auto e = edi::llm::ParseErrorBody(s.secret->provider, edi::ByteView(r.body));
+	bool key_invalid = e.key_invalid;
+	if (e.quota) {
+		FailQuota(s, r, e);
+	}
+	auto status = StatusText(r, e);
 	if (r.status >= 300 && r.status < 400) {
 		Fail(s, "llm.http", "the provider answered with a redirect (" + status + "); redirects are never followed");
 	}
@@ -449,13 +428,10 @@ bool ParseRetryAfter(const string &text, double &seconds) {
 shared_ptr<const LlmSession> LlmResolve(ClientContext &context, const string &caller, const LlmOptions &o) {
 	auto s = make_shared_ptr<LlmSession>();
 	s->secret = ResolveLlmSecret(context, o.secret, caller, true);
-	if (s->secret->provider != edi::llm::Provider::Gemini) {
-		throw InvalidInputException("%s: datazoo_ai secret %s: SERVICE '%s' is not available yet; use SERVICE "
-		                            "'gemini' [llm.config]",
-		                            caller, s->secret->name, s->secret->provider_name);
-	}
-	s->model = o.model.empty() ? string(edi::llm::kDefaultGeminiModel) : o.model;
-	s->schema = edi::llm::GeminiResponseSchema();
+	auto provider = s->secret->provider;
+	s->model = o.model.empty() ? string(edi::llm::DefaultModel(provider)) : o.model;
+	s->schema = provider == edi::llm::Provider::OpenAi ? edi::llm::OpenAiResponseSchema()
+	                                                   : edi::llm::GeminiResponseSchema();
 	try { // no helper directory: the text layer is llm.no_text, page images llm.render (the helper says so)
 		s->helper_dir = HelperDir(context, caller);
 	} catch (Exception &) {
@@ -474,7 +450,7 @@ shared_ptr<const LlmSession> LlmResolve(ClientContext &context, const string &ca
 
 namespace {
 
-//! Sends one generateContent request with retries until `deadline` and parses the answer.
+//! Sends one request (generateContent or responses) with retries until `deadline` and parses the answer.
 edi::llm::Extraction Send(ClientContext &context, const LlmSession &s, const string &path, const string &body,
                           Clock::time_point deadline) {
 	for (int attempt = 0;; attempt++) {
@@ -513,13 +489,19 @@ edi::llm::Extraction Send(ClientContext &context, const LlmSession &s, const str
 			edi::ParseContext ctx;
 			ctx.SetCancelCheck([&context] { return context.IsInterrupted(); });
 			try {
-				return edi::llm::ParseGeminiResponse(edi::ByteView(r.body), ctx);
+				return edi::llm::ParseResponse(s.secret->provider, edi::ByteView(r.body), ctx);
 			} catch (edi::EdiError &e) {
 				if (e.diag.rule == "limit.cancelled") {
 					throw InterruptException();
 				}
 				e.diag.message = Scrub(e.diag.message, s.secret->api_key);
 				throw;
+			}
+		}
+		if (r.status == 429) {
+			auto e = edi::llm::ParseErrorBody(s.secret->provider, edi::ByteView(r.body));
+			if (e.quota) {
+				FailQuota(s, r, e);
 			}
 		}
 		if (Retryable(r.status)) {
@@ -729,8 +711,9 @@ LlmResult LlmRead(ClientContext &context, const LlmSession &s, const LlmOptions 
 	LlmResult result;
 	vector<string> texts;
 	string path, body;
+	bool openai = s.secret->provider == edi::llm::Provider::OpenAi;
 	try {
-		path = edi::llm::GeminiPath(s.model);
+		path = openai ? string(edi::llm::OpenAiPath()) : edi::llm::GeminiPath(s.model);
 	} catch (edi::EdiError &e) {
 		Fail(s, e.diag.rule.c_str(), e.diag.message);
 	}
@@ -753,7 +736,8 @@ LlmResult LlmRead(ClientContext &context, const LlmSession &s, const LlmOptions 
 		}
 		texts = TextLayer(context, s, o, pdf, deadline, false, result.notes);
 		try {
-			body = edi::llm::GeminiImagesRequestBody(pages.items, texts, edi::llm::PromptV1(), s.schema);
+			body = openai ? edi::llm::OpenAiImagesRequestBody(s.model, pages.items, texts, edi::llm::PromptV1(), s.schema)
+			              : edi::llm::GeminiImagesRequestBody(pages.items, texts, edi::llm::PromptV1(), s.schema);
 		} catch (edi::EdiError &e) {
 			Fail(s, e.diag.rule.c_str(), e.diag.message);
 		}
@@ -761,7 +745,8 @@ LlmResult LlmRead(ClientContext &context, const LlmSession &s, const LlmOptions 
 		// bounds before sending (decision 6): the text layer first; the same page texts serve the confidence
 		texts = TextLayer(context, s, o, pdf, deadline, true, result.notes);
 		try {
-			body = edi::llm::GeminiRequestBody(edi::ByteView(pdf), edi::llm::PromptV1(), s.schema);
+			body = openai ? edi::llm::OpenAiRequestBody(s.model, edi::ByteView(pdf), edi::llm::PromptV1(), s.schema)
+			              : edi::llm::GeminiRequestBody(edi::ByteView(pdf), edi::llm::PromptV1(), s.schema);
 		} catch (edi::EdiError &e) {
 			Fail(s, e.diag.rule.c_str(), e.diag.message);
 		}

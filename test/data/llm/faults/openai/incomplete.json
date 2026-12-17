@@ -1,0 +1,51 @@
+{
+  "comment": "HTTP 200, status incomplete with incomplete_details.reason max_output_tokens; the JSON is cut off. llm_model := 'erpl-edi-replay-openai-incomplete'.",
+  "cites": "https://developers.openai.com/api/docs/guides/structured-outputs",
+  "match": {
+    "model": "erpl-edi-replay-openai-incomplete"
+  },
+  "responses": [
+    {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "id": "resp_fault_incomplete",
+        "object": "response",
+        "created_at": 1765900000,
+        "status": "incomplete",
+        "error": null,
+        "incomplete_details": {
+          "reason": "max_output_tokens"
+        },
+        "model": "gpt-6.1-terra",
+        "output": [
+          {
+            "type": "reasoning",
+            "id": "rs_fault",
+            "summary": []
+          },
+          {
+            "type": "message",
+            "id": "msg_fault",
+            "status": "incomplete",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "{\"document_kind\":\"invoice\",\"type_code\":\"380\",\"number\":\"F20260023\",\"issue_date\":\"2026-01-31\",\"lines\":[{\"id\":\"1\",\"item\":{\"name\":\"",
+                "annotations": []
+              }
+            ]
+          }
+        ],
+        "usage": {
+          "input_tokens": 1200,
+          "output_tokens": 64,
+          "total_tokens": 1264
+        }
+      }
+    }
+  ]
+}

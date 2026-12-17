@@ -10,7 +10,7 @@ require erpl_edi
 statement error
 SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback');
 ----
-read_invoice: llm := 'fallback' needs a datazoo_ai secret for SERVICE 'gemini', and there is none
+read_invoice: llm := 'fallback' needs a datazoo_ai secret for SERVICE 'gemini' or 'openai', and there is none
 
 statement error
 SELECT * FROM read_document('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback');
@@ -172,19 +172,51 @@ SELECT status, extraction IS NULL FROM read_document('test/data/committed/akreti
 ----
 ok	true
 
-# --- several secrets: the scope decides, a tie needs llm_secret; only SERVICE 'gemini' has a request path yet --------
+# --- several secrets: the service and the scope decide, a tie needs llm_secret; SERVICE 'gemini' and 'openai' ------
 statement error
 SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_secret := 'llm_cf');
 ----
-the datazoo_ai secret llm_cf is for SERVICE 'cloudflare', not 'gemini'
+the datazoo_ai secret llm_cf is for SERVICE 'cloudflare', which LLM extraction does not use; use a secret with SERVICE 'gemini' or 'openai' [llm.config]
 
 statement ok
 CREATE TEMPORARY SECRET llm_b (TYPE datazoo_ai, SERVICE 'openai', API_KEY 'llm-bind-key-Yw52');
 
+# secrets of both services and no llm_secret: which provider receives the files is never guessed
 statement error
-SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_secret := 'llm_b');
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback');
 ----
-datazoo_ai secret llm_b: SERVICE 'openai' is not available yet; use a secret with SERVICE 'gemini' [llm.config]
+read_invoice: datazoo_ai secrets for SERVICE 'gemini' (llm_a) and 'openai' (llm_b): name the one to send the files to with llm_secret := '…' [llm.config]
+
+statement error
+SELECT * FROM read_document('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback');
+----
+read_document: datazoo_ai secrets for SERVICE 'gemini' (llm_a) and 'openai' (llm_b)
+
+# naming the openai secret binds (the file carries XML: nothing is sent); an unknown name lists both services
+query TT
+SELECT status, extraction IS NULL FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf', llm := 'fallback', llm_secret := 'LLM_B');
+----
+ok	true
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_secret := 'no_such');
+----
+there is no datazoo_ai secret named no_such; the gemini secrets are llm_a; the openai secrets are llm_b [llm.config]
+
+# an OpenAI secret may only be scoped to its own origin or loopback
+statement ok
+CREATE TEMPORARY SECRET llm_b_elsewhere (TYPE datazoo_ai, SERVICE 'openai', API_KEY 'llm-bind-key-Ob55', SCOPE 'https://generativelanguage.googleapis.com');
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_secret := 'llm_b_elsewhere');
+----
+datazoo_ai secret llm_b_elsewhere: its SCOPE is no endpoint an LLM call may use
+
+statement ok
+DROP TEMPORARY SECRET llm_b_elsewhere;
+
+statement ok
+DROP TEMPORARY SECRET llm_b;
 
 # a loopback-scoped gemini secret next to the default-origin one: the default origin's secret serves (nothing is sent:
 # the file carries XML)

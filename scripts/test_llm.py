@@ -136,13 +136,126 @@ def warnings_of(row, rule):
     return [w for w in (row["warnings"] or []) if w["rule"] == rule]
 
 
-def connect(port, secret=True):
+def connect(port, secret=True, services=("gemini",)):
     con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
     con.execute(f"LOAD '{EXT}'")
     if secret:
-        con.execute(f"CREATE TEMPORARY SECRET llm_test (TYPE datazoo_ai, SERVICE 'gemini', API_KEY '{DUMMY_KEY}', "
-                    f"SCOPE 'http://127.0.0.1:{port}')")
+        for service in services:
+            name = "llm_test" if service == "gemini" else f"llm_{service}"
+            con.execute(f"CREATE TEMPORARY SECRET {name} (TYPE datazoo_ai, SERVICE '{service}', API_KEY '{DUMMY_KEY}', "
+                        f"SCOPE 'http://127.0.0.1:{port}')")
     return con
+
+
+# Values printed on the stripped invoice's page, read by hand (test/data/committed/llm/README.md): number, issue date,
+# seller, buyer, currency, amount due and VAT total (DECIMAL(19,4)), number of lines.
+PRINTED = ("F20260023", "2026-01-31", "LE FOURNISSEUR", "LE CLIENT", "EUR", "104.9000", "4.9000", 3)
+PRINTED_SQL = ("number, issue_date::VARCHAR, seller.name, buyer.name, currency, totals.payable::VARCHAR, "
+               "totals.tax::VARCHAR, len(lines)")
+FIELDS = ("number", "issue_date", "seller.name", "buyer.name", "currency", "totals.payable", "totals.tax", "lines")
+
+
+def compare_printed(label, got):
+    """One check per value, so a wrong value of the live model is named, never hidden by changing the expectation."""
+    for field, want, have in zip(FIELDS, PRINTED, got):
+        check(f"{label}: {field} as printed ({want!r})", have == want, have)
+
+
+def openai_stories(port, seen_text):
+    """ADR 0010 step 4: the same stories with SERVICE 'openai' (Responses API, gpt-6.1-terra), answered from
+    test/data/llm/recordings/openai (live answers, `make llm-record PROVIDER=openai`) and faults/openai."""
+    reset(port)
+    con = connect(port, services=("openai",))
+    # Story 10: the clerk's PDF without XML, read by OpenAI from the whole file.
+    try:
+        rows = con.execute(f"SELECT format, container, status, extraction.provider, extraction.model, {PRINTED_SQL}, "
+                           "error FROM read_invoice(?, llm := 'fallback', ignore_errors := true)", [STRIPPED]).fetchall()
+        seen_text.append(repr(rows))
+        check("story 10 (openai, pdf): one row", len(rows) == 1, rows)
+        r = rows[0]
+        check("story 10 (openai, pdf): format none, container pdf, status extracted",
+              r[0:3] == ("none", "pdf", "extracted"), (r[0:3], r[-1]))
+        check("story 10 (openai, pdf): provider openai, model gpt-6.1-terra", r[3:5] == ("openai", "gpt-6.1-terra"),
+              r[3:5])
+        compare_printed("story 10 (openai, pdf)", r[5:13])
+        log = request_log(port)
+        check("story 10 (openai, pdf): one request to /v1/responses with the whole PDF",
+              len(log) == 1 and log[0]["provider"] == "openai" and log[0]["path"] == "/v1/responses" and
+              log[0]["parts"].get("input[0].content[0].input_file") == sha256_file(STRIPPED),
+              [(e.get("provider"), e.get("path"), e.get("outcome")) for e in log])
+    except Exception as e:
+        seen_text.append(str(e))
+        check("story 10 (openai, pdf): extracted row", False, f"{type(e).__name__}: {e}")
+
+    # Story 11: llm_input := 'images': page images plus the text layer, never the PDF.
+    reset(port)
+    try:
+        rows = con.execute(f"SELECT status, extraction.provider, extraction.model, {PRINTED_SQL}, error "
+                           "FROM read_invoice(?, llm := 'fallback', llm_input := 'images', ignore_errors := true)",
+                           [STRIPPED]).fetchall()
+        seen_text.append(repr(rows))
+        r = rows[0]
+        check("story 11 (openai, images): status extracted, provider openai, model gpt-6.1-terra",
+              r[0:3] == ("extracted", "openai", "gpt-6.1-terra"), (r[0:3], r[-1]))
+        compare_printed("story 11 (openai, images)", r[3:11])
+        log = request_log(port)
+        parts = log[0]["parts"] if log else {}
+        check("story 11 (openai, images): one request, one input_image, two input_text, no PDF",
+              len(log) == 1 and sum(k.endswith(".input_image") for k in parts) == 1 and
+              sum(k.endswith(".input_text") for k in parts) == 2 and sha256_file(STRIPPED) not in parts.values(),
+              sorted(parts))
+    except Exception as e:
+        seen_text.append(str(e))
+        check("story 11 (openai, images): extracted row", False, f"{type(e).__name__}: {e}")
+
+    # Stories 12-15: what goes wrong at OpenAI, from hand-written fault files citing its documentation.
+    for story, model, rule, text, n in [
+        ("story 12 (openai): a refused key", "erpl-edi-replay-openai-401", "llm.auth", "HTTP 401 invalid_api_key", 1),
+        ("story 13 (openai): no quota left is not retried", "erpl-edi-replay-openai-quota", "llm.rate_limit",
+         "insufficient_quota", 1),
+        ("story 14 (openai): a refusal", "erpl-edi-replay-openai-refusal", "llm.refused", "refused", 1),
+        ("story 15 (openai): cut off at the output limit", "erpl-edi-replay-openai-incomplete", "llm.truncated",
+         "max_output_tokens", 1),
+    ]:
+        reset(port)
+        try:
+            r = extracted_row(con, STRIPPED, llm_model=model)[0]
+            e = r["error"] or {}
+            seen_text.append(repr(e))
+            check(f"{story}: error row {rule}, '{text}' named, {n} request(s)",
+                  r["status"] == "error" and e.get("rule") == rule and e.get("kind") == "llm" and
+                  text in e.get("message", "") and requests(port) == n,
+                  (r["status"], e, requests(port)))
+        except Exception as ex:
+            check(story, False, f"{type(ex).__name__}: {ex}")
+    reset(port)
+    r = extracted_row(con, STRIPPED, llm_model="erpl-edi-replay-openai-quota")[0]
+    check("story 13 (openai): the quota message says what to do and never quotes the provider",
+          "credit" in r["error"]["message"] and "billing details" not in r["error"]["message"], r["error"])
+    con.close()
+
+    # Story 16: secrets of both services and no llm_secret is a bind error (which provider receives the files is
+    # never guessed); naming one picks it.
+    reset(port)
+    con = connect(port, services=("gemini", "openai"))
+    try:
+        con.execute("SELECT * FROM read_invoice(?, llm := 'fallback')", [STRIPPED]).fetchall()
+        check("story 16: gemini and openai secrets without llm_secret is a bind error", False, "query succeeded")
+    except Exception as e:
+        seen_text.append(str(e))
+        check("story 16: gemini and openai secrets without llm_secret is a bind error asking for llm_secret",
+              "llm.config" in str(e) and "llm_secret" in str(e) and "llm_test" in str(e) and "llm_openai" in str(e),
+              str(e))
+    check("story 16: zero requests", requests(port) == 0, requests(port))
+    try:
+        r = con.execute("SELECT status, extraction.provider FROM read_invoice(?, llm := 'fallback', "
+                        "llm_secret := 'llm_openai', ignore_errors := true)", [STRIPPED]).fetchall()
+        check("story 16: llm_secret := 'llm_openai' sends to OpenAI only",
+              r == [("extracted", "openai")] and [e["provider"] for e in request_log(port)] == ["openai"],
+              (r, request_log(port)))
+    except Exception as e:
+        check("story 16: llm_secret picks openai", False, f"{type(e).__name__}: {e}")
+    con.close()
 
 
 def main():
@@ -331,6 +444,8 @@ def main():
         except Exception as e:
             check("story 9: images", False, f"{type(e).__name__}: {e}")
         con.close()
+
+        openai_stories(port, seen_text)
 
         # Story 5: llm := 'fallback' without an llm secret fails at bind with llm.config; zero requests.
         reset(port)

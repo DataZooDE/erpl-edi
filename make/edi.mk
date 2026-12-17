@@ -129,13 +129,18 @@ llmtools:
 llmtools_check:
 	scripts/llmtools_check.sh
 
-# Real provider responses for CI replay (ADR 0010): GEMINI_API_KEY from the environment, never in CI. Sends only files
-# under test/data/committed or test/data/external (scripts/llm_record.py refuses the rest). Check the new recording
-# for credentials before committing it.
+# Real provider responses for CI replay (ADR 0010): the provider's key from the environment (GEMINI_API_KEY or
+# OPENAI_API_KEY), never in CI. PROVIDER=gemini|openai (default gemini), LLM_INPUT=pdf|images (default pdf): one request
+# per file, with the release's default model. Sends only files under test/data/committed or test/data/external
+# (scripts/llm_record.py refuses the rest) and keeps only HTTP 200. Check the new recording for credentials before
+# committing it.
+PROVIDER ?= gemini
+LLM_INPUT ?= pdf
 LLM_RECORD_INPUTS ?= test/data/committed/llm/invoice_EN16931-stripped.pdf
 .PHONY: llm-record
 llm-record:
-	uv run --script scripts/llm_record.py build/release/extension/erpl_edi/erpl_edi.duckdb_extension $(LLM_RECORD_INPUTS)
+	uv run --script scripts/llm_record.py build/release/extension/erpl_edi/erpl_edi.duckdb_extension \
+	    --provider $(PROVIDER) --input $(LLM_INPUT) $(LLM_RECORD_INPUTS)
 
 # The local phase gate (see CLAUDE.md). Oracles join at P1b/P2.
 gate:
