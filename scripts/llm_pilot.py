@@ -290,7 +290,11 @@ def main():
     def worker(wid):
         relay = make_relay(a.provider, budget, scrub, upstream)
         con = duckdb.connect(config={"allow_unsigned_extensions": "true", "allow_persistent_secrets": "false"})
-        con.execute(f"LOAD '{a.extension}'")
+        try:
+            con.execute(f"LOAD '{a.extension}'")
+        except Exception as e:  # noqa: BLE001 - a worker that cannot load must stop the run, not vanish
+            budget.stop("LOAD failed (the file must keep the name erpl_edi.duckdb_extension): " + scrub(e))
+            return
         try:
             con.execute(f"CREATE TEMPORARY SECRET pilot (TYPE datazoo_ai, PROVIDER env, SERVICE '{a.provider}', "
                         f"SCOPE 'http://127.0.0.1:{relay.server_address[1]}')")

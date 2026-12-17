@@ -112,7 +112,10 @@ amount due (each counts as 0 when the model returned none, with the info `llm.mi
 the tax total when present. A confidence is **consistency evidence, not a probability**: a value found in the PDF's
 text layer and in totals that add up is rated high; a value not on the page (`llm.not_on_page`), failing a check (IBAN,
 BIC, VAT id, code lists, issue date before due date) or in totals that do not add up is rated lower. A scan has no
-text layer (`llm.no_text`): its values start lower. Values a forger printed consistently pass every check: **verify
+text layer (`llm.no_text`): its values start lower. In the pilot ([llm-pilot-v2.md](../dev/llm-pilot-v2.md)) about
+5 % of values rated 0.9 or higher were still wrong, and few wrong values were rated low: most were plausible values
+that are printed differently elsewhere, which no check can see. A low rating is a reason to look; a high one is not
+proof. Values a forger printed consistently pass every check: **verify
 the payment details of an extracted row independently before paying.**
 
 The rows and values to look at:
