@@ -1,0 +1,111 @@
+# LLM replay data (ADR 0010, "CI replay")
+
+CI never calls Gemini or OpenAI. Tests point the `llm` secret's `ENDPOINT` at `scripts/llm_replay.py`,
+a stdlib-only loopback server that answers from the files in this directory:
+
+```
+python3 -I scripts/llm_replay.py --dir test/data/llm [--expect-key DUMMY] [--port 0]
+```
+
+It binds 127.0.0.1, prints one line `LLM_REPLAY_PORT=<port>` on stdout and serves until killed.
+Its self-test is `python3 -I scripts/test_llm_replay.py` (part of `make process_tests`).
+
+## Routes and request keys
+
+| Provider | Route | Key header |
+|---|---|---|
+| `gemini` | `POST /v1beta/models/<model>:generateContent` | `x-goog-api-key: <key>` |
+| `openai` | `POST /v1/chat/completions`, `POST /v1/responses` | `Authorization: Bearer <key>` |
+
+`GET /__requests` returns the request log (`{"count", "requests": [{seq, time, method, path, provider,
+key, parts, model, status, outcome, guard?, differs?}]}`); `POST /__reset` clears the log and the fault
+counters. There are no other routes (404); redirects are never followed.
+
+Each request is split into **parts**, each with a SHA-256:
+
+- `model` (Gemini: from the path; OpenAI: the `model` field), `endpoint`, `query` (if any);
+- Gemini: `contents[i].parts[j].inline_data` / `.file_data` / `.text`, `system_instruction`,
+  `response_schema`, `generation_config` (without the schema);
+- OpenAI chat: `messages[i].text` or `messages[i].content[j].<type>` (`file`, `text`, `image_url`);
+  responses: `instructions`, `input[i].content[j].<type>` (`input_file`, `input_text`, `input_image`);
+  `response_schema` (`response_format` resp. `text.format`);
+- `settings`: any other top-level field; `envelope`: the canonical JSON (sorted keys, no whitespace)
+  with every part above cut out, so roles, mime types and file names are covered too.
+
+A document or image part is hashed over its **decoded bytes**: its hash is `sha256sum` of the file sent.
+A text part is hashed over its UTF-8 text. The **request key** is the SHA-256 of the canonical JSON
+`{"provider": …, "parts": {name: hash}}`; key order and whitespace of the request do not matter.
+
+Replay answers, in this order: a matching fault file, the recording `recordings/<provider>/<key>.json`,
+else **HTTP 599** `{"error": "llm_replay.miss", key, request_parts, request_meta, nearest, differs,
+only_in_request, only_in_recording}`. `nearest` is the recording sharing the most part hashes;
+`differs` names the parts whose hash changed (change only the prompt and it names the text part, not the
+PDF). 599 is not a status the extension retries, so a miss fails the test. A broken fault or recording
+file is a 599 with `llm_replay.bad_fault`.
+
+## Key guards
+
+The key may only arrive in the provider's own header, exactly once, with no other provider's auth header.
+In replay mode it must equal `--expect-key`. A URL with a `key=` parameter or containing the key, a key
+in the request body, a missing or wrong auth header, or a body that is not JSON is **400**
+`llm_replay.guard`, and the log entry carries `guard` (`key_in_url`, `key_in_body`, `auth_header`,
+`auth_mismatch`, `bad_json`, `wrong_provider`). Paths in the log are redacted.
+
+## `recordings/<provider>/<key>.json`
+
+Real responses, written only by record mode (`make llm-record` with a live key):
+
+```json
+{
+  "provider": "gemini",
+  "key": "<64 hex, also the file name>",
+  "request_parts": {"contents[0].parts[0].inline_data": "<sha256 of the PDF>", "…": "…"},
+  "request_meta": {"model": "gemini-…", "endpoint": "generateContent"},
+  "status": 200,
+  "headers": {"content-type": "application/json; charset=UTF-8"},
+  "body_text": "<the response body, exact>"
+}
+```
+
+`body_b64` replaces `body_text` when the body is not UTF-8. Only `content-type`, `retry-after` and
+`x-request-id` are kept (and replayed). The recorder replaces every occurrence of the key in the body
+and headers by `***`; the request itself is never stored, only its part hashes. Refresh a recording
+when the prompt, schema or model changes: the miss diagnostic says which part did.
+
+Record mode:
+
+```
+LLM_RECORD_ALLOW=1 python3 -I scripts/llm_replay.py --dir test/data/llm --record --upstream gemini
+```
+
+It refuses to start without `LLM_RECORD_ALLOW=1`, forwards each request unchanged over HTTPS (system CA
+store, `Accept-Encoding: identity`, no redirects followed) to the fixed provider origin with the key
+taken from the incoming header, stores and returns the response. It never logs or stores the key.
+
+## `faults/<provider>/<case>.json`
+
+Hand-written fault injection at the network edge (none of our code is mocked):
+
+```json
+{
+  "cites": "https://ai.google.dev/gemini-api/docs/troubleshooting",
+  "match": {"document_sha256": "<sha256 of the input PDF>"},
+  "responses": [
+    {"status": 500, "headers": {"content-type": "application/json"},
+     "body": {"error": {"code": 500, "message": "An internal error has occurred.", "status": "INTERNAL"}}},
+    {"status": 200, "headers": {"content-type": "application/json"}, "body_text": "{…}"}
+  ]
+}
+```
+
+- `cites` (required, https): the provider documentation page whose shape the responses copy.
+- `match` (required): one or more of `document_sha256` (any document/image part), `key`, `model`,
+  `endpoint`; all must hold. Two fault files matching one request is an error.
+- `responses`: served in order, one per request, counted per case and request key; after the last one
+  the last repeats. `POST /__reset` restarts the counters.
+- Per response: `status`, `headers` (any, e.g. `retry-after`, `location`), one of `body` (JSON,
+  serialised compactly), `body_text` or `body_b64`, `delay_ms` (wait before answering: stalls),
+  `drop_connection: true` (close with a TCP reset, no response).
+
+Faults win over recordings. Use them for 429 with `Retry-After`, 500 then success, 401, refusal,
+truncation, malformed JSON, schema violation, oversized body, redirect and stall.

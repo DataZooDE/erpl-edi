@@ -1,5 +1,7 @@
 [workspace]
-members = ["erpl-edi-rs", "erpl-edi-render", "erpl-edi-render-helper"]
+# erpl-edi-llmtools is dev-only (ADR 0010): CMakeLists.txt imports only erpl-edi-rs through corrosion, so it is never
+# built or linked into the extension.
+members = ["erpl-edi-rs", "erpl-edi-render", "erpl-edi-render-helper", "erpl-edi-llmtools"]
 resolver = "2"
 
 [workspace.package]

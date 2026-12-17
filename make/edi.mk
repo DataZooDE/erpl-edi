@@ -57,8 +57,10 @@ sql_tests:
 
 # Story checks that need a process around DuckDB: the hostile battery under ulimit -v, the remote read
 # over loopback http (INSTALL httpfs needs network once; SKIP offline unless ERPL_EDI_REQUIRE_REMOTE=1)
-# the telemetry sentinel (loopback recorder, no network) and Connection.interrupt() end to end.
+# the telemetry sentinel (loopback recorder, no network), Connection.interrupt() end to end and the
+# self-test of the LLM replay server (stdlib, loopback only; ADR 0010).
 process_tests:
+	python3 -I scripts/test_llm_replay.py
 	scripts/test_hostile_ulimit.sh
 	scripts/test_remote.sh
 	scripts/test_telemetry_optout.sh
@@ -114,6 +116,14 @@ size:
 .PHONY: rust_tests
 rust_tests: oracle_tools
 	ERPL_EDI_VERAPDF=$(CURDIR)/build/oracle/verapdf/verapdf rust/check.sh
+
+# Dev-only LLM test-set tools (ADR 0010): `erpl-edi-llmtools strip` removes the embedded e-invoice from a PDF. Not
+# shipped, not linked into the extension, not part of release or gate. llmtools_check needs a built extension.
+.PHONY: llmtools llmtools_check
+llmtools:
+	cd rust && cargo build -p erpl-edi-llmtools --release --locked
+llmtools_check:
+	scripts/llmtools_check.sh
 
 # The local phase gate (see CLAUDE.md). Oracles join at P1b/P2.
 gate:
