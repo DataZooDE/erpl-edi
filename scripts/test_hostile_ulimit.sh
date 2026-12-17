@@ -47,7 +47,7 @@ SQL
 tmp=$(mktemp -d)
 python3 -I scripts/llm_replay.py --dir test/data/llm >"$tmp/port" 2>"$tmp/replay.err" &
 replay=$!
-trap 'kill $replay 2>/dev/null; rm -rf "$tmp"' EXIT
+trap 'kill $replay 2>/dev/null || true; rm -rf "$tmp"' EXIT
 for _ in $(seq 100); do grep -q '^LLM_REPLAY_PORT=' "$tmp/port" && break; sleep 0.1; done
 port=$(sed -n 's/^LLM_REPLAY_PORT=//p' "$tmp/port")
 [ -n "$port" ] || { echo "FAIL: the replay server did not start"; cat "$tmp/replay.err"; exit 1; }
