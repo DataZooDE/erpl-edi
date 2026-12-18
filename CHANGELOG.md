@@ -4,7 +4,9 @@ What changed in each release of `erpl_edi`, newest first. Where a change needs s
 or a scheduled query, the entry says what. The release text on GitHub repeats each section. `SELECT erpl_edi_version()` shows
 the version you have.
 
-## Unreleased
+## v2026.12.19
+
+New since v2026.12.18:
 
 - **A 0 % invoice without a tax line gets tax 0:** when the LLM answer gives no tax total, every VAT rate in it is 0
   and the totals without and with tax are equal (reverse charge, zero-rated supply), `totals.tax` is 0 with the info

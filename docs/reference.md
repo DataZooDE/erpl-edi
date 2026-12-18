@@ -43,7 +43,7 @@ with a description and an example each.
 | `xades_sign(xml, secret := NULL, signing_time := NULL, rsa_padding := NULL)` | the document with one enveloped XAdES signature, made with the key of a `CREATE SECRET (TYPE ksef, pkcs12_path, password)`, `(TYPE ksef, pkcs12_base64, password)` or `(TYPE ksef, private_key, certificate)` (all keys redacted in `duckdb_secrets()`; `sign_roots` lists the root elements the secret may sign, by default the KSeF login request only); signs KSeF login requests only. [Guide 09](guides/09-ksef.md#6-the-ksef-login-xades). |
 | `xades_verify(xml, certificate := NULL)` | STRUCT(intact, reason, detail, shape, algorithm, digest, signing_time, signer, signed_xml) for a VARCHAR or BLOB; never fails for a document ([reasons](guides/03-errors.md#xades)). Intact is not trusted: no chain or revocation check. |
 | `erpl_edi_model()` | the data dictionary of the class models, one row per field and group: `class`, `path` (`[]` marks a list), `type`, `business_terms` (EN 16931 BT and BG numbers; empty for a field EN 16931 does not have, or a group without a number of its own), `cardinality`, `description`, `ksef` (what KSeF FA(3) does with a field: `written`, `conditional`, `derived`, `routing`, `not_carried`; NULL for a group and for every class but `invoice`) and `ksef_drop` (the `drop` entry that may leave it out, or NULL) |
-| `erpl_edi_version()` | the extension version: the release tag (`v2026.12.18`), or the commit for a development build |
+| `erpl_edi_version()` | the extension version: the release tag (`v2026.12.19`), or the commit for a development build |
 
 ## Arguments, status, errors and settings
 - `files` is a path, a glob or a list of paths. `{a,b}` alternatives expand; `**` reaches subfolders.
