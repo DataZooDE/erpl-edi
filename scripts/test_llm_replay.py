@@ -197,6 +197,22 @@ class ReplayCase(unittest.TestCase):
 
 
 class TestReplay(ReplayCase):
+    def test_gemini_page_image_is_named_inline_image_not_a_pdf_part(self):
+        # A page image is rendered from a document, so its hash names no file of the split: it is named like
+        # OpenAI's input_image, and a PDF keeps inline_data. Both spellings of Gemini's mime type key count.
+        port = self.start()
+        png = b"\x89PNG\r\n\x1a\n page one"
+        for spelling in ("mime_type", "mimeType"):
+            body = gemini_body()
+            body["contents"][0]["parts"][0] = {"inline_data": {spelling: "image/png", "data": b64(png)}}
+            st, _, got = call(port, "POST", GEMINI_PATH, body, gemini_headers())
+            self.assertEqual(st, 599, got)
+            parts = json.loads(got)["request_parts"]
+            self.assertEqual(parts.get("contents[0].parts[0].inline_image"), sha(png), parts)
+            self.assertNotIn("contents[0].parts[0].inline_data", parts)
+        st, _, got = call(port, "POST", GEMINI_PATH, gemini_body(), gemini_headers())
+        self.assertEqual(json.loads(got)["request_parts"]["contents[0].parts[0].inline_data"], sha(PDF))
+
     def test_hit_returns_recorded_bytes_exactly_and_miss_names_the_changed_part(self):
         port = self.start()
         st, _, body = call(port, "POST", GEMINI_PATH, gemini_body(), gemini_headers())

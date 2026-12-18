@@ -497,13 +497,14 @@ def main():
             r = rows[0]
             log = request_log(port)
             parts = log[0]["parts"] if log else {}
-            images = [k for k in parts if k.endswith(".inline_data")]
+            images = [k for k in parts if k.endswith(".inline_image")]
+            documents = [k for k in parts if k.endswith(".inline_data")]
             texts = [k for k in parts if k.endswith(".text")]
             check("story 9: extracted from the page image, confidence 1.0",
                   r["status"] == "extracted" and r["extraction"]["confidence"] == 1.0 and r["number"] == "F20260023",
                   (r["status"], r["error"], r["extraction"]))
             check("story 9: one request with one page image and two text parts (text layer, instruction)",
-                  len(log) == 1 and len(images) == 1 and len(texts) == 2, sorted(parts))
+                  len(log) == 1 and len(images) == 1 and not documents and len(texts) == 2, sorted(parts))
             check("story 9: the PDF itself is not sent", sha256_file(STRIPPED) not in parts.values(), sorted(parts))
             # More pages than llm_max_pages, an image bomb: error rows llm.limit with their cause; nothing is sent.
             reset(port)

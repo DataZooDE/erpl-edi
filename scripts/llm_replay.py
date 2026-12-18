@@ -53,7 +53,7 @@ MAX_UPSTREAM_RESPONSE = 16 << 20
 # Response headers a recording keeps (and replays). Everything else is dropped: request ids, OpenAI's
 # openai-organization / openai-project, rate-limit counters, cookies, anything that could identify the account.
 ALLOWED_HEADERS = ("content-type", "retry-after")
-DOCUMENT_KINDS = {"inline_data", "file_data", "file", "image_url", "input_file", "input_image"}
+DOCUMENT_KINDS = {"inline_data", "inline_image", "file_data", "file", "image_url", "input_file", "input_image"}
 FAULT_MATCH_KEYS = {"key", "document_sha256", "model", "endpoint"}
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -161,7 +161,10 @@ def gemini_part(prefix, p, parts):
         v = p.get(k)
         if isinstance(v, dict):
             v = dict(v)
-            v["data"] = parts.payload(f"{prefix}.inline_data", v.get("data"), "inline_data")
+            mime = v.get("mime_type", v.get("mimeType"))
+            # a page image is rendered from a document, as OpenAI's input_image: not itself a file of the split
+            kind = "inline_image" if isinstance(mime, str) and mime.startswith("image/") else "inline_data"
+            v["data"] = parts.payload(f"{prefix}.{kind}", v.get("data"), kind)
             p[k] = v
             return p
     for k in ("file_data", "fileData"):
