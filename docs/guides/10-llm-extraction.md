@@ -16,7 +16,7 @@ environment variable once, at `CREATE`:
 
 | `SERVICE` | Provider, API | Default model (`llm_model` overrides) | Key from the environment (`PROVIDER env`) |
 |---|---|---|---|
-| `'gemini'` | Google Gemini, `generateContent` at `https://generativelanguage.googleapis.com` | `gemini-3.8-flash` | `GEMINI_API_KEY` |
+| `'gemini'` | Google Gemini, `generateContent` at `https://generativelanguage.googleapis.com` | `gemini-4-hydrogen` | `GEMINI_API_KEY` |
 | `'openai'` | OpenAI, Responses API (`/v1/responses`, strict structured output, `store: false`) at `https://api.openai.com` | `gpt-6.1-terra` | `OPENAI_API_KEY` |
 
 ```sql

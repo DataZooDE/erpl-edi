@@ -660,7 +660,7 @@ TEST_CASE("llm request: the Gemini body, byte for byte", "[llm][request]") {
 	auto tree = ParseJson(ByteView(full), ctx);
 	CHECK(tree.type == JsonValue::Object);
 	CHECK(GeminiPath("gemini-3.8-flash") == "/v1beta/models/gemini-3.8-flash:generateContent");
-	CHECK(std::string(kDefaultGeminiModel) == "gemini-3.8-flash");
+	CHECK(std::string(kDefaultGeminiModel) == "gemini-4-hydrogen");
 	for (auto *m : {"", "a/b", "x:generateContent", "../x", "m?key=1", "m#", "m n", "\xc3\xa4"}) {
 		INFO(m);
 		CHECK(DiagOf([&] { GeminiPath(m); }).rule == "llm.config");
@@ -719,7 +719,7 @@ TEST_CASE("llm request: the OpenAI body, byte for byte", "[llm][request]") {
 	CHECK(OpenAiPath() == std::string("/v1/responses"));
 	CHECK(std::string(kDefaultOpenAiModel) == "gpt-6.1-terra");
 	CHECK(std::string(DefaultModel(Provider::OpenAi)) == "gpt-6.1-terra");
-	CHECK(std::string(DefaultModel(Provider::Gemini)) == "gemini-3.8-flash");
+	CHECK(std::string(DefaultModel(Provider::Gemini)) == "gemini-4-hydrogen");
 	// the model goes into the body: the same id rule as for the Gemini path
 	for (auto *m : {"", "a/b", "m\"x", "m n", "\xc3\xa4", ".", ".."}) {
 		INFO(m);

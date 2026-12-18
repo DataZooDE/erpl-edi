@@ -17,7 +17,7 @@ namespace llm {
 
 const char *const kSchemaVersion = "invoice-fields-v2";
 const char *const kPromptVersion = "invoice-v2";
-const char *const kDefaultGeminiModel = "gemini-3.8-flash";
+const char *const kDefaultGeminiModel = "gemini-4-hydrogen";
 // developers.openai.com/api/docs/guides/deployment-checklist: GPT-6.1 Terra for visual tasks, lower cost
 const char *const kDefaultOpenAiModel = "gpt-6.1-terra";
 

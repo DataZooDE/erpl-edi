@@ -3,7 +3,7 @@
 Status: accepted, 2026-12-17 (owner decisions on test set, helper, providers, status and cache). Revised after the design crew (run 20261217_095406, findings F1–F18, all four members
 REQUEST_CHANGES); every finding is addressed below, the crew's resolutions of its disagreements are adopted, and the
 owner's decisions of the same day are marked **(PO)**:
-- default provider and model Gemini Flash, native PDF input;
+- default provider and model Gemini (`gemini-4-hydrogen` since 2026-12-18, first `gemini-3.8-flash`), native PDF input;
 - page images and the text layer from hayro 0.7.1 (already in `rust/Cargo.lock` through Typst 0.15, pinned to Typst's
   version; no pdfium), run in the **existing guarded helper process** of ADR 0007 from the start;
 - CI replays real responses from a loopback server; "done" means measured live;
@@ -44,7 +44,7 @@ What the code offers:
 ## The surface
 
 ```sql
-CREATE TEMPORARY SECRET gem (TYPE datazoo_ai, SERVICE 'gemini', API_KEY '…');     -- model: the release's Gemini Flash
+CREATE TEMPORARY SECRET gem (TYPE datazoo_ai, SERVICE 'gemini', API_KEY '…');     -- model: the release's default Gemini model
 CREATE TEMPORARY SECRET gpt (TYPE datazoo_ai, SERVICE 'openai', API_KEY '…');     -- llm_model := 'gpt-…' per query
 
 SELECT filename, status, number, issue_date, seller.vat_id, totals.payable,
@@ -134,7 +134,7 @@ A test checks that `WHERE status = 'ok'` over a mixed inbox returns no LLM row.
    - Which secret: `llm_secret := 'name'`, else the only `datazoo_ai` secret for the service, else the one whose
      `SCOPE` covers the official origin best (DuckDB's prefix match, `BaseSecret::MatchScore`, filtered by
      `SERVICE`); a tie is `llm.config`. The model is the argument `llm_model` (default: the release's pinned
-     Gemini Flash), not a secret option, since the shared type knows no models.
+     Gemini model), not a secret option, since the shared type knows no models.
    - The key goes in a header (`x-goog-api-key`, `Authorization: Bearer`), never in a URL.
    - `API_KEY` and `ACCOUNT_ID` are redacted. The bind data holds the secret's name only; the secret is resolved per
      execution (crew F3 of ADR 0009).
