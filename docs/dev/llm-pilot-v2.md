@@ -130,7 +130,29 @@ tuning groups.
 (stripped images), 96.2 % (scans), target 95 %; rated 0.9 or higher 97.5 / 97.6 / 100 %, target 97 %;
 hallucinations 0.4 to 0.5 %, target at most 1 %. All three met; the held-back run says whether they hold.
 
+## Held-back run (2026-12-18)
+
+The owner's choice: `gemini-4-hydrogen`, stripped PDFs with `llm_input 'pdf'`, one run. 46 held-back groups with
+truth, 104 files (at most 4 per group, seeded as for tuning), the release v2026.12.18 build; truth and stripped files
+made for this run only (`llm_truth.py --part held`, `llm_derive.py --part held --kinds stripped`, under `build/`,
+never in `split_v1.csv`), sent by `llm_pilot.py --held`. 104 requests, all HTTP 200, every file extracted.
+
+| Measure | held back | tuning (same mode) | target |
+|---|---|---|---|
+| values printed on the page, correct | 94.8 % (5,521 cells) | 95.3 % | at least 95 % |
+| all fields, weighted | 91.6 % [88.2, 94.5] | 92.6 % | |
+| fields rated 0.9 or higher, correct | 96.9 % [96.4, 97.4] (n 5,190) | 97.5 % | at least 97 % |
+| the same, truth printed on the page | 98.4 % (n 5,087) | 98.3 % | |
+| hallucinations | 0.5 % | 0.5 % | at most 1 % |
+| every booking field correct | 84 / 104 = 80.8 % [72.2, 87.2] | 52 / 66 | |
+| p50 / p95 per file | 12.5 s / 20.4 s | 12.6 s / 26.1 s | |
+
+Two of the three targets are missed narrowly (94.8 against 95, 96.9 against 97), the hallucination target is met.
+Of the 159 confident errors, 103 cells have a truth the page does not print, and are 25 % correct: the XML and the
+page disagree (37 of them in one sample, `corpus-zf2/correct/PHP_@gpFacturX/sample_inofficial_20190125_atgp_factur-x_v_1_0.pdf`);
+where the truth is printed, confident values are 98.4 % correct. The weakest fields are references
+(`sales_order_reference` 1 of 19, `payment.reference` 56 %), units (73 %) and payment terms (82 %).
+
 ## What is next
 
-1. The held-back groups, then the owner's invoices, against the target above (prompt invoice-v2, the release's
-   confidence code, `gemini-4-hydrogen`).
+1. The owner decides on the held-back result, then the owner's invoices (ADR 0010, "Acceptance").

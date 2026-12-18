@@ -2,7 +2,8 @@
 # requires-python = ">=3.10"
 # dependencies = ["duckdb==2.0.1"]
 # ///
-"""Live pilot run of the LLM extraction (ADR 0010, "Measurement") over the TUNING derivatives only.
+"""Live pilot run of the LLM extraction (ADR 0010, "Measurement") over the TUNING derivatives, or with --held over
+the held-back groups (the owner's go for the held-back run, 2026-12-18).
 
     uv run --script scripts/llm_pilot.py --plan                       # print the plan, send nothing
     OPENAI_API_KEY=… uv run --script scripts/llm_pilot.py --send      # provider openai, model gpt-6.1-terra
@@ -12,7 +13,10 @@ What is sent: for each tuning group with truth (build/llm-pilot/truth, scripts/l
 --max-per-group originals (seeded choice), as their derivatives (build/llm-pilot/derived, scripts/llm_derive.py):
 stripped with llm_input 'pdf' and 'images', scan with 'images'; each --runs times (run-to-run agreement). A file is
 sent only if split_v1.csv lists its SHA-256 as `tuning` and the bytes on disk have that SHA-256: held-back files are
-never sent.
+never sent without --held. With --held: the held-back originals with truth (build/llm-pilot/truth-held) and their
+derivatives from build/llm-pilot/derived-held/derived.csv (scripts/llm_derive.py --part held; never listed in
+split_v1.csv), sent only if the source is a held-back original of split_v1.csv, the file lies in derived-held, and
+its bytes have the SHA-256 derived.csv gives.
 
 How: read_invoice(file, llm := 'fallback', llm_input, llm_model, llm_concurrency := 4, ignore_errors := true), one
 file per call, --workers calls at once (4: the provider sees at most four requests in flight, as with
@@ -226,11 +230,17 @@ def plan_files(a):
     with open(os.path.join(ROOT, a.split), newline="", encoding="utf-8") as f:
         split = list(csv.DictReader(f))
     by_sha = {r["sha256"]: r for r in split}
+    part = "held" if a.held else "tuning"
     truth_dir = os.path.join(ROOT, a.truth)
     with open(os.path.join(truth_dir, "truth.csv"), newline="", encoding="utf-8") as f:
         has_truth = {r["sha256"] for r in csv.DictReader(f)}
-    originals = [r for r in split if r["derivative"] == "original" and r["split"] == "tuning"
+    originals = [r for r in split if r["derivative"] == "original" and r["split"] == part
                  and r["sha256"] in has_truth]
+    derivatives = split
+    held_dir = os.path.join(ROOT, "build/llm-pilot/derived-held")
+    if a.held:  # held-back derivatives are never in split_v1.csv
+        with open(os.path.join(held_dir, "derived.csv"), newline="", encoding="utf-8") as f:
+            derivatives = list(csv.DictReader(f))
     groups = {}
     for r in originals:
         groups.setdefault(r["group"], []).append(r)
@@ -239,21 +249,30 @@ def plan_files(a):
         rs = sorted(groups[g], key=lambda r: hashlib.sha256(f"{SEED}:{r['sha256']}".encode()).hexdigest())
         chosen += rs[:a.max_per_group]
     jobs = []
+    only = {tuple(x.split(":")) for x in a.only.split(",")} if a.only else None
     for der, mode in COMBOS:
+        if only and (der, mode) not in only:
+            continue
         for o in chosen:
-            d = [r for r in split if r["source_sha256"] == o["sha256"] and r["derivative"] == der]
+            d = [r for r in derivatives if r["source_sha256"] == o["sha256"] and r["derivative"] == der]
             if not d:
                 print(f"SKIP no {der} derivative of {o['path']}")
                 continue
             d = d[0]
             jobs.append({"derivative": der, "mode": mode, "sha256": d["sha256"], "derived_path": d["path"],
                          "source_sha256": o["sha256"], "group": o["group"], "path": o["path"]})
-    # the guard: tuning only, bytes as listed
+    # the guard: tuning only (held: a held-back source, a file in derived-held), bytes as listed
     for j in jobs:
-        row = by_sha.get(j["sha256"])
-        if row is None or row["split"] != "tuning":
-            raise SystemExit(f"FAIL {j['derived_path']} is not a tuning file of split_v1.csv: refused")
         p = os.path.join(ROOT, j["derived_path"])
+        if a.held:
+            src = by_sha.get(j["source_sha256"])
+            if src is None or src["split"] != "held" or src["derivative"] != "original" or \
+                    os.path.dirname(os.path.dirname(os.path.realpath(p))) != os.path.realpath(held_dir):
+                raise SystemExit(f"FAIL {j['derived_path']} is not a derivative of a held-back original: refused")
+        else:
+            row = by_sha.get(j["sha256"])
+            if row is None or row["split"] != "tuning":
+                raise SystemExit(f"FAIL {j['derived_path']} is not a tuning file of split_v1.csv: refused")
         if not os.path.isfile(p) or sha256_file(p) != j["sha256"]:
             raise SystemExit(f"FAIL {j['derived_path']}: missing or not the bytes split_v1.csv lists")
     return jobs, len(groups), len(originals), len(chosen)
@@ -270,7 +289,8 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--only", help="comma list of derivative:mode to run (default: all three)")
     ap.add_argument("--split", default="test/data/llm/split_v1.csv")
-    ap.add_argument("--truth", default="build/llm-pilot/truth")
+    ap.add_argument("--truth", help="default build/llm-pilot/truth, with --held build/llm-pilot/truth-held")
+    ap.add_argument("--held", action="store_true", help="the held-back groups instead of the tuning ones")
     ap.add_argument("--run-id", default=datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     ap.add_argument("--rescore", metavar="RUN_ID",
                     help="send nothing: read the files of build/llm-pilot/RUN_ID again with --extension, answering "
@@ -281,6 +301,9 @@ def main():
     g.add_argument("--plan", action="store_true", help="print the plan and send nothing")
     g.add_argument("--send", action="store_true", help="send (counts against --cap)")
     a = ap.parse_args()
+    a.truth = a.truth or ("build/llm-pilot/truth-held" if a.held else "build/llm-pilot/truth")
+    if a.held and a.rescore:
+        raise SystemExit("FAIL --rescore takes the files of the stored run; leave out --held")
     spec = PROVIDERS[a.provider]
     model = a.model or spec["model"]
     for other, s in PROVIDERS.items():  # nothing may reach a provider that was not asked for
@@ -315,7 +338,7 @@ def main():
     # the offline self-test against a loopback replay keeps its own count
     budget = Budget(a.cap, BUDGET_FILE.replace(".json", "-replay.json") if a.upstream or stored else BUDGET_FILE)
     planned = len(jobs) * a.runs
-    print(f"plan: provider {a.provider}, model {model or '(release default)'}; tuning groups with truth {n_groups}, "
+    print(f"plan: provider {a.provider}, model {model or '(release default)'}; {'held-back' if a.held else 'tuning'} groups with truth {n_groups}, "
           f"originals {n_orig}, sent {n_chosen} (at most {a.max_per_group} per group)")
     for der, mode in COMBOS:
         n = sum(1 for j in jobs if (j["derivative"], j["mode"]) == (der, mode))

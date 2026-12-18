@@ -2,11 +2,15 @@
 # requires-python = ">=3.10"
 # dependencies = ["duckdb==2.0.1", "pillow==11.3.0", "img2pdf==0.6.1", "numpy"]
 # ///
-"""Derivatives of the pilot's TUNING groups (ADR 0010, "Stripping and scans"); held-back groups are never touched.
+"""Derivatives of the pilot's originals of one part (ADR 0010, "Stripping and scans"): the tuning groups, or for the
+held-back run (owner's go, 2026-12-18) the held-back groups.
 
-    uv run --script scripts/llm_derive.py [--split test/data/llm/split_v1.csv] [--out build/llm-pilot/derived]
+    uv run --script scripts/llm_derive.py [--part tuning|held] [--kinds stripped,scan] [--split ...] [--out DIR]
 
-For every original of a tuning group in split_v1.csv:
+--out defaults to build/llm-pilot/derived (tuning) or build/llm-pilot/derived-held (held). Held-back derivatives stay
+under build/ and are never added to split_v1.csv (its invariant: no derivative of a held-back group).
+
+For every original of the part in split_v1.csv:
 - stripped: `rust/target/release/erpl-edi-llmtools strip` (byte-reproducible). Checked independently: no e-invoice
   attachment left (`qpdf --list-attachments`; other attachments, e.g. a delivery-note PDF, stay and are listed),
   read_invoice gives format 'none', `pdftotext` text unchanged.
@@ -109,14 +113,20 @@ def pages_of(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--split", default="test/data/llm/split_v1.csv")
-    ap.add_argument("--out", default="build/llm-pilot/derived")
+    ap.add_argument("--part", choices=("tuning", "held"), default="tuning")
+    ap.add_argument("--kinds", default="stripped,scan", help="comma list of stripped, scan")
+    ap.add_argument("--out")
     a = ap.parse_args()
+    a.out = a.out or ("build/llm-pilot/derived" if a.part == "tuning" else "build/llm-pilot/derived-held")
+    kinds = set(a.kinds.split(","))
+    if not kinds or not kinds <= {"stripped", "scan"}:
+        raise SystemExit(f"FAIL --kinds {a.kinds}: a comma list of stripped, scan")
     out = os.path.join(ROOT, a.out)
     helper = find_helper()
     if not os.access(TOOL, os.X_OK):
         raise SystemExit("FAIL erpl-edi-llmtools missing: (cd rust && cargo build -p erpl-edi-llmtools --release)")
     with open(os.path.join(ROOT, a.split), newline="", encoding="utf-8") as f:
-        rows = [r for r in csv.DictReader(f) if r["split"] == "tuning" and r["derivative"] == "original"]
+        rows = [r for r in csv.DictReader(f) if r["split"] == a.part and r["derivative"] == "original"]
     con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
     con.execute(f"LOAD '{EXT}'")
 
@@ -124,58 +134,60 @@ def main():
         return con.execute("SELECT format, status FROM read_invoice(?, ignore_errors := true)", [path]).fetchone()
 
     derived, problems, kept = [], [], []
-    for kind in ("stripped", "scan"):
+    for kind in kinds:
         os.makedirs(os.path.join(out, kind), exist_ok=True)
     for r in rows:
         src = os.path.join(ROOT, r["path"])
         name = r["sha256"][:16] + ".pdf"
-        # stripped
-        dst = os.path.join(out, "stripped", name)
-        p = subprocess.run([TOOL, "strip", src, dst], capture_output=True, text=True)
-        if p.returncode != 0:
-            problems.append((r["path"], "stripped", p.stderr.strip()[:200]))
-        else:
-            left = attachments(dst)
-            bad = [n for n in left if n.replace("\\", "/").rsplit("/", 1)[-1].lower() in INVOICE_ATTACHMENTS]
-            f_ = fmt(dst)
-            why = []
-            if bad:
-                why.append(f"e-invoice attachment left: {bad}")
-            if f_[0] != "none":
-                why.append(f"read_invoice format {f_[0]!r}")
-            if pdftotext(src) != pdftotext(dst):
-                why.append("pdftotext text differs")
-            if why:
-                problems.append((r["path"], "stripped", "; ".join(why)))
-                os.unlink(dst)
+        if "stripped" in kinds:
+            # stripped
+            dst = os.path.join(out, "stripped", name)
+            p = subprocess.run([TOOL, "strip", src, dst], capture_output=True, text=True)
+            if p.returncode != 0:
+                problems.append((r["path"], "stripped", p.stderr.strip()[:200]))
             else:
-                if left:
-                    kept.append((r["path"], left))
-                derived.append({"path": os.path.relpath(dst, ROOT), "source_sha256": r["sha256"],
-                                "derivative": "stripped", "sha256": sha256_bytes(open(dst, "rb").read())})
-        # scan
-        dst = os.path.join(out, "scan", name)
-        try:
-            seed = int(hashlib.sha256(f"{SEED}:{r['sha256']}".encode()).hexdigest()[:16], 16)
-            pdf, n = scan(helper, open(src, "rb").read(), seed)
-            with open(dst, "wb") as f:
-                f.write(pdf)
-            f_ = fmt(dst)
-            why = []
-            if f_[0] != "none":
-                why.append(f"read_invoice format {f_[0]!r}")
-            if pdftotext(dst).strip():
-                why.append("pdftotext finds text")
-            if n != pages_of(src):
-                why.append(f"{n} pages, original {pages_of(src)}")
-            if why:
-                problems.append((r["path"], "scan", "; ".join(why)))
-                os.unlink(dst)
-            else:
-                derived.append({"path": os.path.relpath(dst, ROOT), "source_sha256": r["sha256"],
-                                "derivative": "scan", "sha256": sha256_bytes(pdf)})
-        except Exception as e:  # noqa: BLE001 - one failed file is reported, not fatal
-            problems.append((r["path"], "scan", str(e)[:200]))
+                left = attachments(dst)
+                bad = [n for n in left if n.replace("\\", "/").rsplit("/", 1)[-1].lower() in INVOICE_ATTACHMENTS]
+                f_ = fmt(dst)
+                why = []
+                if bad:
+                    why.append(f"e-invoice attachment left: {bad}")
+                if f_[0] != "none":
+                    why.append(f"read_invoice format {f_[0]!r}")
+                if pdftotext(src) != pdftotext(dst):
+                    why.append("pdftotext text differs")
+                if why:
+                    problems.append((r["path"], "stripped", "; ".join(why)))
+                    os.unlink(dst)
+                else:
+                    if left:
+                        kept.append((r["path"], left))
+                    derived.append({"path": os.path.relpath(dst, ROOT), "source_sha256": r["sha256"],
+                                    "derivative": "stripped", "sha256": sha256_bytes(open(dst, "rb").read())})
+        if "scan" in kinds:
+            # scan
+            dst = os.path.join(out, "scan", name)
+            try:
+                seed = int(hashlib.sha256(f"{SEED}:{r['sha256']}".encode()).hexdigest()[:16], 16)
+                pdf, n = scan(helper, open(src, "rb").read(), seed)
+                with open(dst, "wb") as f:
+                    f.write(pdf)
+                f_ = fmt(dst)
+                why = []
+                if f_[0] != "none":
+                    why.append(f"read_invoice format {f_[0]!r}")
+                if pdftotext(dst).strip():
+                    why.append("pdftotext finds text")
+                if n != pages_of(src):
+                    why.append(f"{n} pages, original {pages_of(src)}")
+                if why:
+                    problems.append((r["path"], "scan", "; ".join(why)))
+                    os.unlink(dst)
+                else:
+                    derived.append({"path": os.path.relpath(dst, ROOT), "source_sha256": r["sha256"],
+                                    "derivative": "scan", "sha256": sha256_bytes(pdf)})
+            except Exception as e:  # noqa: BLE001 - one failed file is reported, not fatal
+                problems.append((r["path"], "scan", str(e)[:200]))
     derived.sort(key=lambda d: (d["derivative"], d["path"]))
     with open(os.path.join(out, "derived.csv"), "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=["path", "source_sha256", "derivative", "sha256"], lineterminator="\n")
@@ -183,7 +195,7 @@ def main():
         w.writerows(derived)
     n_s = sum(d["derivative"] == "stripped" for d in derived)
     n_c = sum(d["derivative"] == "scan" for d in derived)
-    print(f"tuning originals {len(rows)}: stripped {n_s}, scan {n_c}, problems {len(problems)}")
+    print(f"{a.part} originals {len(rows)}: stripped {n_s}, scan {n_c}, problems {len(problems)}")
     for path, kind, why in problems:
         print(f"  FAIL {kind} {path}: {why}")
     for path, left in kept:
