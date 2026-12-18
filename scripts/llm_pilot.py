@@ -47,6 +47,9 @@ import time
 
 import duckdb
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from llm_private import refuse_in_git_work_tree  # noqa: E402
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 EXT = os.path.join(ROOT, "build/release/extension/erpl_edi/erpl_edi.duckdb_extension")
 PROVIDERS = {
@@ -246,8 +249,7 @@ def plan_files(a):
         groups.setdefault(r["group"], []).append(r)
     chosen = []
     for g in sorted(groups):
-        rs = sorted(groups[g], key=lambda r: hashlib.sha256(f"{SEED}:{r['sha256']}".encode()).hexdigest())
-        chosen += rs[:a.max_per_group]
+        chosen += seeded_pick(groups[g], a.max_per_group)
     jobs = []
     only = {tuple(x.split(":")) for x in a.only.split(",")} if a.only else None
     for der, mode in COMBOS:
@@ -278,37 +280,59 @@ def plan_files(a):
     return jobs, len(groups), len(originals), len(chosen)
 
 
-def _inside(path, root):
-    path, root = os.path.realpath(path), os.path.realpath(root)
-    return os.path.commonpath([path, root]) == root
+def seeded_pick(rows, n):
+    """At most n rows: those with the smallest SHA-256 over "SEED:<file sha256>" (a fixed, reproducible choice)."""
+    return sorted(rows, key=lambda r: hashlib.sha256(f"{SEED}:{r['sha256']}".encode()).hexdigest())[:n]
 
 
 def acceptance_jobs(adir, max_per_group):
     """The acceptance run (ADR 0010, "Acceptance"): the owner's PDFs, listed in <adir>/files.csv (path, sha256,
-    group = the seller), sent whole with llm_input 'pdf'. The folder and every file must lie outside the repository
-    (never recorded, never committed), each file's bytes must have the listed SHA-256; at most max_per_group files
-    per group, seeded as for the pilot."""
-    if _inside(adir, ROOT):
-        raise SystemExit(f"FAIL {adir}: the acceptance folder must lie outside the repository: refused")
-    with open(os.path.join(adir, "files.csv"), newline="", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
-    groups = {}
+    group = the seller; a relative path is read against adir), sent whole with llm_input 'pdf'. The folder and every
+    file must lie outside every git work tree (never recorded, never committed), each file's bytes must have the
+    listed SHA-256, no file twice; at most max_per_group files per group (seeded_pick, as for the pilot)."""
+    if max_per_group < 1:
+        raise SystemExit("FAIL --max-per-group must be at least 1")
+    adir = refuse_in_git_work_tree(adir, "the acceptance folder")
+    listing = os.path.join(adir, "files.csv")
+    if not os.path.isfile(listing):
+        raise SystemExit(f"FAIL {listing}: no files.csv (path, sha256, group) in the acceptance folder")
+    with open(listing, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        if not {"path", "sha256", "group"} <= set(reader.fieldnames or ()):
+            raise SystemExit(f"FAIL {listing}: needs the columns path, sha256, group")
+        rows = list(reader)
+    groups, seen = {}, set()
     for r in rows:
-        if _inside(r["path"], ROOT):
-            raise SystemExit(f"FAIL {r['path']}: an owner file must lie outside the repository: refused")
-        if not r.get("group"):
+        p = refuse_in_git_work_tree(os.path.join(adir, r["path"]), "an owner file")
+        if not r["group"]:
             raise SystemExit(f"FAIL {r['path']}: no group (the seller) in files.csv: refused")
-        if not os.path.isfile(r["path"]) or sha256_file(r["path"]) != r["sha256"]:
+        if r["sha256"] in seen:
+            raise SystemExit(f"FAIL {r['path']}: listed twice (SHA-256 {r['sha256'][:12]}): refused")
+        seen.add(r["sha256"])
+        if not os.path.isfile(p) or sha256_file(p) != r["sha256"]:
             raise SystemExit(f"FAIL {r['path']}: missing or not the bytes whose SHA-256 files.csv lists: refused")
-        groups.setdefault(r["group"], []).append(r)
+        groups.setdefault(r["group"], []).append(dict(r, path=p))
     jobs = []
     for g in sorted(groups):
-        rs = sorted(groups[g], key=lambda r: hashlib.sha256(f"{SEED}:{r['sha256']}".encode()).hexdigest())
-        for r in rs[:max_per_group]:
-            p = os.path.realpath(r["path"])
-            jobs.append({"derivative": "original", "mode": "pdf", "sha256": r["sha256"], "derived_path": p,
-                         "source_sha256": r["sha256"], "group": g, "path": p})
+        for r in seeded_pick(groups[g], max_per_group):
+            jobs.append({"derivative": "original", "mode": "pdf", "sha256": r["sha256"], "derived_path": r["path"],
+                         "source_sha256": r["sha256"], "group": g, "path": r["path"]})
     return jobs, len(groups), len(rows)
+
+
+def run_dir(a):
+    """Where a run is written: build/llm-pilot/RUN_ID, or with --acceptance DIR/runs/RUN_ID, which must stay in DIR
+    and outside every git work tree. The run id is a plain name."""
+    rid = a.run_id
+    if not rid or rid in (".", "..") or os.path.basename(rid) != rid or os.sep in rid or "/" in rid:
+        raise SystemExit(f"FAIL run id {rid!r}: a plain name (no path)")
+    if not a.acceptance:
+        return os.path.join(ROOT, "build/llm-pilot", rid)
+    adir = os.path.realpath(a.acceptance)
+    out = refuse_in_git_work_tree(os.path.join(adir, "runs", rid), "the acceptance results")
+    if os.path.commonpath([out, adir]) != adir:
+        raise SystemExit(f"FAIL {out}: the acceptance results must stay in {adir}: refused")
+    return os.path.join(adir, "runs", rid)
 
 
 def main():
@@ -325,8 +349,8 @@ def main():
     ap.add_argument("--truth", help="default build/llm-pilot/truth, with --held build/llm-pilot/truth-held")
     ap.add_argument("--held", action="store_true", help="the held-back groups instead of the tuning ones")
     ap.add_argument("--acceptance", metavar="DIR",
-                    help="the owner's files listed in DIR/files.csv (outside the repository); truth DIR/truth, "
-                         "results DIR/runs/RUN_ID")
+                    help="the owner's files listed in DIR/files.csv (outside every git work tree); results in "
+                         "DIR/runs/RUN_ID; score them with llm_score.py --acceptance DIR. Not with --rescore")
     ap.add_argument("--run-id", default=datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     ap.add_argument("--rescore", metavar="RUN_ID",
                     help="send nothing: read the files of build/llm-pilot/RUN_ID again with --extension, answering "
@@ -338,8 +362,10 @@ def main():
     g.add_argument("--send", action="store_true", help="send (counts against --cap)")
     a = ap.parse_args()
     a.truth = a.truth or ("build/llm-pilot/truth-held" if a.held else "build/llm-pilot/truth")
-    if (a.held or a.acceptance) and a.rescore:
-        raise SystemExit("FAIL --rescore takes the files of the stored run; leave out --held and --acceptance")
+    if a.acceptance and a.rescore:
+        raise SystemExit("FAIL acceptance runs are not rescored: their answers stay in DIR/runs, outside the repository")
+    if a.held and a.rescore:
+        raise SystemExit("FAIL --rescore takes the files of the stored run; leave out --held")
     if a.held and a.acceptance:
         raise SystemExit("FAIL --held or --acceptance, not both")
     if a.acceptance:
@@ -384,7 +410,7 @@ def main():
     planned = len(jobs) * a.runs
     print(f"plan: provider {a.provider}, model {model or '(release default)'}; {'acceptance' if a.acceptance else 'held-back' if a.held else 'tuning'} groups {n_groups}, "
           f"originals {n_orig}, sent {n_chosen} (at most {a.max_per_group} per group)")
-    for der, mode in [("original", "pdf")] + COMBOS:
+    for der, mode in sorted({(j["derivative"], j["mode"]) for j in jobs}):
         n = sum(1 for j in jobs if (j["derivative"], j["mode"]) == (der, mode))
         if n:
             print(f"  {der:8} x llm_input {mode!r:9}: {n} files x {a.runs} runs = {n * a.runs} requests")
@@ -402,7 +428,7 @@ def main():
     def scrub(s):
         return str(s).replace(key, "***")
 
-    out = os.path.join(a.acceptance, "runs", a.run_id) if a.acceptance else os.path.join(ROOT, "build/llm-pilot", a.run_id)
+    out = run_dir(a)
     os.makedirs(os.path.join(out, "raw"), exist_ok=True)
     with open(os.path.join(out, "plan.json"), "w") as f:
         json.dump({"provider": a.provider, "model": model, "runs": a.runs, "jobs": jobs, "cap": a.cap,
@@ -448,6 +474,8 @@ def main():
                 args.append(model)
             t0 = time.monotonic()
             try:
+                if a.acceptance and sha256_file(args[0]) != j["sha256"]:  # changed since the plan: never sent
+                    raise RuntimeError("the file changed after the plan: not sent")
                 cur = con.execute("SELECT * FROM read_invoice(?, llm := 'fallback', llm_secret := 'pilot', "
                                   f"llm_input := ?{model_sql}, llm_concurrency := 4, ignore_errors := true)", args)
                 names = [d[0] for d in cur.description]
@@ -478,7 +506,7 @@ def main():
                 results.write(json.dumps(rec, default=str) + "\n")
                 results.flush()
                 print(scrub(f"[{budget.used:3}] w{wid} run{run} {j['derivative']:8} {j['mode']:6} "
-                            f"{j['path'][-60:]}: {meta.get('status') or exc} "
+                            f"{j['sha256'][:12] if a.acceptance else j['path'][-60:]}: {meta.get('status') or exc} "
                             f"{(meta.get('error') or {}).get('rule') or ''} {dt:.1f}s "
                             f"http {[q.get('status') for q in reqs]}"), flush=True)
         relay.shutdown()

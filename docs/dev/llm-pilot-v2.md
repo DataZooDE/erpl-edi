@@ -160,7 +160,7 @@ invoices; at most 4 per seller, seeded), none with an embedded invoice. Truth: t
 the page text (not by the extraction model), checked and approved by the owner, then frozen (SHA-256 kept with it);
 ambiguous cells (a brand and a legal seller name, no tax line printed) set aside: 143 cells scored, 16 set aside, 9
 absent. Files, truth and results stay outside the repository (`llm_pilot.py --acceptance DIR`,
-`llm_score.py --fields booking`); sent to Gemini only, as the owner decided. `gemini-4-hydrogen`, `llm_input 'pdf'`,
+`llm_score.py --acceptance DIR`); sent to Gemini only, as the owner decided. `gemini-4-hydrogen`, `llm_input 'pdf'`,
 one run, release v2026.12.18: 24 requests, all HTTP 200, every file extracted.
 
 | Measure | owner's invoices | target |
