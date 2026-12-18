@@ -153,6 +153,30 @@ page disagree (37 of them in one sample, `corpus-zf2/correct/PHP_@gpFacturX/samp
 where the truth is printed, confident values are 98.4 % correct. The weakest fields are references
 (`sales_order_reference` 1 of 19, `payment.reference` 56 %), units (73 %) and payment terms (82 %).
 
+## Acceptance on the owner's invoices (2026-12-18)
+
+ADR 0010, "Acceptance". 24 text PDFs of the owner's mailbox (15 sellers: SaaS, telecom, hotel, hardware, own outgoing
+invoices; at most 4 per seller, seeded), none with an embedded invoice. Truth: the seven booking fields, drafted from
+the page text (not by the extraction model), checked and approved by the owner, then frozen (SHA-256 kept with it);
+ambiguous cells (a brand and a legal seller name, no tax line printed) set aside: 143 cells scored, 16 set aside, 9
+absent. Files, truth and results stay outside the repository (`llm_pilot.py --acceptance DIR`,
+`llm_score.py --fields booking`); sent to Gemini only, as the owner decided. `gemini-4-hydrogen`, `llm_input 'pdf'`,
+one run, release v2026.12.18: 24 requests, all HTTP 200, every file extracted.
+
+| Measure | owner's invoices | target |
+|---|---|---|
+| booking values printed on the page, correct | 96.4 % (127 cells) | at least 95 % |
+| booking values rated 0.9 or higher, correct | 99.2 % (n 120) | at least 97 % |
+| hallucinations | 0 of 138 | at most 1 % |
+| every booking field correct | 18 / 24 = 75.0 % [55.1, 88.0] | |
+| p50 / p95 per file | 11.9 s / 32.5 s | |
+
+The six misses: three tax totals left empty on 0 % reverse-charge invoices (the model gives no tax total where the
+page prints none, only a 0 % rate), an invoice number missing where the page prints only an order number, a payable
+missing where the page says "amount paid", and a seller name with the account handle printed next to it (rated 1.0,
+the one confident miss). The five missing values lower the document confidence (0.5 and 0.0), so those rows are
+flagged for a person. Open: a 0 % VAT breakdown without a tax total could be read as tax 0.
+
 ## What is next
 
-1. The owner decides on the held-back result, then the owner's invoices (ADR 0010, "Acceptance").
+1. The owner decides whether the extraction leaves preview.

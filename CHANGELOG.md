@@ -8,7 +8,9 @@ the version you have.
 
 - **LLM extraction measured on held-back invoices:** 104 invoices of 46 groups the tuning never saw, read with
   `gemini-4-hydrogen` from text PDFs: 94.8 % of the values printed on the page right, 96.9 % of those rated 0.9 or
-  higher right, 0.5 % hallucinated ([guide 10](docs/guides/10-llm-extraction.md)). The extraction stays a preview.
+  higher right, 0.5 % hallucinated ([guide 10](docs/guides/10-llm-extraction.md)); and on 24 of the owner's own
+  invoices (booking fields, annotated by hand): 96.4 % right, 99.2 % of those rated 0.9 or higher right, none
+  hallucinated. The extraction stays a preview.
 
 ## v2026.12.18
 
