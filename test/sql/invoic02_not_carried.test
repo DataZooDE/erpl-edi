@@ -45,7 +45,7 @@ statement ok
 UPDATE open_map SET target = 'accept' WHERE kind = 'not_carried' AND source IN ('payment_terms', 'cash_discount', 'due_date', 'seller_collects');
 
 statement ok
-INSERT INTO open_map VALUES
+INSERT INTO open_map (kind, source, target, note) VALUES
   ('vendor', '*', '0000100001', 'test'), ('buyer_partner', '*', '1000', 'test'), ('unit', '*', 'PCE', 'test'),
   ('po_number', '*|*', '*', 'test'), ('po_item_rule', '*', 'as_is,po_dot_item', 'test'),
   ('document_type', '384', 'INVO', 'test'),

@@ -883,6 +883,33 @@ TEST_CASE("zugferd: the profile picks the CII flavour", "[complete][zugferd]") {
 	CHECK(usage([] { ParseWriteRequest("cii", "", false, "extended"); }).find("profile") != std::string::npos);
 }
 
+TEST_CASE("XML writers: the envelope is provenance, like profile: not checked, not reported, kept", "[complete]") {
+	// an IDoc's control record (SNDPRN, DOCNUM, CREDAT) as invoic02_to_invoice fills it
+	auto v = Plain();
+	v.envelope.sender = {"LS", "S4DCLNT100"};
+	v.envelope.receiver = {"KU", "0000200100"};
+	v.envelope.control_reference = "0000000000421337";
+	v.envelope.prepared_at = "2026-12-15 10:15:00";
+	v.envelope.test = true;
+	for (auto *format : {"ubl", "cii", "zugferd", "peppol"}) {
+		INFO(format);
+		auto o = WriteInvoice(v, ParseWriteRequest(format, "", false));
+		INFO(Dump(o.problems));
+		for (auto &d : o.problems) {
+			CHECK(d.location.rfind("envelope", 0) != 0);
+		}
+		CHECK(o.dropped.empty());
+		CHECK(o.payload.find("S4DCLNT100") == std::string::npos);
+		CHECK(o.payload.find("0000000000421337") == std::string::npos);
+	}
+	// even a value no XML can hold: it is not written, so it is not checked
+	v.envelope.sender.id = std::string("S4D\x01");
+	auto o = WriteInvoice(v, ParseWriteRequest("ubl", "", false));
+	INFO(Dump(o.problems));
+	CHECK(o.ok());
+	CHECK(o.invoice.envelope.control_reference == "0000000000421337"); // the outcome keeps it
+}
+
 TEST_CASE("zugferd: BT-24 follows the profile, the outcome carries the completed invoice", "[complete][zugferd]") {
 	auto o = WriteInvoice(Plain(), ParseWriteRequest("zugferd", "", false));
 	INFO(Dump(o.problems));

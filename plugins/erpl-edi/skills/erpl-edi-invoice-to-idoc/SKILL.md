@@ -7,7 +7,9 @@ description: >
   list rejections with their reasons, build records with invoice_to_invoic02, validate with
   sap_idoc_validate and write the file with COPY (FORMAT sap_idoc). Use when the user wants to post
   supplier e-invoices into SAP, map partner roles, qualifiers, units or tax codes for INVOIC02, or asks why
-  an invoice was rejected or what "needs the erpl_idoc extension" means.
+  an invoice was rejected or what "needs the erpl_idoc extension" means. Also the other way: read INVOIC02
+  IDocs that SAP writes (SD billing output) back into invoices with invoic02_to_invoice (SAP billing to XRechnung),
+  field by field with invoic02_to_invoice_fields.
 ---
 
 # E-invoices into SAP as INVOIC02 IDocs
@@ -30,11 +32,15 @@ erpl-idoc-setup for dictionaries, erpl-idoc-send-and-monitor for sending and sta
 
 | Need | Use | erpl_idoc? |
 |---|---|---|
-| What will be written, field by field, with mapping gaps | `invoice_to_invoic02_fields(invoices, mapping := NULL)` | no |
+| What will be written, field by field, with mapping gaps (and with `structure`, each field's `segnum`/`psgnum`) | `invoice_to_invoic02_fields(invoices, mapping := NULL, structure := NULL)` | no |
 | The qualifier and code table to start from | `invoic02_default_mapping()` | no |
 | What the IDoc leaves out (bank accounts, notes, accepted content) | `invoice_to_invoic02_omitted(invoices, mapping := NULL)` | no |
-| Why invoices cannot be encoded | `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL)` | yes |
-| The IDoc records | `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | yes |
+| Why invoices cannot be encoded, and in which record (`location`: `segnum 3 E1EDKA1+RS NAME1`) | `invoice_to_invoic02_rejections(invoices, dict, mapping := NULL, structure := NULL)` | yes (v2026.12.18+) |
+| The IDoc records | `invoice_to_invoic02(invoices, dict, structure, mapping := NULL, control := NULL, skip_rejected := false)` | yes (v2026.12.18+) |
+| Reviewed or edited fields (of either direction) as IDoc records | `invoic02_fields_to_records(fields, dict, structure, control := NULL)` | yes (v2026.12.18+) |
+| SAP's INVOIC02 IDocs (SD billing) as invoices | `invoic02_to_invoice(idocs, dict, mapping := NULL, encoding := 'utf-8', ignore_errors := false, allow_empty := false)` | yes (v2026.12.18+) |
+| ... field by field, with what is not read | `invoic02_to_invoice_fields(idocs, dict, mapping := NULL, …)` | yes (v2026.12.18+) |
+| The fields both directions know | `invoic02_field_contract()` | no |
 
 `invoices` is a table or view of `read_invoice` rows (or e-invoice paths). `dict` and `structure` are the
 INVOIC02 segment dictionary and segment tree, ideally read from the target system with erpl_idoc's
@@ -71,6 +77,10 @@ SELECT field_name, value, rejection FROM invoice_to_invoic02_fields('inv', mappi
 WHERE field_name IN ('PARVW', 'PARTN', 'ZEILE') ORDER BY ALL;
 ```
 
+The mapping's optional `direction` column (`both`, `out`, `in`) says whether a row is written, read back from an
+IDoc, or both; a row without one is written only (or takes the shipped row's direction). Keep the receiving mapping
+(vendors) and an SD billing mapping (customers) as two tables (guide 04, "Writing and reading back").
+
 **Before building records: the pre-booking checks.** No rejection means encodable, not approved. The macros (and
 `skip_rejected`) do not look for duplicates, VAT arithmetic or schema errors: run the checks of
 erpl-edi-read-inbox first and pass only the approved invoices.
@@ -95,6 +105,46 @@ SELECT DISTINCT document_key, filename, number FROM recs ORDER BY document_key;
 Convert a night's invoices in one call: planning costs seconds per call, 10,000 invoices about ten. One mapping and
 one call per company code. Never build the `invoices`, `mapping`, `dict` or `structure` arguments from untrusted
 text: a query in parentheses runs as SQL.
+
+## The other way: SAP's INVOIC02 back into invoices
+
+```sql
+INSTALL erpl_idoc FROM community; LOAD erpl_idoc;
+-- one row per IDoc, read_invoice's columns: check_invoice and COPY (FORMAT xrechnung) work on it
+CREATE TABLE billed AS FROM invoic02_to_invoice('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
+                                                'test/data/committed/idoc/invoic02.dict.csv');
+SELECT number, buyer.name, totals.tax_inclusive, status FROM billed;
+-- what was not read, by record (segnum N SEG+QUAL FIELD)
+SELECT w.severity, w.rule, w.location FROM billed, unnest(warnings) AS t(w) ORDER BY ALL;
+```
+
+- `idocs`: files (path, glob, list), a records table or view (`sap_idoc_read_raw` columns; `staging.recs` works), or
+  a query in parentheses. A bare name is a file if one exists, else a table (`'./name'` forces the file).
+- `ignore_errors := true` here is lenient reading (erpl_idoc's `lenient`), not an error row per file: a file under
+  524 bytes or one erpl_idoc cannot frame still stops the batch. Tell the user so for a scheduled job.
+- The mapping is read backwards: only `in` and `both` rows. Use a separate SD mapping (customers, output tax codes),
+  not the receiving one. Seller RS else LF, buyer RE else AG, WE = `delivery.party`.
+- A tax code without an `in`/`both` `tax_code` row is category `S` from its rate (`map.assumed`), at 0 % unknown
+  (`mapping.missing`; the message carries `INSERT INTO <mapping> (kind, source, target, direction) VALUES ('tax_code',
+  'E/0', '<MWSKZ>', 'in')`: ask the user for the VAT category, never pick one). An E1EDK05 condition needs a
+  `condition` row (`charge:<code>`, `allowance:<code>`, `skip`), else it is a `map.not_carried` warning.
+- `invoic02_to_invoice_fields` has `document_index`: join it with `invoic02_to_invoice` on `(filename,
+  document_index)`. A blank record is a row with `field_name` NULL and `value` `''`.
+- `invoic02_default_mapping()` is `(kind, source, target, note, direction)`: name the columns when inserting four
+  values into a copy of it.
+- `map.totals`, `map.other_tax` (US jurisdiction tax), `map.missing` (a cut file) make the status `warning`; another
+  IDoc type is `not_an_invoice`. Every rule: guide 03, "IDocs read back".
+- `invoic02_to_invoice needs erpl_idoc >= v2026.12.18 (loaded: …)`: `FORCE INSTALL erpl_idoc FROM 'https://get.erpl.io';` and
+  restart DuckDB.
+- Only INVOIC02. ORDERS05, ORDRSP and DESADV IDocs are not supported (no committed definition and SAP-produced
+  sample yet, ADR 0011): say so, do not map them by hand into `read_order` columns.
+
+SAP billing to XRechnung: `check_invoice(i, 'xrechnung')` names what an IDoc lacks (BT-10 Leitweg-ID, BT-34/BT-49
+electronic addresses, BT-41/BT-43 seller contact; BT-81 without a `payment_means` row). Ask the user for the master
+data table that holds them (by customer number: the RE's PARTN, `list_filter(buyer.ids, lambda x: x.scheme IS NULL)[1].id`),
+add them with `struct_update` in SQL, set the lines' `despatch_advice_reference` to NULL (XRechnung cannot hold it;
+the `envelope` can stay, the writers ignore it), and write only rows with `status = 'ok'` and an empty
+`check_invoice`. Never invent a Leitweg-ID.
 
 ## The mapping table
 
@@ -151,9 +201,12 @@ and `invoice.no_lines` need a person; `invoice.unreadable` is the file; `encode.
 | `the invoice has no lines` / `the lines add up to …` | a header-only profile (MINIMUM, BASIC WL), or an inconsistent invoice | not configurable: book it by hand or send it back |
 | `… is N characters, the field holds M` | a value too long for its segment field (never cut) | shorten at the source or send the invoice back |
 | `not an invoice: …` | a file of the inbox is not an invoice | leave it out; see erpl-edi-read-inbox |
-| `invoice_to_invoic02: N invoice(s) rejected` | at least one rejection | list them with `invoice_to_invoic02_rejections`, or `skip_rejected := true` |
+| `invoice_to_invoic02: N invoice(s) rejected, e.g. <number> at segnum 3 E1EDKA1+RS NAME1: …` | at least one rejection; the location names the record of one | list them with `invoice_to_invoic02_rejections` (pass `structure` for the segnum), or `skip_rejected := true` |
+| `invoic02_fields_to_records: N problem(s), e.g. <file> IDoc 1 segnum 3 E1EDKA1+RS NAME1: …` | an edited field the segment cannot hold, a row with a rejection, a field given twice, or a segment the tree lacks | correct that row of the fields relation |
+| `… needs erpl_idoc >= v2026.12.18 (loaded: …)` | an older erpl_idoc | `FORCE INSTALL erpl_idoc FROM 'https://get.erpl.io';`, then restart DuckDB (the message says so) |
 | `control has fields EDI_DC40 does not have` (upper or lower case both work) | a typo in `control`, or `idoctyp`/`arckey` (set by the macro) | use `sap_idoc_read_control`'s column names |
 | `sap_idoc_validate` rows | the dictionary or tree does not match the target system | read both from the system with erpl_idoc |
 
-Runnable examples: examples/04_invoic02_mapping.sql (the mapping table, rejections, fields; no erpl_idoc needed) and
-examples/13_invoices_to_idoc_file.sql (records, validation and the IDoc file with erpl_idoc).
+Runnable examples: examples/04_invoic02_mapping.sql (the mapping table, rejections, fields; no erpl_idoc needed),
+examples/13_invoices_to_idoc_file.sql (records, validation and the IDoc file with erpl_idoc) and
+examples/14_sap_billing_to_xrechnung.sql (SAP's billing IDocs into checked XRechnung files).

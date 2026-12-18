@@ -183,6 +183,20 @@ TEST_CASE("KSeF write: a domestic billing row in two buckets, schema-valid and r
 	CHECK(back.seller.address.city == "Warszawa");
 }
 
+TEST_CASE("KSeF write: the invoice's envelope is provenance, like profile: no note, no problem", "[ksef][write]") {
+	auto v = Billing();
+	v.envelope.sender = {"LS", "S4DCLNT100"};
+	v.envelope.control_reference = "0000000000421337";
+	v.envelope.test = true;
+	auto o = Kept(v, Ksef(), Options());
+	INFO(Errors(o));
+	REQUIRE(o.ok());
+	for (auto &d : o.problems) {
+		CHECK(d.location.rfind("envelope", 0) != 0);
+	}
+	CHECK(!Has(o.payload, "S4DCLNT100"));
+}
+
 TEST_CASE("KSeF write: the guide 05 routing fields are write.not_carried until drop names them", "[ksef][write]") {
 	auto v = Billing();
 	v.buyer_reference = "04011000-12345-34";

@@ -97,9 +97,7 @@ public:
 		Context();
 		Header();
 		Transaction();
-		if (EnvelopeFilled()) {
-			Drop("envelope"); // CII carries no interchange envelope
-		}
+		// envelope is provenance, like profile (ADR 0011 decision 9): neither written nor reported
 		Written w;
 		w.payload = x_.Finish();
 		w.dropped = std::move(dropped_);
@@ -116,11 +114,7 @@ private:
 		dropped_.push_back(path);
 	}
 
-	bool EnvelopeFilled() const {
-		auto &e = inv_.envelope;
-		return !e.sender.id.empty() || !e.sender.scheme.empty() || !e.receiver.id.empty() ||
-		       !e.receiver.scheme.empty() || !e.control_reference.empty() || !e.prepared_at.empty() || e.test;
-	}
+
 
 	// ------------------------------------------------------------------------------------------------------
 	// Small pieces

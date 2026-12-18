@@ -790,6 +790,9 @@ bool ValidNip(const std::string &nip) {
 
 WriteOutcome WriteKsefInvoice(Invoice inv, const WriteRequest &request, const KsefOptions &options) {
 	WriteOutcome r;
+	// envelope is provenance, like profile (ADR 0011 decision 9): not checked, written or reported; the outcome keeps it
+	Envelope provenance = std::move(inv.envelope);
+	inv.envelope = Envelope();
 	auto fail = [&](const char *rule, const std::string &at, const std::string &message) {
 		Diagnostic d;
 		d.kind = DiagKind::Write;
@@ -845,6 +848,7 @@ WriteOutcome WriteKsefInvoice(Invoice inv, const WriteRequest &request, const Ks
 	r.payload = std::move(xml);
 	r.dropped = std::move(projection.dropped);
 	r.invoice = std::move(inv);
+	r.invoice.envelope = std::move(provenance);
 	return r;
 }
 

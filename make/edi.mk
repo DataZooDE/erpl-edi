@@ -43,10 +43,27 @@ IDOC_EXT_DIR ?= $(abspath build/erpl_idoc_ext)
 .PHONY: idoc_extension
 idoc_extension:
 	@mkdir -p $(IDOC_EXT_DIR)
-	build/release/duckdb -no-agent :memory: -c "INSTALL httpfs; LOAD httpfs; SET extension_directory = '$(IDOC_EXT_DIR)'; INSTALL erpl_idoc FROM community; LOAD erpl_idoc; SELECT extension_name, extension_version FROM duckdb_extensions() WHERE extension_name = 'erpl_idoc';"
+	build/release/duckdb -unsigned -no-agent :memory: -c "INSTALL httpfs; LOAD httpfs; SET extension_directory = '$(IDOC_EXT_DIR)'; FORCE INSTALL erpl_idoc FROM 'https://get.erpl.io'; LOAD erpl_idoc; SELECT extension_name, extension_version FROM duckdb_extensions() WHERE extension_name = 'erpl_idoc';"
 ifneq ($(wildcard $(IDOC_EXT_DIR)/*/*/erpl_idoc.duckdb_extension),)
 export ERPL_EDI_IDOC_EXT_DIR ?= $(IDOC_EXT_DIR)
 endif
+
+# ADR 0011 (invoic02_to_invoice): the reverse needs erpl_idoc with R1/R2 (erpl-idoc #103), which no community release
+# has yet. Its tests (invoic02_read*, invoic02_to_invoice_fields: require-env ERPL_EDI_IDOC_R1_EXT_DIR) run against a
+# local release build of erpl_idoc copied to build/erpl_idoc_local/v2.0.1/linux_amd64/, and are skipped without one.
+# Once the release is out, point ERPL_EDI_IDOC_R1_EXT_DIR at $(IDOC_EXT_DIR). invoic02_version_guard.test needs an
+# older community build by file (ERPL_EDI_IDOC_OLD_EXT=<path>/erpl_idoc.duckdb_extension).
+# A local build wins; otherwise the installed release (v2026.12.18 has R1/R2).
+IDOC_R1_EXT_DIR ?= $(if $(wildcard build/erpl_idoc_local/*/*/erpl_idoc.duckdb_extension),$(abspath build/erpl_idoc_local),$(IDOC_EXT_DIR))
+ifneq ($(wildcard $(IDOC_R1_EXT_DIR)/*/*/erpl_idoc.duckdb_extension),)
+export ERPL_EDI_IDOC_R1_EXT_DIR ?= $(IDOC_R1_EXT_DIR)
+endif
+
+# ADR 0011 decision 11: invoice_to_invoic02 still writes the frozen records (test/data/golden/invoic02_records) byte
+# for byte. Needs erpl_idoc like invoic02_records.test (ERPL_EDI_IDOC_EXT_DIR, or ERPL_EDI_IDOC_EXT for a local build).
+.PHONY: invoic02_golden_check
+invoic02_golden_check:
+	scripts/freeze_invoic02_golden.sh --check
 
 .PHONY: sql_tests process_tests
 # The sqllogictests: offline, no ports.
@@ -57,13 +74,16 @@ sql_tests:
 
 # Story checks that need a process around DuckDB: the hostile battery under ulimit -v, the remote read
 # over loopback http (INSTALL httpfs needs network once; SKIP offline unless ERPL_EDI_REQUIRE_REMOTE=1)
-# the telemetry sentinel (loopback recorder, no network) and Connection.interrupt() end to end.
+# the telemetry sentinel (loopback recorder, no network), Connection.interrupt() end to end, and the IDoc
+# oracle (codegen/golden_idoc.py) against the hand-read INVOIC02 samples and SAP's documented E1EDK01 offset.
 process_tests:
 	scripts/test_hostile_ulimit.sh
 	scripts/test_remote.sh
 	scripts/test_telemetry_optout.sh
 	scripts/test_copy_permissions.sh
 	uv run --script scripts/test_interrupt.py
+	python3 scripts/test_golden_idoc.py
+	python3 scripts/gen_hostile_idoc.py --check
 
 .PHONY: fixtures fixtures_verify
 fixtures:
@@ -88,8 +108,12 @@ xsd_diff:
 	uv run --script scripts/xsd_diff.py
 
 .PHONY: check_docs examples validate_plugin gate
+# the doc snippets, ADR 0011's INVOIC02 mapping tables against invoic02_field_contract() (decision 4), and every CTE of
+# a registered macro named __erpl_edi_* (a user table of the same name would be read instead: scripts/check_macro_ctes.py,
+# which also keeps test/sql/macro_name_capture.test current); all run
 check_docs:
-	python3 scripts/check_doc_snippets.py
+	@rc=0; python3 scripts/check_doc_snippets.py || rc=1; python3 scripts/check_invoic02_contract.py || rc=1; \
+	    python3 scripts/check_macro_ctes.py || rc=1; exit $$rc
 
 examples:
 	scripts/run_examples.sh
@@ -123,6 +147,7 @@ gate:
 	$(MAKE) rust_tests
 	$(MAKE) idoc_extension
 	ERPL_EDI_REQUIRE_FIXTURES=1 ERPL_EDI_REQUIRE_IDOC=1 $(MAKE) sql_tests
+	$(MAKE) invoic02_golden_check
 	ERPL_EDI_REQUIRE_REMOTE=1 $(MAKE) process_tests
 	$(MAKE) fuzz
 	$(MAKE) xsd_diff
@@ -154,6 +179,12 @@ goldens:
 	uv run --script codegen/golden_xpath.py --detail --out test/data/golden/invoic02_detail_po.csv \
 	    test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml
 	uv run --script codegen/golden_xpath.py --detail --out test/data/golden/invoic02_detail_wide.csv $(INVOIC02_WIDE)
+	# ADR 0011: the e-invoices whose INVOIC02 records are frozen (invoic02_records/INDEX.csv), for invoic02_read.test;
+	# golden_xpath.py has no KSeF reader, so the two frozen KSeF files are left out
+	awk -F, 'NR > 1 && $$3 == "frozen" {print $$1}' test/data/golden/invoic02_records/INDEX.csv | grep -v '/ksef/' \
+	    > build/invoic02_derived.lst
+	uv run --script codegen/golden_xpath.py --detail --out test/data/golden/invoic02_derived_detail.csv \
+	    --list build/invoic02_derived.lst
 	uv run --script codegen/golden_payment.py > test/data/golden/invoic02_payment.csv
 	uv run --script codegen/golden_terms.py --model --out test/data/golden/en16931_model.csv
 	uv run --script codegen/golden_terms.py --out test/data/golden/en16931_terms.csv \

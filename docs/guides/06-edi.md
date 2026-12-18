@@ -281,8 +281,9 @@ SELECT p.severity, p.rule, p.location
 FROM (SELECT *, '04011000-12345-34' AS buyer_reference FROM partner_billing) b, unnest(check_invoice(b, 'edifact')) AS u(p);
 ```
 
-- **Routing of e-invoice networks** (`specification_id`, `business_process`, the parties' `electronic_address`, a
-  read row's `envelope`) is an `info` and is not written: the interchange is addressed by the COPY options.
+- **Routing of e-invoice networks** (`specification_id`, `business_process`, the parties' `electronic_address`) is an
+  `info` and is not written: the interchange is addressed by the COPY options. A read row's `envelope` is provenance,
+  like `profile`: it is not written and not reported.
 - **Content without a place** (here the Leitweg-ID `buyer_reference`; for X12 also VAT categories and bank accounts;
   for both an attached file) is `write.not_carried`, an error. Leave the column out (`SELECT * EXCLUDE (buyer_reference)`),
   or pass `allow_lossy true` to write without it; then it is a warning.

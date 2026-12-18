@@ -6,6 +6,7 @@
   fixtures.py verify    check the SHA-256 of every file present; exit 1 on any mismatch,
                         and on any missing file when ERPL_EDI_REQUIRE_FIXTURES=1
 
+An entry with `synthetic = true` has no url: it was made for erpl_edi and lives in git only.
 An entry with `fill` is a template with placeholders: `commit` checks the download against
 `template_sha256`, fills it (FILLS) and checks the result against `sha256`.
 
@@ -49,6 +50,8 @@ def sha(p):
 
 
 def download(f, dest):
+    if f.get("synthetic"):  # made for erpl_edi, no upstream: it lives in git only
+        sys.exit(f"{dest} is synthetic and has no download: restore it from git")
     data = urllib.request.urlopen(f["url"], timeout=120).read()
     if "fill" in f:
         got = hashlib.sha256(data).hexdigest()

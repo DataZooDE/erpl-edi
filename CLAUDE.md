@@ -35,6 +35,14 @@ The design is in the HLD and BRD at
 - `make idoc_extension`: INSTALLs the signed community erpl_idoc into `build/erpl_idoc_ext`. The
   INVOIC02 records test (`test/sql/invoic02_records.test`) runs only with it; otherwise it is skipped
   (docs/adr/0003).
+- The INVOIC02 reading tests and doc blocks (`invoic02_read*`, `invoic02_f24`, `invoic02_to_invoice_fields`, …,
+  `require-env ERPL_EDI_IDOC_R1_EXT_DIR`) need an erpl_idoc with R1/R2 and the `(query)` fix (v2026.12.18, until it is
+  published a local build): `ERPL_EDI_IDOC_R1_EXT_DIR=<dir>` is its extension directory (make/edi.mk sets it to
+  `build/erpl_idoc_local` when a build is there). Without one, those tests are skipped and `make check_docs` /
+  `make examples` report the blocks as `SKIP-IDOC-R1`, which is not a pass. `invoic02_version_guard.test` also needs
+  an older community build by file: `ERPL_EDI_IDOC_OLD_EXT=<path>/erpl_idoc.duckdb_extension`.
+- `make invoic02_golden_check` (`scripts/freeze_invoic02_golden.sh --check`): `invoice_to_invoic02` still writes the
+  frozen records of `test/data/golden/invoic02_records` byte for byte (ADR 0011). Never regenerate them.
 - `make process_tests`: checks that need a process around DuckDB: the hostile battery under
   `ulimit -v`, the remote read over loopback http (needs network once for `INSTALL httpfs`; SKIP
   offline unless `ERPL_EDI_REQUIRE_REMOTE=1`), the telemetry sentinel and an interrupt test

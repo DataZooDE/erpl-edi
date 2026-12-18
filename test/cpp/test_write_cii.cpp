@@ -580,6 +580,7 @@ struct Trim {
 };
 
 std::string Prunable(Invoice inv, const std::vector<std::string> &dropped, bool trim = false) {
+	inv.envelope = Envelope(); // provenance, like profile: never written, never reported, never read back
 	Prune p {dropped};
 	WalkInvoice(inv, p);
 	if (trim) {
@@ -1520,16 +1521,16 @@ TEST_CASE("write cii: header references, VAT breakdown rows, delivery", "[write]
 	CHECK(Violations(w.payload) == "");
 }
 
-TEST_CASE("write cii: what CII cannot hold is reported, the envelope above all", "[write][cii]") {
+TEST_CASE("write cii: the envelope is provenance, like profile: neither written nor reported", "[write][cii]") {
 	auto inv = Base();
 	CHECK(WriteCii(inv, false).dropped.empty());
 	inv.envelope.test = true;
-	CHECK(Sorted(WriteCii(inv, true).dropped) == "envelope");
+	CHECK(WriteCii(inv, true).dropped.empty());
 	inv.envelope.test = false;
 	inv.envelope.sender = {"ZZ", "SENDER"};
 	inv.envelope.control_reference = "0815";
 	auto w = WriteCii(inv, true);
-	CHECK(Sorted(w.dropped) == "envelope");
+	CHECK(w.dropped.empty());
 	CHECK(w.payload.find("SENDER") == std::string::npos);
 	CHECK(w.payload.find("0815") == std::string::npos);
 }
@@ -1605,7 +1606,7 @@ TEST_CASE("write cii: dropped lists exactly what did not come back (every field 
 		for (bool extended : {true, false}) {
 			INFO(std::string(extended ? "extended" : "en16931") + (nasty ? ", nasty text" : ""));
 			auto w = WriteCii(inv, extended);
-			std::vector<std::string> want = {"envelope"};
+			std::vector<std::string> want; // the envelope is provenance: not reported
 			if (!extended) {
 				want.insert(want.end(), sublines_etc.begin(), sublines_etc.end());
 			}
@@ -1634,8 +1635,12 @@ TEST_CASE("write cii: dropped lists exactly what did not come back (every field 
 					CHECK(!Covered(p, d));
 				}
 			}
-			// 3. every leaf not covered by a reported path is back (same path: the dropped elements are the last ones)
+			// 3. every leaf not covered by a reported path is back (same path: the dropped elements are the last ones);
+			// the envelope is provenance, like profile, and neither written nor reported (ADR 0011 decision 9)
 			for (auto &p : in.paths) {
+				if (p.rfind("envelope.", 0) == 0) {
+					continue;
+				}
 				bool reported = false;
 				for (auto &d : w.dropped) {
 					reported = reported || Covered(p, d);
@@ -1659,8 +1664,10 @@ TEST_CASE("write cii: a path that is reported is never also written", "[write][c
 	};
 	{
 		auto inv = Base();
-		inv.envelope.control_reference = "CTRL-REF-1";
-		check(inv, true, "envelope", "CTRL-REF-1");
+		inv.envelope.control_reference = "CTRL-REF-1"; // provenance: not written, and not reported either
+		auto w = WriteCii(inv, true);
+		CHECK(!Has(w.dropped, "envelope"));
+		CHECK(w.payload.find("CTRL-REF-1") == std::string::npos);
 	}
 	{
 		auto inv = Base();

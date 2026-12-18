@@ -1,0 +1,469 @@
+# name: test/sql/invoic02_mapping_direction.test
+# description: ADR 0011 decision 3: one INVOIC02 mapping table for both directions. A direction column (both, out,
+#   in) puts each row on the forward side (invoice -> INVOIC02: both, out), the reverse side (INVOIC02 -> invoice:
+#   both, in) or both. A customer row replaces a shipped row only on the sides both have, by that side's key:
+#   (kind, source) forward; the SAP code (kind, target) in the reverse, or (kind, source) for the code-keyed kinds
+#   condition, text_id, payment_means. A row without a direction takes the shipped row's, else out, so every mapping
+#   written before keeps its meaning. Two reverse rows for one code of a closed kind stop the reverse with
+#   mapping.ambiguous; for an open kind that code is ambiguous on its own. The reverse side is read through the
+#   internal __erpl_edi_invoic02_reverse_mapping, which the reverse macros of ADR 0011 build on. Expected values come
+#   from the ADR's tables and SAP's domain values (test/data/committed/idoc/invoic02.qualifiers.csv). No erpl_idoc.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+CREATE TABLE inv AS FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml');
+
+# the customer mapping of invoic02_contract.test: 01.01a encodes with it
+statement ok
+CREATE TABLE my_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR);
+
+statement ok
+INSERT INTO my_map (kind, source, target) VALUES
+  ('vendor', '*', '0000100001'), ('buyer_partner', '*', '1000'), ('unit', 'XPP', 'PCE'),
+  ('po_item_rule', '0000100001', 'as_is,po_dot_item'), ('po_number', '0000100001|*', '*'),
+  ('not_carried', 'payment_terms', 'accept');
+
+query I
+SELECT count(rejection) FROM invoice_to_invoic02_fields('inv', mapping := 'my_map');
+----
+0
+
+# --- the shipped directions -------------------------------------------------------------------------------------
+# read only (in): the SD billing concepts of ADR 0011 decision 3, at their domain values (qualifiers.csv)
+query TTTT
+SELECT kind, source, target, direction FROM invoic02_default_mapping() WHERE direction = 'in' ORDER BY ALL;
+----
+date_qualifier	billing_date	026	in
+date_qualifier	delivery_date	001	in
+date_qualifier	due_date	028	in
+item_reference_qualifier	despatch_advice_alt	012	in
+line_amount_qualifier	net_amount_alt	005	in
+partner_role	buyer_alt	AG	in
+partner_role	delivery	WE	in
+partner_role	seller_alt	LF	in
+reference_qualifier	despatch_advice_reference	012	in
+reference_qualifier	sales_order_reference	002	in
+
+# written only (out): the not_carried refusals, the tax code fallback, and C62 (so that PCE reads back as H87 only)
+query TTI
+SELECT kind, string_agg(source, ',' ORDER BY source), count(*) FROM invoic02_default_mapping() WHERE direction = 'out' GROUP BY kind ORDER BY ALL;
+----
+not_carried	allowance_charge,cash_discount,due_date,negative_amount,payable,payee,payment_terms,prepaid,reader_warning,rounding,seller_collects	11
+tax_code	*	1
+unit	C62	1
+
+query I
+SELECT count(*) FROM invoic02_default_mapping() WHERE direction IS DISTINCT FROM 'both' AND direction NOT IN ('in', 'out');
+----
+0
+
+# the reverse side of the shipped mapping: code -> concept, nothing ambiguous, nothing that cannot be inverted
+query TTT
+SELECT kind, target, source FROM __erpl_edi_invoic02_reverse_mapping(NULL)
+WHERE kind IN ('date_qualifier', 'partner_role', 'reference_qualifier', 'item_reference_qualifier', 'line_amount_qualifier', 'unit', 'document_type')
+ORDER BY ALL;
+----
+date_qualifier	001	delivery_date
+date_qualifier	012	issue_date
+date_qualifier	024	baseline_date
+date_qualifier	026	billing_date
+date_qualifier	028	due_date
+document_type	CRME	381
+document_type	INVO	380
+item_reference_qualifier	001	purchase_order_reference
+item_reference_qualifier	012	despatch_advice_alt
+item_reference_qualifier	016	despatch_advice_reference
+line_amount_qualifier	003	net_amount
+line_amount_qualifier	005	net_amount_alt
+partner_role	AG	buyer_alt
+partner_role	LF	seller_alt
+partner_role	RE	buyer
+partner_role	RS	seller
+partner_role	WE	delivery
+reference_qualifier	001	purchase_order_reference
+reference_qualifier	002	sales_order_reference
+reference_qualifier	009	invoice_number
+reference_qualifier	012	despatch_advice_reference
+unit	PCE	H87
+
+query III
+SELECT count(code), count(*) FILTER (kind IN ('not_carried', 'tax_code')), count(*) FILTER (source = '*' AND kind <> 'po_item_rule')
+FROM __erpl_edi_invoic02_reverse_mapping(NULL);
+----
+0	0	0
+
+# the forward side of the shipped mapping is the mapping of before: every row but the in rows
+query I
+SELECT count(*) FROM (SELECT kind, source, target FROM __erpl_edi_invoic02_mapping(NULL) WHERE side = 'out'
+                      EXCEPT SELECT kind, source, target FROM invoic02_default_mapping() WHERE direction <> 'in');
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT kind, source, target FROM invoic02_default_mapping() WHERE direction <> 'in'
+                      EXCEPT SELECT kind, source, target FROM __erpl_edi_invoic02_mapping(NULL) WHERE side = 'out');
+----
+0
+
+# --- an in overlay leaves the forward alone -----------------------------------------------------------------------
+statement ok
+CREATE TABLE h87 AS SELECT * REPLACE (list_transform(lines, lambda l: struct_update(l, unit := 'H87')) AS lines) FROM inv;
+
+statement ok
+CREATE TABLE st_map AS FROM my_map;
+
+statement ok
+INSERT INTO st_map VALUES ('unit', 'H87', 'ST', 'in');
+
+query T
+SELECT DISTINCT value FROM invoice_to_invoic02_fields('h87', mapping := 'st_map') WHERE field_name = 'MENEE';
+----
+PCE
+
+query I
+SELECT count(rejection) FROM invoice_to_invoic02_fields('h87', mapping := 'st_map');
+----
+0
+
+# ... and adds a code to the reverse: ST and PCE both read as H87
+query TTT
+SELECT target, source, direction FROM __erpl_edi_invoic02_reverse_mapping('st_map') WHERE kind = 'unit' ORDER BY ALL;
+----
+PCE	H87	both
+ST	H87	in
+
+# one (kind, source) twice is fine when the rows are on different sides
+statement ok
+INSERT INTO st_map VALUES ('unit', 'H87', 'PCE', 'out');
+
+query T
+SELECT DISTINCT value FROM invoice_to_invoic02_fields('h87', mapping := 'st_map') WHERE field_name = 'MENEE';
+----
+PCE
+
+# twice on one side is not
+statement error
+SELECT * FROM invoice_to_invoic02_fields('h87', mapping := '(FROM st_map UNION ALL SELECT ''unit'', ''H87'', ''EA'', ''both'')');
+----
+unit 'H87' has 2 targets
+
+# --- a row without a direction keeps its forward-only meaning ------------------------------------------------------
+# guide 04's XPP row and a customer's C62 row: written only, so PCE still reads back as H87 alone
+statement ok
+CREATE TABLE guide_map (kind VARCHAR, source VARCHAR, target VARCHAR);
+
+statement ok
+INSERT INTO guide_map VALUES ('unit', 'C62', 'PCE'), ('unit', 'XPP', 'PCE');
+
+query TTTT
+SELECT source, target, direction, code FROM __erpl_edi_invoic02_reverse_mapping('guide_map') WHERE kind = 'unit';
+----
+H87	PCE	both	NULL
+
+query TTTT
+SELECT source, target, direction, shipped FROM __erpl_edi_invoic02_mapping('guide_map') WHERE side = 'out' AND kind = 'unit' ORDER BY ALL;
+----
+C62	PCE	out	false
+H87	PCE	both	true
+XPP	PCE	out	false
+
+# a full copy of the shipped mapping, with or without the direction column, reads back as the shipped one
+statement ok
+CREATE TABLE full_map AS FROM invoic02_default_mapping();
+
+statement ok
+CREATE TABLE full_nodir AS SELECT kind, source, target, note FROM invoic02_default_mapping();
+
+query I
+SELECT count(*) FROM (FROM __erpl_edi_invoic02_reverse_mapping('full_map') EXCEPT FROM __erpl_edi_invoic02_reverse_mapping(NULL));
+----
+0
+
+query I
+SELECT count(*) FROM (FROM __erpl_edi_invoic02_reverse_mapping('full_nodir') EXCEPT FROM __erpl_edi_invoic02_reverse_mapping(NULL));
+----
+0
+
+query I
+SELECT count(*) FROM (FROM __erpl_edi_invoic02_reverse_mapping(NULL) EXCEPT FROM __erpl_edi_invoic02_reverse_mapping('full_nodir'));
+----
+0
+
+# an in concept without a direction stays in: it replaces the shipped row with its code in the reverse only
+statement ok
+CREATE TABLE re_map (kind VARCHAR, source VARCHAR, target VARCHAR);
+
+statement ok
+INSERT INTO re_map VALUES ('partner_role', 'buyer_alt', 'RE');
+
+query TT
+SELECT target, source FROM __erpl_edi_invoic02_reverse_mapping('re_map') WHERE kind = 'partner_role' ORDER BY ALL;
+----
+AG	buyer_alt
+LF	seller_alt
+RE	buyer_alt
+RS	seller
+WE	delivery
+
+query T
+SELECT value FROM invoice_to_invoic02_fields('inv', mapping := '(FROM my_map UNION ALL BY NAME FROM re_map)') WHERE field_name = 'PARVW' ORDER BY 1;
+----
+RE
+RS
+
+# decision 5: a customer who wants AG first, in the reverse only
+statement ok
+CREATE TABLE ag_first AS FROM my_map;
+
+statement ok
+INSERT INTO ag_first VALUES ('partner_role', 'buyer', 'AG', 'in'), ('partner_role', 'buyer_alt', 'RE', 'in');
+
+query TT
+SELECT target, source FROM __erpl_edi_invoic02_reverse_mapping('ag_first') WHERE kind = 'partner_role' ORDER BY ALL;
+----
+AG	buyer
+LF	seller_alt
+RE	buyer_alt
+RS	seller
+WE	delivery
+
+query T
+SELECT value FROM invoice_to_invoic02_fields('inv', mapping := 'ag_first') WHERE field_name = 'PARVW' ORDER BY 1;
+----
+RE
+RS
+
+# a direction is read in any case and with blanks; an empty one is none
+query TT
+SELECT DISTINCT source, direction FROM __erpl_edi_invoic02_mapping('(SELECT * FROM (VALUES (''unit'', ''H87'', ''ST'', '' IN ''), (''unit'', ''KGM'', ''KG'', ''Both''), (''unit'', ''MTR'', ''M'', '''')) t(kind, source, target, direction))')
+WHERE kind = 'unit' AND NOT shipped ORDER BY ALL;
+----
+H87	in
+KGM	both
+MTR	out
+
+# --- an unknown direction stops every call ---------------------------------------------------------------------
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''unit'' AS kind, ''XPP'' AS source, ''PCE'' AS target, ''sideways'' AS direction)');
+----
+unit 'XPP' has the direction 'sideways' (directions: both, out, in; none takes the shipped row's) [mapping.invalid]
+
+statement error
+SELECT * FROM __erpl_edi_invoic02_reverse_mapping('(SELECT ''unit'' AS kind, ''XPP'' AS source, ''PCE'' AS target, ''reverse'' AS direction)');
+----
+unit 'XPP' has the direction 'reverse'
+
+# --- ambiguity: two reverse rows for one code ------------------------------------------------------------------
+# a closed kind stops the reverse, naming the mapping and both rows
+statement ok
+CREATE TABLE two_ag (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR);
+
+statement ok
+INSERT INTO two_ag VALUES ('date_qualifier', 'due_date', '029', 'both'), ('date_qualifier', 'billing_date', '029', 'both');
+
+statement error
+SELECT * FROM __erpl_edi_invoic02_reverse_mapping('two_ag');
+----
+mapping two_ag: date_qualifier '029' inverts to billing_date and due_date; mark one of them 'out' [mapping.ambiguous]
+
+# with in rows a call that only writes does not check it (both rows above are written too: one qualifier, two sources)
+statement ok
+CREATE TABLE two_in AS FROM my_map;
+
+statement ok
+INSERT INTO two_in VALUES ('date_qualifier', 'due_date', '029', 'in'), ('date_qualifier', 'billing_date', '029', 'in');
+
+query I
+SELECT count(rejection) FROM invoice_to_invoic02_fields('inv', mapping := 'two_in');
+----
+0
+
+statement error
+SELECT * FROM __erpl_edi_invoic02_reverse_mapping('two_in');
+----
+mapping two_in: date_qualifier '029' inverts to billing_date and due_date; mark one of them 'out' [mapping.ambiguous]
+
+# document_type: many codes may be written as INVO, but INVO reads back as one
+statement ok
+CREATE TABLE two_invo (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR);
+
+statement ok
+INSERT INTO two_invo VALUES ('document_type', '384', 'INVO', 'both');
+
+query TT
+SELECT target, source FROM __erpl_edi_invoic02_reverse_mapping('two_invo') WHERE kind = 'document_type' ORDER BY ALL;
+----
+CRME	381
+INVO	384
+
+statement ok
+INSERT INTO two_invo VALUES ('document_type', '380', 'INVO', 'both');
+
+statement error
+SELECT * FROM __erpl_edi_invoic02_reverse_mapping('two_invo');
+----
+mapping two_invo: document_type 'INVO' inverts to 380 and 384; mark one of them 'out' [mapping.ambiguous]
+
+statement ok
+CREATE TABLE three AS SELECT * REPLACE (t AS type_code, 'N' || t AS number) FROM inv, unnest(['380', '381', '384']) u(t);
+
+query TT
+SELECT number, value FROM invoice_to_invoic02_fields('three', mapping := '(FROM my_map UNION ALL FROM two_invo)') WHERE field_name = 'BSART' ORDER BY 1;
+----
+N380	INVO
+N381	CRME
+N384	INVO
+
+# an open kind: the code alone is ambiguous, the reverse leaves that value NULL with this message
+statement ok
+CREATE TABLE two_pce (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR);
+
+statement ok
+INSERT INTO two_pce VALUES ('unit', 'C62', 'PCE', 'both'), ('unit', 'H87', 'PCE', 'both'), ('unit', 'KGM', 'KGM', 'both'),
+  ('tax_code', 'S/19', 'V1', 'both'), ('tax_code', 'S/16', 'V1', 'in'), ('tax_code', 'E/0', 'V0', NULL),
+  ('po_number', 'V1|A', '4500000001', 'both'), ('po_number', 'V2|B', '4500000001', 'in'), ('po_number', '*|*', '*', 'both'),
+  ('po_number', 'V3|C', '*', 'both');
+
+query TTTT
+SELECT kind, source, target, coalesce(message, code) FROM __erpl_edi_invoic02_reverse_mapping('two_pce')
+WHERE kind IN ('unit', 'tax_code', 'po_number') ORDER BY ALL;
+----
+po_number	*|*	*	NULL
+po_number	V1|A	4500000001	mapping two_pce: po_number '4500000001' inverts to V1|A and V2|B; mark one of them 'out'
+po_number	V2|B	4500000001	mapping two_pce: po_number '4500000001' inverts to V1|A and V2|B; mark one of them 'out'
+po_number	V3|C	*	NULL
+tax_code	S/16	V1	mapping two_pce: tax_code 'V1' inverts to S/16 and S/19; mark one of them 'out'
+tax_code	S/19	V1	mapping two_pce: tax_code 'V1' inverts to S/16 and S/19; mark one of them 'out'
+unit	C62	PCE	mapping two_pce: unit 'PCE' inverts to C62 and H87; mark one of them 'out'
+unit	H87	PCE	mapping two_pce: unit 'PCE' inverts to C62 and H87; mark one of them 'out'
+unit	KGM	KGM	NULL
+
+query I
+SELECT count(*) FROM __erpl_edi_invoic02_reverse_mapping('two_pce') WHERE code IS DISTINCT FROM 'mapping.ambiguous' AND message IS NOT NULL;
+----
+0
+
+# the forward does not mind
+query T
+SELECT DISTINCT value FROM invoice_to_invoic02_fields('h87', mapping := '(FROM my_map UNION ALL FROM two_pce)') WHERE field_name = 'MENEE';
+----
+PCE
+
+# parties: the rows of one PARTN merge; two that fill one field are ambiguous. A * row cannot be inverted, and a
+# vendor row without a direction is written only
+statement ok
+CREATE TABLE party_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR);
+
+statement ok
+INSERT INTO party_map VALUES ('buyer_partner', 'VAT:DE111111111', '0000004711', 'in'), ('buyer_partner', 'LEGAL:HRB 1', '0000004711', 'in'),
+  ('buyer_partner', '0088:4000001000005', '0000004711', 'in'), ('buyer_partner', '*', '1000', 'both'),
+  ('vendor', 'VAT:DE123456789', '0000100002', NULL);
+
+query TTT
+SELECT kind, source, code FROM __erpl_edi_invoic02_reverse_mapping('party_map') WHERE kind IN ('buyer_partner', 'vendor') ORDER BY ALL;
+----
+buyer_partner	0088:4000001000005	NULL
+buyer_partner	LEGAL:HRB 1	NULL
+buyer_partner	VAT:DE111111111	NULL
+
+statement ok
+INSERT INTO party_map VALUES ('buyer_partner', 'VAT:DE222222222', '0000004711', 'in');
+
+query TT
+SELECT source, message FROM __erpl_edi_invoic02_reverse_mapping('party_map') WHERE code = 'mapping.ambiguous' ORDER BY ALL;
+----
+VAT:DE111111111	mapping party_map: buyer_partner '0000004711' inverts to VAT:DE111111111 and VAT:DE222222222, each a vat_id; mark one of them 'out'
+VAT:DE222222222	mapping party_map: buyer_partner '0000004711' inverts to VAT:DE111111111 and VAT:DE222222222, each a vat_id; mark one of them 'out'
+
+# --- the read-only kinds: condition, text_id, payment_means ------------------------------------------------------
+# keyed by the SAP code: two conditions may share a charge code, two texts may both be notes without a code
+statement ok
+CREATE TABLE sd_map AS FROM my_map;
+
+statement ok
+INSERT INTO sd_map VALUES ('condition', 'ZFHF', 'charge:FC', NULL), ('condition', 'ZFR1', 'charge:FC', 'in'),
+  ('condition', 'SKTO', 'allowance:95', NULL), ('condition', 'NETW', 'skip', NULL),
+  ('text_id', '0001', '*', NULL), ('text_id', '0002', '*', 'in'), ('text_id', 'Z001', 'AAI', NULL),
+  ('payment_means', '*', '58', NULL);
+
+query TTTTT
+SELECT kind, source, target, direction, code FROM __erpl_edi_invoic02_reverse_mapping('sd_map')
+WHERE kind IN ('condition', 'text_id', 'payment_means') ORDER BY ALL;
+----
+condition	NETW	skip	in	NULL
+condition	SKTO	allowance:95	in	NULL
+condition	ZFHF	charge:FC	in	NULL
+condition	ZFR1	charge:FC	in	NULL
+payment_means	*	58	in	NULL
+text_id	0001	*	in	NULL
+text_id	0002	*	in	NULL
+text_id	Z001	AAI	in	NULL
+
+# they are not written, and do not disturb the forward
+query I
+SELECT count(rejection) FROM invoice_to_invoic02_fields('inv', mapping := 'sd_map');
+----
+0
+
+query I
+SELECT count(*) FROM __erpl_edi_invoic02_mapping('sd_map') WHERE side = 'out' AND kind IN ('condition', 'text_id', 'payment_means');
+----
+0
+
+# one code read two ways is ambiguous
+statement error
+SELECT * FROM __erpl_edi_invoic02_reverse_mapping('(FROM sd_map UNION ALL SELECT ''condition'', ''ZFHF'', ''allowance:95'', ''in'')');
+----
+condition 'ZFHF' reads as allowance:95 and charge:FC; keep one of them [mapping.ambiguous]
+
+# a target the reverse cannot use, or a direction they cannot have, stops every call
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''condition'' AS kind, ''ZFHF'' AS source, ''FC'' AS target)');
+----
+condition 'ZFHF' has the target 'FC'; use charge:<UNCL 7161 code>, allowance:<UNCL 5189 code> or skip (a subtotal) [mapping.invalid]
+
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''condition'' AS kind, ''ZFHF'' AS source, ''charge:FC'' AS target, ''both'' AS direction)');
+----
+condition 'ZFHF' has the direction 'both', but condition rows are only read: direction in [mapping.invalid]
+
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''text_id'' AS kind, ''0001'' AS source, ''note'' AS target)');
+----
+text_id '0001' has the target 'note'; use a UNCL 4451 subject code (AAI, SUR, ...) or * for a note without one [mapping.invalid]
+
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''payment_means'' AS kind, ''E1EDK28'' AS source, ''58'' AS target)');
+----
+payment_means has the one source * (the accounts of E1EDK28), not 'E1EDK28' [mapping.invalid]
+
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''payment_means'' AS kind, ''*'' AS source, ''SEPA'' AS target)');
+----
+payment_means '*' has the target 'SEPA'; use a UNCL 4461 code
+
+statement error
+SELECT * FROM __erpl_edi_invoic02_reverse_mapping('(SELECT ''not_carried'' AS kind, ''payee'' AS source, ''accept'' AS target, ''in'' AS direction)');
+----
+not_carried 'payee' has the direction 'in', but not_carried rows are only written: direction out [mapping.invalid]
+
+# --- one qualifier per concept, now for every written qualifier kind --------------------------------------------
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''item_reference_qualifier'' AS kind, ''despatch_advice_reference'' AS source, ''001'' AS target)');
+----
+item_reference_qualifier maps 2 sources to '001'; each needs a qualifier of its own
+
+statement error
+SELECT * FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT ''line_amount_qualifier'' AS kind, ''net_amount_alt'' AS source, ''003'' AS target, ''both'' AS direction)');
+----
+line_amount_qualifier maps 2 sources to '003'; each needs a qualifier of its own
+
+# the in concepts are sources of their kinds; a misspelt one is still unknown
+statement error
+SELECT * FROM __erpl_edi_invoic02_reverse_mapping('(SELECT ''partner_role'' AS kind, ''buyer_alternative'' AS source, ''AG'' AS target, ''in'' AS direction)');
+----
+partner_role has no source 'buyer_alternative' (sources: buyer, buyer_alt, delivery, seller, seller_alt)

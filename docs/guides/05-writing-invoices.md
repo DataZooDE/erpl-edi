@@ -169,7 +169,9 @@ FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf') r, unn
 WHERE p.severity = 'error';
 ```
 
-The metadata columns of `read_invoice` (`filename`, `status`, `warnings`, …) are recognised and skipped.
+The metadata columns of `read_invoice` (`filename`, `status`, `warnings`, …) are recognised and skipped. So are
+`profile` and `envelope`: they say where a row came from (an IDoc's control record, an interchange's UNB/ISA), not
+what the invoice says, and are neither written nor reported.
 
 **Nothing is lost silently.**
 - A field the target format cannot hold is `write.not_carried`. Examples: a second note on a UBL line, parties beyond

@@ -259,6 +259,11 @@ public:
 			    std::find(dropped.begin(), dropped.end(), path) != dropped.end()) {
 				return;
 			}
+			// the invoice's envelope is provenance, like profile (ADR 0011 decision 9): the interchange is addressed
+			// by the COPY options, and the read one is not reported
+			if (path.compare(0, 9, "envelope.") == 0) {
+				return;
+			}
 			auto routing = Routing(path);
 			if (!routing.empty()) {
 				if (routing_noted.insert(routing).second) {
@@ -306,9 +311,7 @@ private:
 		if (path == "specification_id" || path == "business_process") {
 			return path;
 		}
-		if (path.compare(0, 9, "envelope.") == 0) {
-			return "envelope";
-		}
+
 		auto at = path.find(".electronic_address.");
 		if (at != std::string::npos) {
 			return path.substr(0, at + 19);

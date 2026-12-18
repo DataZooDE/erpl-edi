@@ -25,7 +25,8 @@ CREATE TABLE f AS FROM invoice_to_invoic02_fields('inv');
 
 query TTT
 SELECT kind, source, target FROM invoic02_default_mapping()
-WHERE kind IN ('date_qualifier', 'payment_term_qualifier') OR source IN ('payment_terms', 'cash_discount', 'due_date', 'seller_collects') ORDER BY ALL;
+WHERE (kind IN ('date_qualifier', 'payment_term_qualifier') OR source IN ('payment_terms', 'cash_discount', 'due_date', 'seller_collects'))
+  AND direction <> 'in' ORDER BY ALL;
 ----
 date_qualifier	baseline_date	024
 date_qualifier	issue_date	012

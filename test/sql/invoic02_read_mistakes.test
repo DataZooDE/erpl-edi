@@ -1,0 +1,211 @@
+# name: test/sql/invoic02_read_mistakes.test
+# description: ADR 0011 Tests 4, "Mistakes, by hand", for invoic02_to_invoice: what goes wrong in a real inbox, each
+#   case made by hand from a committed sample (a byte changed in a record, or a file cut: test/data/hostile/idoc,
+#   scripts/gen_hostile_idoc.py) and its expected outcome taken from the ADR (decisions 2, 7, 10 and the idocs
+#   role) or from SAP's record layout, never from erpl_edi's output. Needs an erpl_idoc with R1/R2.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+require-env ERPL_EDI_IDOC_R1_EXT_DIR
+
+statement ok
+SET extension_directory = '{ERPL_EDI_IDOC_R1_EXT_DIR}';
+
+statement ok
+LOAD erpl_idoc;
+
+statement ok
+SET VARIABLE dict = 'test/data/committed/idoc/invoic02.dict.csv';
+
+# the synthetic sample's records, to change one field at a time. SDATA starts at character 63 (0-based 63) of a data
+# record; the field offsets are SAP's (invoic02.dict.csv). Every value of the sample is ASCII, so a character is a byte.
+statement ok
+CREATE MACRO put(raw, pos, width, v) AS encode(substr(decode(raw), 1, pos) || rpad(CAST(v AS VARCHAR), CAST(width AS INTEGER), ' ') || substr(decode(raw), pos + width + 1));
+
+statement ok
+CREATE TABLE de AS FROM sap_idoc_read_raw('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc', filename := true);
+
+statement ok
+CREATE MACRO segnum_of(raw) AS TRY_CAST(substr(decode(raw), 50, 6) AS INTEGER);
+
+# --- an ORDERS05 file (blueseer) is not an invoice ---------------------------------------------------------------
+query TTT
+SELECT status, warnings[1].rule, number FROM invoic02_to_invoice('test/data/committed/idoc/samples/blueseer/ACME_IDOC_ORDERS05.txt', getvariable('dict'));
+----
+not_an_invoice	read.not_an_invoice	NULL
+
+query I
+SELECT contains(warnings[1].message, 'ORDERS05') AND contains(warnings[1].message, 'ORDERS') FROM invoic02_to_invoice('test/data/committed/idoc/samples/blueseer/ACME_IDOC_ORDERS05.txt', getvariable('dict'));
+----
+true
+
+# --- an MWSBT of 1.234,56 (a German number in a CHAR field): NULL plus map.value at the record ----------------------
+# E1EDK04 segnum 15, MWSBT at SDATA offset 24, 18 characters
+statement ok
+CREATE TABLE bad_amount AS SELECT * REPLACE (CASE WHEN segnum_of(raw_record) = 15 AND record_type = 'D' THEN put(raw_record, 63 + 24, 18, '1.234,56') ELSE raw_record END AS raw_record) FROM de;
+
+statement ok
+CREATE TABLE r1 AS FROM invoic02_to_invoice('bad_amount', getvariable('dict'));
+
+query TTTT
+SELECT w.severity, w.rule, w.location, contains(w.message, '1.234,56') FROM r1, unnest(warnings) AS t(w) WHERE w.rule = 'map.value';
+----
+warning	map.value	segnum 15 E1EDK04 MWSBT	true
+
+query TTT
+SELECT v.rate, v.tax, status FROM r1, (SELECT unnest(vat_breakdown) AS v FROM r1) WHERE v.rate = 19;
+----
+19.0000	NULL	warning
+
+# --- an amount with SAP's trailing minus: 12- is -12 (decision 7) ---------------------------------------------------
+# line 2's E1EDP26 003 (segnum 32), BETRG at offset 3, 18 characters
+statement ok
+CREATE TABLE minus AS SELECT * REPLACE (CASE WHEN segnum_of(raw_record) = 32 AND record_type = 'D' THEN put(raw_record, 63 + 3, 18, '12-') ELSE raw_record END AS raw_record) FROM de;
+
+query T
+SELECT l.net_amount FROM (SELECT unnest(lines) AS l FROM invoic02_to_invoice('minus', getvariable('dict'))) WHERE l.id = '000020';
+----
+-12.0000
+
+# --- a 0 % tax code without a row: mapping.missing, with the message of decision 7 ---------------------------------
+# E1EDK04 segnum 16 (A2 7.000) becomes O1 at 0; the customer's mapping is called sd_map
+statement ok
+CREATE TABLE zero AS SELECT * REPLACE (CASE WHEN segnum_of(raw_record) = 16 AND record_type = 'D'
+    THEN put(put(raw_record, 63 + 0, 7, 'O1'), 63 + 7, 17, '0') ELSE raw_record END AS raw_record) FROM de;
+
+statement ok
+CREATE TABLE sd_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR);
+
+statement ok
+INSERT INTO sd_map VALUES ('tax_code', 'S/19', 'A1', 'both');
+
+statement ok
+CREATE TABLE r2 AS FROM invoic02_to_invoice('zero', getvariable('dict'), mapping := 'sd_map');
+
+query TTTT
+SELECT w.severity, w.rule, w.location, w.message FROM r2, unnest(warnings) AS t(w) WHERE w.rule LIKE 'mapping.%';
+----
+warning	mapping.missing	segnum 16 E1EDK04 MWSKZ	mapping sd_map has no tax_code for MWSKZ 'O1' at 0 %; add it with its VAT category (E exempt, Z zero rated, AE reverse charge, K intra-community, G export, O not subject to VAT), e.g. INSERT INTO sd_map (kind, source, target, direction) VALUES ('tax_code', 'E/0', 'O1', 'in')
+
+# the 0 % row keeps its rate and amount, without a category; A1 reads through the customer's row, without assuming
+query TTT
+SELECT v.category, v.rate, v.tax FROM (SELECT unnest(vat_breakdown) AS v FROM r2) ORDER BY v.rate DESC;
+----
+S	19.0000	950.0000
+NULL	0.0000	10.4800
+
+query I
+SELECT count(*) FROM r2, unnest(warnings) AS t(w) WHERE w.rule = 'map.assumed' AND w.location = 'segnum 15 E1EDK04 MWSKZ';
+----
+0
+
+# --- two E1EDK02 009 with different numbers: map.repeated naming both records; the first wins ------------------------
+# E1EDK02 segnum 7 (001 PO-4711-2026) becomes 009 with another number
+statement ok
+CREATE TABLE twice AS SELECT * REPLACE (CASE WHEN segnum_of(raw_record) = 7 AND record_type = 'D'
+    THEN put(put(raw_record, 63 + 0, 3, '009'), 63 + 3, 35, '0090099999') ELSE raw_record END AS raw_record) FROM de;
+
+statement ok
+CREATE TABLE r3 AS FROM invoic02_to_invoice('twice', getvariable('dict'));
+
+# The changed record keeps its DATUM (20261201, HAND-READ.md), which differs from the first 009's (20261215): a
+# second map.repeated, for the issue date candidate
+query TTTTT
+SELECT number, w.rule, w.location, contains(w.message, 'segnum 6 E1EDK02+009 ' || split_part(w.location, ' ', 4)),
+       contains(w.message, CASE WHEN w.location LIKE '% BELNR' THEN '0090099999' ELSE '20261201' END)
+FROM r3, unnest(warnings) AS t(w) WHERE w.rule = 'map.repeated' ORDER BY w.location;
+----
+0090012345	map.repeated	segnum 7 E1EDK02+009 BELNR	true	true
+0090012345	map.repeated	segnum 7 E1EDK02+009 DATUM	true	true
+
+# --- a file under 524 bytes: erpl_idoc's error, with ignore_errors the same (decision 10, a documented limit) -------
+statement error
+SELECT * FROM invoic02_to_invoice('test/data/hostile/idoc/short_500.idoc', getvariable('dict'));
+----
+IDoc image too short to detect framing
+
+statement error
+SELECT * FROM invoic02_to_invoice('test/data/hostile/idoc/short_500.idoc', getvariable('dict'), ignore_errors := true);
+----
+IDoc image too short to detect framing
+
+# --- a sample cut inside a record reads without an error, but is never ok ------------------------------------------
+# 3000 bytes of blueseer: the control record (524 + LF), E1EDK01 (63 + 357 + LF), E1EDKA1 RS (63 + 995 + LF) and the
+# first 995 bytes of E1EDKA1 AG. No date, no item, no totals: the issue date, the lines and the gross total are missing
+query TT
+SELECT status, list_sort(list_distinct(list_transform(list_filter(warnings, lambda w: w.rule = 'map.missing'), lambda w: w.location)))
+FROM invoic02_to_invoice('test/data/hostile/idoc/blueseer_cut_3000.txt', getvariable('dict'));
+----
+warning	[issue_date, lines, totals.tax_inclusive]
+
+# --- an empty inbox: zero rows with allow_empty, erpl_idoc's error without ---------------------------------------
+query I
+SELECT count(*) FROM invoic02_to_invoice('test/data/hostile/idoc/no_such_*.idoc', getvariable('dict'), allow_empty := true);
+----
+0
+
+query I
+SELECT count(*) FROM invoic02_to_invoice_fields('test/data/hostile/idoc/no_such_*.idoc', getvariable('dict'), allow_empty := true);
+----
+0
+
+statement error
+SELECT * FROM invoic02_to_invoice('test/data/hostile/idoc/no_such_*.idoc', getvariable('dict'));
+----
+no files match the pattern
+
+# --- two files with document_key 1 each stay apart (R1; probe 2 as the red test) ----------------------------------
+query TTTI
+SELECT parse_filename(filename), number, seller.name, document_index
+FROM invoic02_to_invoice(['test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt',
+                          'test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc'], getvariable('dict'))
+ORDER BY 1;
+----
+ACME_IDOC_INVOIC02out.txt	0012345678	BLUESEER	0
+invoic02_de_sd_billing.idoc	0090012345	Muster Pumpenwerk GmbH	0
+
+query TI
+SELECT parse_filename(filename), count(*) FILTER (field_name = 'BELNR' AND segnam = 'E1EDK01')
+FROM invoic02_to_invoice_fields(['test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt',
+                                 'test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc'], getvariable('dict'))
+GROUP BY ALL ORDER BY 1;
+----
+ACME_IDOC_INVOIC02out.txt	1
+invoic02_de_sd_billing.idoc	1
+
+# --- the idocs argument: a bare file name without an extension is a file -------------------------------------------
+# LICENSE exists in the working directory: it is read as an IDoc file (and is none), not looked up as a table
+query T
+SELECT __erpl_edi_relation_sql('LICENSE', 'idocs', 'utf-8', false, false);
+----
+SELECT * FROM sap_idoc_read_raw('LICENSE', filename := true, encoding := 'utf-8', lenient := false)
+
+# erpl_idoc's own message, naming the file and the byte (decision 10)
+statement error
+SELECT * FROM invoic02_to_invoice('LICENSE', getvariable('dict'));
+----
+LICENSE: record #0 (byte 0) is neither a control record
+
+# a name that is neither a file nor a table names both and suggests ./name
+statement error
+SELECT * FROM invoic02_to_invoice('0000000010276229', getvariable('dict'));
+----
+is neither a file nor a table or view: for a file in the working directory write './0000000010276229'
+
+# a table of that name is a records table
+statement ok
+CREATE TABLE "0000000010276229" AS FROM sap_idoc_read_raw('test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt', filename := true);
+
+query T
+SELECT number FROM invoic02_to_invoice('"0000000010276229"', getvariable('dict'));
+----
+0012345678
+
+# a query in parentheses is a records relation, and may mix sources
+query I
+SELECT count(*) FROM invoic02_to_invoice('(FROM "0000000010276229" UNION ALL BY NAME FROM de)', getvariable('dict'));
+----
+2

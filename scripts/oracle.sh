@@ -15,6 +15,12 @@
 #      test/data/edi_oracle_mutants must be rejected, or the checks prove nothing.
 #   6. KSeF (ADR 0009): the FA(3) samples written back, example 10 and the core writer tests' files go to xmllint
 #      against the official FA(3) schema (scripts/oracle_ksef.sh).
+#   7. SAP billing IDoc -> XRechnung (ADR 0011): the synthetic German SD billing INVOIC02 read with
+#      invoic02_to_invoice, completed from master data as guide 04 section 6 shows, written as XRechnung; KoSIT checks
+#      it. Then every committed XRechnung sample that encodes goes invoice_to_invoic02 -> IDoc file ->
+#      invoic02_to_invoice, completed from its original file, written in its own syntax; KoSIT checks each, and
+#      scripts/golden_idoc_xrechnung.py compares every term INVOIC02 carries with the original's (lxml oracle).
+#      Needs an erpl_idoc with R1/R2 (skipped without one).
 # Plain UBL has no official validator outside XRechnung and Peppol; it is checked against the XSD when written.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -187,6 +193,105 @@ x12=("$RUN"/x12/*.x12 build/example-out/x12/*.x12 test/data/edi_golden/*.x12 "$R
 edi_check "stupidedi (004010 810)" OK stupidedi "${x12[@]}"
 edi_check "smooks mutants" FAIL smooks d96a test/data/edi_oracle_mutants/edifact_*
 edi_check "stupidedi mutants" FAIL stupidedi test/data/edi_oracle_mutants/x12_*
+
+# ---- SAP billing IDoc -> XRechnung (ADR 0011, Tests 2 b) ----
+# The story of guide 04 section 6 on the synthetic German SD billing sample: invoic02_to_invoice with the SD mapping,
+# the terms INVOIC02 does not carry from master data, check_invoice [], COPY (FORMAT xrechnung), KoSIT.
+# test/sql/invoic02_xrechnung.test reads the same file back against samples/synthetic/HAND-READ.md. The reverse needs
+# erpl_idoc with R1/R2 (no community release yet): a local build in ERPL_EDI_IDOC_R1_EXT_DIR or build/erpl_idoc_local;
+# without one the step is skipped, and fails with ERPL_EDI_REQUIRE_IDOC=1.
+IDOC_R1_DIR=${ERPL_EDI_IDOC_R1_EXT_DIR:-}
+[ -z "$IDOC_R1_DIR" ] && [ -d build/erpl_idoc_local ] && IDOC_R1_DIR=build/erpl_idoc_local
+if [ -n "$IDOC_R1_DIR" ]; then
+	mkdir -p "$RUN/idoc-xrechnung"
+	"$DUCKDB" -unsigned -no-agent -c "
+LOAD '$EXT';
+SET extension_directory = '$IDOC_R1_DIR';
+LOAD erpl_idoc;
+CREATE TABLE sd_billing_map (kind VARCHAR, source VARCHAR, target VARCHAR, note VARCHAR, direction VARCHAR);
+INSERT INTO sd_billing_map VALUES
+  ('tax_code', 'S/19', 'A1', 'output tax, 19 %', 'in'),
+  ('tax_code', 'S/7', 'A2', 'output tax, 7 %', 'in'),
+  ('payment_means', '*', '58', 'SEPA credit transfer to the accounts in E1EDK28', NULL);
+CREATE TABLE customers (kunnr VARCHAR, leitweg_id VARCHAR, einvoice_mail VARCHAR);
+INSERT INTO customers VALUES ('0000200100', '04011000-12345-03', 'eingangsrechnungen@stadtwerke.example');
+CREATE TABLE billing AS
+SELECT i.* REPLACE (
+         c.leitweg_id AS buyer_reference,
+         struct_update(i.buyer, electronic_address := {'scheme': 'EM', 'id': c.einvoice_mail}) AS buyer,
+         struct_update(i.seller, electronic_address := {'scheme': 'EM', 'id': 'rechnung@pumpenwerk.example'},
+                       contact := {'name': 'Debitorenbuchhaltung', 'phone': i.seller.contact.phone,
+                                   'email': 'rechnung@pumpenwerk.example'}) AS seller,
+         list_transform(i.lines, lambda l: struct_update(l, despatch_advice_reference := NULL)) AS lines)
+FROM invoic02_to_invoice('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
+                         'test/data/committed/idoc/invoic02.dict.csv', mapping := 'sd_billing_map') i
+LEFT JOIN customers c ON c.kunnr = list_filter(i.buyer.ids, lambda x: x.scheme IS NULL)[1].id;
+SELECT CASE WHEN count(*) = 1 AND bool_and(len(check_invoice(b, 'xrechnung')) = 0) THEN 'ok'
+            ELSE error('the SAP billing IDoc is not complete for XRechnung') END FROM billing b;
+COPY (FROM billing) TO '$RUN/idoc-xrechnung' (FORMAT xrechnung);
+" >/dev/null
+	idoc_xr=("$RUN"/idoc-xrechnung/*.xml)
+	[ ${#idoc_xr[@]} -eq 1 ] || { echo "idoc-xrechnung: expected 1 file, got ${#idoc_xr[@]}"; failed=1; }
+	echo "SAP billing IDoc -> XRechnung (${idoc_xr[*]}):"
+	kosit xrechnung "$RUN/report-idoc-xrechnung" "${idoc_xr[@]}"
+
+	# Tests 2 (a), derived: every committed XRechnung sample that encodes (the frozen records' INDEX.csv) goes
+	# invoice_to_invoic02 -> IDoc file -> invoic02_to_invoice, completed from the original file with what check_invoice
+	# names (test/sql/invoic02_xrechnung_derived.test, which also asserts the three that do not pass and why), written
+	# in the original's syntax. KoSIT checks every file; the lxml oracle compares each with its original on every term
+	# INVOIC02 carries (scripts/golden_idoc_xrechnung.py).
+	mkdir -p "$RUN/idoc-derived/ubl" "$RUN/idoc-derived/cii"
+	"$DUCKDB" -unsigned -no-agent -c "
+LOAD '$EXT';
+SET extension_directory = '$IDOC_R1_DIR';
+LOAD erpl_idoc;
+CREATE TABLE overlay AS
+SELECT kind, source, coalesce(target, '') AS target, note, CASE WHEN kind = 'vendor' AND source <> '*' THEN 'both' END AS direction
+FROM read_csv('test/data/golden/invoic02_records/mapping.csv', all_varchar := true, header := true)
+UNION ALL SELECT 'not_carried', 'reader_warning', 'accept', 'round trip', NULL;
+CREATE TABLE rt_map AS
+SELECT d.kind, d.source, d.target, d.direction, d.note FROM invoic02_default_mapping() d
+WHERE NOT EXISTS (SELECT 1 FROM overlay o WHERE o.kind = d.kind AND o.source = d.source)
+UNION ALL BY NAME SELECT * FROM overlay;
+SET VARIABLE frozen = (SELECT list(file ORDER BY file) FROM read_csv('test/data/golden/invoic02_records/INDEX.csv', all_varchar := true, header := true) WHERE result = 'frozen');
+CREATE TABLE orig AS FROM read_invoice(getvariable('frozen')) WHERE format = 'xrechnung';
+CREATE TABLE recs AS FROM invoice_to_invoic02('orig', 'test/data/committed/idoc/invoic02.dict.csv', 'test/data/committed/idoc/invoic02.structure.csv', mapping := 'rt_map');
+COPY (SELECT raw_record FROM recs ORDER BY document_key, record_index) TO '$RUN/idoc-derived/derived.idoc' (FORMAT sap_idoc, framing 'lf', dict 'test/data/committed/idoc/invoic02.dict.csv');
+CREATE TABLE done AS
+SELECT b.* REPLACE (
+         o.filename AS filename, o.buyer_reference AS buyer_reference,
+         struct_update(b.buyer, electronic_address := o.buyer.electronic_address) AS buyer,
+         struct_update(b.seller, electronic_address := o.seller.electronic_address, contact := o.seller.contact) AS seller,
+         struct_update(b.payment, means_code := o.payment.means_code, accounts := o.payment.accounts,
+                       terms := coalesce(b.payment.terms, o.payment.terms)) AS payment,
+         list_transform(b.lines, lambda l: struct_update(l, purchase_order_reference := NULL,
+                        price := CASE WHEN o.syntax = 'cii' THEN struct_update(l.price, base_unit := NULL) ELSE l.price END)) AS lines)
+FROM invoic02_to_invoice('$RUN/idoc-derived/derived.idoc', 'test/data/committed/idoc/invoic02.dict.csv', mapping := 'rt_map') b
+JOIN (SELECT *, row_number() OVER (ORDER BY filename) AS k FROM orig) o ON o.k = b.document_index + 1 AND o.number = b.number;
+CREATE TABLE syn AS SELECT filename, syntax AS __syn FROM orig;
+CREATE MACRO target(f) AS regexp_replace(replace(f, 'test/data/committed/', ''), '[^A-Za-z0-9._-]', '_', 'g');
+CREATE TABLE ready AS
+SELECT d.*, 'ubl' AS __syntax, target(d.filename) AS __target FROM (SELECT d.* FROM done d JOIN syn USING (filename) WHERE __syn = 'ubl') d
+WHERE len(check_invoice(d, 'xrechnung', syntax := 'ubl')) = 0
+UNION ALL
+SELECT d.*, 'cii', target(d.filename) FROM (SELECT d.* FROM done d JOIN syn USING (filename) WHERE __syn = 'cii') d
+WHERE len(check_invoice(d, 'xrechnung', syntax := 'cii')) = 0;
+SELECT CASE WHEN count(*) = 24 THEN 'ok' ELSE error('idoc-derived: ' || count(*) || ' files pass check_invoice, expected 24') END FROM ready;
+COPY (SELECT * EXCLUDE (__syntax) FROM ready WHERE __syntax = 'ubl') TO '$RUN/idoc-derived/ubl' (FORMAT xrechnung, file_column '__target', OVERWRITE);
+COPY (SELECT * EXCLUDE (__syntax) FROM ready WHERE __syntax = 'cii') TO '$RUN/idoc-derived/cii' (FORMAT xrechnung, syntax 'cii', file_column '__target', OVERWRITE);
+COPY (SELECT filename, '$RUN/idoc-derived/' || __syntax || '/' || __target FROM ready ORDER BY ALL) TO '$RUN/idoc-derived/manifest.csv' (HEADER false);
+" >/dev/null || { echo "idoc-derived: FAIL (the SQL stopped)"; failed=1; }
+	echo "SAP billing IDoc -> XRechnung, derived samples:"
+	kosit xrechnung "$RUN/report-idoc-derived-ubl" "$RUN"/idoc-derived/ubl/*.xml
+	kosit xrechnung "$RUN/report-idoc-derived-cii" "$RUN"/idoc-derived/cii/*.xml
+	uv run --quiet --script scripts/golden_idoc_xrechnung.py "$RUN/idoc-derived/manifest.csv" \
+		test/data/golden/invoic02_records/mapping.csv || failed=1
+elif [ -n "${ERPL_EDI_REQUIRE_IDOC:-}" ]; then
+	echo "idoc-xrechnung: FAIL no erpl_idoc with R1/R2 (ERPL_EDI_IDOC_R1_EXT_DIR, build/erpl_idoc_local)"
+	failed=1
+else
+	echo "idoc-xrechnung: SKIP no erpl_idoc with R1/R2 (ERPL_EDI_IDOC_R1_EXT_DIR, build/erpl_idoc_local)"
+fi
 
 # ---- KSeF FA(3) ----
 EXT="$EXT" DUCKDB="$DUCKDB" scripts/oracle_ksef.sh build || failed=1

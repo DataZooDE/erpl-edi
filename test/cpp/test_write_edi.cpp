@@ -185,6 +185,24 @@ TEST_CASE("EDIFACT: the guide 05 billing row is written byte for byte as the han
 	CHECK(Has(o, "write.not_carried", "buyer.electronic_address", Severity::Info));
 }
 
+TEST_CASE("EDI writers: the invoice's envelope is provenance, like profile: no note, no problem", "[write_edi]") {
+	// an invoice read from an IDoc or an interchange carries the envelope it came in; the interchange written is
+	// addressed by the COPY's options, and the read one is not reported
+	auto v = Billing();
+	v.envelope.sender = {"LS", "S4DCLNT100"};
+	v.envelope.receiver = {"KU", "0000200100"};
+	v.envelope.control_reference = "0000000000421337";
+	v.envelope.prepared_at = "2026-12-15 10:15:00";
+	v.envelope.test = true;
+	auto o = WriteEdiInvoice(v, Edifact(), EdifactEnvelope());
+	INFO(Problems(o));
+	REQUIRE(o.ok());
+	CHECK(o.payload == ReadFile("test/data/edi_golden/billing_RE-2026-0101.edi"));
+	for (auto &d : o.problems) {
+		CHECK(d.location.rfind("envelope", 0) != 0);
+	}
+}
+
 TEST_CASE("X12: the US billing row is written byte for byte as the hand-made 004010 golden file", "[write_edi]") {
 	auto o = WriteEdiInvoice(UsBilling(), X12(), X12Envelope());
 	INFO(Problems(o));

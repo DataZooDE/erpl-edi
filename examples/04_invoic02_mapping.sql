@@ -10,7 +10,7 @@
 --
 -- Run it from a checkout of the repository:
 --   duckdb -unsigned -cmd "LOAD erpl_edi" < examples/04_invoic02_mapping.sql
--- checks: 12
+-- checks: 13
 -- Expected values come from the files themselves (akretion Factur-X sample, KoSIT 01.01a).
 
 CREATE TABLE inv AS
@@ -102,6 +102,16 @@ SELECT rejection FROM r_incomplete WHERE code = 'invoice.incomplete' ORDER BY re
 CREATE TABLE omitted AS SELECT * FROM invoice_to_invoic02_omitted('inv', mapping := 'my_map');
 SELECT DISTINCT kind FROM omitted WHERE kind IN ('payee', 'payment_terms', 'bank_account') ORDER BY kind;
 
+-- Step 9. The same table can say how INVOIC02 IDocs that SAP writes (SD billing) read back into invoices. A row
+-- with direction 'in' is only read, never written; a row without a direction, like all of yours, is written only.
+CREATE TABLE in_map AS SELECT *, NULL::VARCHAR AS direction FROM my_map;
+INSERT INTO in_map (kind, source, target, direction, note) VALUES ('unit', 'H87', 'ST', 'in', 'our SD bills pieces as ST');
+CREATE TABLE f_out AS SELECT * FROM invoice_to_invoic02_fields('inv', mapping := 'my_map');
+-- (a rejection names its mapping, so the name is set aside to compare)
+CREATE TABLE f_in AS SELECT * REPLACE (replace(rejection, 'mapping in_map', 'mapping my_map') AS rejection)
+FROM invoice_to_invoic02_fields('inv', mapping := 'in_map');
+SELECT kind, source, target, direction FROM invoic02_default_mapping() WHERE kind = 'unit' ORDER BY source;
+
 -- checks (run by scripts/run_examples.sh)
 .mode list
 .headers off
@@ -169,3 +179,8 @@ FROM f WHERE filename LIKE '%.pdf' AND (segnam = 'E1EDK18' OR qualifier = '024')
 SELECT CASE WHEN list_contains(list(kind), 'payee') AND list_contains(list(kind), 'payment_terms') AND list_contains(list(kind), 'bank_account')
             THEN 'PASS the omitted content is listed' ELSE error('FAIL omitted: ' || list(DISTINCT kind)::VARCHAR) END
 FROM omitted;
+
+-- an 'in' row is never written: the fields are the same with it as without it
+SELECT CASE WHEN (SELECT count(*) FROM (FROM f_in EXCEPT FROM f_out)) = 0 AND (SELECT count(*) FROM (FROM f_out EXCEPT FROM f_in)) = 0
+                 AND (SELECT count(*) FROM f_out) > 0
+            THEN 'PASS a row with direction in leaves the written fields alone' ELSE error('FAIL direction in') END;

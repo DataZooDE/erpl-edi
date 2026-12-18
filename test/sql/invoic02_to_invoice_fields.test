@@ -1,0 +1,183 @@
+# name: test/sql/invoic02_to_invoice_fields.test
+# description: ADR 0011 decision 8: invoic02_to_invoice_fields, the seam of the reverse. One row per non-blank field of
+#   every record, with the model path it fills (target, from invoic02_field_contract()) or the reason it does not
+#   (code, severity, message). The two invariants, checked against erpl_idoc's own decoding of the same files:
+#   - each non-blank decoded field of a known segment appears exactly once;
+#   - each data record of an unknown segment (field_name NULL) appears exactly once, with its trimmed SDATA in value
+#     and a map.not_carried warning.
+#   Over blueseer, the synthetic sample, a cut file and the frozen records of every committed e-invoice that encodes.
+#   Expected values from samples/*/HAND-READ.md and the ADR, never from erpl_edi. Needs an erpl_idoc with R1/R2.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+require-env ERPL_EDI_IDOC_R1_EXT_DIR
+
+statement ok
+SET extension_directory = '{ERPL_EDI_IDOC_R1_EXT_DIR}';
+
+statement ok
+LOAD erpl_idoc;
+
+statement ok
+SET VARIABLE dict = 'test/data/committed/idoc/invoic02.dict.csv';
+
+statement ok
+CREATE TABLE recs AS
+SELECT * FROM sap_idoc_read_raw(['test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt',
+                                 'test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
+                                 'test/data/hostile/idoc/blueseer_cut_3000.txt'], filename := true)
+UNION ALL
+SELECT CAST(document_key AS BIGINT), CAST(record_index AS BIGINT), record_type, CAST(raw_record AS BLOB), filename
+FROM read_csv('test/data/golden/invoic02_records/*.records.csv', all_varchar := true, header := true);
+
+statement ok
+CREATE TABLE f AS FROM invoic02_to_invoice_fields('recs', getvariable('dict'));
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE f);
+----
+filename,document_key,document_index,docnum,segnum,psgnum,segnam,qualifier,field_name,value,target,severity,code,kind,source,message
+
+# erpl_idoc's decoding of the same records: the reference of both invariants
+statement ok
+CREATE TABLE dec AS
+SELECT filename, document_key, CAST(segnum AS INTEGER) AS segnum, segnam, field_name, rtrim(value) AS value
+FROM sap_idoc_decode_fields('recs', getvariable('dict'));
+
+# the check is not vacuous: 49 files, thousands of fields, three unknown records
+query III
+SELECT count(DISTINCT filename), count(*) FILTER (field_name IS NOT NULL AND value <> '') > 4000, count(*) FILTER (field_name IS NULL) FROM dec;
+----
+49	true	3
+
+# invariant 1: each non-blank decoded field of a known segment appears exactly once
+query I
+SELECT count(*) FROM (
+  SELECT filename, document_key, segnum, field_name, value FROM dec WHERE field_name IS NOT NULL AND value <> ''
+  EXCEPT ALL
+  SELECT filename, document_key, segnum, field_name, value FROM f WHERE segnam <> 'EDI_DC40' AND field_name IS NOT NULL);
+----
+0
+
+query I
+SELECT count(*) FROM (
+  SELECT filename, document_key, segnum, field_name, value FROM f WHERE segnam <> 'EDI_DC40' AND field_name IS NOT NULL
+  EXCEPT ALL
+  SELECT filename, document_key, segnum, field_name, value FROM dec WHERE field_name IS NOT NULL AND value <> '');
+----
+0
+
+# invariant 2: each record of an unknown segment once, its trimmed SDATA in value, with a map.not_carried warning
+query I
+SELECT count(*) FROM (
+  SELECT filename, document_key, segnum, segnam, value FROM dec WHERE field_name IS NULL
+  EXCEPT ALL
+  SELECT filename, document_key, segnum, segnam, value FROM f WHERE field_name IS NULL AND code = 'map.not_carried' AND severity = 'warning');
+----
+0
+
+query I
+SELECT count(*) FROM f WHERE field_name IS NULL AND segnam <> 'EDI_DC40';
+----
+3
+
+# every row has a target or a code
+query I
+SELECT count(*) FROM f WHERE target IS NULL AND code IS NULL;
+----
+0
+
+# every target is a contract target, every code a rule of the reverse (ADR 0011 decision 10)
+query T
+SELECT DISTINCT target FROM f WHERE target IS NOT NULL AND segnam <> 'EDI_DC40'
+  AND target NOT IN (SELECT target FROM invoic02_field_contract());
+----
+
+query T
+SELECT DISTINCT code FROM f WHERE code NOT IN ('map.value', 'map.repeated', 'map.not_carried', 'map.other_tax', 'map.assumed',
+                                               'map.due_date', 'mapping.missing', 'mapping.ambiguous', 'mapping.invalid');
+----
+
+# --- blueseer, by hand (samples/blueseer/HAND-READ.md) -------------------------------------------------------------
+statement ok
+CREATE TABLE b AS FROM f WHERE filename LIKE '%ACME_IDOC_INVOIC02out.txt';
+
+query TIIIT
+SELECT any_value(docnum), count(DISTINCT segnum) FILTER (segnam <> 'EDI_DC40'), count(*) FILTER (segnam = 'EDI_DC40' AND target IS NOT NULL) > 0,
+       count(DISTINCT document_key), any_value(filename) FROM b;
+----
+0000000010276229	111	true	1	test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt
+
+# E1EDK02 009 BELNR is the number; E1EDK03 028 the due date; E1EDK03 012 the issue date
+query IITTTTT
+SELECT segnum, psgnum, segnam, qualifier, field_name, value, target FROM b
+WHERE (segnam, qualifier, field_name) IN (('E1EDK02', '009', 'BELNR'), ('E1EDK03', '028', 'DATUM'), ('E1EDK03', '012', 'DATUM'))
+ORDER BY segnum;
+----
+8	0	E1EDK02	009	BELNR	0012345678	number
+18	0	E1EDK03	012	DATUM	20221028	issue_date
+21	0	E1EDK03	028	DATUM	20221231	due_date
+
+# the parent link: E1EDP26 003 segnum 83 is under its own E1EDP01 (segnum 67), the second one (111) under 95
+query IITTT
+SELECT segnum, psgnum, qualifier, value, target FROM b WHERE segnam = 'E1EDP26' AND qualifier = '003' AND field_name = 'BETRG' ORDER BY segnum;
+----
+83	67	003	474.37	lines[].net_amount
+111	95	003	306.94	lines[].net_amount
+
+# the extension segments: not in the dictionary, kept whole, a warning
+query ITTT
+SELECT segnum, segnam, severity, left(value, 6) FROM b WHERE field_name IS NULL AND segnam <> 'EDI_DC40' ORDER BY segnum;
+----
+11	ZE1EDK810000	warning	47868.
+70	ZE1EDP810000	warning	222.00
+98	ZE1EDP810000	warning	222.00
+
+# the jurisdiction tax: map.other_tax on the E1EDP04 fields (8 records, 4 per line), never a VAT target
+query IIT
+SELECT count(DISTINCT segnum), count(*) FILTER (target LIKE '%vat%'), any_value(code) FROM b WHERE segnam = 'E1EDP04';
+----
+8	0	map.other_tax
+
+# RG and the AG next to RE: not carried, info; the condition ZFHF without a condition row: not carried, a warning
+query TTTTT
+SELECT segnam, qualifier, field_name, code, severity FROM b
+WHERE (segnam = 'E1EDKA1' AND qualifier IN ('RG', 'AG') AND field_name = 'NAME1') OR (segnam = 'E1EDK05' AND field_name = 'BETRG')
+ORDER BY ALL;
+----
+E1EDK05	ZFHF	BETRG	map.not_carried	warning
+E1EDK05	NULL	BETRG	map.not_carried	warning
+E1EDKA1	AG	NAME1	map.not_carried	info
+E1EDKA1	RG	NAME1	map.not_carried	info
+
+# the RE's PARTN has no buyer_partner row: it goes to the buyer's ids, assumed (info), naming the kind to map
+query TTTTT
+SELECT value, target, code, severity, kind FROM b WHERE segnam = 'E1EDKA1' AND qualifier = 'RE' AND field_name = 'PARTN';
+----
+0001234567	buyer.ids	map.assumed	info	buyer_partner
+
+# kind and source name the mapping row a field was read through
+query TTTT
+SELECT field_name, value, kind, source FROM b WHERE segnam = 'E1EDK02' AND qualifier = '009' ORDER BY field_name;
+----
+BELNR	0012345678	reference_qualifier	invoice_number
+DATUM	20221028	reference_qualifier	invoice_number
+QUALF	009	reference_qualifier	invoice_number
+
+# the control record: its fields, the envelope
+query TTT
+SELECT field_name, value, target FROM b WHERE segnam = 'EDI_DC40' AND field_name IN ('DOCNUM', 'SNDPRN', 'IDOCTYP', 'CIMTYP') ORDER BY ALL;
+----
+CIMTYP	ZINVOIC02_EXT	profile
+DOCNUM	0000000010276229	envelope.control_reference
+IDOCTYP	INVOIC02	syntax
+SNDPRN	PENCLNT110	envelope.sender.id
+
+# the cut file: four records read, nothing lost silently either
+query II
+SELECT count(DISTINCT segnum) FILTER (segnam <> 'EDI_DC40'), count(*) FILTER (target IS NULL AND code IS NULL) FROM f WHERE filename LIKE '%cut_3000%';
+----
+3	0

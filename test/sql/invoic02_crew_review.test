@@ -1,0 +1,390 @@
+# name: test/sql/invoic02_crew_review.test
+# description: the findings of the I1 crew review (2026-12-17) and the owner's decisions on them, each a test that
+#   failed before its fix (scratch red.log). Expected values are hand-read from the synthetic SD sample
+#   (test/data/committed/idoc/samples/synthetic/HAND-READ.md) and the edits made to it here, never from erpl_edi.
+#   - D1: the writers ignore envelope as provenance; D2: direction is the mapping's last column; D3: the reverse
+#     decodes with erpl_idoc's public sap_idoc_decode_fields;
+#   - F2 INTEGER overflow of the item text order, F3 taxable of a charge-only VAT rate, F4 a value its column cannot
+#     hold, F7 indexes outside a SEGNUM, F8 document_index in _fields, F9 qualified table names and empty patterns
+#     in a list, F12 a blank record, F13 the partner that is read, F15 fix-its ready to paste.
+#   Needs an erpl_idoc with R1/R2 and the (query) fix (ERPL_EDI_IDOC_R1_EXT_DIR, make/edi.mk).
+
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+require-env ERPL_EDI_IDOC_R1_EXT_DIR
+
+statement ok
+SET extension_directory = '{ERPL_EDI_IDOC_R1_EXT_DIR}';
+
+statement ok
+LOAD erpl_idoc;
+
+statement ok
+SET VARIABLE dict = 'test/data/committed/idoc/invoic02.dict.csv';
+
+statement ok
+SET VARIABLE struct = 'test/data/committed/idoc/invoic02.structure.csv';
+
+statement ok
+CREATE MACRO put(raw, pos, width, v) AS encode(substr(decode(raw), 1, pos) || rpad(CAST(v AS VARCHAR), CAST(width AS INTEGER), ' ') || substr(decode(raw), pos + width + 1));
+
+statement ok
+CREATE TABLE de AS FROM sap_idoc_read_raw('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc', filename := true);
+
+statement ok
+CREATE MACRO segnum_of(raw) AS TRY_CAST(substr(decode(raw), 50, 6) AS INTEGER);
+
+statement ok
+CREATE MACRO psgnum_of(raw) AS TRY_CAST(substr(decode(raw), 56, 6) AS INTEGER);
+
+# the synthetic sample renumbered as SAP numbers a larger IDoc, with gaps: SEGNUM n becomes 3000 + 10 n (its PSGNUM
+# likewise), so records can be added between any two and every parent link is at or above 2148
+statement ok
+CREATE TABLE sh AS
+SELECT * REPLACE (CASE WHEN record_type = 'D'
+    THEN put(put(raw_record, 49, 6, lpad(CAST(3000 + 10 * segnum_of(raw_record) AS VARCHAR), 6, '0')), 55, 6,
+             lpad(CAST(CASE WHEN psgnum_of(raw_record) = 0 THEN 0 ELSE 3000 + 10 * psgnum_of(raw_record) END AS VARCHAR), 6, '0'))
+    ELSE raw_record END AS raw_record) FROM de;
+
+# a data record of the sample's IDoc, encoded by erpl_idoc from its field values
+statement ok
+CREATE MACRO rec(seg, segnum, psgnum, hlevel, vals) AS sap_idoc_encode_data_record(seg, '100', 421337, segnum, psgnum, hlevel, sap_idoc_encode_segment(seg, vals, getvariable('dict')));
+
+statement ok
+CREATE MACRO renumber(t) AS TABLE
+SELECT document_key, row_number() OVER (PARTITION BY filename, document_key ORDER BY record_type <> 'C', segnum_of(raw_record)) - 1 AS record_index,
+       record_type, raw_record, filename
+FROM query(t);
+
+
+# ================================================================================================================
+# D2: direction is the last column of the shipped mapping (owner, 2026-12-17)
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE SELECT * FROM invoic02_default_mapping());
+----
+kind,source,target,note,direction
+
+# erpl-sap-demo's e2e (tests/live/idoc/invoic_e2e.sql): a copy of the shipped mapping, extended with four positional
+# values per row. DuckDB needs a value for every column of the five, wherever direction is: the e2e has to name its
+# columns (reported to the owner, not fixable here)
+statement ok
+CREATE TEMP TABLE customer_map AS FROM invoic02_default_mapping();
+
+statement error
+INSERT INTO customer_map VALUES
+  ('vendor', 'VAT:DE123456789', '0000100001', 'KoSIT 01.10a seller = the demo vendor of the fixture PO'),
+  ('unit', 'XPP', 'PCE', 'this receiver books XPP (piece, packaged) as piece');
+----
+table "customer_map" has 5 columns but 4 values were supplied
+
+# with the column list the four values go where they always went, and a row without a direction inherits (decision 3)
+statement ok
+INSERT INTO customer_map (kind, source, target, note) VALUES
+  ('vendor', 'VAT:DE123456789', '0000100001', 'KoSIT 01.10a seller = the demo vendor of the fixture PO'),
+  ('unit', 'XPP', 'PCE', 'this receiver books XPP (piece, packaged) as piece');
+
+query TTTTT
+SELECT kind, source, target, note, direction FROM customer_map WHERE kind IN ('vendor', 'unit') AND source IN ('VAT:DE123456789', 'XPP') ORDER BY kind;
+----
+unit	XPP	PCE	this receiver books XPP (piece, packaged) as piece	NULL
+vendor	VAT:DE123456789	0000100001	KoSIT 01.10a seller = the demo vendor of the fixture PO	NULL
+
+# a fifth positional value is the direction
+statement ok
+INSERT INTO customer_map VALUES ('unit', 'H87', 'ST', 'our SD bills pieces as ST', 'in');
+
+query TTT
+SELECT source, target, direction FROM __erpl_edi_invoic02_mapping('customer_map') WHERE side = 'in' AND kind = 'unit' AND target = 'ST';
+----
+H87	ST	in
+
+
+# ================================================================================================================
+# D3: the reverse decodes with erpl_idoc's public sap_idoc_decode_fields, none of its internals
+query I
+SELECT count(*) FROM duckdb_functions() WHERE function_name LIKE '\_\_erpl\_edi\_%' ESCAPE '\' AND macro_definition LIKE '%\_\_erpl\_idoc\_%' ESCAPE '\';
+----
+0
+
+
+# ================================================================================================================
+# D1: the writers ignore envelope as provenance, like profile: an IDoc's control record is no write.not_carried.
+# KoSIT 01.01a (valid XRechnung) with the envelope invoic02_to_invoice gives the synthetic sample's control record
+statement ok
+CREATE TABLE env AS FROM invoic02_to_invoice('de', getvariable('dict'));
+
+query TTT
+SELECT envelope.control_reference, envelope.sender.id, envelope.receiver.id FROM env;
+----
+0000000000421337	S4DCLNT100	0000200100
+
+statement ok
+CREATE TABLE kosit AS SELECT * REPLACE ((SELECT envelope FROM env) AS envelope)
+FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
+
+query I
+SELECT count(*) FROM kosit WHERE envelope.control_reference IS NOT NULL;
+----
+1
+
+foreach fmt xrechnung peppol ubl cii zugferd
+
+query I
+SELECT count(*) FROM kosit i, unnest(check_invoice(i, '{fmt}')) AS t(p) WHERE p.location LIKE 'envelope%';
+----
+0
+
+endloop
+
+# the outcome keeps it: the envelope is still in the row a COPY writes from
+query I
+SELECT count(*) FROM kosit i, unnest(check_invoice(i, 'xrechnung')) AS t(p) WHERE p.severity = 'error';
+----
+0
+
+
+# ================================================================================================================
+# F2: an item text whose parent record is segnum 3331 (the order key psgnum * 1000000 + segnum overflowed INTEGER from
+# 2148 on). Item 2 (E1EDP01 3270) loses the KTEXT of its E1EDP19 002 (3300), so its name is the first line of its text:
+# E1EDPT1 3331 (TDID 0001) with E1EDPT2 3332 'Wartungshandbuch, gedruckt' and 3333 'zweite Zeile'
+statement ok
+CREATE TABLE txt AS FROM renumber('(SELECT * REPLACE (CASE WHEN record_type = ''D'' AND segnum_of(raw_record) = 3300 THEN put(raw_record, 63 + 38, 70, '''') ELSE raw_record END AS raw_record) FROM sh
+  UNION ALL SELECT 1, 0, ''D'', rec(''E1EDPT1'', 3331, 3270, 3, {''TDID'': ''0001'', ''TSSPRAS'': ''D''}), any_value(filename) FROM sh
+  UNION ALL SELECT 1, 0, ''D'', rec(''E1EDPT2'', 3332, 3331, 4, {''TDLINE'': ''Wartungshandbuch, gedruckt''}), any_value(filename) FROM sh
+  UNION ALL SELECT 1, 0, ''D'', rec(''E1EDPT2'', 3333, 3331, 4, {''TDLINE'': ''zweite Zeile''}), any_value(filename) FROM sh)');
+
+query TTT
+SELECT number, l.id, l.item.name FROM (SELECT number, unnest(lines) AS l FROM invoic02_to_invoice('txt', getvariable('dict'))) ORDER BY 2;
+----
+0090012345	000010	Kreiselpumpe KP-40
+0090012345	000020	Wartungshandbuch, gedruckt
+
+
+# ================================================================================================================
+# F3: a VAT rate that only a document-level charge has. In the synthetic sample item 2's E1EDP04 (segnum 33) becomes
+# A1 at 19 %, so no line is at 7 %, and the bank record E1EDK28 (segnum 19) becomes a freight charge of 10.00 at A2/7 %
+# (E1EDK05, condition ZFR1 mapped to charge:FC); E1EDK04 A2 (segnum 16) stays. Taxable by hand (HAND-READ.md):
+# 19 %: 5000.00 + 149.70 = 5149.70; 7 %: the charge alone, 10.00
+statement ok
+CREATE TABLE chg AS SELECT * REPLACE (
+  CASE WHEN record_type = 'D' AND segnum_of(raw_record) = 33 THEN put(put(raw_record, 63, 7, 'A1'), 63 + 7, 17, '19.000')
+       WHEN record_type = 'D' AND segnum_of(raw_record) = 19
+       THEN rec('E1EDK05', 19, 0, 2, {'ALCKZ': '+', 'KSCHL': 'ZFR1', 'KOTXT': 'Fracht', 'BETRG': '10.00', 'MWSKZ': 'A2', 'MSATZ': '7.000'})
+       ELSE raw_record END AS raw_record) FROM de;
+
+statement ok
+CREATE TABLE cmap (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR);
+
+statement ok
+INSERT INTO cmap VALUES ('condition', 'ZFR1', 'charge:FC', 'in');
+
+query TTTT
+SELECT v.category, v.rate, v.taxable, v.tax FROM (SELECT unnest(vat_breakdown) AS v FROM invoic02_to_invoice('chg', getvariable('dict'), mapping := 'cmap')) ORDER BY v.rate DESC;
+----
+S	19.0000	5149.7000	950.0000
+S	7.0000	10.0000	10.4800
+
+
+# ================================================================================================================
+# F4: a quantity that parses but no invoice column holds (MENGE 10000000000000: DECIMAL(19,6) has 13 integer digits),
+# in a batch with the intact sample: NULL plus map.value at its record, the other IDoc unharmed
+statement ok
+CREATE TABLE mixed AS SELECT * FROM de UNION ALL
+SELECT * REPLACE ('bad.idoc' AS filename, CASE WHEN record_type = 'D' AND segnum_of(raw_record) = 20 THEN put(raw_record, 63 + 11, 15, '10000000000000') ELSE raw_record END AS raw_record) FROM de;
+
+query TTTT
+SELECT parse_filename(filename), lines[1].quantity, status, list_transform(list_filter(warnings, lambda w: w.rule = 'map.value'), lambda w: w.location)
+FROM invoic02_to_invoice('mixed', getvariable('dict')) ORDER BY 1;
+----
+bad.idoc	NULL	warning	[segnum 20 E1EDP01 MENGE]
+invoic02_de_sd_billing.idoc	4.000000	ok	[]
+
+
+# ================================================================================================================
+# F7: invoic02_fields_to_records refuses a seg_index or parent_index no IDoc can have (a SEGNUM has six digits)
+statement ok
+CREATE TABLE inv AS FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
+
+statement ok
+CREATE TABLE fw AS FROM invoice_to_invoic02_fields('inv', mapping := '(SELECT kind, source, coalesce(target, '''') AS target FROM read_csv(''test/data/golden/invoic02_records/mapping.csv'', all_varchar := true))', structure := getvariable('struct'));
+
+statement error
+FROM invoic02_fields_to_records('(SELECT * EXCLUDE (segnum, psgnum) REPLACE (CASE WHEN segnam = ''E1EDK04'' THEN 1000000000 ELSE seg_index END AS seg_index) FROM fw)',
+                                getvariable('dict'), getvariable('struct'));
+----
+<REGEX>:.*invoic02_fields_to_records: .*E1EDK04.*: seg_index 1000000000 is out of range \(1 to 999999\).*
+
+statement error
+FROM invoic02_fields_to_records('(SELECT * EXCLUDE (segnum, psgnum) REPLACE (CASE WHEN segnam = ''E1EDP26'' THEN 0 ELSE parent_index END AS parent_index) FROM fw)',
+                                getvariable('dict'), getvariable('struct'));
+----
+<REGEX>:.*invoic02_fields_to_records: .*E1EDP26.*: parent_index 0 is out of range \(1 to 999999\).*
+
+
+# ================================================================================================================
+# F8: invoic02_to_invoice_fields has the document_index of invoic02_to_invoice. Two IDocs in one file (document_key
+# 1 and 2); the second has the invoice number 0090099999 (E1EDK01 1 and E1EDK02 009 6)
+statement ok
+CREATE TABLE two AS SELECT * FROM de UNION ALL
+SELECT * REPLACE (2 AS document_key, CASE WHEN record_type = 'D' AND segnum_of(raw_record) = 1 THEN put(raw_record, 63 + 83, 35, '0090099999')
+                                          WHEN record_type = 'D' AND segnum_of(raw_record) = 6 THEN put(raw_record, 63 + 3, 35, '0090099999')
+                                          ELSE raw_record END AS raw_record) FROM de;
+
+query ITT
+SELECT f.document_index, f.value, i.number
+FROM invoic02_to_invoice_fields('two', getvariable('dict')) f JOIN invoic02_to_invoice('two', getvariable('dict')) i USING (filename, document_index)
+WHERE f.segnam = 'E1EDK02' AND f.qualifier = '009' AND f.field_name = 'BELNR' ORDER BY 1;
+----
+0	0090012345	0090012345
+1	0090099999	0090099999
+
+
+# ================================================================================================================
+# F9: a records table in another schema, by a qualified name
+statement ok
+CREATE SCHEMA staging;
+
+statement ok
+CREATE TABLE staging.recs AS FROM de;
+
+query T
+SELECT number FROM invoic02_to_invoice('staging.recs', getvariable('dict'));
+----
+0090012345
+
+query T
+SELECT number FROM invoic02_to_invoice('"staging"."recs"', getvariable('dict'));
+----
+0090012345
+
+query T
+SELECT number FROM invoic02_to_invoice('main.de', getvariable('dict'));
+----
+0090012345
+
+# a list of inboxes, one of them empty: with allow_empty the empty pattern reads as nothing
+query T
+SELECT number FROM invoic02_to_invoice(['test/data/committed/idoc/samples/synthetic/*.idoc', 'test/data/hostile/idoc/no_such_*.idoc'], getvariable('dict'), allow_empty := true);
+----
+0090012345
+
+statement error
+SELECT number FROM invoic02_to_invoice(['test/data/committed/idoc/samples/synthetic/*.idoc', 'test/data/hostile/idoc/no_such_*.idoc'], getvariable('dict'));
+----
+no files match the pattern
+
+
+# ================================================================================================================
+# F12: a header text with a blank line: E1EDKT1 3191 (TDID ZINT), E1EDKT2 3192 all blank, E1EDKT2 3193 'Lieferung frei
+# Haus'. The blank record is dictionary-known; it must survive _fields -> invoic02_fields_to_records like every other
+statement ok
+CREATE TABLE blank AS FROM renumber('(SELECT * FROM sh
+  UNION ALL SELECT 1, 0, ''D'', rec(''E1EDKT1'', 3191, 0, 2, {''TDID'': ''ZINT'', ''TSSPRAS'': ''D''}), any_value(filename) FROM sh
+  UNION ALL SELECT 1, 0, ''D'', rec(''E1EDKT2'', 3192, 3191, 3, MAP {}::MAP(VARCHAR, VARCHAR)), any_value(filename) FROM sh
+  UNION ALL SELECT 1, 0, ''D'', rec(''E1EDKT2'', 3193, 3191, 3, {''TDLINE'': ''Lieferung frei Haus''}), any_value(filename) FROM sh)');
+
+query IT
+SELECT count(*), bool_and(rtrim(substr(decode(raw_record), 64)) = '') FROM blank WHERE segnum_of(raw_record) = 3192;
+----
+1	true
+
+statement ok
+CREATE TABLE bfields AS FROM invoic02_to_invoice_fields('blank', getvariable('dict'));
+
+statement ok
+CREATE TABLE bback AS FROM invoic02_fields_to_records('bfields', getvariable('dict'), getvariable('struct'));
+
+# every data record comes back with its SEGNUM, PSGNUM, HLEVEL and SDATA: 37 of the sample and the three text records
+query III
+SELECT (SELECT count(*) FROM blank WHERE record_type = 'D'), (SELECT count(*) FROM bback WHERE record_type = 'D'),
+       (SELECT count(*) FROM blank o JOIN bback b ON b.record_type = 'D' AND o.record_type = 'D'
+          AND substr(CAST(o.raw_record AS VARCHAR), 50, 14) = substr(CAST(b.raw_record AS VARCHAR), 50, 14)
+          AND rtrim(substr(CAST(o.raw_record AS VARCHAR), 64)) = rtrim(substr(CAST(b.raw_record AS VARCHAR), 64)));
+----
+40	40	40
+
+# in _fields the blank record is one row without a field: nothing to read, an info note
+query TTTTT
+SELECT segnam, field_name, value, code, severity FROM bfields WHERE segnum = 3192;
+----
+E1EDKT2	NULL	(empty)	map.not_carried	info
+
+
+# ================================================================================================================
+# F13: the partner that is not read names the code that is: the sample has AG (3) and RE (4)
+query T
+SELECT DISTINCT message FROM invoic02_to_invoice_fields('de', getvariable('dict')) WHERE segnum = 3 AND code = 'map.not_carried';
+----
+E1EDKA1+AG is not read: the buyer is the RE (partner_role buyer)
+
+statement ok
+CREATE TABLE ag_first (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR);
+
+statement ok
+INSERT INTO ag_first VALUES ('partner_role', 'buyer', 'AG', 'in'), ('partner_role', 'buyer_alt', 'RE', 'in');
+
+query T
+SELECT DISTINCT message FROM invoic02_to_invoice_fields('de', getvariable('dict'), mapping := 'ag_first') WHERE segnum = 4 AND code = 'map.not_carried';
+----
+E1EDKA1+RE is not read: the buyer is the AG (partner_role buyer)
+
+
+# ================================================================================================================
+# F15: the fix-it of a message is a statement that runs against the mapping the guide recommends
+statement ok
+CREATE TABLE zero AS SELECT * REPLACE (CASE WHEN segnum_of(raw_record) = 16 AND record_type = 'D'
+    THEN put(put(raw_record, 63 + 0, 7, 'O1'), 63 + 7, 17, '0') ELSE raw_record END AS raw_record) FROM de;
+
+statement ok
+CREATE TABLE sd_map (kind VARCHAR, source VARCHAR, target VARCHAR, note VARCHAR, direction VARCHAR);
+
+statement ok
+INSERT INTO sd_map (kind, source, target, direction) VALUES ('tax_code', 'S/19', 'A1', 'both');
+
+query T
+SELECT w.message FROM invoic02_to_invoice('zero', getvariable('dict'), mapping := 'sd_map') r, unnest(r.warnings) AS t(w) WHERE w.rule = 'mapping.missing';
+----
+mapping sd_map has no tax_code for MWSKZ 'O1' at 0 %; add it with its VAT category (E exempt, Z zero rated, AE reverse charge, K intra-community, G export, O not subject to VAT), e.g. INSERT INTO sd_map (kind, source, target, direction) VALUES ('tax_code', 'E/0', 'O1', 'in')
+
+statement ok
+INSERT INTO sd_map (kind, source, target, direction) VALUES ('tax_code', 'E/0', 'O1', 'in');
+
+query I
+SELECT count(*) FROM invoic02_to_invoice('zero', getvariable('dict'), mapping := 'sd_map') r, unnest(r.warnings) AS t(w) WHERE w.rule = 'mapping.missing';
+----
+0
+
+# blueseer's freight condition ZFHF without a condition row
+query T
+SELECT w.message FROM invoic02_to_invoice('test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt', getvariable('dict'), mapping := 'sd_map') r, unnest(r.warnings) AS t(w)
+WHERE w.rule = 'map.not_carried' AND w.message LIKE 'condition ''ZFHF''%';
+----
+condition 'ZFHF' (KOTXT 'Est. Line Haul Frt.', BETRG 1281.11) is not read: mapping sd_map has no condition row for it; add one, e.g. INSERT INTO sd_map (kind, source, target, direction) VALUES ('condition', 'ZFHF', 'charge:FC', 'in') (charge:<UNCL 7161 code>, allowance:<UNCL 5189 code>, or skip for a subtotal)
+
+statement ok
+INSERT INTO sd_map (kind, source, target, direction) VALUES ('condition', 'ZFHF', 'charge:FC', 'in');
+
+query I
+SELECT count(*) FROM invoic02_to_invoice('test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt', getvariable('dict'), mapping := 'sd_map') r, unnest(r.warnings) AS t(w)
+WHERE w.message LIKE 'condition ''ZFHF''%';
+----
+0
+
+# a BSART without a document_type row
+statement ok
+CREATE TABLE zf2 AS SELECT * REPLACE (CASE WHEN segnum_of(raw_record) = 1 AND record_type = 'D' THEN put(raw_record, 63 + 79, 4, 'ZF2') ELSE raw_record END AS raw_record) FROM de;
+
+query T
+SELECT w.message FROM invoic02_to_invoice('zf2', getvariable('dict'), mapping := 'sd_map') r, unnest(r.warnings) AS t(w) WHERE w.rule = 'mapping.missing';
+----
+mapping sd_map has no document_type for BSART 'ZF2'; add it with its UNTDID 1001 code (380 invoice, 381 credit note, 384 corrected invoice, ...), e.g. INSERT INTO sd_map (kind, source, target, direction) VALUES ('document_type', '380', 'ZF2', 'in')
+
+# without a mapping of the caller's the statement names a table to create
+query T
+SELECT w.message FROM invoic02_to_invoice('zf2', getvariable('dict')) r, unnest(r.warnings) AS t(w) WHERE w.rule = 'mapping.missing';
+----
+mapping invoic02_default_mapping() has no document_type for BSART 'ZF2'; add it with its UNTDID 1001 code (380 invoice, 381 credit note, 384 corrected invoice, ...), e.g. INSERT INTO my_map (kind, source, target, direction) VALUES ('document_type', '380', 'ZF2', 'in') and pass mapping := 'my_map'

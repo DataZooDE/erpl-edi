@@ -123,10 +123,7 @@ private:
 		                           : "urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"},
 		         {"xmlns:cac", "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"},
 		         {"xmlns:cbc", "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"}});
-		auto &e = inv_.envelope;
-		if (AnyOf({&e.sender.id, &e.sender.scheme, &e.receiver.id, &e.receiver.scheme, &e.control_reference, &e.prepared_at}) || e.test) {
-			Drop("envelope");
-		}
+		// envelope is provenance, like profile (ADR 0011 decision 9): neither written nor reported
 		Header();
 		Parties();
 		DeliveryOf();
@@ -666,7 +663,10 @@ private:
 			Cbc("EndDate", l.period_end);
 			Close();
 		}
-		if (!l.purchase_order_line_reference.empty() || !l.purchase_order_reference.empty()) {
+		if (l.purchase_order_line_reference.empty() && !l.purchase_order_reference.empty()) {
+			Drop(path + ".purchase_order_reference"); // cac:OrderLineReference needs its LineID (BT-132)
+		}
+		if (!l.purchase_order_line_reference.empty()) {
 			Open("OrderLineReference");
 			Cbc("LineID", l.purchase_order_line_reference);
 			IdRef("OrderReference", l.purchase_order_reference);
