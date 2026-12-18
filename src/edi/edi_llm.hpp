@@ -192,6 +192,9 @@ struct Extraction {
 	//! Every non-empty value as the model returned it (trimmed), keyed by its map.value location with 1-based
 	//! indexes: "totals.payable", "lines[3].price.net", "seller.address.lines[2]". Input to the confidence step.
 	std::map<std::string, std::string> raw;
+	//! Values the answer did not give but that follow from it (llm.derived), keyed like raw, with the raw keys they
+	//! follow from: their confidence is the lowest of those. Today only totals.tax = 0 of a 0 % invoice.
+	std::map<std::string, std::vector<std::string>> derived;
 };
 
 //! The model's JSON object (the schema above) -> an Extraction. `text` is the JSON text itself (provider-neutral).

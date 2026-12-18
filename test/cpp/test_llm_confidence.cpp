@@ -809,3 +809,82 @@ TEST_CASE("confidence: a deadline or interrupt stops the rating", "[llm][confide
 	CHECK(calls == 4);
 }
 
+
+// ---- a 0 % invoice without a tax total (owner acceptance run, 2026-12-18) --------------------------------------
+// Reverse-charge and zero-rated invoices print a 0 % rate but often no tax line; the model then leaves totals.tax
+// empty. When every rate the answer gives is 0 and the totals without and with tax are equal, the tax is 0.
+
+namespace {
+const char *kZeroRated = R"({"document_kind": "invoice", "number": "INV-0019", "issue_date": "2026-01-15",
+  "currency": "USD", "seller": {"name": "Example Software Inc."},
+  "lines": [{"item": {"name": "Pro plan"}, "quantity": "1", "net_amount": "20.00",
+             "vat": {"category": "AE", "rate": "0"}}],
+  "totals": {"line_net": "20.00", "tax_exclusive": "20.00", "tax_inclusive": "20.00", "payable": "20.00"}})";
+const std::vector<std::string> kZeroRatedPage = {
+    "Invoice INV-0019 Date of issue January 15, 2026 Example Software Inc. Pro plan 1 $20.00 0% $20.00 "
+    "Subtotal $20.00 Total $20.00 Amount due $20.00 USD [1] Tax to be paid on reverse charge basis"};
+} // namespace
+
+TEST_CASE("derived: every rate 0 and equal totals without and with tax make the tax total 0", "[llm][confidence]") {
+	for (auto *variant : {"line", "breakdown"}) {
+		INFO(variant);
+		std::string json = kZeroRated;
+		if (std::string(variant) == "breakdown") {
+			json = With(json, R"("vat": {"category": "AE", "rate": "0"})", R"("vat": {"category": "AE"})");
+			json = With(json, R"("totals":)",
+			            R"("vat_breakdown": [{"category": "AE", "rate": "0.00", "taxable": "20.00"}], "totals":)");
+		}
+		auto x = Parse(json);
+		CHECK(x.invoice.totals.tax == "0");
+		auto *d = Find(x.warnings, "llm.derived", "totals.tax");
+		REQUIRE(d != nullptr);
+		CHECK(d->severity == Severity::Info);
+		CHECK(d->message == "the answer has no tax total; every VAT rate it gives is 0 and the totals without and with "
+		                    "tax are equal, so the tax total is 0");
+		CHECK(Find(x.warnings, "map.totals", "totals") == nullptr);
+		CHECK(x.raw.count("totals.tax") == 0); // not the model's value
+		auto c = Assess(x, kZeroRatedPage);
+		double lowest = 1.0;
+		for (auto &key : x.derived.at("totals.tax")) {
+			lowest = std::min(lowest, c.fields.at(key));
+		}
+		CHECK(c.fields.at("totals.tax") == Approx(lowest));
+		CHECK(c.fields.at("totals.tax") > 0.0);
+	}
+}
+
+TEST_CASE("derived: no tax total is made up without the evidence", "[llm][confidence]") {
+	SECTION("the model gave a tax total") {
+		auto x = Parse(With(kZeroRated, R"("tax_inclusive": "20.00")", R"("tax": "0.00", "tax_inclusive": "20.00")"));
+		CHECK(x.invoice.totals.tax == "0.00");
+		CHECK(Find(x.warnings, "llm.derived", "totals.tax") == nullptr);
+		CHECK(x.raw.count("totals.tax") == 1);
+	}
+	SECTION("no rate at all") {
+		auto x = Parse(With(kZeroRated, R"("vat": {"category": "AE", "rate": "0"})", R"("vat": {"category": "AE"})"));
+		CHECK(x.invoice.totals.tax.empty());
+		CHECK(Find(x.warnings, "llm.derived", "totals.tax") == nullptr);
+	}
+	SECTION("one rate is not 0") {
+		auto two = With(kZeroRated, R"("vat": {"category": "AE", "rate": "0"}}])",
+		                R"("vat": {"category": "AE", "rate": "0"}}, {"item": {"name": "Seat"}, "quantity": "1",
+		                "net_amount": "0.00", "vat": {"category": "S", "rate": "19"}}])");
+		auto x = Parse(two);
+		CHECK(x.invoice.totals.tax.empty());
+		CHECK(Find(x.warnings, "llm.derived", "totals.tax") == nullptr);
+	}
+	SECTION("the totals without and with tax differ") {
+		auto x = Parse(With(kZeroRated, R"("tax_inclusive": "20.00")", R"("tax_inclusive": "23.80")"));
+		CHECK(x.invoice.totals.tax.empty());
+		CHECK(Find(x.warnings, "llm.derived", "totals.tax") == nullptr);
+	}
+	SECTION("the total without tax is missing") {
+		auto x = Parse(With(kZeroRated, R"("tax_exclusive": "20.00", )", ""));
+		CHECK(x.invoice.totals.tax.empty());
+	}
+	SECTION("the totals include another tax") {
+		auto x = Parse(With(kZeroRated, R"("payable": "20.00"})", R"("payable": "20.00"}, "other_taxes": "true")"));
+		CHECK(x.invoice.totals.tax.empty());
+		CHECK(Find(x.warnings, "llm.derived", "totals.tax") == nullptr);
+	}
+}
