@@ -393,7 +393,8 @@ SELECT DISTINCT document_key, filename, document_index, number FROM recs ORDER B
 - **Batches, not single calls.** Planning costs a few seconds per call, the data little: 10,000 invoices with
   10,000 vendor rows take about ten seconds and 5 GB. Convert a night's invoices in one call.
 - **Names are SQL.** `invoices`, `mapping`, `dict` and `structure` take a table or view name, a file, or a
-  query in parentheses, which runs with your connection's rights. Never fill them from untrusted input.
+  query in parentheses, which runs with your connection's rights. Never fill them from untrusted input. Any name
+  works except those that start with `__erpl_edi_`, which the macros use inside.
 - **Where a problem is.** A rejection names its record: `location` in `invoice_to_invoic02_rejections` is
   `segnum 3 E1EDKA1+RS NAME1` (the SEGNUM, the segment, `+` and the qualifier, the field) when you pass
   `structure := ...`, else `E1EDKA1+RS NAME1`. The error of `invoice_to_invoic02` carries it as well:

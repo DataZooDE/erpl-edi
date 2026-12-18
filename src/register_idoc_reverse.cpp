@@ -62,7 +62,7 @@ const DefaultMacro REVERSE_HELPER_MACROS[] = {
 // value rule (text, decimal, date, code:<kind>, derived). The tables of ADR 0011 "INVOIC02 mapping" are its source.
 const char *CONTRACT_SQL = R"SQL(
 WITH
-pf(field_name, path, bt_s, bt_b, bt_d, written) AS (VALUES
+__erpl_edi_pf(field_name, path, bt_s, bt_b, bt_d, written) AS (VALUES
   ('PARVW', 'derived:qualifier', NULL, NULL, NULL, true),
   ('PARTN', 'ids', 'BT-29', 'BT-46', 'BT-71', true),
   ('LIFNR', 'ids', 'BT-29', 'BT-46', 'BT-71', false),
@@ -75,10 +75,10 @@ pf(field_name, path, bt_s, bt_b, bt_d, written) AS (VALUES
   ('REGIO', 'address.subdivision', 'BT-39', 'BT-54', 'BT-79', false),
   ('LAND1', 'address.country', 'BT-40', 'BT-55', 'BT-80', true),
   ('TELF1', 'contact.phone', 'BT-42', 'BT-57', NULL, false)),
-pr(concept, prefix, who, written) AS (VALUES
+__erpl_edi_pr(concept, prefix, who, written) AS (VALUES
   ('seller', 'seller.', 's', true), ('seller_alt', 'seller.', 's', false), ('buyer', 'buyer.', 'b', true),
   ('buyer_alt', 'buyer.', 'b', false), ('delivery', 'delivery.party.', 'd', false)),
-parties AS (
+__erpl_edi_parties AS (
   SELECT 'E1EDKA1' AS segnam, 'partner_role' AS qualifier_kind, pr.concept AS qualifier_source, pf.field_name,
          CASE WHEN pf.path LIKE 'derived:%' THEN pf.path ELSE pr.prefix || pf.path END AS target,
          CASE pr.who WHEN 's' THEN pf.bt_s WHEN 'b' THEN pf.bt_b ELSE pf.bt_d END AS bt,
@@ -94,9 +94,9 @@ parties AS (
               WHEN pf.field_name = 'ILNNR' THEN 'ids, scheme 0088 (GLN), last'
               WHEN pr.concept LIKE '%_alt' THEN 'only when the document has no ' || replace(pr.concept, '_alt', '') || ' partner'
          END AS note
-  FROM pr, pf
+  FROM __erpl_edi_pr AS pr, __erpl_edi_pf AS pf
   WHERE NOT (pr.who = 'd' AND pf.field_name = 'TELF1')),
-fixed(segnam, qualifier_kind, qualifier_source, field_name, target, bt, direction, rule, note) AS (VALUES
+__erpl_edi_fixed(segnam, qualifier_kind, qualifier_source, field_name, target, bt, direction, rule, note) AS (VALUES
   ('EDI_DC40', NULL, NULL, 'MESTYP', 'derived:status', NULL, 'in', 'text', 'INVOIC, else status not_an_invoice'),
   ('EDI_DC40', NULL, NULL, 'IDOCTYP', 'syntax', NULL, 'in', 'text', 'INVOIC02, else status not_an_invoice'),
   ('EDI_DC40', NULL, NULL, 'DOCREL', 'version', NULL, 'in', 'text', NULL),
@@ -194,9 +194,9 @@ fixed(segnam, qualifier_kind, qualifier_source, field_name, target, bt, directio
   ('E1EDS01', 'summary_qualifier', 'tax_exclusive', 'SUMME', 'totals.tax_exclusive', 'BT-109', 'both', 'decimal', NULL),
   ('E1EDS01', 'summary_qualifier', 'tax_inclusive', 'SUMID', 'derived:qualifier', NULL, 'both', 'code:summary_qualifier', NULL),
   ('E1EDS01', 'summary_qualifier', 'tax_inclusive', 'SUMME', 'totals.tax_inclusive', 'BT-112', 'both', 'decimal', 'also the amount due (BT-115): INVOIC02 has no prepaid or rounding amount'))
-SELECT segnam, qualifier_kind, qualifier_source, field_name, target, bt, direction, rule, note FROM fixed
+SELECT segnam, qualifier_kind, qualifier_source, field_name, target, bt, direction, rule, note FROM __erpl_edi_fixed AS fixed
 UNION ALL
-SELECT segnam, qualifier_kind, qualifier_source, field_name, target, bt, direction, rule, note FROM parties
+SELECT segnam, qualifier_kind, qualifier_source, field_name, target, bt, direction, rule, note FROM __erpl_edi_parties AS parties
 ORDER BY segnam, qualifier_kind NULLS FIRST, qualifier_source NULLS FIRST, field_name
 )SQL";
 
@@ -205,41 +205,41 @@ ORDER BY segnam, qualifier_kind NULLS FIRST, qualifier_source NULLS FIRST, field
 // item a record belongs to, the concept of its qualifier, the parsed number and date, the VAT category and rate).
 const char *REVERSE_SQL = R"SQL(
 WITH
-rm AS MATERIALIZED (SELECT kind, source, target, code, message FROM __erpl_edi_invoic02_reverse_mapping(mapping)),
-mn AS (SELECT coalesce(CAST(mapping AS VARCHAR), 'invoic02_default_mapping()') AS mname,
+__erpl_edi_rm AS MATERIALIZED (SELECT kind, source, target, code, message FROM __erpl_edi_invoic02_reverse_mapping(mapping)),
+__erpl_edi_mn AS (SELECT coalesce(CAST(mapping AS VARCHAR), 'invoic02_default_mapping()') AS mname,
               -- the table a fix-it inserts into: the caller's mapping table, else one to create and pass
               regexp_full_match(coalesce(CAST(mapping AS VARCHAR), ''), '[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*){0,2}') AS named),
-fix AS (SELECT mname, 'INSERT INTO ' || CASE WHEN named THEN mname ELSE 'my_map' END || ' (kind, source, target, direction) VALUES ' AS ins,
+__erpl_edi_fix AS (SELECT mname, 'INSERT INTO ' || CASE WHEN named THEN mname ELSE 'my_map' END || ' (kind, source, target, direction) VALUES ' AS ins,
                CASE WHEN named THEN '' ELSE ' and pass mapping := ''my_map''' END AS insx
-        FROM mn),
+        FROM __erpl_edi_mn AS mn),
 -- the codes of a partner role, for the message of a partner that is not read
-prc AS (SELECT source, string_agg(target, '/' ORDER BY target) AS codes FROM rm WHERE kind = 'partner_role' GROUP BY source),
-ct AS MATERIALIZED (SELECT * FROM invoic02_field_contract()),
-r0 AS MATERIALIZED (
+__erpl_edi_prc AS (SELECT source, string_agg(target, '/' ORDER BY target) AS codes FROM __erpl_edi_rm AS rm WHERE kind = 'partner_role' GROUP BY source),
+__erpl_edi_ct AS MATERIALIZED (SELECT * FROM invoic02_field_contract()),
+__erpl_edi_r0 AS MATERIALIZED (
   SELECT coalesce(filename, '') AS __f, filename, document_key, record_index, record_type, raw_record
   FROM (SELECT * FROM query(__erpl_edi_relation_sql(idocs, 'idocs', encoding, ignore_errors, allow_empty))
         UNION ALL BY NAME
         SELECT NULL::VARCHAR AS filename, NULL::BIGINT AS document_key, NULL::BIGINT AS record_index,
                NULL::VARCHAR AS record_type, NULL::BLOB AS raw_record WHERE false)),
 -- the control records: one per IDoc
-ctl AS MATERIALIZED (SELECT __f, any_value(filename) AS filename, document_key, any_value(sap_idoc_control_fields(raw_record, encoding)) AS c
-                     FROM r0 WHERE record_type = 'C' GROUP BY __f, document_key),
+__erpl_edi_ctl AS MATERIALIZED (SELECT __f, any_value(filename) AS filename, document_key, any_value(sap_idoc_control_fields(raw_record, encoding)) AS c
+                     FROM __erpl_edi_r0 AS r0 WHERE record_type = 'C' GROUP BY __f, document_key),
 -- the data records' fields, decoded by erpl_idoc (text values, as written; right-trimmed)
-df AS MATERIALIZED (
+__erpl_edi_df AS MATERIALIZED (
   SELECT coalesce(filename, '') AS __f, filename, document_key, TRY_CAST(nullif(trim(segnum), '') AS INTEGER) AS segnum,
          TRY_CAST(nullif(trim(psgnum), '') AS INTEGER) AS psgnum, TRY_CAST(nullif(trim(hlevel), '') AS INTEGER) AS hlevel, segnam, field_pos, field_name, rtrim(value, ' ') AS value
-  FROM sap_idoc_decode_fields('(SELECT filename, document_key, record_index, record_type, raw_record FROM r0 WHERE record_type = ''D'')',
+  FROM sap_idoc_decode_fields('(SELECT filename, document_key, record_index, record_type, raw_record FROM __erpl_edi_r0 WHERE record_type = ''D'')',
                               dict, encoding := encoding)),
 -- one row per data record, with the value of the field that qualifies it
-rec0 AS (
+__erpl_edi_rec0 AS (
   SELECT __f, document_key, segnum, any_value(psgnum) AS psgnum, any_value(hlevel) AS hlevel, any_value(segnam) AS segnam,
          bool_or(field_name IS NULL) AS unknown,
          nullif(max(value) FILTER (WHERE field_name = __erpl_edi_idoc_qfield(segnam)), '') AS qcode,
          TRY_CAST(nullif(max(value) FILTER (WHERE field_name = 'TAGE'), '') AS INTEGER) AS tage,
          __erpl_edi_idoc_dec(nullif(max(value) FILTER (WHERE field_name = 'PRZNT'), '')) AS prznt,
          nullif(max(value) FILTER (WHERE field_name = 'TXJCD'), '') AS txjcd
-  FROM df GROUP BY __f, document_key, segnum),
-rec1 AS (
+  FROM __erpl_edi_df AS df GROUP BY __f, document_key, segnum),
+__erpl_edi_rec1 AS (
   SELECT r.*,
          -- the item a record belongs to: an E1EDP01, and every record below it until the next segment of level 2
          CASE WHEN r.segnam = 'E1EDP01' THEN r.segnum
@@ -252,19 +252,19 @@ rec1 AS (
          CASE WHEN r.segnam = 'E1EDK18' AND r.tage IS NOT NULL
               THEN row_number() OVER (PARTITION BY r.__f, r.document_key, r.segnam, r.tage IS NOT NULL AND coalesce(r.prznt, 0) > 0
                                       ORDER BY r.segnum) END AS k18n
-  FROM rec0 r LEFT JOIN rec0 p ON p.__f = r.__f AND p.document_key = r.document_key AND p.segnum = r.psgnum
+  FROM __erpl_edi_rec0 r LEFT JOIN __erpl_edi_rec0 p ON p.__f = r.__f AND p.document_key = r.document_key AND p.segnum = r.psgnum
                                  AND r.segnam IN ('E1EDKT2', 'E1EDPT2')),
-rec2 AS (
+__erpl_edi_rec2 AS (
   SELECT r.*,
          CASE WHEN r.segnam = 'E1EDK18' THEN
                 CASE WHEN r.tage IS NOT NULL AND coalesce(r.prznt, 0) > 0 AND r.k18n <= 2 THEN 'discount_' || r.k18n
                      WHEN r.tage IS NOT NULL AND coalesce(r.prznt, 0) = 0 AND r.k18n = 1 THEN 'net' END
               WHEN r.qkind IN ('condition', 'text_id') THEN m.target
               ELSE m.source END AS concept
-  FROM rec1 r LEFT JOIN rm m ON m.kind = r.qkind AND r.segnam <> 'E1EDK18'
+  FROM __erpl_edi_rec1 r LEFT JOIN __erpl_edi_rm m ON m.kind = r.qkind AND r.segnam <> 'E1EDK18'
                              AND CASE WHEN r.qkind IN ('condition', 'text_id') THEN m.source ELSE m.target END = r.qref),
 -- the partners: the role a record fills, whether it is the one that fills it (RE before AG, RS before LF; the first)
-rec AS MATERIALIZED (
+__erpl_edi_rec AS MATERIALIZED (
   SELECT *,
          CASE WHEN segnam = 'E1EDKA1' THEN CASE concept WHEN 'seller_alt' THEN 'seller' WHEN 'buyer_alt' THEN 'buyer' ELSE concept END END AS prole,
          CASE WHEN segnam = 'E1EDKA1' AND concept IS NOT NULL THEN
@@ -276,18 +276,18 @@ rec AS MATERIALIZED (
                 ELSE 'used' END END AS pstate,
          -- the n-th E1EDP04 of an item: only the first can be VAT
          CASE WHEN segnam = 'E1EDP04' THEN row_number() OVER (PARTITION BY __f, document_key, segnam, item ORDER BY segnum) END AS p04n
-  FROM rec2),
+  FROM __erpl_edi_rec2 AS rec2),
 -- a tax code (E1EDK04, E1EDP04, E1EDK05): category and rate (decision 3, tax_code)
-tx AS MATERIALIZED (
+__erpl_edi_tx AS MATERIALIZED (
   -- a rate that does not fit the vat_rate column (DECIMAL(7,4)) is no rate (map.value on the field)
   SELECT r.__f, r.document_key, r.segnum, k.mwskz, TRY_CAST(__erpl_edi_idoc_dec(k.msatz) AS DECIMAL(7, 4)) AS msatz,
          m.source AS tsrc, m.code AS tcode, m.message AS tmsg
-  FROM rec r
+  FROM __erpl_edi_rec r
   JOIN (SELECT __f, document_key, segnum, nullif(max(value) FILTER (WHERE field_name = 'MWSKZ'), '') AS mwskz,
                nullif(max(value) FILTER (WHERE field_name = 'MSATZ'), '') AS msatz
-        FROM df WHERE segnam IN ('E1EDK04', 'E1EDP04', 'E1EDK05') GROUP BY ALL) k USING (__f, document_key, segnum)
-  LEFT JOIN rm m ON m.kind = 'tax_code' AND m.target = k.mwskz),
-txr AS (
+        FROM __erpl_edi_df AS df WHERE segnam IN ('E1EDK04', 'E1EDP04', 'E1EDK05') GROUP BY ALL) k USING (__f, document_key, segnum)
+  LEFT JOIN __erpl_edi_rm m ON m.kind = 'tax_code' AND m.target = k.mwskz),
+__erpl_edi_txr AS (
   SELECT *, CASE WHEN tcode IS NOT NULL THEN NULL WHEN tsrc IS NOT NULL THEN split_part(tsrc, '/', 1)
                  WHEN msatz > 0 THEN 'S' END AS vcat,
             CASE WHEN tcode IS NOT NULL THEN msatz ELSE coalesce(__erpl_edi_idoc_dec(nullif(split_part(tsrc, '/', 2), '')), msatz) END AS vrate,
@@ -295,38 +295,38 @@ txr AS (
                  WHEN msatz > 0 THEN 'map.assumed' ELSE 'mapping.missing' END AS vcode,
             CASE WHEN tcode IS NOT NULL THEN tmsg WHEN tsrc IS NOT NULL THEN NULL
                  WHEN msatz > 0 AND mwskz IS NULL THEN 'no MWSKZ: category S assumed from the rate ' || __erpl_edi_num(msatz) || ' %'
-                 WHEN msatz > 0 THEN 'mapping ' || (SELECT mname FROM mn) || ' has no tax_code for MWSKZ ''' || mwskz
+                 WHEN msatz > 0 THEN 'mapping ' || (SELECT mname FROM __erpl_edi_mn AS mn) || ' has no tax_code for MWSKZ ''' || mwskz
                                      || ''': category S assumed from the rate ' || __erpl_edi_num(msatz) || ' %'
                  WHEN mwskz IS NULL THEN 'no MWSKZ at ' || coalesce(__erpl_edi_num(msatz), '?')
                       || ' %: the rate does not tell the VAT category; ask the sender for a tax code'
-                 ELSE 'mapping ' || (SELECT mname FROM mn) || ' has no tax_code for MWSKZ ''' || mwskz || ''' at '
+                 ELSE 'mapping ' || (SELECT mname FROM __erpl_edi_mn AS mn) || ' has no tax_code for MWSKZ ''' || mwskz || ''' at '
                       || coalesce(__erpl_edi_num(msatz), '?') || ' %; add it with its VAT category (E exempt, Z zero rated, '
-                      || 'AE reverse charge, K intra-community, G export, O not subject to VAT), e.g. ' || (SELECT ins FROM fix)
+                      || 'AE reverse charge, K intra-community, G export, O not subject to VAT), e.g. ' || (SELECT ins FROM __erpl_edi_fix AS fix)
                       || '(''tax_code'', ''E/' || coalesce(__erpl_edi_num(msatz), '0') || ''', ' || __erpl_edi_literal(mwskz)
-                      || ', ''in'')' || (SELECT insx FROM fix) END AS vmsg,
+                      || ', ''in'')' || (SELECT insx FROM __erpl_edi_fix AS fix) END AS vmsg,
             CASE WHEN mwskz IS NOT NULL THEN 'MWSKZ' ELSE 'MSATZ' END AS vfield
-  FROM tx),
+  FROM __erpl_edi_tx AS tx),
 -- the fields with a value, and one row without a field for a record that has none (all blank): the record is kept
-dfb AS (
+__erpl_edi_dfb AS (
   SELECT * EXCLUDE (__blank, __rn) REPLACE (CASE WHEN __blank THEN NULL ELSE field_name END AS field_name,
                                             CASE WHEN __blank THEN NULL ELSE field_pos END AS field_pos)
   FROM (SELECT *, NOT coalesce(bool_or(field_name IS NULL OR value <> '') OVER w, false) AS __blank,
                row_number() OVER (PARTITION BY __f, document_key, segnum ORDER BY field_pos) AS __rn
-        FROM df WINDOW w AS (PARTITION BY __f, document_key, segnum))
+        FROM __erpl_edi_df AS df WINDOW w AS (PARTITION BY __f, document_key, segnum))
   WHERE field_name IS NULL OR value <> '' OR (__blank AND __rn = 1)),
 -- every field with what the contract says about it, and why it is not taken over when it is not
-f0 AS (
+__erpl_edi_f0 AS (
   SELECT d.__f, d.filename, d.document_key, d.segnum, d.psgnum, d.segnam, r.qcode AS qualifier, d.field_pos, d.field_name, d.value, r.unknown,
          r.item, r.concept, r.qkind, r.prole, r.pstate, r.p04n, r.txjcd, c.target AS ctarget, c.rule,
          __erpl_edi_invoic02_loc(d.segnum, d.segnam, r.qcode, d.field_name) AS loc,
          max(CASE WHEN d.field_name = 'BETRG' THEN nullif(d.value, '') END) OVER (PARTITION BY d.__f, d.document_key, d.segnum) AS rec_betrg,
          max(CASE WHEN d.field_name = 'KOTXT' THEN nullif(d.value, '') END) OVER (PARTITION BY d.__f, d.document_key, d.segnum) AS rec_kotxt
-  FROM dfb d JOIN rec r USING (__f, document_key, segnum)
-  LEFT JOIN ct c ON c.segnam = d.segnam AND c.field_name = d.field_name
+  FROM __erpl_edi_dfb d JOIN __erpl_edi_rec r USING (__f, document_key, segnum)
+  LEFT JOIN __erpl_edi_ct c ON c.segnam = d.segnam AND c.field_name = d.field_name
                 AND c.qualifier_kind IS NOT DISTINCT FROM CASE WHEN c.segnam IN ('E1EDK05', 'E1EDKT1', 'E1EDKT2') OR r.qkind <> 'condition' THEN r.qkind END
                 AND c.qualifier_source IS NOT DISTINCT FROM CASE WHEN r.qkind IN ('condition', 'text_id') THEN CASE WHEN r.concept IS NOT NULL AND r.concept <> 'skip' THEN '*' END
                                                                  ELSE r.concept END),
-f1 AS (
+__erpl_edi_f1 AS (
   SELECT f.*, t.vcat, t.vrate, t.vcode, t.vmsg, t.vfield, t.mwskz,
          CASE WHEN f.rule = 'decimal' AND __erpl_edi_idoc_fits(__erpl_edi_idoc_dec(f.value), f.ctarget) THEN __erpl_edi_idoc_dec(f.value) END AS num,
          CASE WHEN f.rule = 'date' THEN __erpl_edi_idoc_date(f.value) END AS dt,
@@ -339,9 +339,9 @@ f1 AS (
            WHEN f.rule = 'decimal' AND NOT coalesce(__erpl_edi_idoc_fits(__erpl_edi_idoc_dec(f.value), f.ctarget), false) THEN 'map.value'
            WHEN f.rule = 'date' AND f.value <> '00000000' AND __erpl_edi_idoc_date(f.value) IS NULL THEN 'map.value'
          END AS code0
-  FROM f0 f LEFT JOIN txr t ON t.__f = f.__f AND t.document_key = f.document_key AND t.segnum = f.segnum),
+  FROM __erpl_edi_f0 f LEFT JOIN __erpl_edi_txr t ON t.__f = f.__f AND t.document_key = f.document_key AND t.segnum = f.segnum),
 -- the codes a mapping lookup gives one field
-f2 AS (
+__erpl_edi_f2 AS (
   SELECT f.*,
          CASE
            WHEN code0 IS NOT NULL THEN code0
@@ -355,27 +355,27 @@ f2 AS (
          END AS code1,
          dt.source AS doc_type, un.source AS unit_src, CASE WHEN po.code IS NULL THEN split_part(po.source, '|', 2) END AS po_src,
          pt.source AS party_key, pt.code AS party_code, pt.message AS party_msg, un.message AS unit_msg, po.message AS po_msg
-  FROM f1 f
-  LEFT JOIN rm dt ON f.field_name = 'BSART' AND dt.kind = 'document_type' AND dt.target = f.value
-  LEFT JOIN rm un ON f.field_name IN ('MENEE', 'PMENE') AND un.kind = 'unit' AND un.target = f.value
-  LEFT JOIN rm po ON f.field_name = 'BELNR' AND f.ctarget LIKE '%purchase_order_reference' AND po.kind = 'po_number' AND po.target = f.value
+  FROM __erpl_edi_f1 f
+  LEFT JOIN __erpl_edi_rm dt ON f.field_name = 'BSART' AND dt.kind = 'document_type' AND dt.target = f.value
+  LEFT JOIN __erpl_edi_rm un ON f.field_name IN ('MENEE', 'PMENE') AND un.kind = 'unit' AND un.target = f.value
+  LEFT JOIN __erpl_edi_rm po ON f.field_name = 'BELNR' AND f.ctarget LIKE '%purchase_order_reference' AND po.kind = 'po_number' AND po.target = f.value
                  AND po.target <> '*'
-  LEFT JOIN rm pt ON f.field_name = 'PARTN' AND f.prole IN ('seller', 'buyer') AND f.pstate = 'used'
+  LEFT JOIN __erpl_edi_rm pt ON f.field_name = 'PARTN' AND f.prole IN ('seller', 'buyer') AND f.pstate = 'used'
                  AND pt.kind = CASE f.prole WHEN 'seller' THEN 'vendor' ELSE 'buyer_partner' END AND pt.target = f.value),
 -- one row per field again (a PARTN can have several party rows), with the precedence of its target
-f3 AS (
+__erpl_edi_f3 AS (
   SELECT __f, filename, document_key, segnum, psgnum, segnam, qualifier, field_pos, field_name, value, unknown, item, concept, qkind, prole, pstate, txjcd, p04n, rec_betrg, rec_kotxt,
          ctarget, rule, loc, num, dt, vcat, vrate, vcode, vmsg, mwskz, any_value(code1) AS code1, any_value(doc_type) AS doc_type,
          any_value(unit_src) AS unit_src, any_value(po_src) AS po_src, any_value(unit_msg) AS unit_msg, any_value(po_msg) AS po_msg,
          list({'key': party_key, 'code': party_code, 'message': party_msg} ORDER BY party_key) FILTER (WHERE party_key IS NOT NULL) AS party_rows
-  FROM f2 GROUP BY ALL),
+  FROM __erpl_edi_f2 AS f2 GROUP BY ALL),
 -- a value EN 16931 has once, repeated with another value: the first wins (decision 7)
-f4 AS (
+__erpl_edi_f4 AS (
   SELECT *,
          CASE WHEN ctarget = 'number' THEN 'number' ELSE segnam || '+' || coalesce(concept, '') || ' ' || field_name END AS rgrp,
          CASE WHEN segnam = 'E1EDK01' AND field_name = 'BELNR' THEN 1 ELSE 0 END AS rprio
-  FROM f3),
-f5 AS (
+  FROM __erpl_edi_f3 AS f3),
+__erpl_edi_f5 AS (
   SELECT *,
          CASE WHEN code1 IS NULL AND ctarget NOT LIKE 'derived:%' AND ctarget NOT LIKE '%[]%' AND ctarget NOT LIKE '%.ids'
                    AND ctarget NOT IN ('payment.terms') AND segnam <> 'E1EDKA1' AND segnam <> 'E1EDPT2'
@@ -383,12 +383,12 @@ f5 AS (
          CASE WHEN code1 IS NULL AND ctarget NOT LIKE 'derived:%' AND ctarget NOT LIKE '%[]%' AND ctarget NOT LIKE '%.ids'
                    AND ctarget NOT IN ('payment.terms') AND segnam <> 'E1EDKA1' AND segnam <> 'E1EDPT2'
               THEN first_value(loc) OVER w END AS rloc
-  FROM f4
+  FROM __erpl_edi_f4 AS f4
   WINDOW w AS (PARTITION BY __f, document_key, item, rgrp, code1 IS NULL ORDER BY rprio, segnum)),
-f6 AS (
+__erpl_edi_f6 AS (
   SELECT *,
          CASE WHEN code1 IS NULL AND rfirst IS NOT NULL AND rfirst <> value THEN 'map.repeated' ELSE code1 END AS code
-  FROM f5)
+  FROM __erpl_edi_f5 AS f5)
 SELECT f.__f, f.filename, f.document_key, ctl.c.docnum AS docnum, f.segnum, f.psgnum, f.segnam, f.qualifier, f.field_pos, f.field_name, f.value,
        -- a value that goes nowhere has no target: not carried, not VAT, or a repeat of the first
        CASE WHEN f.code IN ('map.not_carried', 'map.other_tax', 'map.repeated') THEN NULL ELSE f.ctarget END AS target,
@@ -417,9 +417,9 @@ SELECT f.__f, f.filename, f.document_key, ctl.c.docnum AS docnum, f.segnum, f.ps
                 WHEN f.segnam = 'E1EDK05' AND f.concept = 'skip' THEN 'condition ''' || f.qualifier || ''' is a subtotal (skip)'
                 WHEN f.segnam = 'E1EDK05' THEN 'condition ' || coalesce('''' || f.qualifier || '''', 'without KSCHL')
                      || coalesce(' (' || array_to_string(list_filter(['KOTXT ''' || f.rec_kotxt || '''', 'BETRG ' || f.rec_betrg], lambda x: x IS NOT NULL), ', ') || ')', '')
-                     || ' is not read: mapping ' || (SELECT mname FROM mn) || ' has no condition row'
-                     || coalesce(' for it; add one, e.g. ' || (SELECT ins FROM fix) || '(''condition'', ' || __erpl_edi_literal(f.qualifier)
-                                 || ', ''charge:FC'', ''in'')' || (SELECT insx FROM fix)
+                     || ' is not read: mapping ' || (SELECT mname FROM __erpl_edi_mn AS mn) || ' has no condition row'
+                     || coalesce(' for it; add one, e.g. ' || (SELECT ins FROM __erpl_edi_fix AS fix) || '(''condition'', ' || __erpl_edi_literal(f.qualifier)
+                                 || ', ''charge:FC'', ''in'')' || (SELECT insx FROM __erpl_edi_fix AS fix)
                                  || ' (charge:<UNCL 7161 code>, allowance:<UNCL 5189 code>, or skip for a subtotal)', '')
                 ELSE f.loc || ' ''' || f.value || ''' has no place in the invoice columns' END
          WHEN 'map.other_tax' THEN
@@ -434,15 +434,15 @@ SELECT f.__f, f.filename, f.document_key, ctl.c.docnum AS docnum, f.segnum, f.ps
            CASE WHEN f.pstate = 'repeated' THEN f.segnam || '+' || f.qualifier || ' again: the first one is read'
                 ELSE f.loc || ' ''' || f.value || ''' is not read: ' || f.rloc || ' has ''' || f.rfirst || ''' first' END
          WHEN 'mapping.missing' THEN
-           CASE WHEN f.field_name = 'BSART' THEN 'mapping ' || (SELECT mname FROM mn) || ' has no document_type for BSART ''' || f.value
+           CASE WHEN f.field_name = 'BSART' THEN 'mapping ' || (SELECT mname FROM __erpl_edi_mn AS mn) || ' has no document_type for BSART ''' || f.value
                      || '''; add it with its UNTDID 1001 code (380 invoice, 381 credit note, 384 corrected invoice, ...), e.g. '
-                     || (SELECT ins FROM fix) || '(''document_type'', ''380'', ' || __erpl_edi_literal(f.value) || ', ''in'')'
-                     || (SELECT insx FROM fix)
+                     || (SELECT ins FROM __erpl_edi_fix AS fix) || '(''document_type'', ''380'', ' || __erpl_edi_literal(f.value) || ', ''in'')'
+                     || (SELECT insx FROM __erpl_edi_fix AS fix)
                 ELSE f.vmsg END
          WHEN 'mapping.ambiguous' THEN coalesce(CASE WHEN f.segnam IN ('E1EDK04', 'E1EDP04', 'E1EDK05') THEN f.vmsg END, f.unit_msg, f.po_msg,
                                                list_filter(f.party_rows, lambda x: x.code IS NOT NULL)[1].message)
          WHEN 'map.assumed' THEN
-           CASE WHEN f.field_name = 'PARTN' THEN 'mapping ' || (SELECT mname FROM mn) || ' has no '
+           CASE WHEN f.field_name = 'PARTN' THEN 'mapping ' || (SELECT mname FROM __erpl_edi_mn AS mn) || ' has no '
                      || CASE f.prole WHEN 'seller' THEN 'vendor' ELSE 'buyer_partner' END || ' row for PARTN ''' || f.value
                      || ''': it is an identifier of the ' || f.prole || ' without a scheme'
                 ELSE f.vmsg END
@@ -452,8 +452,8 @@ SELECT f.__f, f.filename, f.document_key, ctl.c.docnum AS docnum, f.segnum, f.ps
        f.unknown, f.rprio, f.txjcd,
        f.code = 'map.not_carried' AND NOT f.unknown AND f.field_name IS NOT NULL AND f.pstate IS DISTINCT FROM 'shadowed'
          AND f.segnam <> 'E1EDK05' AS generic_nc
-FROM f6 f LEFT JOIN ctl ON ctl.__f = f.__f AND ctl.document_key = f.document_key
-LEFT JOIN prc ON f.pstate = 'shadowed' AND prc.source = f.prole
+FROM __erpl_edi_f6 f LEFT JOIN __erpl_edi_ctl AS ctl ON ctl.__f = f.__f AND ctl.document_key = f.document_key
+LEFT JOIN __erpl_edi_prc AS prc ON f.pstate = 'shadowed' AND prc.source = f.prole
 UNION ALL BY NAME
 -- the control record's fields
 SELECT ctl.__f, ctl.filename, ctl.document_key, ctl.c.docnum AS docnum, NULL::INTEGER AS segnum, NULL::INTEGER AS psgnum, 'EDI_DC40' AS segnam,
@@ -461,20 +461,20 @@ SELECT ctl.__f, ctl.filename, ctl.document_key, ctl.c.docnum AS docnum, NULL::IN
        CASE WHEN c.target IS NULL THEN 'map.not_carried' END AS code,
        CASE WHEN c.target IS NULL THEN 'EDI_DC40 ' || upper(e.key) || ' ''' || rtrim(e.value) || ''' has no place in the invoice columns' END AS message,
        'control ' || upper(e.key) AS loc
-FROM ctl, unnest(map_entries(CAST(json_transform(to_json(ctl.c), '"MAP(VARCHAR, VARCHAR)"') AS MAP(VARCHAR, VARCHAR)))) AS t(e)
-LEFT JOIN ct c ON c.segnam = 'EDI_DC40' AND c.field_name = upper(e.key)
+FROM __erpl_edi_ctl AS ctl, unnest(map_entries(CAST(json_transform(to_json(ctl.c), '"MAP(VARCHAR, VARCHAR)"') AS MAP(VARCHAR, VARCHAR)))) AS t(e)
+LEFT JOIN __erpl_edi_ct c ON c.segnam = 'EDI_DC40' AND c.field_name = upper(e.key)
 WHERE rtrim(e.value) <> ''
 )SQL";
 
 // --- invoic02_to_invoice ---------------------------------------------------------------------------------------
 const char *TO_INVOICE_SQL = R"SQL(
 WITH
-f AS MATERIALIZED (SELECT * FROM __erpl_edi_invoic02_reverse(idocs, dict, mapping, encoding, ignore_errors, allow_empty)),
-rm AS MATERIALIZED (SELECT kind, source, target, code FROM __erpl_edi_invoic02_reverse_mapping(mapping)),
+__erpl_edi_f AS MATERIALIZED (SELECT * FROM __erpl_edi_invoic02_reverse(idocs, dict, mapping, encoding, ignore_errors, allow_empty)),
+__erpl_edi_rm AS MATERIALIZED (SELECT kind, source, target, code FROM __erpl_edi_invoic02_reverse_mapping(mapping)),
 -- a value is read when the field has no code, or only an assumption (info)
-u AS MATERIALIZED (SELECT * FROM f WHERE segnam <> 'EDI_DC40' AND (code IS NULL OR code = 'map.assumed')),
+__erpl_edi_u AS MATERIALIZED (SELECT * FROM __erpl_edi_f AS f WHERE segnam <> 'EDI_DC40' AND (code IS NULL OR code = 'map.assumed')),
 -- the documents and their control records
-docs AS MATERIALIZED (
+__erpl_edi_docs AS MATERIALIZED (
   SELECT __f, document_key, any_value(filename) AS filename, any_value(docnum) AS docnum,
          max(value) FILTER (WHERE segnam = 'EDI_DC40' AND field_name = 'MESTYP') AS mestyp,
          max(value) FILTER (WHERE segnam = 'EDI_DC40' AND field_name = 'IDOCTYP') AS idoctyp,
@@ -487,9 +487,9 @@ docs AS MATERIALIZED (
          max(value) FILTER (WHERE segnam = 'EDI_DC40' AND field_name = 'CREDAT') AS credat,
          max(value) FILTER (WHERE segnam = 'EDI_DC40' AND field_name = 'CRETIM') AS cretim,
          max(value) FILTER (WHERE segnam = 'EDI_DC40' AND field_name = 'TEST') AS test
-  FROM f GROUP BY __f, document_key),
+  FROM __erpl_edi_f AS f GROUP BY __f, document_key),
 -- the header values: the first that is read, in the order of decision 4's precedence
-h AS (
+__erpl_edi_h AS (
   SELECT __f, document_key,
          arg_min(value, rprio * 1000000 + segnum) FILTER (WHERE target = 'number') AS number,
          arg_min(dt, CASE concept WHEN 'issue_date' THEN 0 WHEN 'billing_date' THEN 1 ELSE 2 END * 1000000 + segnum)
@@ -506,22 +506,22 @@ h AS (
          arg_min(value, segnum) FILTER (WHERE target = 'despatch_advice_reference') AS despatch_advice_reference,
          arg_min(value, segnum) FILTER (WHERE target = 'seller.vat_id') AS seller_vat,
          arg_min(value, segnum) FILTER (WHERE target = 'buyer.vat_id') AS buyer_vat
-  FROM u WHERE item IS NULL GROUP BY __f, document_key),
+  FROM __erpl_edi_u AS u WHERE item IS NULL GROUP BY __f, document_key),
 -- E1EDK18 by PRZNT (decision 6): the discounts as #SKONTO# lines, the net days for the due date
-k18 AS (
+__erpl_edi_k18 AS (
   SELECT __f, document_key, segnum, any_value(concept) AS concept,
          TRY_CAST(max(value) FILTER (WHERE field_name = 'TAGE') AS INTEGER) AS tage,
          __erpl_edi_idoc_dec(max(value) FILTER (WHERE field_name = 'PRZNT')) AS prznt
-  FROM u WHERE segnam = 'E1EDK18' AND concept IS NOT NULL GROUP BY __f, document_key, segnum),
-terms AS (
+  FROM __erpl_edi_u AS u WHERE segnam = 'E1EDK18' AND concept IS NOT NULL GROUP BY __f, document_key, segnum),
+__erpl_edi_terms AS (
   SELECT __f, document_key,
          string_agg('#SKONTO#TAGE=' || tage || '#PROZENT=' || printf('%.2f', prznt) || '#', chr(10) ORDER BY concept)
            FILTER (WHERE concept LIKE 'discount_%') AS terms,
          arg_min(tage, segnum) FILTER (WHERE concept = 'net') AS net_days,
          arg_min('segnum ' || segnum || ' E1EDK18', segnum) FILTER (WHERE concept = 'net') AS net_loc
-  FROM k18 GROUP BY __f, document_key),
+  FROM __erpl_edi_k18 AS k18 GROUP BY __f, document_key),
 -- the parties: the record that fills a role (decision 5)
-pr AS (
+__erpl_edi_pr AS (
   SELECT __f, document_key, prole, segnum,
          max(value) FILTER (WHERE field_name = 'NAME1') AS name,
          max(value) FILTER (WHERE field_name = 'STRAS') AS l1,
@@ -537,9 +537,9 @@ pr AS (
          -- the identifiers the vendor / buyer_partner rows of the PARTN give (decision 3)
          any_value(party_rows) FILTER (WHERE field_name = 'PARTN') AS prow,
          bool_or(field_name = 'PARTN' AND code IS NULL) AS partn_mapped
-  FROM u WHERE segnam = 'E1EDKA1' AND pstate = 'used' AND prole IN ('seller', 'buyer', 'delivery') AND target IS NOT NULL
+  FROM __erpl_edi_u AS u WHERE segnam = 'E1EDKA1' AND pstate = 'used' AND prole IN ('seller', 'buyer', 'delivery') AND target IS NOT NULL
   GROUP BY __f, document_key, prole, segnum),
-pp AS (
+__erpl_edi_pp AS (
   SELECT __f, document_key, prole,
          {'name': name, 'trading_name': NULL::VARCHAR,
           'ids': CASE WHEN len(ids) > 0 THEN ids END,
@@ -562,9 +562,9 @@ pp AS (
            list_filter(coalesce(prow, []), lambda r: r.code IS NULL AND starts_with(r.key, 'TAX:'))[1].key[5:] AS tax_number,
            CASE WHEN len(list_filter(coalesce(prow, []), lambda r: r.code IS NULL AND starts_with(r.key, 'LEGAL:'))) > 0
                 THEN {'scheme': NULL::VARCHAR, 'id': list_filter(coalesce(prow, []), lambda r: r.code IS NULL AND starts_with(r.key, 'LEGAL:'))[1].key[7:]} END AS legal_id
-    FROM (SELECT *, row_number() OVER (PARTITION BY __f, document_key, prole ORDER BY segnum) AS n FROM pr) WHERE n = 1)),
+    FROM (SELECT *, row_number() OVER (PARTITION BY __f, document_key, prole ORDER BY segnum) AS n FROM __erpl_edi_pr AS pr) WHERE n = 1)),
 -- E1EDK28: one account per record (BT-84..86), an IBAN and a BIC by their shape
-acc AS (
+__erpl_edi_acc AS (
   SELECT __f, document_key,
          list({'iban': CASE WHEN regexp_full_match(replace(acnum, ' ', ''), '[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}') THEN replace(acnum, ' ', '') END,
                'account_number': CASE WHEN NOT regexp_full_match(replace(acnum, ' ', ''), '[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}') THEN acnum END,
@@ -572,17 +572,17 @@ acc AS (
                'name': acnam} ORDER BY segnum) AS accounts
   FROM (SELECT __f, document_key, segnum, max(value) FILTER (WHERE field_name = 'ACNUM') AS acnum,
                max(value) FILTER (WHERE field_name = 'BRNUM') AS brnum, max(value) FILTER (WHERE field_name = 'ACNAM') AS acnam
-        FROM u WHERE segnam = 'E1EDK28' GROUP BY ALL)
+        FROM __erpl_edi_u AS u WHERE segnam = 'E1EDK28' GROUP BY ALL)
   WHERE coalesce(acnum, brnum) IS NOT NULL
   GROUP BY __f, document_key),
 -- header texts through text_id rows (Q13): one note per E1EDKT1, its E1EDKT2 lines joined
-notes AS (
+__erpl_edi_notes AS (
   SELECT __f, document_key, list({'subject_code': nullif(concept, '*'), 'text': txt} ORDER BY psgnum) AS notes
   FROM (SELECT __f, document_key, psgnum, any_value(concept) AS concept, string_agg(value, chr(10) ORDER BY segnum) AS txt
-        FROM u WHERE segnam = 'E1EDKT2' AND target = 'notes[].text' GROUP BY ALL)
+        FROM __erpl_edi_u AS u WHERE segnam = 'E1EDKT2' AND target = 'notes[].text' GROUP BY ALL)
   GROUP BY __f, document_key),
 -- document allowances and charges: E1EDK05 with a condition row (Q9)
-ac AS (
+__erpl_edi_ac AS (
   SELECT __f, document_key,
          list({'is_charge': starts_with(concept, 'charge'), 'amount': CAST(abs(coalesce(betrg, kobtr)) AS DECIMAL(19, 4)),
                'base_amount': NULL::DECIMAL(19, 4), 'percent': CAST(kperc AS DECIMAL(18, 6)), 'reason': kotxt,
@@ -592,10 +592,10 @@ ac AS (
                max(num) FILTER (WHERE field_name = 'BETRG') AS betrg, max(num) FILTER (WHERE field_name = 'KOBTR') AS kobtr,
                max(num) FILTER (WHERE field_name = 'KPERC') AS kperc, max(value) FILTER (WHERE field_name = 'KOTXT') AS kotxt,
                any_value(vcat) AS vcat, any_value(vrate) AS vrate
-        FROM u WHERE segnam = 'E1EDK05' AND (concept LIKE 'charge:%' OR concept LIKE 'allowance:%') GROUP BY ALL)
+        FROM __erpl_edi_u AS u WHERE segnam = 'E1EDK05' AND (concept LIKE 'charge:%' OR concept LIKE 'allowance:%') GROUP BY ALL)
   GROUP BY __f, document_key),
 -- the lines: one per E1EDP01, its children by the item link
-li AS MATERIALIZED (
+__erpl_edi_li AS MATERIALIZED (
   SELECT __f, document_key, item,
          max(value) FILTER (WHERE segnam = 'E1EDP01' AND field_name = 'POSEX') AS id,
          nullif(ltrim(max(value) FILTER (WHERE segnam = 'E1EDP01' AND field_name = 'UEPOS'), '0'), '') AS uepos,
@@ -618,20 +618,20 @@ li AS MATERIALIZED (
          arg_min(value, segnum) FILTER (WHERE target = 'lines[].item.buyer_item_id') AS buyer_item_id,
          arg_min(value, segnum) FILTER (WHERE target = 'lines[].item.standard_id') AS gtin
   -- a line's VAT rate is read also when its category is not known (mapping.missing at 0 %)
-  FROM (SELECT * FROM u UNION ALL BY NAME
-        SELECT * FROM f WHERE segnam = 'E1EDP04' AND code IN ('mapping.missing', 'mapping.ambiguous') AND field_name IN ('MWSKZ', 'MSATZ'))
+  FROM (SELECT * FROM __erpl_edi_u AS u UNION ALL BY NAME
+        SELECT * FROM __erpl_edi_f AS f WHERE segnam = 'E1EDP04' AND code IN ('mapping.missing', 'mapping.ambiguous') AND field_name IN ('MWSKZ', 'MSATZ'))
   WHERE item IS NOT NULL
   GROUP BY __f, document_key, item),
 -- the PO item rule (decision 3): as_is, po_dot_item or lookup
-pir AS (SELECT any_value(target) FILTER (WHERE source = '*') AS rule FROM rm WHERE kind = 'po_item_rule'),
-lines AS (
+__erpl_edi_pir AS (SELECT any_value(target) FILTER (WHERE source = '*') AS rule FROM __erpl_edi_rm AS rm WHERE kind = 'po_item_rule'),
+__erpl_edi_lines AS (
   SELECT __f, document_key,
          list({'id': id, 'parent_line_id': uepos, 'notes': NULL::STRUCT(subject_code VARCHAR, "text" VARCHAR)[],
                'quantity': CAST(quantity AS DECIMAL(19, 6)), 'unit': unit, 'net_amount': CAST(net_amount AS DECIMAL(19, 4)),
                'purchase_order_reference': po,
-               'purchase_order_line_reference': CASE coalesce((SELECT rule FROM pir), 'as_is')
+               'purchase_order_line_reference': CASE coalesce((SELECT rule FROM __erpl_edi_pir AS pir), 'as_is')
                                                   WHEN 'po_dot_item' THEN po || '.' || zeile
-                                                  WHEN 'lookup' THEN (SELECT any_value(source) FROM rm WHERE kind = 'po_item' AND target = zeile)
+                                                  WHEN 'lookup' THEN (SELECT any_value(source) FROM __erpl_edi_rm AS rm WHERE kind = 'po_item' AND target = zeile)
                                                   ELSE zeile END,
                'despatch_advice_reference': despatch, 'buyer_accounting_reference': NULL::VARCHAR,
                'invoiced_object': NULL::STRUCT(scheme VARCHAR, id VARCHAR), 'period_start': NULL::DATE, 'period_end': NULL::DATE,
@@ -643,28 +643,28 @@ lines AS (
                         'buyer_item_id': buyer_item_id,
                         'standard_id': CASE WHEN gtin IS NOT NULL THEN {'scheme': '0160', 'id': gtin} END}} ORDER BY item) AS lines,
          CAST(sum(net_amount) FILTER (WHERE uepos IS NULL) AS DECIMAL(19, 4)) AS line_net
-  FROM li GROUP BY __f, document_key),
+  FROM __erpl_edi_li AS li GROUP BY __f, document_key),
 -- E1EDK04: one VAT row per record; the taxable amount from the lines and allowances/charges of the category and rate
-vb0 AS (
+__erpl_edi_vb0 AS (
   SELECT __f, document_key, segnum, any_value(vcat) AS category, any_value(vrate) AS rate,
          max(num) FILTER (WHERE field_name = 'MWSBT' AND code IS NULL) AS tax
-  FROM f WHERE segnam = 'E1EDK04' AND coalesce(code, '') <> 'map.other_tax' AND NOT EXISTS (
-    SELECT 1 FROM f o WHERE o.__f = f.__f AND o.document_key = f.document_key AND o.segnum = f.segnum AND o.code = 'map.other_tax')
+  FROM __erpl_edi_f AS f WHERE segnam = 'E1EDK04' AND coalesce(code, '') <> 'map.other_tax' AND NOT EXISTS (
+    SELECT 1 FROM __erpl_edi_f o WHERE o.__f = f.__f AND o.document_key = f.document_key AND o.segnum = f.segnum AND o.code = 'map.other_tax')
   GROUP BY __f, document_key, segnum),
-vb AS (
+__erpl_edi_vb AS (
   SELECT v.__f, v.document_key,
          list({'category': v.category, 'rate': CAST(v.rate AS DECIMAL(7, 4)),
                -- the lines and the allowances/charges of the category and rate; either may have none (a charge-only
                -- category), NULL only when both have none
-               'taxable': CAST(list_sum([(SELECT sum(l.net_amount) FROM li l WHERE l.__f = v.__f AND l.document_key = v.document_key AND l.uepos IS NULL
+               'taxable': CAST(list_sum([(SELECT sum(l.net_amount) FROM __erpl_edi_li l WHERE l.__f = v.__f AND l.document_key = v.document_key AND l.uepos IS NULL
                                             AND l.vat.category IS NOT DISTINCT FROM v.category AND l.vat.rate = v.rate),
                                          (SELECT sum(CASE WHEN a.is_charge THEN a.amount ELSE -a.amount END)
-                                          FROM ac, unnest(ac.acs) AS t(a) WHERE ac.__f = v.__f AND ac.document_key = v.document_key
+                                          FROM __erpl_edi_ac AS ac, unnest(ac.acs) AS t(a) WHERE ac.__f = v.__f AND ac.document_key = v.document_key
                                             AND a.vat_category IS NOT DISTINCT FROM v.category AND a.vat_rate = v.rate)]) AS DECIMAL(19, 4)),
                'tax': CAST(v.tax AS DECIMAL(19, 4)), 'exemption_reason': NULL::VARCHAR, 'exemption_code': NULL::VARCHAR} ORDER BY v.segnum) AS vat_breakdown
-  FROM vb0 v GROUP BY v.__f, v.document_key),
+  FROM __erpl_edi_vb0 v GROUP BY v.__f, v.document_key),
 -- E1EDS01 by SUMID
-tot AS (
+__erpl_edi_tot AS (
   SELECT __f, document_key,
          arg_min(num, segnum) FILTER (WHERE target = 'totals.tax_exclusive') AS tax_exclusive,
          arg_min(loc, segnum) FILTER (WHERE target = 'totals.tax_exclusive') AS tax_exclusive_loc,
@@ -672,10 +672,10 @@ tot AS (
          arg_min(loc, segnum) FILTER (WHERE target = 'totals.tax') AS tax_loc,
          arg_min(num, segnum) FILTER (WHERE target = 'totals.tax_inclusive') AS tax_inclusive,
          arg_min(loc, segnum) FILTER (WHERE target = 'totals.tax_inclusive') AS tax_inclusive_loc
-  FROM u WHERE segnam = 'E1EDS01' GROUP BY __f, document_key),
-pm AS (SELECT any_value(target) AS means FROM rm WHERE kind = 'payment_means' AND source = '*'),
+  FROM __erpl_edi_u AS u WHERE segnam = 'E1EDS01' GROUP BY __f, document_key),
+__erpl_edi_pm AS (SELECT any_value(target) AS means FROM __erpl_edi_rm AS rm WHERE kind = 'payment_means' AND source = '*'),
 -- everything per document
-d AS (
+__erpl_edi_d AS (
   SELECT docs.*, h.* EXCLUDE (__f, document_key), terms.* EXCLUDE (__f, document_key),
          s.party AS seller, b.party AS buyer, w.party AS delivery_party,
          acc.accounts, notes.notes, ac.acs, lines.lines, lines.line_net, vb.vat_breakdown, tot.* EXCLUDE (__f, document_key),
@@ -685,16 +685,16 @@ d AS (
          -- decision 6: 028, else the baseline date (024, else the issue date) plus the net days
          coalesce(h.baseline, h.issue_date) + terms.net_days AS due_calc,
          coalesce(docs.mestyp, '') = 'INVOIC' AND coalesce(docs.idoctyp, '') = 'INVOIC02' AS is_invoice
-  FROM docs
-  LEFT JOIN h USING (__f, document_key) LEFT JOIN terms USING (__f, document_key)
-  LEFT JOIN pp s ON s.__f = docs.__f AND s.document_key = docs.document_key AND s.prole = 'seller'
-  LEFT JOIN pp b ON b.__f = docs.__f AND b.document_key = docs.document_key AND b.prole = 'buyer'
-  LEFT JOIN pp w ON w.__f = docs.__f AND w.document_key = docs.document_key AND w.prole = 'delivery'
-  LEFT JOIN acc USING (__f, document_key) LEFT JOIN notes USING (__f, document_key) LEFT JOIN ac USING (__f, document_key)
-  LEFT JOIN lines USING (__f, document_key) LEFT JOIN vb USING (__f, document_key) LEFT JOIN tot USING (__f, document_key)),
+  FROM __erpl_edi_docs AS docs
+  LEFT JOIN __erpl_edi_h AS h USING (__f, document_key) LEFT JOIN __erpl_edi_terms AS terms USING (__f, document_key)
+  LEFT JOIN __erpl_edi_pp s ON s.__f = docs.__f AND s.document_key = docs.document_key AND s.prole = 'seller'
+  LEFT JOIN __erpl_edi_pp b ON b.__f = docs.__f AND b.document_key = docs.document_key AND b.prole = 'buyer'
+  LEFT JOIN __erpl_edi_pp w ON w.__f = docs.__f AND w.document_key = docs.document_key AND w.prole = 'delivery'
+  LEFT JOIN __erpl_edi_acc AS acc USING (__f, document_key) LEFT JOIN __erpl_edi_notes AS notes USING (__f, document_key) LEFT JOIN __erpl_edi_ac AS ac USING (__f, document_key)
+  LEFT JOIN __erpl_edi_lines AS lines USING (__f, document_key) LEFT JOIN __erpl_edi_vb AS vb USING (__f, document_key) LEFT JOIN __erpl_edi_tot AS tot USING (__f, document_key)),
 -- the warnings of the fields: map.not_carried and map.other_tax folded per segment and qualifier with a count
 -- (guide 03), the others one per field
-fw AS (
+__erpl_edi_fw AS (
   SELECT __f, document_key, severity, code AS rule,
          min_by(loc_r, segnum * 1000 + coalesce(field_pos, 0)) AS location,
          CASE WHEN fold THEN
@@ -719,39 +719,39 @@ fw AS (
                      min(coalesce(code, '')) OVER (PARTITION BY __f, document_key, segnum)
                        = max(coalesce(code, '')) OVER (PARTITION BY __f, document_key, segnum) AS whole
               -- a blank record (one row without a field) is kept in the fields, nothing to warn about
-              FROM f WHERE segnam <> 'EDI_DC40' AND (field_name IS NOT NULL OR unknown)
-                AND (__f, document_key) IN (SELECT (__f, document_key) FROM docs WHERE mestyp = 'INVOIC' AND idoctyp = 'INVOIC02')) f
+              FROM __erpl_edi_f AS f WHERE segnam <> 'EDI_DC40' AND (field_name IS NOT NULL OR unknown)
+                AND (__f, document_key) IN (SELECT (__f, document_key) FROM __erpl_edi_docs AS docs WHERE mestyp = 'INVOIC' AND idoctyp = 'INVOIC02')) f
         WHERE code IS NOT NULL)
   GROUP BY __f, document_key, severity, code, grp, fold, whole),
 -- the checks of the whole document (decision 10)
-dw AS (
+__erpl_edi_dw AS (
   SELECT __f, document_key, 'warning' AS severity, 'map.totals' AS rule, tax_exclusive_loc AS location,
          'the lines add up to ' || __erpl_edi_num(line_net) || coalesce(' less allowances ' || __erpl_edi_num(allowances), '')
          || coalesce(' plus charges ' || __erpl_edi_num(charges), '') || ', E1EDS01 010 states ' || __erpl_edi_num(tax_exclusive) AS message, 1000000 AS ord
-  FROM d WHERE is_invoice AND tax_exclusive IS NOT NULL AND line_net IS NOT NULL
+  FROM __erpl_edi_d AS d WHERE is_invoice AND tax_exclusive IS NOT NULL AND line_net IS NOT NULL
     AND line_net - coalesce(allowances, 0) + coalesce(charges, 0) <> tax_exclusive
   UNION ALL
   SELECT __f, document_key, 'warning', 'map.totals', tax_loc,
          'the VAT of E1EDK04 adds up to ' || __erpl_edi_num(vat_tax) || ', E1EDS01 005 states ' || __erpl_edi_num(tax), 1000001
-  FROM d WHERE is_invoice AND tax IS NOT NULL AND vat_tax IS NOT NULL AND vat_tax <> tax
+  FROM __erpl_edi_d AS d WHERE is_invoice AND tax IS NOT NULL AND vat_tax IS NOT NULL AND vat_tax <> tax
   UNION ALL
   SELECT __f, document_key, 'warning', 'map.totals', tax_inclusive_loc,
          'E1EDS01 010 ' || __erpl_edi_num(tax_exclusive) || ' plus 005 ' || __erpl_edi_num(coalesce(tax, 0)) || ' is not 011 '
          || __erpl_edi_num(tax_inclusive), 1000002
-  FROM d WHERE is_invoice AND tax_inclusive IS NOT NULL AND tax_exclusive IS NOT NULL AND tax_exclusive + coalesce(tax, 0) <> tax_inclusive
+  FROM __erpl_edi_d AS d WHERE is_invoice AND tax_inclusive IS NOT NULL AND tax_exclusive IS NOT NULL AND tax_exclusive + coalesce(tax, 0) <> tax_inclusive
   UNION ALL
   SELECT __f, document_key, 'warning', 'map.due_date', due_028_loc,
          'E1EDK03 028 is ' || due_028 || ', the baseline date plus ' || net_days || ' net days (' || net_loc || ') is ' || due_calc
          || '; 028 is kept', 1000003
-  FROM d WHERE is_invoice AND due_028 IS NOT NULL AND due_calc IS NOT NULL AND due_028 <> due_calc
+  FROM __erpl_edi_d AS d WHERE is_invoice AND due_028 IS NOT NULL AND due_calc IS NOT NULL AND due_028 <> due_calc
   UNION ALL
   SELECT __f, document_key, 'info', 'map.assumed', baseline_loc,
          'the cash discount days of payment.terms count from the baseline date ' || baseline || ', not from the issue date '
          || issue_date, 1000004
-  FROM d WHERE is_invoice AND terms IS NOT NULL AND baseline IS NOT NULL AND issue_date IS NOT NULL AND baseline <> issue_date
+  FROM __erpl_edi_d AS d WHERE is_invoice AND terms IS NOT NULL AND baseline IS NOT NULL AND issue_date IS NOT NULL AND baseline <> issue_date
   UNION ALL
   SELECT __f, document_key, 'warning', 'map.missing', m.col, 'the IDoc has no ' || m.what, 1000010 + m.n
-  FROM d, unnest([{'n': 1, 'col': 'number', 'what': 'invoice number (E1EDK02 009 or E1EDK01 BELNR)', 'miss': number IS NULL},
+  FROM __erpl_edi_d AS d, unnest([{'n': 1, 'col': 'number', 'what': 'invoice number (E1EDK02 009 or E1EDK01 BELNR)', 'miss': number IS NULL},
                   {'n': 2, 'col': 'issue_date', 'what': 'issue date (E1EDK03 012 or 026, or E1EDK02 009 DATUM)', 'miss': issue_date IS NULL},
                   {'n': 3, 'col': 'currency', 'what': 'currency (E1EDK01 CURCY)', 'miss': currency IS NULL},
                   {'n': 4, 'col': 'seller', 'what': 'seller (E1EDKA1 of the seller role)', 'miss': seller IS NULL},
@@ -763,12 +763,12 @@ dw AS (
   SELECT __f, document_key, 'warning', 'read.not_an_invoice', 'control IDOCTYP',
          'the IDoc has message type ' || coalesce(mestyp, '?') || ' and IDoc type ' || coalesce(idoctyp, '?')
          || ', not INVOIC and INVOIC02: read it with the reader of its type', 0
-  FROM d WHERE NOT is_invoice),
-w AS (
+  FROM __erpl_edi_d AS d WHERE NOT is_invoice),
+__erpl_edi_w AS (
   SELECT __f, document_key,
          list({'kind': CASE WHEN rule = 'read.not_an_invoice' THEN 'parse' ELSE 'mapping' END, 'severity': severity, 'rule': rule,
                'location': location, 'message': message} ORDER BY ord, rule, location) AS warnings
-  FROM (SELECT * FROM fw UNION ALL BY NAME SELECT * FROM dw)
+  FROM (SELECT * FROM __erpl_edi_fw AS fw UNION ALL BY NAME SELECT * FROM __erpl_edi_dw AS dw)
   GROUP BY __f, document_key)
 -- read_invoice's empty relation first: its column order and struct field order win
 SELECT * FROM read_invoice([]::VARCHAR[], allow_empty := true)
@@ -793,7 +793,7 @@ SELECT * FROM (
          CASE WHEN d.is_invoice AND (d.delivery_party IS NOT NULL OR d.delivery_date IS NOT NULL)
               THEN {'party': d.delivery_party, 'date': d.delivery_date} END AS delivery,
          CASE WHEN d.is_invoice AND (d.accounts IS NOT NULL OR d.terms IS NOT NULL)
-              THEN {'means_code': CASE WHEN d.accounts IS NOT NULL THEN (SELECT means FROM pm) END, 'accounts': d.accounts, 'terms': d.terms} END AS payment,
+              THEN {'means_code': CASE WHEN d.accounts IS NOT NULL THEN (SELECT means FROM __erpl_edi_pm AS pm) END, 'accounts': d.accounts, 'terms': d.terms} END AS payment,
          CASE WHEN d.is_invoice THEN d.acs END AS allowances_charges,
          CASE WHEN d.is_invoice THEN d.vat_breakdown END AS vat_breakdown,
          CASE WHEN d.is_invoice THEN {'line_net': d.line_net, 'allowances': d.allowances, 'charges': d.charges,
@@ -806,7 +806,7 @@ SELECT * FROM (
           'prepared_at': TRY_CAST(TRY_STRPTIME(d.credat || coalesce(d.cretim, '000000'), '%Y%m%d%H%M%S') AS TIMESTAMP),
           'test': coalesce(d.test, '') = 'X'} AS envelope,
          coalesce(w.warnings, []) AS warnings
-  FROM d LEFT JOIN w USING (__f, document_key))
+  FROM __erpl_edi_d AS d LEFT JOIN __erpl_edi_w AS w USING (__f, document_key))
 )SQL";
 
 const char *PUBLIC_TO_INVOICE_SQL = R"SQL(

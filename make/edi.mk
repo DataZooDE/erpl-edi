@@ -107,9 +107,12 @@ xsd_diff:
 	uv run --script scripts/xsd_diff.py
 
 .PHONY: check_docs examples validate_plugin gate
-# the doc snippets, and ADR 0011's INVOIC02 mapping tables against invoic02_field_contract() (decision 4); both run
+# the doc snippets, ADR 0011's INVOIC02 mapping tables against invoic02_field_contract() (decision 4), and every CTE of
+# a registered macro named __erpl_edi_* (a user table of the same name would be read instead: scripts/check_macro_ctes.py,
+# which also keeps test/sql/macro_name_capture.test current); all run
 check_docs:
-	@rc=0; python3 scripts/check_doc_snippets.py || rc=1; python3 scripts/check_invoic02_contract.py || rc=1; exit $$rc
+	@rc=0; python3 scripts/check_doc_snippets.py || rc=1; python3 scripts/check_invoic02_contract.py || rc=1; \
+	    python3 scripts/check_macro_ctes.py || rc=1; exit $$rc
 
 examples:
 	scripts/run_examples.sh

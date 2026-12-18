@@ -6,6 +6,12 @@ the version you have.
 
 ## Unreleased
 
+- **Fix, INVOIC02 macros:** a table or view passed by name (or read by a query in parentheses) whose name was also
+  the name of a step inside the macros (`big`, `d`, `f`, `inv`, `c`, `st`, `rm`, ...) was silently read as that step
+  instead: `invoice_to_invoic02_rejections('big', ...)` rejected invoices that do not exist, and every macro that reads
+  a relation (`invoice_to_invoic02`, `_fields`, `_rejections`, `_omitted`, `invoic02_fields_to_records`,
+  `invoic02_to_invoice`, `_fields`) was exposed. The steps are now named `__erpl_edi_*`, a prefix your names must not
+  start with; `make check_docs` fails on a macro step without it.
 - **Fix, UBL writer:** a line's order number without its order line (BT-132) wrote a `cac:OrderLineReference`
   without `cbc:LineID`, which the UBL schema rejects (`write.schema`). It is now reported as `write.not_carried`
   (`lines[n].purchase_order_reference`) like other values UBL cannot hold.
