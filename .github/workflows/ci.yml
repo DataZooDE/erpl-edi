@@ -127,7 +127,7 @@ jobs:
           key: oracle-${{ hashFiles('scripts/oracle_tools.sh') }}
       - name: PDF tools for the ZUGFeRD checks (pdftotext, pdfdetach) and xmllint for the KSeF XSD
         if: steps.writer.outputs.run == 'true'
-        run: sudo apt-get install -y -qq poppler-utils libxml2-utils
+        run: sudo apt-get install -y -qq poppler-utils qpdf libxml2-utils
       - name: Official validators on every written invoice (make oracle)
         if: steps.writer.outputs.run == 'true'
         run: make -f make/edi.mk oracle
