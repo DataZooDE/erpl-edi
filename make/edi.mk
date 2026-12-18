@@ -43,7 +43,7 @@ IDOC_EXT_DIR ?= $(abspath build/erpl_idoc_ext)
 .PHONY: idoc_extension
 idoc_extension:
 	@mkdir -p $(IDOC_EXT_DIR)
-	build/release/duckdb -no-agent :memory: -c "INSTALL httpfs; LOAD httpfs; SET extension_directory = '$(IDOC_EXT_DIR)'; INSTALL erpl_idoc FROM 'https://get.erpl.io'; LOAD erpl_idoc; SELECT extension_name, extension_version FROM duckdb_extensions() WHERE extension_name = 'erpl_idoc';"
+	build/release/duckdb -unsigned -no-agent :memory: -c "INSTALL httpfs; LOAD httpfs; SET extension_directory = '$(IDOC_EXT_DIR)'; FORCE INSTALL erpl_idoc FROM 'https://get.erpl.io'; LOAD erpl_idoc; SELECT extension_name, extension_version FROM duckdb_extensions() WHERE extension_name = 'erpl_idoc';"
 ifneq ($(wildcard $(IDOC_EXT_DIR)/*/*/erpl_idoc.duckdb_extension),)
 export ERPL_EDI_IDOC_EXT_DIR ?= $(IDOC_EXT_DIR)
 endif
