@@ -17,8 +17,8 @@
 //   2. checks    c = e * 0.5^k, k = failed checks of the field: IBAN mod 97, IBAN/BIC/VAT id shape and
 //                    country prefix, ISO 4217 currency, ISO 3166 country, UN/ECE Rec 20 unit, UNTDID 5305
 //                    VAT category, UNTDID 4461 means code, UNTDID 1001 type code; issue date after due date (both);
-//                    a totals relation (below) that holds as magnitudes but not as written (a sign is wrong:
-//                    an allowance written negative, a correction's amounts of mixed signs), for each operand
+//                    a minus on a value the prompt asks for without its sign (allowance and charge amounts and
+//                    totals, the prepaid amount)
 //   3. totals    c = min(c, 0.3) if the field is an operand of a map.totals relation that fails
 //                    (lines = line total; line total - allowances + charges + tax = total with tax;
 //                    total with tax - prepaid + rounding = amount due; per VAT row: tax = taxable * rate)

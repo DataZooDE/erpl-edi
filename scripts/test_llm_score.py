@@ -37,6 +37,10 @@ eq("decimal: value, not text", S.norm("totals.payable", "104.9000"), S.norm("tot
 eq("decimal: 100 = 100.00 = 1E2", {S.norm("totals.tax", v) for v in ("100", "100.00", "1E2")}, {"100"})
 eq("decimal: -0 is 0", S.norm("totals.rounding", "-0.00"), "0")
 check("decimal: sign matters", S.norm("totals.payable", "-8.79") != S.norm("totals.payable", "8.79"))
+# the prompt (edi_llm.cpp, invoice-v2) asks for these four without their sign; the truth (the XML) keeps a
+# correction's minus: compare magnitudes, as the reader's own totals check does
+for p in ("allowances_charges[].amount", "totals.allowances", "totals.charges", "totals.prepaid"):
+    eq(f"decimal: {p} is compared without its sign", S.norm(p, "-0.10"), S.norm(p, "0.1000"))
 eq("decimal: garbage is None", S.norm("totals.payable", "abc"), None)
 eq("date: ISO with time", S.norm("issue_date", "2026-01-31 00:00:00"), "2026-01-31")
 eq("date: German form", S.norm("issue_date", "31.1.2026"), "2026-01-31")

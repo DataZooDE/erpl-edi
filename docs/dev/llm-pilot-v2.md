@@ -79,33 +79,52 @@ the page at least 95 %, fields rated 0.9 or higher at least 97 % correct, at mos
 | scan images | 92.5 % [88.8, 96.0] | 95.3 % | 52 / 66 | 13.4 s / 25.9 s | 8,149 / 879 |
 
 Equal to Flash and OpenAI within the intervals; as fast as OpenAI, five times faster than Flash at p95; two to three
-times Flash's input tokens. On text PDFs its 94.4 % on the page is just below the target.
+times Flash's input tokens. (Scored before the scorer fix below; with it, 95.4 / 95.9 / 96.3 % on the page.)
+
+## Scorer: unsigned fields by magnitude (2026-12-18)
+
+The prompt asks for allowance and charge amounts, their totals and the prepaid amount without their sign
+(`edi_llm.cpp`); the truth is the XML, which keeps a correction's minus (-0.10 where the model answers 0.10, as asked).
+The scorer counted those answers wrong; `scripts/llm_score.py` now compares these four fields by magnitude (test in
+`scripts/test_llm_score.py`). Every number below is scored that way; the tables above were scored before and are
+1 to 2 points low for documents with allowances.
 
 ## Confidence calibrated (2026-12-18)
 
-Before: fields rated 0.9 or higher on text PDFs were 94.4 to 94.7 % correct for all three models (98.5 % on scans).
-Two thirds of the confident errors had two causes: codes mapped from words were rated 1.0 (units C62 read as H87,
-means code 30 as 58, type 380 for a correction 384), and sign errors passed because the totals are checked as
-magnitudes (a correction's allowances written positive). Changed in `edi_llm_confidence.cpp`, red/green:
+Before: fields rated 0.9 or higher on text PDFs were 95.3 to 96.1 % correct (100 % on scans). The largest share of the
+confident errors were codes mapped from words and rated 1.0 (units C62 read as H87, means code 30 as 58, type 380 for
+a correction 384). Changed in `edi_llm_confidence.cpp`, red/green:
 
 - units, means code and type code are rated 0.8, never looked up (a short code matches any number: "30" stands on the
   akretion page only in "paiement 30 jours net");
-- a totals relation that holds as magnitudes but not as written counts one failed check for each operand;
-- the amounts behind a stated allowance or charge total are operands of relation (2), as the total is their sum.
+- a minus on a value asked for without its sign counts one failed check, for that value only.
 
-Re-scored without new requests (`scripts/llm_pilot.py --rescore RUN`: the run's stored answers, read again by the new
-build; re-reading with the old build gives all 198 rows identical; the values are unchanged in all 594 rows):
+A first version also lowered every operand of a totals relation that held only as magnitudes; the crew review showed
+that it rated down credit notes answered exactly as the prompt asks (the totals check reads the unsigned fields in the
+document's direction), and that the gain it seemed to bring was the scorer's sign mismatch above. It was removed.
 
-| Fields rated 0.9 or higher, correct | pdf | stripped images | scan images |
-|---|---|---|---|
-| gemini-4-hydrogen | 97.4 % [96.8, 97.9] (n 3,129) | 97.5 % [96.9, 98.0] | 100.0 % [99.5, 100.0] (n 753) |
-| gemini-3.8-flash | 97.0 % [96.3, 97.5] | 96.8 % [96.2, 97.4] | 100.0 % [99.5, 100.0] |
-| gpt-6.1-terra | 97.8 % [97.2, 98.3] | 97.5 % [96.8, 98.0] | 100.0 % [99.5, 100.0] |
+Re-scored without new requests (`scripts/llm_pilot.py --rescore RUN`: the run's stored answers read again by the new
+build; with the old build all 198 rows come out identical; the values are unchanged in all 594 rows). Fields rated
+0.9 or higher, share correct and their number, before and after:
 
-Fields rated 0.8 to 0.9 on text PDFs are 73 to 75 % correct (n about 245), so the rating now separates the doubtful
-values. The confident errors left are mostly texts cut short or run on (item names without their article number,
-discount reasons without their base, a seller name without the GLN lines the XML puts in it). These numbers are
-fitted on the tuning groups; the held-back run says whether they hold.
+| Model, mode | before | after | n before | n after |
+|---|---|---|---|---|
+| gemini-4-hydrogen, pdf | 95.8 % | 97.5 % [96.9, 98.0] | 3,471 | 3,225 |
+| gemini-4-hydrogen, stripped images | 95.9 % | 97.6 % [97.0, 98.1] | 3,478 | 3,233 |
+| gemini-4-hydrogen, scan images | 100 % | 100 % [99.5, 100.0] | 801 | 801 |
+| gemini-3.8-flash, pdf | 95.5 % | 97.1 % [96.4, 97.6] | 3,508 | 3,263 |
+| gemini-3.8-flash, stripped images | 95.3 % | 96.9 % [96.3, 97.5] | 3,509 | 3,262 |
+| gpt-6.1-terra, pdf | 96.1 % | 97.9 % [97.3, 98.3] | 3,446 | 3,200 |
+| gpt-6.1-terra, stripped images | 95.8 % | 97.5 % [96.9, 98.0] | 3,443 | 3,197 |
+
+About 245 values per mode (the mapped codes) moved from 0.9 or higher to 0.8; those rated 0.8 to 0.9 on text PDFs
+are 73 to 75 % correct, so the rating separates them. The confident errors left are mostly texts cut short or run on
+(item names without their article number, discount reasons without their base). These numbers are fitted on the
+tuning groups.
+
+`gemini-4-hydrogen` against the owner's target, on the tuning groups: values printed on the page 95.4 % (pdf), 95.9 %
+(stripped images), 96.3 % (scans), target 95 %; rated 0.9 or higher 97.5 / 97.6 / 100 %, target 97 %;
+hallucinations 0.4 to 0.5 %, target at most 1 %. All three met; the held-back run says whether they hold.
 
 ## What is next
 

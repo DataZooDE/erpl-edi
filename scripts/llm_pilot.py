@@ -145,7 +145,8 @@ def make_relay(provider, budget, scrub, upstream):
                     return self.answer(599, json.dumps({"error": {"code": "pilot.rescore",
                                                                   "message": "no stored answer left"}}).encode())
                 status, data = self.server.canned.pop(0)
-                rec.append({"status": status, "latency_s": 0.0, "usage": {}, "error_code": None, "canned": True})
+                rec.append({"status": status, "latency_s": 0.0, "usage": {}, "error_code": None, "canned": True,
+                            "body": data.decode("utf-8", errors="replace")})
                 return self.answer(status, data)
             if not budget.take():
                 rec.append({"status": 599, "refused": budget.stop_reason})
@@ -204,10 +205,13 @@ def load_stored(run_id):
             answers = []
             for i, q in enumerate(r["requests"]):
                 path = os.path.join(d, "raw", f"{tag}-{i}.json")
-                if q.get("status") is None or not os.path.isfile(path):
-                    raise SystemExit(f"FAIL --rescore {run_id}: {tag} request {i} has no stored answer")
-                with open(path, "rb") as b:
-                    answers.append((q["status"], b.read()))
+                if os.path.isfile(path):
+                    with open(path, "rb") as b:
+                        answers.append((q["status"], b.read()))
+                else:  # refused by the budget (599) or a transport error (no status): as the relay answered then
+                    status = q.get("status") or 502
+                    answers.append((status, json.dumps({"error": {"code": "pilot.rescore", "message":
+                                                                  f"stored request {i} had no body"}}).encode()))
             out[tag] = answers
     return out
 
@@ -283,6 +287,8 @@ def main():
     jobs, n_groups, n_orig, n_chosen = plan_files(a)
     stored = None
     if a.rescore:
+        if a.model:
+            raise SystemExit("FAIL --rescore uses the stored run's model; leave out --model")
         stored = load_stored(a.rescore)
         with open(os.path.join(ROOT, "build/llm-pilot", a.rescore, "plan.json")) as f:
             old = json.load(f)
@@ -291,10 +297,10 @@ def main():
         jobs, a.runs = old["jobs"], old["runs"]
         # the model the answers came from: a run planned with the release default names it only in its rows, and
         # the default of --extension may be another one
-        models = {r.get("model") for r in map(json.loads, open(os.path.join(ROOT, "build/llm-pilot", a.rescore,
-                                                                             "results.jsonl"), encoding="utf-8"))}
-        if len(models) != 1 or None in models:
-            raise SystemExit(f"FAIL --rescore {a.rescore}: its rows name the models {sorted(map(str, models))}")
+        with open(os.path.join(ROOT, "build/llm-pilot", a.rescore, "results.jsonl"), encoding="utf-8") as f:
+            models = {json.loads(line).get("model") for line in f} - {None}  # an error row names none
+        if len(models) != 1:
+            raise SystemExit(f"FAIL --rescore {a.rescore}: its rows name the models {sorted(models)}")
         model = models.pop()
         a.cap = 10 ** 9  # nothing is sent
     if a.only:
@@ -335,6 +341,7 @@ def main():
             raise SystemExit("--upstream is for a loopback replay only")
         upstream = (h, int(p))
     lock = threading.Lock()
+    mismatched = []  # --rescore: reads that sent other requests than the stored run
     results = open(os.path.join(out, "results.jsonl"), "a", encoding="utf-8")
     queue = [(run, j) for run in range(1, a.runs + 1) for j in jobs]
     qlock = threading.Lock()
@@ -377,6 +384,9 @@ def main():
                 row, exc = None, scrub(e)[:300]
             dt = time.monotonic() - t0
             reqs = relay.log
+            if stored is not None and (relay.canned or any(q.get("refused") for q in reqs)):
+                mismatched.append(f"{tag}: {len(relay.canned)} stored answers left, "
+                                  f"{sum(1 for q in reqs if q.get('refused'))} requests without one")
             for i, q in enumerate(reqs):
                 if "body" in q:
                     with open(os.path.join(out, "raw", f"{tag}-{i}.json"), "w", encoding="utf-8") as f:
@@ -407,6 +417,9 @@ def main():
           + (f"; STOPPED: {budget.stop_reason}" if budget.stop_reason else ""))
     if budget.stop_reason and "cap" not in budget.stop_reason:
         sys.exit(2)
+    if mismatched:
+        print(f"FAIL --rescore: {len(mismatched)} reads sent other requests than the stored run, e.g. {mismatched[:3]}")
+        sys.exit(3)
 
 
 if __name__ == "__main__":

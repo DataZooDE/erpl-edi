@@ -6,8 +6,8 @@
 // 26.12.0) of that PDF, taken once: an independent extractor, not our helper. The extractions are hand-built JSON as
 // the model would answer, with the values read off the rendered page by hand. Expected confidences are computed by
 // hand from the formula in edi_llm_confidence.hpp (factors: found 1.0, not on page 0.5, coded 1.0, mapped code (unit,
-// means code, type code) 0.8, no text 0.8, no text + holding relation 0.9, each failed check x0.5 (a totals relation
-// that holds only as magnitudes counts as one for its operands), failed totals relation cap 0.3, map.value 0).
+// means code, type code) 0.8, no text 0.8, no text + holding relation 0.9, each failed check x0.5 (a minus on a
+// value asked for without its sign is one), failed totals relation cap 0.3, map.value 0).
 #include "catch.hpp"
 #include "edi_core.hpp"
 #include "edi_llm.hpp"
@@ -630,65 +630,56 @@ TEST_CASE("confidence: units, means code and type code are mapped from words, 0.
 	CHECK(Assess(y, Page()).fields.at("payment.means_code") == Approx(0.8));
 }
 
-TEST_CASE("confidence: totals that hold only as magnitudes lower their operands", "[llm][confidence]") {
-	// The first allowance written negative, as the page prints it ("-5,00", found: 1.0). Relation (2) as written:
-	// 95.00 - (-5 + 1 + 1 + 2) + 14.00 + 4.90 = 114.90 != 104.90; as magnitudes 95.00 - 9.00 + 14.00 + 4.90 = 104.90
-	// holds, so the row's own check (magnitudes) does not warn. A sign is wrong somewhere: every operand of (2) counts
-	// one failed check, 1.0 x 0.5. (3) 104.90 - 0.00 = 104.90 holds both ways: payable and prepaid stay 1.0.
+TEST_CASE("confidence: a minus on a value asked for without its sign is one failed check", "[llm][confidence]") {
+	// The prompt asks for allowance and charge amounts, their totals and the prepaid amount without their sign
+	// (edi_llm.cpp); the totals check reads them as magnitudes. The first allowance written "-5.00" as the page prints
+	// it (found: 1.0) breaks that contract: 1.0 x 0.5. Nothing else changes: (2) holds as magnitudes.
 	auto x = Parse(With(kAkretion, R"("amount": "5.00")", R"("amount": "-5.00")"));
 	REQUIRE(Find(x.warnings, "map.totals", "totals") == nullptr);
 	auto c = Assess(x, Page());
-	for (auto *f : {"allowances_charges[1].amount", "allowances_charges[4].amount", "allowances_charges[5].amount",
-	                "lines[2].net_amount", "totals.tax", "totals.tax_inclusive"}) {
+	CHECK(c.fields.at("allowances_charges[1].amount") == Approx(0.5));
+	for (auto *f : {"allowances_charges[2].amount", "lines[2].net_amount", "totals.tax", "totals.tax_inclusive",
+	                "totals.payable"}) {
 		INFO(f);
-		CHECK(c.fields.at(f) == Approx(0.5));
+		CHECK(c.fields.at(f) == Approx(1.0));
 	}
-	CHECK(c.fields.at("totals.payable") == Approx(1.0));
-	CHECK(c.fields.at("totals.prepaid") == Approx(1.0));
-	CHECK(c.fields.at("totals.tax_exclusive") == Approx(1.0)); // in no relation
-	CHECK(c.document == Approx(0.5));                           // totals.tax is a booking field
-	CHECK(Find(c.warnings, "llm.low_confidence", "totals.tax") != nullptr);
-	// every amount positive, as the sample is: unchanged (the first test case)
-	CHECK(Assess(Parse(kAkretion), Page()).fields.at("allowances_charges[1].amount") == Approx(1.0));
+	CHECK(c.document == Approx(1.0));
+	// the same for the totals and the prepaid amount
+	auto y = Parse(With(kAkretion, R"("prepaid": "0.00")", R"("prepaid": "-0.00")"));
+	CHECK(Assess(y, Page()).fields.at("totals.prepaid") == Approx(1.0)); // -0.00 is no minus
 }
 
-TEST_CASE("confidence: the amounts behind a stated allowance or charge total are operands of (2)", "[llm][confidence]") {
-	// With a stated allowance total (9.00) and charge total (14.00), (2) adds the totals, not the amounts; but the
-	// totals are the amounts' sums, so the amounts take the relation's outcome too. Neither total is printed: 0.5.
+TEST_CASE("confidence: a credit note answered as the prompt asks keeps its rating", "[llm][confidence]") {
+	// Printed with negative amounts; the unsigned fields without their sign, as asked. As magnitudes in the
+	// document's direction: (2) -150.00 + 15.00 - 27.00 = -162.00, (3) -162.00 + 20.00 = -142.00: both hold. No text
+	// layer, so printed values in a holding relation are 0.9 and the rest 0.8; nothing is halved.
+	auto x = Parse(R"({"number": "GS-1", "type_code": "381", "currency": "EUR",
+	  "lines": [{"id": "1", "net_amount": "-150.00"}],
+	  "allowances_charges": [{"is_charge": "false", "amount": "15.00"}],
+	  "totals": {"tax": "-27.00", "tax_inclusive": "-162.00", "prepaid": "20.00", "payable": "-142.00"}})");
+	REQUIRE(Find(x.warnings, "map.totals", "totals") == nullptr);
+	auto c = Assess(x, {});
+	for (auto *f : {"lines[1].net_amount", "allowances_charges[1].amount", "totals.tax", "totals.tax_inclusive",
+	                "totals.prepaid", "totals.payable"}) {
+		INFO(f);
+		CHECK(c.fields.at(f) == Approx(0.9));
+	}
+}
+
+TEST_CASE("confidence: the amounts behind a stated allowance total are not raised by it", "[llm][confidence]") {
+	// With a stated allowance total, (2) adds the total; the amounts are never summed against it (CheckTotals skips
+	// them), so a holding (2) says nothing about them. A scan read 5 + 1 + 1 + 1 = 8.00 against the stated 9.00:
+	// the amounts stay at 0.8 (no text), not 0.9.
 	const std::string totals = R"("totals": {"tax_exclusive": "100.00", "tax": "4.90",)";
-	SECTION("written positive: (2) holds, nothing changes") {
-		auto x = Parse(With(kAkretion, totals, totals + R"( "allowances": "9.00", "charges": "14.00",)"));
-		auto c = Assess(x, Page());
-		CHECK(c.fields.at("allowances_charges[1].amount") == Approx(1.0));
-		CHECK(c.fields.at("allowances_charges[8].amount") == Approx(1.0));
-		CHECK(c.fields.at("totals.allowances") == Approx(0.5));
+	auto x = Parse(With(With(kAkretion, totals, totals + R"( "allowances": "9.00", "charges": "14.00",)"),
+	                    R"("amount": "2.00", "reason": "REMISE)", R"("amount": "1.00", "reason": "REMISE)"));
+	auto c = Assess(x, {});
+	for (int i = 1; i <= 4; i++) {
+		auto f = "allowances_charges[" + std::to_string(i) + "].amount";
+		INFO(f);
+		CHECK(c.fields.at(f) == Approx(0.8));
 	}
-	SECTION("the allowances and their total written negative: holds only as magnitudes") {
-		// as written 95.00 - (-9.00) + 14.00 + 4.90 = 122.90 != 104.90; as magnitudes 104.90. Every operand x 0.5:
-		// the eight amounts 1.0 x 0.5, the two totals 0.5 (not printed) x 0.5.
-		const std::string positive = R"({"is_charge": "false", "amount": "5.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "20"},
-    {"is_charge": "false", "amount": "1.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "20"},
-    {"is_charge": "false", "amount": "1.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "20"},
-    {"is_charge": "false", "amount": "2.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "10"},)";
-		const std::string negative = R"({"is_charge": "false", "amount": "-5.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "20"},
-    {"is_charge": "false", "amount": "-1.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "20"},
-    {"is_charge": "false", "amount": "-1.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "20"},
-    {"is_charge": "false", "amount": "-2.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "10"},)";
-		std::string json = With(With(kAkretion, totals, totals + R"( "allowances": "-9.00", "charges": "14.00",)"),
-		                        positive, negative);
-		auto x = Parse(json);
-		REQUIRE(x.invoice.allowances_charges[3].amount == "-2.00");
-		REQUIRE(x.invoice.allowances_charges[1].amount == "-1.00");
-		auto c = Assess(x, Page());
-		for (int i = 1; i <= 8; i++) {
-			auto f = "allowances_charges[" + std::to_string(i) + "].amount";
-			INFO(f);
-			CHECK(c.fields.at(f) == Approx(0.5));
-		}
-		CHECK(c.fields.at("totals.allowances") == Approx(0.25));
-		CHECK(c.fields.at("totals.charges") == Approx(0.25));
-		CHECK(c.fields.at("totals.payable") == Approx(1.0));
-	}
+	CHECK(c.fields.at("totals.allowances") == Approx(0.9)); // an operand of the holding (2)
 }
 
 TEST_CASE("confidence: a document below the threshold warns once at document level", "[llm][confidence]") {

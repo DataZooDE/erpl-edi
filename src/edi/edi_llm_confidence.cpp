@@ -289,6 +289,17 @@ How HowFor(const std::string &generic) {
 	return How::Text;
 }
 
+//! The prompt asks for these without their sign (edi_llm.cpp); the totals check reads them as magnitudes.
+bool AskedUnsigned(const std::string &generic) {
+	return generic == "allowances_charges[].amount" || generic == "totals.allowances" ||
+	       generic == "totals.charges" || generic == "totals.prepaid";
+}
+
+bool Negative(const std::string &value) {
+	Decimal d;
+	return Decimal::Parse(value, d) && d < Decimal();
+}
+
 //! The number of checks a value fails (0 or 1): code lists, IBAN, BIC, VAT id. The date order is checked in Assess.
 int FailedChecks(const std::string &generic, const std::string &value) {
 	bool ok = true;
@@ -336,14 +347,14 @@ struct RelationMarks {
 
 //! Runs the shared checker (1)-(3) and the per-row relation (4) on `v` and maps each outcome to the operands
 //! CheckTotals actually used (a stated total, else what it sums).
-RelationMarks Relations(const Invoice &v, bool other_taxes, TotalsSigns signs) {
+RelationMarks Relations(const Invoice &v, bool other_taxes) {
 	auto at = [](const char *list, size_t i, const char *field) {
 		return std::string(list) + "[" + std::to_string(i + 1) + "]." + field;
 	};
 	RelationMarks marks;
 	TotalsOutcome o;
 	CheckTotals(v, TaxForTotals(v, other_taxes), [](const std::string &, const char *, Severity) {}, &o,
-	            signs);
+	            TotalsSigns::Magnitudes); // as the row's own check (edi_llm.cpp)
 	// (1) the lines = the line total
 	std::vector<std::string> lines;
 	for (size_t i = 0; i < v.lines.size(); i++) {
@@ -360,9 +371,9 @@ RelationMarks Relations(const Invoice &v, bool other_taxes, TotalsSigns signs) {
 		two.insert(two.end(), lines.begin(), lines.end());
 	}
 	for (bool charge : {false, true}) {
-		// a stated total stands in for its amounts, which are its sum: both are operands
 		if (!(charge ? v.totals.charges : v.totals.allowances).empty()) {
 			two.push_back(charge ? "totals.charges" : "totals.allowances");
+			continue;
 		}
 		for (size_t i = 0; i < v.allowances_charges.size(); i++) {
 			if (v.allowances_charges[i].is_charge == charge) {
@@ -573,14 +584,7 @@ Confidence Assess(const Extraction &x, const std::vector<std::string> &page_text
 	Confidence out;
 	PageText page(page_texts);
 	poll();
-	auto marks = Relations(x.invoice, x.other_taxes, TotalsSigns::Magnitudes); // as the row's own check (edi_llm.cpp)
-	// a relation that holds as magnitudes but not as written: a sign is wrong somewhere among its operands
-	std::set<std::string> sign_wrong;
-	for (auto &key : Relations(x.invoice, x.other_taxes, TotalsSigns::AsWritten).fails) {
-		if (marks.holds.count(key)) {
-			sign_wrong.insert(key);
-		}
-	}
+	auto marks = Relations(x.invoice, x.other_taxes);
 	std::set<std::string> rejected; // map.value locations: the column is NULL
 	for (auto &w : x.warnings) {
 		if (w.rule == "map.value") {
@@ -615,7 +619,7 @@ Confidence Assess(const Extraction &x, const std::vector<std::string> &page_text
 		}
 		// 2. checks
 		int failed = FailedChecks(generic, value) + ((key == "issue_date" || key == "due_date") && dates_wrong) +
-		             static_cast<int>(sign_wrong.count(key));
+		             (AskedUnsigned(generic) && Negative(value));
 		for (int i = 0; i < failed; i++) {
 			c *= kFailedCheckFactor;
 		}

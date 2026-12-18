@@ -111,13 +111,14 @@ query is an error row with the same rule, "(not sent: an earlier file got …)",
 amount due (each counts as 0 when the model returned none, with the info `llm.missing`), and the seller's VAT id and
 the tax total when present. A confidence is **consistency evidence, not a probability**: a value found in the PDF's
 text layer and in totals that add up is rated high; a value not on the page (`llm.not_on_page`), failing a check (IBAN,
-BIC, VAT id, code lists, issue date before due date), in totals that do not add up, or in totals that add up only
-when signs are ignored (an allowance written negative) is rated lower. Units, the payment means code and the type
-code are mapped from words, not printed: they are rated 0.8. A scan has no text layer (`llm.no_text`): its values
-start lower. In the pilot ([llm-pilot-v2.md](../dev/llm-pilot-v2.md), tuning invoices) about 3 % of values rated 0.9
-or higher on text PDFs were still wrong (none on scans), and about a quarter of those rated 0.8 to 0.9: the wrong
-values left at 0.9 are mostly texts cut short or run on (an item name without its article number, a discount reason
-without its base), which no check can see. A low rating is a reason to look; a high one is not proof. Values a forger printed consistently pass every check: **verify
+BIC, VAT id, code lists, issue date before due date, a minus on an allowance, charge or prepaid amount, which are
+read without their sign) or in totals that do not add up is rated lower. Units, the payment means code and the type
+code are mapped from words, not printed: they are rated 0.8, so at the default `llm_min_confidence` of 0.8 they do not
+warn, and above it every line's unit warns. A scan has no text layer (`llm.no_text`): its values start lower. In the
+pilot ([llm-pilot-v2.md](../dev/llm-pilot-v2.md), tuning invoices) about 2.5 % of values rated 0.9 or higher on text
+PDFs were still wrong (none on scans), and about a quarter of those rated 0.8 to 0.9: the wrong values left at 0.9 are
+mostly texts cut short or run on (an item name without its article number, a discount reason without its base),
+which no check can see. A low rating is a reason to look; a high one is not proof. Values a forger printed consistently pass every check: **verify
 the payment details of an extracted row independently before paying.**
 
 The rows and values to look at:

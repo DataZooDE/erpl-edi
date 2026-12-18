@@ -13,8 +13,8 @@ the version you have.
   a PDF is only sent after the helper process has inspected it (`llm.inspect` otherwise). Every call is billed by the
   provider and there is no cache: read with `ignore_errors := true` and store the results
   ([guide 10](docs/guides/10-llm-extraction.md), [example 15](examples/15_llm_fallback.sql)). Gemini's default model
-  is `gemini-4-hydrogen` (`llm_model` picks another). On the tuning invoices 94 to 95 % of the values printed on the
-  page are read right, and 97 % or more of those rated 0.9 or higher; the held-back measurement is still to come, so
+  is `gemini-4-hydrogen` (`llm_model` picks another). On the tuning invoices it reads 95 to 96 % of the values printed
+  on the page right, and 97.5 % or more of those rated 0.9 or higher; the held-back measurement is still to come, so
   check every extracted row before booking it.
 - **New column `extraction`** (STRUCT(method, provider, model, prompt_version, confidence, field_confidence)), only
   in a query with `llm := 'fallback'`. A table stored with `CREATE TABLE … AS SELECT * FROM read_invoice(…)` without

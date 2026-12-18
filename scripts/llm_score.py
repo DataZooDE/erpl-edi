@@ -111,6 +111,10 @@ def _date(v):
     return "-".join(m.groups()) if m else s
 
 
+#: Asked for without their sign (prompt invoice-v2, edi_llm.cpp); the truth keeps a correction's minus.
+UNSIGNED = {"allowances_charges[].amount", "totals.allowances", "totals.charges", "totals.prepaid"}
+
+
 def norm(path, v):
     """The comparable form of a value of a scored path; None for NULL / empty."""
     if v is None:
@@ -123,7 +127,8 @@ def norm(path, v):
     if kind == DATE:
         return _date(v)
     if kind == DECIMAL:
-        return _decimal(v)
+        d = _decimal(v)
+        return d.lstrip("-") if d and path in UNSIGNED else d
     if kind == FLAG:
         return "true" if str(v).strip().lower() in ("true", "1") else "false"
     if kind == CODE:
