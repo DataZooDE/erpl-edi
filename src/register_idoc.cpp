@@ -5,7 +5,7 @@
 //   bind the body at load. (A SQL CREATE MACRO binds its body on DuckDB 2.0.1 and would fail without it.)
 // - The erpl_idoc macros start with __erpl_edi_require_extension, whose bind names what is missing; DuckDB binds
 //   the FROM clause left to right, so that error comes before any "function does not exist".
-// - Qualifiers and code conversions come from a mapping table (kind, source, target, direction, note), never from the
+// - Qualifiers and code conversions come from a mapping table (kind, source, target, note, direction), never from the
 //   macro bodies. invoic02_default_mapping() is the shipped default.
 
 #include "erpl_edi_functions.hpp"
@@ -105,17 +105,17 @@ bool EndsWithCI(const string &s, const string &suffix) {
 	return s.size() >= suffix.size() && StringUtil::CIEquals(s.substr(s.size() - suffix.size()), suffix);
 }
 
-// A table or view name, optionally qualified, as quoted identifiers: inv, db.main.inv, "my map". Every part is
-// quoted in the result, so a name can never be anything but a name. Empty when it is not one.
-string QuotedName(const string &s) {
-	string out;
+// A table or view name, optionally qualified (inv, db.main.inv, "my map"), split into its parts. False when it is not
+// one.
+bool NameParts(const string &s, vector<string> &parts) {
+	parts.clear();
 	idx_t i = 0;
 	while (true) {
 		string part;
 		if (i < s.size() && s[i] == '"') {
 			for (i++;; i++) {
 				if (i >= s.size()) {
-					return string();
+					return false;
 				}
 				if (s[i] == '"') {
 					if (i + 1 < s.size() && s[i + 1] == '"') {
@@ -133,22 +133,36 @@ string QuotedName(const string &s) {
 				bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (c & 0x80) ||
 				          (!part.empty() && ((c >= '0' && c <= '9') || c == '$'));
 				if (!ok) {
-					return string();
+					return false;
 				}
 				part += c;
 			}
 		}
 		if (part.empty()) {
-			return string();
+			return false;
 		}
-		out += (out.empty() ? "\"" : ".\"") + StringUtil::Replace(part, "\"", "\"\"") + "\"";
+		parts.push_back(part);
 		if (i == s.size()) {
-			return out;
+			return true;
 		}
 		if (s[i++] != '.') {
-			return string();
+			return false;
 		}
 	}
+}
+
+// The same name as quoted identifiers: every part is quoted, so a name can never be anything but a name. Empty when
+// it is not one.
+string QuotedName(const string &s) {
+	vector<string> parts;
+	if (!NameParts(s, parts)) {
+		return string();
+	}
+	string out;
+	for (auto &part : parts) {
+		out += (out.empty() ? "\"" : ".\"") + StringUtil::Replace(part, "\"", "\"\"") + "\"";
+	}
+	return out;
 }
 
 // Role 'idocs' (ADR 0011): IDoc files are read with sap_idoc_read_raw (a list, a path, a glob, or a name with an IDoc
@@ -170,24 +184,29 @@ string ReadRawSql(const string &files, const IdocReadOptions &o) {
 	       ", lenient := " + (o.lenient ? "true" : "false") + ")";
 }
 
-bool MatchesNothing(ClientContext *context, const vector<string> &patterns) {
-	if (!context) {
-		return false;
-	}
-	auto &fs = FileSystem::GetFileSystem(*context);
-	for (auto &p : patterns) {
-		if (FileSystem::HasGlob(p) ? !fs.GlobFiles(p, FileGlobOptions::ALLOW_EMPTY).empty() : fs.FileExists(p)) {
-			return false;
-		}
-	}
-	return true;
+// A path or glob that names no file
+bool MatchesNothing(ClientContext &context, const string &p) {
+	auto &fs = FileSystem::GetFileSystem(context);
+	return FileSystem::HasGlob(p) ? fs.GlobFiles(p, FileGlobOptions::ALLOW_EMPTY).empty() : !fs.FileExists(p);
 }
 
+// A table or view by its name, qualified or not (staging.recs, "s"."t", db.main.t)
 bool TableExists(ClientContext &context, const string &name) {
+	vector<string> parts;
+	if (!NameParts(name, parts) || parts.size() > 3) {
+		return false;
+	}
+	vector<Identifier> path;
+	for (auto &p : parts) {
+		path.emplace_back(p);
+	}
 	for (auto type : {CatalogType::TABLE_ENTRY, CatalogType::VIEW_ENTRY}) {
-		EntryLookupInfo lookup(type, QualifiedName(Identifier(name)));
-		if (Catalog::GetEntry(context, lookup, OnEntryNotFound::RETURN_NULL)) {
-			return true;
+		try {
+			EntryLookupInfo lookup(type, QualifiedName::FromPath(path));
+			if (Catalog::GetEntry(context, lookup, OnEntryNotFound::RETURN_NULL)) {
+				return true;
+			}
+		} catch (CatalogException &) { // a schema or catalog that does not exist
 		}
 	}
 	return false;
@@ -199,16 +218,21 @@ string IdocRelationSql(ClientContext *context, const Value &arg, const IdocReadO
 	}
 	if (arg.type().id() == LogicalTypeId::LIST) {
 		auto list = arg.DefaultCastAs(LogicalType::LIST(LogicalType::VARCHAR));
-		vector<string> files;
+		if (!o.allow_empty || !context) {
+			return ReadRawSql(list.ToSQLString(), o);
+		}
+		// with allow_empty a pattern that matches nothing is left out (erpl_idoc stops at bind on it), so one empty
+		// inbox of several reads as nothing
+		vector<Value> files;
 		for (auto &v : ListValue::GetChildren(list)) {
-			if (!v.IsNull()) {
-				files.push_back(v.ToString());
+			if (!v.IsNull() && !MatchesNothing(*context, v.ToString())) {
+				files.push_back(v);
 			}
 		}
-		if (o.allow_empty && MatchesNothing(context, files)) {
+		if (files.empty()) {
 			return EmptyIdocRecords();
 		}
-		return ReadRawSql(list.ToSQLString(), o);
+		return ReadRawSql(Value::LIST(LogicalType::VARCHAR, std::move(files)).ToSQLString(), o);
 	}
 	auto s = arg.ToString();
 	auto trimmed = s;
@@ -231,7 +255,7 @@ string IdocRelationSql(ClientContext *context, const Value &arg, const IdocReadO
 		}
 	}
 	if (file || name.empty()) {
-		if (o.allow_empty && MatchesNothing(context, {s})) {
+		if (o.allow_empty && context && MatchesNothing(*context, s)) {
 			return EmptyIdocRecords();
 		}
 		return ReadRawSql(SqlQuote(s), o);
@@ -301,9 +325,13 @@ string RelationSql(const Value &arg, const string &role) {
 
 void RelationSqlFun(DataChunk &args, ExpressionState &state, Vector &result) {
 	for (idx_t row = 0; row < args.size(); row++) {
-		auto role = args.data[1].GetValue(row);
-		if (args.ColumnCount() == 5) {
+		auto rv = args.data[1].GetValue(row);
+		auto role = rv.IsNull() ? string() : rv.ToString();
+		if (role == "idocs") {
 			// (arg, 'idocs', encoding, lenient, allow_empty)
+			if (args.ColumnCount() != 5) {
+				throw InvalidInputException("erpl_edi: the idocs role takes (arg, 'idocs', encoding, lenient, allow_empty)");
+			}
 			IdocReadOptions o;
 			auto enc = args.data[2].GetValue(row);
 			o.encoding = enc.IsNull() ? "utf-8" : enc.ToString();
@@ -314,7 +342,10 @@ void RelationSqlFun(DataChunk &args, ExpressionState &state, Vector &result) {
 			result.SetValue(row, Value(IdocRelationSql(&state.GetContext(), args.data[0].GetValue(row), o)));
 			continue;
 		}
-		result.SetValue(row, Value(RelationSql(args.data[0].GetValue(row), role.IsNull() ? "" : role.ToString())));
+		if (args.ColumnCount() != 2) {
+			throw InvalidInputException("erpl_edi: only the idocs role takes read options, not the %s role", role);
+		}
+		result.SetValue(row, Value(RelationSql(args.data[0].GetValue(row), role)));
 	}
 	if (args.size() == 1) {
 		result.SetVectorType(VectorType::CONSTANT_VECTOR);
@@ -423,16 +454,8 @@ const DefaultMacro HELPER_MACROS[] = {
     {DEFAULT_SCHEMA, "__erpl_edi_idoc_value",
      "(v, len) AS CASE WHEN len = 8 AND regexp_full_match(v, '[0-9]{4}-[0-9]{2}-[0-9]{2}') "
      "AND TRY_CAST(v AS DATE) IS NOT NULL THEN replace(v, '-', '') ELSE v END"},
-    // ADR 0011 decision 11, the segment-instance plan: the order of a segment instance in its IDoc, from the
-    // structure's nr. A top-level instance sorts by its nr, its seg_index and the rank of its qualifier among the
-    // instances of one seg_index; a child (parent_index set) sorts under its parent instance. One level of nesting:
-    // what invoice_to_invoic02 writes (E1EDP01 and its children).
-    {DEFAULT_SCHEMA, "__erpl_edi_invoic02_ord",
-     "(nr, parent_nr, is_parent, seg_index, parent_index, qrank) AS CASE WHEN parent_index IS NULL "
-     "THEN nr * 1000000000000 + seg_index * CASE WHEN is_parent THEN 1000000 ELSE 1000 END + qrank "
-     "ELSE parent_nr * 1000000000000 + parent_index * 1000000 + nr * 1000 + qrank END"},
-    // where a field of the forward is (decision 7's location): segnum 7 E1EDKA1+RS NAME1, or without a numbering
-    // E1EDKA1+RS NAME1; NULL for what concerns the whole invoice
+    // where a field is (ADR 0011 decision 7's location), in both directions: segnum 7 E1EDKA1+RS NAME1, or without a
+    // numbering E1EDKA1+RS NAME1; NULL for what concerns the whole invoice
     {DEFAULT_SCHEMA, "__erpl_edi_invoic02_loc",
      "(segnum, segnam, qual, field) AS CASE WHEN segnam IS NOT NULL THEN coalesce('segnum ' || segnum || ' ', '') "
      "|| segnam || coalesce('+' || nullif(qual, ''), '') || coalesce(' ' || field, '') END"},
@@ -447,56 +470,56 @@ const DefaultMacro HELPER_MACROS[] = {
 // does not know).
 const char *DEFAULT_MAPPING_SQL = R"SQL(
 SELECT * FROM (VALUES
-  ('document_type', '380', 'INVO', 'both', 'E1EDK01-BSART. Documented: LIV inbound, INVO = invoice'),
-  ('document_type', '381', 'CRME', 'both', 'E1EDK01-BSART. Documented: LIV inbound, CRME = credit memo'),
+  ('document_type', '380', 'INVO', 'E1EDK01-BSART. Documented: LIV inbound, INVO = invoice', 'both'),
+  ('document_type', '381', 'CRME', 'E1EDK01-BSART. Documented: LIV inbound, CRME = credit memo', 'both'),
   -- no vendor, buyer_partner and po_number rows: every customer maps its own partners and how each quotes PO
   -- numbers; a party or a quoted order reference without a row is a rejection
-  ('partner_role', 'seller', 'RS', 'both', 'E1EDKA1-PARVW. Documented: LIV inbound uses LF/RS/RE; RS = invoicing party (domain EDIF3035). Assumption: RS rather than LF identifies the vendor'),
-  ('partner_role', 'buyer', 'RE', 'both', 'E1EDKA1-PARVW. Documented: LIV inbound uses RE = invoice recipient (domain EDIF3035)'),
-  ('partner_role', 'seller_alt', 'LF', 'in', 'E1EDKA1-PARVW. Domain fixed value only (EDIF3035 LF = vendor); the seller when there is no RS. Read only (in)'),
-  ('partner_role', 'buyer_alt', 'AG', 'in', 'E1EDKA1-PARVW. Domain fixed value only (EDIF3035 AG = sold-to party); the buyer when there is no RE. Read only (in)'),
-  ('partner_role', 'delivery', 'WE', 'in', 'E1EDKA1-PARVW. Domain fixed value only (EDIF3035 WE = goods recipient); the deliver-to party (BG-13). Read only (in)'),
-  ('po_item_rule', '*', 'as_is', 'both', 'E1EDP02-ZEILE. Choice: an order line reference that is 1-6 digits is the PO item; add rules per vendor (as_is, po_dot_item, lookup)'),
-  ('reference_qualifier', 'invoice_number', '009', 'both', 'E1EDK02-QUALF. Documented: LIV inbound, 009 = invoice number'),
-  ('reference_qualifier', 'purchase_order_reference', '001', 'both', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 001 = customer purchase order); LIV reads the PO per item (E1EDP02)'),
-  ('reference_qualifier', 'sales_order_reference', '002', 'in', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 002 = vendor order: the sales order of SD billing, BT-14). Read only (in)'),
-  ('reference_qualifier', 'despatch_advice_reference', '012', 'in', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 012 = delivery note number, BT-16). Read only (in)'),
-  ('date_qualifier', 'issue_date', '012', 'both', 'E1EDK03-IDDAT. Documented: LIV inbound, 012 = document date'),
-  ('date_qualifier', 'baseline_date', '024', 'both', 'E1EDK03-IDDAT. Documented: LIV inbound, 024 = baseline date for payment; the issue date is written, the terms count from it'),
-  ('date_qualifier', 'billing_date', '026', 'in', 'E1EDK03-IDDAT. Domain fixed value only (IDDAT 026 = billing date); the issue date when there is no 012. Read only (in)'),
-  ('date_qualifier', 'due_date', '028', 'in', 'E1EDK03-IDDAT. Domain fixed value only (IDDAT 028 = due date, BT-9). Read only (in)'),
-  ('date_qualifier', 'delivery_date', '001', 'in', 'E1EDK03-IDDAT. Domain fixed value only (IDDAT 001 = delivery date (supplier), BT-72). Read only (in)'),
-  ('payment_term_qualifier', 'discount_1', '001', 'both', 'E1EDK18-QUALF. Documented: LIV inbound, 001 = days and percentage of cash discount 1'),
-  ('payment_term_qualifier', 'discount_2', '002', 'both', 'E1EDK18-QUALF. Documented: LIV inbound, 002 = days and percentage of cash discount 2'),
-  ('payment_term_qualifier', 'net', '003', 'both', 'E1EDK18-QUALF. Documented: LIV inbound, 003 = net days; without values in E1EDK18 SAP takes the vendor''s terms'),
-  ('item_reference_qualifier', 'purchase_order_reference', '001', 'both', 'E1EDP02-QUALF. Documented: LIV inbound, 001 = purchase order number and item'),
-  ('item_reference_qualifier', 'despatch_advice_reference', '016', 'both', 'E1EDP02-QUALF. Documented: LIV inbound, 016 = delivery note number: finds the goods receipt and, without a PO item, the item by EAN or vendor material'),
-  ('item_reference_qualifier', 'despatch_advice_alt', '012', 'in', 'E1EDP02-QUALF. Domain fixed value only (EDI_QUALFR 012 = delivery note number); the line''s delivery note when there is no 016. Read only (in)'),
-  ('item_id_qualifier', 'seller_item_id', '002', 'both', 'E1EDP19-QUALF. Documented: LIV inbound, 002 = vendor material number'),
-  ('item_id_qualifier', 'standard_item_id', '003', 'both', 'E1EDP19-QUALF. Documented: LIV inbound, 003 = EAN, used to find the item of a delivery note; written for GTINs (scheme 0160) only'),
-  ('item_id_qualifier', 'buyer_item_id', '001', 'both', 'E1EDP19-QUALF. Domain fixed value only (EDI_QUALFI 001 = customer material number)'),
-  ('line_amount_qualifier', 'net_amount', '003', 'both', 'E1EDP26-QUALF. Documented: LIV inbound, 003 = net value'),
-  ('line_amount_qualifier', 'net_amount_alt', '005', 'in', 'E1EDP26-QUALF. Domain fixed value only (QUAL_BETRG 005 = absolute net value of item); the line net amount when there is no 003. Read only (in)'),
-  ('summary_qualifier', 'tax', '005', 'both', 'E1EDS01-SUMID. Domain fixed value only (SUMID 005 = sales tax total)'),
-  ('summary_qualifier', 'tax_exclusive', '010', 'both', 'E1EDS01-SUMID. Documented: LIV inbound, 010 = net invoice value'),
-  ('summary_qualifier', 'tax_inclusive', '011', 'both', 'E1EDS01-SUMID. Documented: LIV inbound, 011 = invoiced (gross) value'),
-  ('not_carried', 'allowance_charge', 'reject', 'out', 'Document-level allowances and charges. The documented LIV inbound reads no E1EDK05, so the lines would not add up to the net total. reject or accept'),
-  ('not_carried', 'payee', 'reject', 'out', 'A payee other than the seller (factoring). The documented LIV inbound reads none: SAP would pay the vendor. reject or accept'),
-  ('not_carried', 'prepaid', 'reject', 'out', 'A prepaid amount. SAP would post and pay the gross amount. reject or accept'),
-  ('not_carried', 'rounding', 'reject', 'out', 'A rounding amount: payable differs from gross. reject or accept'),
-  ('not_carried', 'payable', 'reject', 'out', 'An amount due that gross, prepaid and rounding do not explain (third-party payments). reject or accept'),
-  ('not_carried', 'reader_warning', 'reject', 'out', 'A warning of read_invoice: a value it could not take over, or a doubtful file. reject or accept'),
-  ('not_carried', 'negative_amount', 'reject', 'out', 'A negative gross or line amount. Undocumented for the LIV inbound; a credit belongs in a credit memo. reject or accept'),
-  ('not_carried', 'payment_terms', 'reject', 'out', 'Payment terms as text without a due date. SAP would take the vendor''s terms. reject or accept'),
-  ('not_carried', 'cash_discount', 'reject', 'out', 'A cash discount that is only text, has a basis amount of its own, is the third or ends after the due date. SAP would pay without it. reject or accept'),
-  ('not_carried', 'due_date', 'reject', 'out', 'A due date on or before the issue date. SAP may read 0 net days as no terms and take the vendor''s. reject, or accept to write 0 days'),
-  ('not_carried', 'seller_collects', 'reject', 'out', 'Direct debit or card payment (UNCL 4461 48, 49, 54, 55, 59): the seller collects the amount and SAP would pay it again. reject or accept'),
-  ('tax_code', '*', '', 'out', 'E1EDK04/E1EDP04-MWSKZ, source <category>/<rate>. Choice: empty, SAP derives the tax code from the rate (assumption)'),
-  ('unit', 'C62', 'PCE', 'out', 'E1EDP01-MENEE. UN/ECE Rec 20 C62 (one) -> PCE. Assumption: PCE is the ISO code of the SAP piece unit (check T006/T006I)'),
-  ('unit', 'H87', 'PCE', 'both', 'E1EDP01-MENEE. UN/ECE Rec 20 H87 (piece) -> PCE. Assumption as for C62'),
-  ('currency', '*', '*', 'both', 'E1EDK01-CURCY. Choice: ISO 4217 passes through'),
-  ('country', '*', '*', 'both', 'E1EDKA1-LAND1. Choice: ISO 3166 alpha-2 passes through')
-) t(kind, source, target, direction, note)
+  ('partner_role', 'seller', 'RS', 'E1EDKA1-PARVW. Documented: LIV inbound uses LF/RS/RE; RS = invoicing party (domain EDIF3035). Assumption: RS rather than LF identifies the vendor', 'both'),
+  ('partner_role', 'buyer', 'RE', 'E1EDKA1-PARVW. Documented: LIV inbound uses RE = invoice recipient (domain EDIF3035)', 'both'),
+  ('partner_role', 'seller_alt', 'LF', 'E1EDKA1-PARVW. Domain fixed value only (EDIF3035 LF = vendor); the seller when there is no RS. Read only (in)', 'in'),
+  ('partner_role', 'buyer_alt', 'AG', 'E1EDKA1-PARVW. Domain fixed value only (EDIF3035 AG = sold-to party); the buyer when there is no RE. Read only (in)', 'in'),
+  ('partner_role', 'delivery', 'WE', 'E1EDKA1-PARVW. Domain fixed value only (EDIF3035 WE = goods recipient); the deliver-to party (BG-13). Read only (in)', 'in'),
+  ('po_item_rule', '*', 'as_is', 'E1EDP02-ZEILE. Choice: an order line reference that is 1-6 digits is the PO item; add rules per vendor (as_is, po_dot_item, lookup)', 'both'),
+  ('reference_qualifier', 'invoice_number', '009', 'E1EDK02-QUALF. Documented: LIV inbound, 009 = invoice number', 'both'),
+  ('reference_qualifier', 'purchase_order_reference', '001', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 001 = customer purchase order); LIV reads the PO per item (E1EDP02)', 'both'),
+  ('reference_qualifier', 'sales_order_reference', '002', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 002 = vendor order: the sales order of SD billing, BT-14). Read only (in)', 'in'),
+  ('reference_qualifier', 'despatch_advice_reference', '012', 'E1EDK02-QUALF. Domain fixed value only (EDI_QUALFR 012 = delivery note number, BT-16). Read only (in)', 'in'),
+  ('date_qualifier', 'issue_date', '012', 'E1EDK03-IDDAT. Documented: LIV inbound, 012 = document date', 'both'),
+  ('date_qualifier', 'baseline_date', '024', 'E1EDK03-IDDAT. Documented: LIV inbound, 024 = baseline date for payment; the issue date is written, the terms count from it', 'both'),
+  ('date_qualifier', 'billing_date', '026', 'E1EDK03-IDDAT. Domain fixed value only (IDDAT 026 = billing date); the issue date when there is no 012. Read only (in)', 'in'),
+  ('date_qualifier', 'due_date', '028', 'E1EDK03-IDDAT. Domain fixed value only (IDDAT 028 = due date, BT-9). Read only (in)', 'in'),
+  ('date_qualifier', 'delivery_date', '001', 'E1EDK03-IDDAT. Domain fixed value only (IDDAT 001 = delivery date (supplier), BT-72). Read only (in)', 'in'),
+  ('payment_term_qualifier', 'discount_1', '001', 'E1EDK18-QUALF. Documented: LIV inbound, 001 = days and percentage of cash discount 1', 'both'),
+  ('payment_term_qualifier', 'discount_2', '002', 'E1EDK18-QUALF. Documented: LIV inbound, 002 = days and percentage of cash discount 2', 'both'),
+  ('payment_term_qualifier', 'net', '003', 'E1EDK18-QUALF. Documented: LIV inbound, 003 = net days; without values in E1EDK18 SAP takes the vendor''s terms', 'both'),
+  ('item_reference_qualifier', 'purchase_order_reference', '001', 'E1EDP02-QUALF. Documented: LIV inbound, 001 = purchase order number and item', 'both'),
+  ('item_reference_qualifier', 'despatch_advice_reference', '016', 'E1EDP02-QUALF. Documented: LIV inbound, 016 = delivery note number: finds the goods receipt and, without a PO item, the item by EAN or vendor material', 'both'),
+  ('item_reference_qualifier', 'despatch_advice_alt', '012', 'E1EDP02-QUALF. Domain fixed value only (EDI_QUALFR 012 = delivery note number); the line''s delivery note when there is no 016. Read only (in)', 'in'),
+  ('item_id_qualifier', 'seller_item_id', '002', 'E1EDP19-QUALF. Documented: LIV inbound, 002 = vendor material number', 'both'),
+  ('item_id_qualifier', 'standard_item_id', '003', 'E1EDP19-QUALF. Documented: LIV inbound, 003 = EAN, used to find the item of a delivery note; written for GTINs (scheme 0160) only', 'both'),
+  ('item_id_qualifier', 'buyer_item_id', '001', 'E1EDP19-QUALF. Domain fixed value only (EDI_QUALFI 001 = customer material number)', 'both'),
+  ('line_amount_qualifier', 'net_amount', '003', 'E1EDP26-QUALF. Documented: LIV inbound, 003 = net value', 'both'),
+  ('line_amount_qualifier', 'net_amount_alt', '005', 'E1EDP26-QUALF. Domain fixed value only (QUAL_BETRG 005 = absolute net value of item); the line net amount when there is no 003. Read only (in)', 'in'),
+  ('summary_qualifier', 'tax', '005', 'E1EDS01-SUMID. Domain fixed value only (SUMID 005 = sales tax total)', 'both'),
+  ('summary_qualifier', 'tax_exclusive', '010', 'E1EDS01-SUMID. Documented: LIV inbound, 010 = net invoice value', 'both'),
+  ('summary_qualifier', 'tax_inclusive', '011', 'E1EDS01-SUMID. Documented: LIV inbound, 011 = invoiced (gross) value', 'both'),
+  ('not_carried', 'allowance_charge', 'reject', 'Document-level allowances and charges. The documented LIV inbound reads no E1EDK05, so the lines would not add up to the net total. reject or accept', 'out'),
+  ('not_carried', 'payee', 'reject', 'A payee other than the seller (factoring). The documented LIV inbound reads none: SAP would pay the vendor. reject or accept', 'out'),
+  ('not_carried', 'prepaid', 'reject', 'A prepaid amount. SAP would post and pay the gross amount. reject or accept', 'out'),
+  ('not_carried', 'rounding', 'reject', 'A rounding amount: payable differs from gross. reject or accept', 'out'),
+  ('not_carried', 'payable', 'reject', 'An amount due that gross, prepaid and rounding do not explain (third-party payments). reject or accept', 'out'),
+  ('not_carried', 'reader_warning', 'reject', 'A warning of read_invoice: a value it could not take over, or a doubtful file. reject or accept', 'out'),
+  ('not_carried', 'negative_amount', 'reject', 'A negative gross or line amount. Undocumented for the LIV inbound; a credit belongs in a credit memo. reject or accept', 'out'),
+  ('not_carried', 'payment_terms', 'reject', 'Payment terms as text without a due date. SAP would take the vendor''s terms. reject or accept', 'out'),
+  ('not_carried', 'cash_discount', 'reject', 'A cash discount that is only text, has a basis amount of its own, is the third or ends after the due date. SAP would pay without it. reject or accept', 'out'),
+  ('not_carried', 'due_date', 'reject', 'A due date on or before the issue date. SAP may read 0 net days as no terms and take the vendor''s. reject, or accept to write 0 days', 'out'),
+  ('not_carried', 'seller_collects', 'reject', 'Direct debit or card payment (UNCL 4461 48, 49, 54, 55, 59): the seller collects the amount and SAP would pay it again. reject or accept', 'out'),
+  ('tax_code', '*', '', 'E1EDK04/E1EDP04-MWSKZ, source <category>/<rate>. Choice: empty, SAP derives the tax code from the rate (assumption)', 'out'),
+  ('unit', 'C62', 'PCE', 'E1EDP01-MENEE. UN/ECE Rec 20 C62 (one) -> PCE. Assumption: PCE is the ISO code of the SAP piece unit (check T006/T006I)', 'out'),
+  ('unit', 'H87', 'PCE', 'E1EDP01-MENEE. UN/ECE Rec 20 H87 (piece) -> PCE. Assumption as for C62', 'both'),
+  ('currency', '*', '*', 'E1EDK01-CURCY. Choice: ISO 4217 passes through', 'both'),
+  ('country', '*', '*', 'E1EDKA1-LAND1. Choice: ISO 3166 alpha-2 passes through', 'both')
+) t(kind, source, target, note, direction)
 )SQL";
 
 // The mapping of both directions (ADR 0011 decision 3), after the checks every row must pass: one row per side
@@ -993,31 +1016,50 @@ SELECT o.document_key, d.filename, d.document_index, d.number, NULL, NULL, o.lin
 FROM om o JOIN d ON d.document_key = o.document_key
 )SQL";
 
-// ADR 0011 decision 11: the fields with the segment-instance plan. With a structure every segment instance gets its
-// segnum (row number by the plan's order per invoice) and psgnum (its parent's segnum, 0 at the top), rejected ones
-// included; without one both are NULL and nothing needs erpl_idoc. The plan is the order sap_idoc_number gave the
-// records before (the frozen records hold it equal).
-const char *PUBLIC_FIELDS_SQL = R"SQL(
+// ADR 0011 decision 11, the segment-instance plan, shared by invoice_to_invoic02_fields and invoic02_fields_to_records.
+// instances: a relation (fk, document_key, ik, segnam, qualifier, seg_index, parent_index), one row per segment
+// instance, ik its key within the IDoc. The order comes from the structure's nr: a top-level instance sorts by its nr,
+// its seg_index and the rank of its qualifier among the instances of one seg_index; a child (parent_index set) sorts
+// under its parent instance by its own nr. One level of nesting: what invoice_to_invoic02 writes (E1EDP01 and its
+// children). The key is a list, so no index can overflow into the next. segnum is the row number by that order per
+// IDoc, psgnum its parent's segnum (0 at the top); both NULL for an instance the structure cannot place.
+const char *PLAN_SQL = R"SQL(
 WITH
-c AS MATERIALIZED (SELECT * FROM __erpl_edi_invoic02_content(invoices, mapping) WHERE code IS DISTINCT FROM 'invoice.omitted'),
 st AS (SELECT CAST(segnam AS VARCHAR) AS __seg, CAST(nr AS BIGINT) AS __nr, nullif(CAST(parseg AS VARCHAR), '') AS __par
        FROM (SELECT * FROM query(__erpl_edi_relation_sql(structure, 'structure'))
              UNION ALL BY NAME
              SELECT NULL::VARCHAR AS segnam, NULL::BIGINT AS nr, NULL::VARCHAR AS parseg WHERE false)),
-inst AS (SELECT DISTINCT document_key, segnam, qualifier, seg_index, parent_index FROM c WHERE segnam IS NOT NULL),
-pl AS (SELECT i.*, __erpl_edi_invoic02_ord(s.__nr, p.__nr, s.__seg IN (SELECT __par FROM st WHERE __par IS NOT NULL),
-                                          i.seg_index, i.parent_index,
-                                          dense_rank() OVER (PARTITION BY i.document_key, i.segnam, i.seg_index, i.parent_index
-                                                             ORDER BY i.qualifier)) AS __ord, s.__par
-       FROM inst i JOIN st s ON s.__seg = i.segnam LEFT JOIN st p ON p.__seg = s.__par),
-pn AS (SELECT *, row_number() OVER (PARTITION BY document_key ORDER BY __ord) AS segnum FROM pl),
-pp AS (SELECT n.document_key, n.segnam, n.qualifier, n.seg_index, n.parent_index, CAST(n.segnum AS INTEGER) AS segnum,
-              CAST(CASE WHEN n.parent_index IS NULL THEN 0 ELSE par.segnum END AS INTEGER) AS psgnum
-       FROM pn n LEFT JOIN pn par ON n.parent_index IS NOT NULL AND par.document_key = n.document_key
-                                 AND par.segnam = n.__par AND par.seg_index = n.parent_index)
-SELECT c.*, pp.segnum, pp.psgnum, CASE WHEN c.rejection IS NOT NULL THEN 'error' END AS severity
-FROM c LEFT JOIN pp ON pp.document_key = c.document_key AND pp.segnam = c.segnam AND pp.qualifier IS NOT DISTINCT FROM c.qualifier
-                   AND pp.seg_index = c.seg_index AND pp.parent_index IS NOT DISTINCT FROM c.parent_index
+i AS (SELECT fk, document_key, ik, segnam, qualifier, CAST(seg_index AS BIGINT) AS seg_index,
+             CAST(parent_index AS BIGINT) AS parent_index
+      FROM query(__erpl_edi_relation_sql(instances, 'instances'))),
+pl AS (SELECT i.*, s.__par,
+              CASE WHEN s.__nr IS NOT NULL AND (i.parent_index IS NULL OR p.__nr IS NOT NULL) THEN
+                CASE WHEN i.parent_index IS NULL THEN [s.__nr, i.seg_index, 0, dense_rank() OVER w]
+                     ELSE [p.__nr, i.parent_index, s.__nr, dense_rank() OVER w] END END AS __ord
+       FROM i LEFT JOIN st s ON s.__seg = i.segnam LEFT JOIN st p ON p.__seg = s.__par
+       WINDOW w AS (PARTITION BY i.fk, i.document_key, i.segnam, i.seg_index, i.parent_index ORDER BY i.qualifier)),
+pn AS (SELECT *, CASE WHEN __ord IS NOT NULL
+                      THEN row_number() OVER (PARTITION BY fk, document_key, __ord IS NULL ORDER BY __ord) END AS segnum
+       FROM pl)
+SELECT n.fk, n.document_key, n.ik, n.segnum,
+       CASE WHEN n.segnum IS NULL THEN NULL WHEN n.parent_index IS NULL THEN 0 ELSE par.segnum END AS psgnum
+FROM pn n LEFT JOIN pn par ON n.parent_index IS NOT NULL AND par.fk = n.fk AND par.document_key IS NOT DISTINCT FROM n.document_key
+                          AND par.segnam = n.__par AND par.seg_index = n.parent_index
+)SQL";
+
+// ADR 0011 decision 11: the fields with the plan. With a structure every segment instance gets its segnum and psgnum,
+// rejected ones included; without one both are NULL and nothing needs erpl_idoc. The plan is the order
+// sap_idoc_number gave the records before (the frozen records hold it equal).
+const char *PUBLIC_FIELDS_SQL = R"SQL(
+WITH
+c AS MATERIALIZED (SELECT *, concat_ws(chr(31), segnam, coalesce(qualifier, chr(1)), seg_index, coalesce(parent_index, -1)) AS __ik
+                   FROM __erpl_edi_invoic02_content(invoices, mapping) WHERE code IS DISTINCT FROM 'invoice.omitted'),
+__erpl_edi_fwd_inst AS (SELECT DISTINCT '' AS fk, document_key, __ik AS ik, segnam, qualifier, seg_index, parent_index
+                        FROM c WHERE segnam IS NOT NULL),
+pp AS (SELECT * FROM __erpl_edi_invoic02_plan('(SELECT * FROM __erpl_edi_fwd_inst)', structure))
+SELECT c.* EXCLUDE (__ik), CAST(pp.segnum AS INTEGER) AS segnum, CAST(pp.psgnum AS INTEGER) AS psgnum,
+       CASE WHEN c.rejection IS NOT NULL THEN 'error' END AS severity
+FROM c LEFT JOIN pp ON c.segnam IS NOT NULL AND pp.document_key = c.document_key AND pp.ik = c.__ik
 )SQL";
 
 const char *OMITTED_SQL = R"SQL(
@@ -1025,13 +1067,13 @@ SELECT document_key, filename, document_index, number, seg_index AS line, kind, 
 FROM __erpl_edi_invoic02_content(invoices, mapping) WHERE code = 'invoice.omitted'
 )SQL";
 
-// Internal: the encoder's verdict on every segment instance (ADR 0011 decision 11). One row per rejection: the field
-// rejections of invoice_to_invoic02_fields and, for invoices without one, what sap_idoc_encode_segment_error says
-// about each instance (one call, the segment name from the column: erpl_idoc R2). Every row carries the instance's
-// segnum and psgnum from the plan (NULL without a structure).
+// Internal: the encoder's verdict on every segment instance of a fields relation of invoice_to_invoic02_fields (ADR
+// 0011 decision 11). One row per rejection: the field rejections and, for invoices without one, what
+// sap_idoc_encode_segment_error says about each instance (one call, the segment name from the column: erpl_idoc R2).
+// Every row carries the instance's segnum and psgnum (NULL without a structure).
 const char *SEGMENTS_SQL = R"SQL(
 WITH
-f AS MATERIALIZED (SELECT * FROM invoice_to_invoic02_fields(invoices, mapping := mapping, structure := structure)),
+f AS (SELECT * FROM query(__erpl_edi_relation_sql(fields, 'fields'))),
 dl AS (SELECT CAST(segnam AS VARCHAR) AS __s, CAST(field_name AS VARCHAR) AS __f, CAST(length AS BIGINT) AS __len
        FROM query(__erpl_edi_relation_sql(dict, 'dict'))),
 inst AS (SELECT f.document_key, any_value(f.filename) AS filename, any_value(f.document_index) AS document_index,
@@ -1053,12 +1095,17 @@ SELECT document_key, filename, document_index, number, code, segnam, qualifier, 
 FROM f WHERE rejection IS NOT NULL
 )SQL";
 
-const char *REJECTIONS_SQL = R"SQL(
+// The forward's fields, computed once per call (ADR 0011 Tests 6): the macros below read them by this CTE's name.
+#define ERPL_EDI_FWD_FIELDS(caller) \
+	"__erpl_edi_fwd_fields AS MATERIALIZED (\n" \
+	"  SELECT f.* FROM __erpl_edi_require_extension('erpl_idoc', '" caller "', min_version := '" ERPL_EDI_IDOC_MIN_VERSION "') AS __g,\n" \
+	"       invoice_to_invoic02_fields(invoices, mapping := mapping, structure := structure) AS f)"
+
+const char *REJECTIONS_SQL = "WITH " ERPL_EDI_FWD_FIELDS("invoice_to_invoic02_rejections") R"SQL(
 SELECT r.document_key, r.filename, r.document_index, r.number, r.code, r.segnam, r.qualifier, r.seg_index, r.parent_index,
        r.field_name, r.kind, r.source, r.rejection, r.segnum, r.psgnum,
        __erpl_edi_invoic02_loc(r.segnum, r.segnam, r.qualifier, r.field_name) AS location
-FROM __erpl_edi_require_extension('erpl_idoc', 'invoice_to_invoic02_rejections', min_version := ')SQL" ERPL_EDI_IDOC_MIN_VERSION R"SQL(') AS __g,
-     __erpl_edi_invoic02_segments(invoices, dict, structure, mapping) AS r
+FROM __erpl_edi_invoic02_segments('(SELECT * FROM __erpl_edi_fwd_fields)', dict) AS r
 )SQL";
 
 // ADR 0011 decision 11 (F24): a fields relation back to records. One input contract:
@@ -1069,7 +1116,7 @@ FROM __erpl_edi_require_extension('erpl_idoc', 'invoice_to_invoic02_rejections',
 //   segment the dictionary does not know, written back as its SDATA; a row with a rejection stops the query.
 // Each segment is encoded with one sap_idoc_encode_segment call (the name from the column: erpl_idoc R2). Every error
 // names its record: <file> IDoc <document_key> segnum N SEG+QUAL FIELD.
-const char *FIELDS_TO_RECORDS_SQL = R"SQL(
+const char *FIELDS_TO_RECORDS_CORE_SQL = R"SQL(
 SELECT q.document_key, q.filename, q.document_index, q.number, q.record_index, q.record_type,
        CASE WHEN q.record_type = 'C'
             THEN sap_idoc_encode_control(struct_update(__ctl.c, tabnam := coalesce(__ctl.c.tabnam, 'EDI_DC40'),
@@ -1078,8 +1125,7 @@ SELECT q.document_key, q.filename, q.document_index, q.number, q.record_index, q
                      credat := replace(__ctl.c.credat, '-', ''), cretim := replace(__ctl.c.cretim, ':', '')))
             ELSE sap_idoc_encode_data_record(q.segnam, coalesce(__ctl.c.mandt, ''), 0, q.segnum, q.psgnum, q.hlevel,
                                              q.sdata) END AS raw_record
-FROM __erpl_edi_require_extension('erpl_idoc', 'invoic02_fields_to_records', min_version := ')SQL" ERPL_EDI_IDOC_MIN_VERSION R"SQL(') AS __g,
-     -- field names as SAP writes them, in any case: MANDT is mandt. A date or timestamp fits credat and cretim,
+FROM -- field names as SAP writes them, in any case: MANDT is mandt. A date or timestamp fits credat and cretim,
      -- true is the X of a flag.
      (WITH kv AS (SELECT key, lower(key) AS k, json_extract_string(value, '$') AS v
                   FROM json_each(CAST(coalesce(CAST(to_json(control) AS VARCHAR), '{}') AS JSON)))
@@ -1132,7 +1178,7 @@ FROM __erpl_edi_require_extension('erpl_idoc', 'invoic02_fields_to_records', min
                 GROUP BY i2.fk, i2.document_key, i2.ik, i2.field_name),
       fvm AS (SELECT fk, document_key, ik, map_from_entries(list({'key': field_name, 'value': v})) AS fv
               FROM fvals GROUP BY fk, document_key, ik),
-      inst AS MATERIALIZED (
+      __erpl_edi_f2r_inst AS MATERIALIZED (
         SELECT g.*, fvm.fv
         FROM (SELECT fk, document_key, ik, any_value(given) AS given, any_value(segnam) AS segnam,
                      any_value(qualifier) AS qualifier, any_value(segnum) AS segnum, any_value(psgnum) AS psgnum,
@@ -1141,27 +1187,23 @@ FROM __erpl_edi_require_extension('erpl_idoc', 'invoic02_fields_to_records', min
               FROM i2 GROUP BY fk, document_key, ik) g
         LEFT JOIN fvm ON fvm.fk = g.fk AND fvm.document_key IS NOT DISTINCT FROM g.document_key AND fvm.ik = g.ik),
       -- the plan, for the IDocs without a segnum on every row
-      pl AS (SELECT i.*, __erpl_edi_invoic02_ord(s.__nr, p.__nr, s.__seg IN (SELECT __par FROM st WHERE __par IS NOT NULL),
-                                                i.seg_index, i.parent_index,
-                                                dense_rank() OVER (PARTITION BY i.fk, i.document_key, i.segnam, i.seg_index, i.parent_index
-                                                                   ORDER BY i.qualifier)) AS __ord, s.__par
-             FROM inst i LEFT JOIN st s ON s.__seg = i.segnam LEFT JOIN st p ON p.__seg = s.__par WHERE NOT i.given),
-      pn AS (SELECT *, row_number() OVER (PARTITION BY fk, document_key ORDER BY __ord) AS __segnum FROM pl),
-      pp AS (SELECT n.fk, n.document_key, n.ik, n.__segnum AS segnum, n.__ord,
-                    CASE WHEN n.parent_index IS NULL THEN 0 ELSE par.__segnum END AS psgnum
-             FROM pn n LEFT JOIN pn par ON n.parent_index IS NOT NULL AND par.fk = n.fk AND par.document_key = n.document_key
-                                       AND par.segnam = n.__par AND par.seg_index = n.parent_index),
+      pp AS (SELECT * FROM __erpl_edi_invoic02_plan(
+               '(SELECT fk, document_key, ik, segnam, qualifier, seg_index, parent_index FROM __erpl_edi_f2r_inst WHERE NOT given)',
+               structure)),
       num AS (SELECT i.* REPLACE (CASE WHEN i.given THEN i.segnum ELSE pp.segnum END AS segnum,
                                   CASE WHEN i.given THEN coalesce(i.psgnum, 0) ELSE pp.psgnum END AS psgnum),
-                     pp.__ord
-              FROM inst i LEFT JOIN pp ON NOT i.given AND pp.fk = i.fk AND pp.document_key IS NOT DISTINCT FROM i.document_key AND pp.ik = i.ik),
+                     i.given OR pp.segnum IS NOT NULL AS planned
+              FROM __erpl_edi_f2r_inst i
+              LEFT JOIN pp ON NOT i.given AND pp.fk = i.fk AND pp.document_key IS NOT DISTINCT FROM i.document_key AND pp.ik = i.ik),
       -- HLEVEL from the structure; a segment it does not have (a Z segment) sits one below its parent, else on level 2
       hl AS (SELECT n.*, coalesce(s.__hl, ps.__hl + 1, 2) AS hlevel
              FROM num n LEFT JOIN st s ON s.__seg = n.segnam
                         LEFT JOIN num par ON n.psgnum > 0 AND par.fk = n.fk AND par.document_key IS NOT DISTINCT FROM n.document_key AND par.segnum = n.psgnum
                         LEFT JOIN st ps ON ps.__seg = par.segnam),
       enc AS MATERIALIZED (
+        -- checked: invoice_to_invoic02 has had every instance through sap_idoc_encode_segment_error already
         SELECT *, CASE WHEN raw THEN CASE WHEN length(rawv) > 1000 THEN 'the SDATA has ' || length(rawv) || ' characters, a record holds 1000' END
+                       WHEN checked THEN NULL
                        ELSE sap_idoc_encode_segment_error(segnam, coalesce(fv, MAP {}::MAP(VARCHAR, VARCHAR)), dict) END AS err
         FROM hl),
       -- every problem names its record
@@ -1178,7 +1220,14 @@ FROM __erpl_edi_require_extension('erpl_idoc', 'invoic02_fields_to_records', min
                UNION ALL
                SELECT n.fk, n.document_key, n.segnum, n.segnam, n.qualifier, NULL,
                       'the structure has no segment ' || n.segnam || ', so it cannot be ordered: give segnum and psgnum'
-               FROM num n WHERE NOT n.given AND n.__ord IS NULL AND n.seg_index IS NOT NULL
+               FROM num n WHERE NOT n.given AND NOT n.planned AND n.seg_index IS NOT NULL
+               UNION ALL
+               -- a SEGNUM has six digits: no IDoc has an index outside 1 to 999999
+               SELECT fk, document_key, segnum, segnam, qualifier, NULL, x || ' is out of range (1 to 999999)'
+               FROM (SELECT *, unnest(list_filter([CASE WHEN seg_index NOT BETWEEN 1 AND 999999 THEN 'seg_index ' || seg_index END,
+                                                   CASE WHEN parent_index NOT BETWEEN 1 AND 999999 THEN 'parent_index ' || parent_index END],
+                                                  lambda x: x IS NOT NULL)) AS x
+                     FROM num WHERE NOT given)
                UNION ALL
                SELECT d.fk, d.document_key, NULL, NULL, NULL, NULL,
                       'neither segnum nor seg_index on every segment (number the fields with invoice_to_invoic02_fields(..., structure := ...))'
@@ -1212,25 +1261,28 @@ FROM __erpl_edi_require_extension('erpl_idoc', 'invoic02_fields_to_records', min
 WHERE __ctl.__cchk IS NULL
 )SQL";
 
-// invoice_to_invoic02 (ADR 0011 decision 11): invoic02_fields_to_records over the fields of the invoices without a
-// rejection, numbered by the plan, plus the rejection check.
-const char *RECORDS_SQL = R"SQL(
+const char *FIELDS_TO_RECORDS_SQL = R"SQL(
+SELECT r.* FROM __erpl_edi_require_extension('erpl_idoc', 'invoic02_fields_to_records', min_version := ')SQL" ERPL_EDI_IDOC_MIN_VERSION R"SQL(') AS __g,
+     __erpl_edi_invoic02_fields_to_records(fields, dict, structure, control, false) AS r
+)SQL";
+
+// invoice_to_invoic02 (ADR 0011 decision 11): the fields once, their rejections (the check), and the records of the
+// invoices without a rejection, written by the fields-to-records core without checking them a second time.
+const char *RECORDS_SQL = "WITH " ERPL_EDI_FWD_FIELDS("invoice_to_invoic02") R"SQL(,
+__erpl_edi_fwd_rej AS MATERIALIZED (SELECT * FROM __erpl_edi_invoic02_segments('(SELECT * FROM __erpl_edi_fwd_fields)', dict)),
+chk AS (SELECT CASE WHEN count(*) > 0 AND NOT coalesce(skip_rejected, false)
+                    THEN error('invoice_to_invoic02: ' || count(DISTINCT document_key) || ' invoice(s) rejected, e.g. '
+                               || arg_min(coalesce(number, filename, '?')
+                                          || coalesce(' at ' || __erpl_edi_invoic02_loc(segnum, segnam, qualifier, field_name), '')
+                                          || ': ' || rejection, (coalesce(number, filename, '?'), rejection))
+                               || '. List them with invoice_to_invoic02_rejections, or pass skip_rejected := true')
+               END AS __chk
+        FROM __erpl_edi_fwd_rej)
 SELECT r.document_key, r.filename, r.document_index, r.number, r.record_index, r.record_type, r.raw_record
-FROM __erpl_edi_require_extension('erpl_idoc', 'invoice_to_invoic02', min_version := ')SQL" ERPL_EDI_IDOC_MIN_VERSION R"SQL(') AS __g,
-     (SELECT CASE WHEN count(*) > 0 AND NOT coalesce(skip_rejected, false)
-                  THEN error('invoice_to_invoic02: ' || count(DISTINCT document_key) || ' invoice(s) rejected, e.g. '
-                             || arg_min(coalesce(number, filename, '?') || coalesce(' at ' || location, '') || ': ' || rejection,
-                                        (coalesce(number, filename, '?'), rejection))
-                             || '. List them with invoice_to_invoic02_rejections, or pass skip_rejected := true')
-             END AS __chk
-      FROM invoice_to_invoic02_rejections(invoices, dict, mapping := mapping, structure := structure)) AS __c,
-     invoic02_fields_to_records(
-         '(SELECT * FROM invoice_to_invoic02_fields(' || __erpl_edi_literal(invoices) || ', mapping := ' || __erpl_edi_literal(mapping)
-         || ', structure := ' || __erpl_edi_literal(structure) || ') WHERE document_key NOT IN (SELECT document_key FROM '
-         || 'invoice_to_invoic02_rejections(' || __erpl_edi_literal(invoices) || ', ' || __erpl_edi_literal(dict)
-         || ', mapping := ' || __erpl_edi_literal(mapping) || ', structure := ' || __erpl_edi_literal(structure)
-         || ') WHERE document_key IS NOT NULL))', dict, structure, control := control) AS r
-WHERE __c.__chk IS NULL
+FROM chk, __erpl_edi_invoic02_fields_to_records(
+         '(SELECT * FROM __erpl_edi_fwd_fields WHERE document_key NOT IN (SELECT document_key FROM __erpl_edi_fwd_rej WHERE document_key IS NOT NULL))',
+         dict, structure, control, true) AS r
+WHERE chk.__chk IS NULL
 )SQL";
 
 FunctionDescription MacroDoc(string description, string example, vector<string> params) {
@@ -1310,12 +1362,12 @@ void RegisterIdocFunctions(ExtensionLoader &loader) {
 
 	RegisterIdocTableMacro(loader, "invoic02_default_mapping", {}, {}, DEFAULT_MAPPING_SQL,
 	                   "The mapping table invoice_to_invoic02 uses by default: one row per qualifier or code "
-	                   "conversion (kind, source, target, direction, note). Your own table (mapping := 'name') needs only "
+	                   "conversion (kind, source, target, note, direction). Your own table (mapping := 'name') needs only "
 	                   "your rows: each replaces the shipped row of the same kind and source. A source of * is the "
 	                   "fallback, a target of * passes the value through, an empty target leaves the field or segment out; "
 	                   "a value without a row rejects the invoice. direction is both, out (only written) or in (only read "
 	                   "back from an IDoc); a row without one takes the shipped row's, else out.",
-	                   "SELECT kind, source, target, direction, note FROM invoic02_default_mapping()");
+	                   "SELECT kind, source, target, note, direction FROM invoic02_default_mapping()");
 	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_mapping", {"mapping"}, {}, MAPPING_SQL,
 	                   "Internal to the INVOIC02 macros; may change without notice. The checked mapping of both "
 	                   "directions: one row per side (out, in) with the caller's rows over the shipped ones.",
@@ -1344,11 +1396,15 @@ void RegisterIdocFunctions(ExtensionLoader &loader) {
 	                   "Needs no erpl_idoc.",
 	                   "SELECT segnum, segnam, qualifier, field_name, value FROM invoice_to_invoic02_fields('inv', "
 	                   "structure := 'invoic02.structure.csv')");
-	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_segments", {"invoices", "dict", "structure", "mapping"}, {},
-	                   SEGMENTS_SQL,
-	                   "Internal to invoice_to_invoic02; may change without notice. The rejections of the fields and of "
-	                   "the encoder, per segment instance.",
-	                   "SELECT * FROM __erpl_edi_invoic02_segments('inv', 'invoic02.dict.csv', NULL, NULL)");
+	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_plan", {"instances", "structure"}, {}, PLAN_SQL,
+	                   "Internal to the INVOIC02 macros; may change without notice. The segment-instance plan: segnum "
+	                   "and psgnum of every segment instance (fk, document_key, ik, segnam, qualifier, seg_index, "
+	                   "parent_index) from the segment tree.",
+	                   "SELECT * FROM __erpl_edi_invoic02_plan('instances', 'invoic02.structure.csv')");
+	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_segments", {"fields", "dict"}, {}, SEGMENTS_SQL,
+	                   "Internal to invoice_to_invoic02; may change without notice. The rejections of a forward fields "
+	                   "relation and of the encoder, per segment instance.",
+	                   "SELECT * FROM __erpl_edi_invoic02_segments('fields', 'invoic02.dict.csv')");
 	RegisterIdocTableMacro(loader, "invoice_to_invoic02_rejections", {"invoices", "dict"},
 	                   {{"mapping", "NULL"}, {"structure", "NULL"}}, REJECTIONS_SQL,
 	                   "Why invoices cannot become INVOIC02 IDocs: one row per problem (a missing mapping, an incomplete "
@@ -1367,6 +1423,12 @@ void RegisterIdocFunctions(ExtensionLoader &loader) {
 	                   "(segnum N SEG+QUAL FIELD). Needs the erpl_idoc extension.",
 	                   "SELECT * FROM invoic02_fields_to_records('reviewed_fields', 'invoic02.dict.csv', "
 	                   "'invoic02.structure.csv')");
+	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_fields_to_records", {"fields", "dict", "structure", "control", "checked"},
+	                   {}, FIELDS_TO_RECORDS_CORE_SQL,
+	                   "Internal to the INVOIC02 macros; may change without notice. invoic02_fields_to_records without "
+	                   "the extension check; checked skips the encoder's check of fields invoice_to_invoic02 checked.",
+	                   "SELECT * FROM __erpl_edi_invoic02_fields_to_records('fields', 'invoic02.dict.csv', "
+	                   "'invoic02.structure.csv', NULL, false)");
 	RegisterIdocTableMacro(loader, "invoice_to_invoic02", {"invoices", "dict", "structure"},
 	                   {{"mapping", "NULL"}, {"control", "NULL"}, {"skip_rejected", "false"}}, RECORDS_SQL,
 	                   "E-invoices as INVOIC02 IDoc records (document_key, filename, document_index, number, record_index, "

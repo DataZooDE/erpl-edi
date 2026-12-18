@@ -39,7 +39,7 @@ CREATE TABLE f AS FROM invoic02_to_invoice_fields('recs', getvariable('dict'));
 query T
 SELECT string_agg(column_name, ',') FROM (DESCRIBE f);
 ----
-filename,document_key,docnum,segnum,psgnum,segnam,qualifier,field_name,value,target,severity,code,kind,source,message
+filename,document_key,document_index,docnum,segnum,psgnum,segnam,qualifier,field_name,value,target,severity,code,kind,source,message
 
 # erpl_idoc's decoding of the same records: the reference of both invariants
 statement ok

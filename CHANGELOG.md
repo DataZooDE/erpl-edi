@@ -30,10 +30,27 @@ the version you have.
 - **The INVOIC02 mapping has a `direction` column** (`both`, `out`, `in`), so one table can also serve reading SAP's
   IDocs back into invoices ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#writing-and-reading-back-the-direction-column)).
   A row without one keeps its meaning (written only, or the shipped row's direction). `invoic02_default_mapping()`
-  gains the column after `target`, and ten read-only (`in`) rows: the dates 026/028/001, the references 002/012, the
-  partners LF/AG/WE, E1EDP02 012 and E1EDP26 005. **A full copy of it** that is extended with positional
-  `INSERT … VALUES (kind, source, target, note)` needs a column list now; a copy unioned by position with a
-  four-column table needs `UNION ALL BY NAME`.
+  gains the column as its last, after `note`, and ten read-only (`in`) rows: the dates 026/028/001, the references
+  002/012, the partners LF/AG/WE, E1EDP02 012 and E1EDP26 005. **A full copy of it** (`CREATE TABLE m AS FROM
+  invoic02_default_mapping()`) that gets rows with four positional values (`INSERT INTO m VALUES ('unit', 'XPP', 'PCE',
+  '…')`) now fails, because DuckDB needs a value for every column: name the columns (`INSERT INTO m (kind, source,
+  target, note) VALUES …`) or add the direction as a fifth value. A copy unioned by position with a four-column table
+  needs `UNION ALL BY NAME`.
+- **The writers ignore an invoice's `envelope`, as they ignore `profile`:** `check_invoice` and `COPY … (FORMAT
+  xrechnung | peppol | ubl | cii | zugferd | ksef | edifact | x12)` no longer report it as `write.not_carried` (or, for
+  EDIFACT, X12 and KSeF, as a note). An invoice read from an IDoc or an interchange therefore needs no
+  `NULL AS envelope` before it is written. The interchange `COPY … (FORMAT edifact | x12)` writes is still addressed
+  by the COPY's options only.
+- **INVOIC02 reading, fixes from the review:** an IDoc whose item texts sit at SEGNUM 2148 or later no longer stops the
+  query with an INTEGER overflow; a VAT rate that only a document charge has gets its taxable amount (it was NULL); a
+  number that parses but does not fit its column (a quantity of 10^13) is NULL plus `map.value` instead of stopping
+  the batch; a record whose every field is blank is kept in `invoic02_to_invoice_fields` and written back by
+  `invoic02_fields_to_records`. `invoic02_to_invoice_fields` gains `document_index` (after `document_key`), to join
+  with `invoic02_to_invoice`. The fix-it of a `mapping.missing` or condition message is an `INSERT INTO <mapping>
+  (kind, source, target, direction) VALUES (…)` ready to paste. The `idocs` argument takes a schema-qualified table
+  (`staging.recs`), and with `allow_empty := true` a list in which only some patterns match nothing.
+- **INVOIC02 writing, fixes from the review:** `invoice_to_invoic02` builds the fields once instead of three times;
+  `invoic02_fields_to_records` rejects a `seg_index` or `parent_index` outside 1 to 999999, naming the record.
 - **Two concepts with one item reference or line amount qualifier** (E1EDP02, E1EDP26) now stop the query, as the other
   qualifier kinds always did. New mapping kinds `condition`, `text_id`, `payment_means` (read only), and the message
   codes `[mapping.invalid]` and `[mapping.ambiguous]` ([guide 03](docs/guides/03-errors.md#rejections-an-invoice-that-cannot-become-an-idoc)).

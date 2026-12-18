@@ -26,13 +26,13 @@ LOAD erpl_idoc;
 # the SD sender's mapping: what its output tax codes mean (A1 19 %, A2 7 %, samples/synthetic/README.md), and how the
 # customer is paid: SEPA credit transfer (58) to the accounts of E1EDK28
 statement ok
-CREATE TABLE sd_billing_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR, note VARCHAR);
+CREATE TABLE sd_billing_map (kind VARCHAR, source VARCHAR, target VARCHAR, note VARCHAR, direction VARCHAR);
 
 statement ok
 INSERT INTO sd_billing_map VALUES
-  ('tax_code', 'S/19', 'A1', 'in', 'output tax, 19 %'),
-  ('tax_code', 'S/7', 'A2', 'in', 'output tax, 7 %'),
-  ('payment_means', '*', '58', NULL, 'SEPA credit transfer to the accounts in E1EDK28');
+  ('tax_code', 'S/19', 'A1', 'output tax, 19 %', 'in'),
+  ('tax_code', 'S/7', 'A2', 'output tax, 7 %', 'in'),
+  ('payment_means', '*', '58', 'SEPA credit transfer to the accounts in E1EDK28', NULL);
 
 statement ok
 CREATE TABLE idoc AS
@@ -89,16 +89,15 @@ LEFT JOIN customers c ON c.kunnr = list_filter(i.buyer.ids, lambda x: x.scheme I
 query TTT
 SELECT p.severity, p.rule, p.location FROM completed i, unnest(check_invoice(i, 'xrechnung')) AS t(p) ORDER BY ALL;
 ----
-error	write.not_carried	envelope
 error	write.not_carried	lines[1].despatch_advice_reference
 error	write.not_carried	lines[2].despatch_advice_reference
 
-# - the control record (envelope) is SAP's transport data, not the invoice's;
-# - the delivery note per line: XRechnung has it once per invoice (BT-16), which E1EDK02 012 already fills
+# - the delivery note per line: XRechnung has it once per invoice (BT-16), which E1EDK02 012 already fills;
+# - the control record (envelope) is SAP's transport data: the writers ignore it as provenance, like profile, so it
+#   stays in the table
 statement ok
 CREATE TABLE billing AS
-SELECT * REPLACE (NULL AS envelope,
-                  list_transform(lines, lambda l: struct_update(l, despatch_advice_reference := NULL)) AS lines)
+SELECT * REPLACE (list_transform(lines, lambda l: struct_update(l, despatch_advice_reference := NULL)) AS lines)
 FROM completed;
 
 query I

@@ -7,10 +7,9 @@
 //   target; the precedence chains below are hand-written SQL, as the forward is.
 // - Qualifiers come from the reverse side of the mapping (__erpl_edi_invoic02_reverse_mapping): the bodies name
 //   concepts (buyer, buyer_alt, due_date), never codes. E1EDK18 is the exception: it is read by PRZNT (decision 6).
-// - The records are decoded with erpl_idoc's internal __erpl_idoc_decode_records: the public
-//   sap_idoc_decode_fields takes a relation as a name or query text, and query text with a '/' in it (a path in a
-//   CTE) is taken for a file. The guard asks for the erpl_idoc release with R1 (other columns kept, so two files do
-//   not mix) and R2.
+// - The records are decoded with erpl_idoc's public sap_idoc_decode_fields over a query of the read records. The
+//   guard asks for the erpl_idoc release with R1 (other columns kept, so two files do not mix), R2 and the fix that
+//   reads a '(query)' argument as a query even with a '/' in it.
 
 #include "erpl_edi_functions.hpp"
 #include "edi_idoc_macros.hpp"
@@ -40,11 +39,22 @@ const DefaultMacro REVERSE_HELPER_MACROS[] = {
      "(v) AS CASE "
      "  WHEN regexp_full_match(trim(v), '-?([0-9]+\\.?[0-9]*|\\.[0-9]+)') THEN TRY_CAST(trim(v) AS DECIMAL(38, 10)) "
      "  WHEN regexp_full_match(trim(v), '([0-9]+\\.?[0-9]*|\\.[0-9]+)-') THEN -TRY_CAST(rtrim(trim(v), '-') AS DECIMAL(38, 10)) END "},
+    // the invoice column type of a decimal target (read_invoice's): a value that does not fit is map.value, not an
+    // error that stops the batch
+    {DEFAULT_SCHEMA, "__erpl_edi_idoc_dtype",
+     "(target) AS CASE WHEN target LIKE '%rate' THEN 'DECIMAL(7,4)' WHEN target LIKE '%quantity' THEN 'DECIMAL(19,6)' "
+     "  WHEN target LIKE '%percent' THEN 'DECIMAL(18,6)' WHEN target = 'lines[].price.net' THEN 'DECIMAL(28,10)' "
+     "  ELSE 'DECIMAL(19,4)' END "},
+    {DEFAULT_SCHEMA, "__erpl_edi_idoc_fits",
+     "(n, target) AS CASE __erpl_edi_idoc_dtype(target) "
+     "  WHEN 'DECIMAL(7,4)' THEN TRY_CAST(n AS DECIMAL(7, 4)) IS NOT NULL "
+     "  WHEN 'DECIMAL(19,6)' THEN TRY_CAST(n AS DECIMAL(19, 6)) IS NOT NULL "
+     "  WHEN 'DECIMAL(18,6)' THEN TRY_CAST(n AS DECIMAL(18, 6)) IS NOT NULL "
+     "  WHEN 'DECIMAL(28,10)' THEN TRY_CAST(n AS DECIMAL(28, 10)) IS NOT NULL "
+     "  ELSE TRY_CAST(n AS DECIMAL(19, 4)) IS NOT NULL END "},
     {DEFAULT_SCHEMA, "__erpl_edi_idoc_date",
      "(v) AS CASE WHEN v <> '00000000' THEN TRY_CAST(TRY_STRPTIME(v, '%Y%m%d') AS DATE) END "},
-    {DEFAULT_SCHEMA, "__erpl_edi_idoc_loc",
-     "(segnum, segnam, qual, field) AS "
-     "  'segnum ' || segnum || ' ' || segnam || coalesce('+' || nullif(qual, ''), '') || coalesce(' ' || field, '') "},
+
     {nullptr, nullptr, nullptr}};
 
 // --- invoic02_field_contract() ---------------------------------------------------------------------------------
@@ -196,7 +206,14 @@ ORDER BY segnam, qualifier_kind NULLS FIRST, qualifier_source NULLS FIRST, field
 const char *REVERSE_SQL = R"SQL(
 WITH
 rm AS MATERIALIZED (SELECT kind, source, target, code, message FROM __erpl_edi_invoic02_reverse_mapping(mapping)),
-mn AS (SELECT coalesce(CAST(mapping AS VARCHAR), 'invoic02_default_mapping()') AS mname),
+mn AS (SELECT coalesce(CAST(mapping AS VARCHAR), 'invoic02_default_mapping()') AS mname,
+              -- the table a fix-it inserts into: the caller's mapping table, else one to create and pass
+              regexp_full_match(coalesce(CAST(mapping AS VARCHAR), ''), '[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*){0,2}') AS named),
+fix AS (SELECT mname, 'INSERT INTO ' || CASE WHEN named THEN mname ELSE 'my_map' END || ' (kind, source, target, direction) VALUES ' AS ins,
+               CASE WHEN named THEN '' ELSE ' and pass mapping := ''my_map''' END AS insx
+        FROM mn),
+-- the codes of a partner role, for the message of a partner that is not read
+prc AS (SELECT source, string_agg(target, '/' ORDER BY target) AS codes FROM rm WHERE kind = 'partner_role' GROUP BY source),
 ct AS MATERIALIZED (SELECT * FROM invoic02_field_contract()),
 r0 AS MATERIALIZED (
   SELECT coalesce(filename, '') AS __f, filename, document_key, record_index, record_type, raw_record
@@ -211,8 +228,8 @@ ctl AS MATERIALIZED (SELECT __f, any_value(filename) AS filename, document_key, 
 df AS MATERIALIZED (
   SELECT coalesce(filename, '') AS __f, filename, document_key, TRY_CAST(nullif(trim(segnum), '') AS INTEGER) AS segnum,
          TRY_CAST(nullif(trim(psgnum), '') AS INTEGER) AS psgnum, TRY_CAST(nullif(trim(hlevel), '') AS INTEGER) AS hlevel, segnam, field_pos, field_name, rtrim(value, ' ') AS value
-  FROM __erpl_idoc_decode_records((SELECT filename, document_key, record_index, record_type, raw_record FROM r0 WHERE record_type = 'D'),
-                                  dict, encoding := encoding)),
+  FROM sap_idoc_decode_fields('(SELECT filename, document_key, record_index, record_type, raw_record FROM r0 WHERE record_type = ''D'')',
+                              dict, encoding := encoding)),
 -- one row per data record, with the value of the field that qualifies it
 rec0 AS (
   SELECT __f, document_key, segnum, any_value(psgnum) AS psgnum, any_value(hlevel) AS hlevel, any_value(segnam) AS segnam,
@@ -262,7 +279,9 @@ rec AS MATERIALIZED (
   FROM rec2),
 -- a tax code (E1EDK04, E1EDP04, E1EDK05): category and rate (decision 3, tax_code)
 tx AS MATERIALIZED (
-  SELECT r.__f, r.document_key, r.segnum, k.mwskz, __erpl_edi_idoc_dec(k.msatz) AS msatz, m.source AS tsrc, m.code AS tcode, m.message AS tmsg
+  -- a rate that does not fit the vat_rate column (DECIMAL(7,4)) is no rate (map.value on the field)
+  SELECT r.__f, r.document_key, r.segnum, k.mwskz, TRY_CAST(__erpl_edi_idoc_dec(k.msatz) AS DECIMAL(7, 4)) AS msatz,
+         m.source AS tsrc, m.code AS tcode, m.message AS tmsg
   FROM rec r
   JOIN (SELECT __f, document_key, segnum, nullif(max(value) FILTER (WHERE field_name = 'MWSKZ'), '') AS mwskz,
                nullif(max(value) FILTER (WHERE field_name = 'MSATZ'), '') AS msatz
@@ -281,26 +300,35 @@ txr AS (
                  WHEN mwskz IS NULL THEN 'no MWSKZ at ' || coalesce(__erpl_edi_num(msatz), '?')
                       || ' %: the rate does not tell the VAT category; ask the sender for a tax code'
                  ELSE 'mapping ' || (SELECT mname FROM mn) || ' has no tax_code for MWSKZ ''' || mwskz || ''' at '
-                      || coalesce(__erpl_edi_num(msatz), '?') || ' %; add (''tax_code'', ''<category>/' || coalesce(__erpl_edi_num(msatz), '0')
-                      || ''', ''' || mwskz || ''', ''in'')' END AS vmsg,
+                      || coalesce(__erpl_edi_num(msatz), '?') || ' %; add it with its VAT category (E exempt, Z zero rated, '
+                      || 'AE reverse charge, K intra-community, G export, O not subject to VAT), e.g. ' || (SELECT ins FROM fix)
+                      || '(''tax_code'', ''E/' || coalesce(__erpl_edi_num(msatz), '0') || ''', ' || __erpl_edi_literal(mwskz)
+                      || ', ''in'')' || (SELECT insx FROM fix) END AS vmsg,
             CASE WHEN mwskz IS NOT NULL THEN 'MWSKZ' ELSE 'MSATZ' END AS vfield
   FROM tx),
+-- the fields with a value, and one row without a field for a record that has none (all blank): the record is kept
+dfb AS (
+  SELECT * EXCLUDE (__blank, __rn) REPLACE (CASE WHEN __blank THEN NULL ELSE field_name END AS field_name,
+                                            CASE WHEN __blank THEN NULL ELSE field_pos END AS field_pos)
+  FROM (SELECT *, NOT coalesce(bool_or(field_name IS NULL OR value <> '') OVER w, false) AS __blank,
+               row_number() OVER (PARTITION BY __f, document_key, segnum ORDER BY field_pos) AS __rn
+        FROM df WINDOW w AS (PARTITION BY __f, document_key, segnum))
+  WHERE field_name IS NULL OR value <> '' OR (__blank AND __rn = 1)),
 -- every field with what the contract says about it, and why it is not taken over when it is not
 f0 AS (
   SELECT d.__f, d.filename, d.document_key, d.segnum, d.psgnum, d.segnam, r.qcode AS qualifier, d.field_pos, d.field_name, d.value, r.unknown,
          r.item, r.concept, r.qkind, r.prole, r.pstate, r.p04n, r.txjcd, c.target AS ctarget, c.rule,
-         __erpl_edi_idoc_loc(d.segnum, d.segnam, r.qcode, d.field_name) AS loc,
+         __erpl_edi_invoic02_loc(d.segnum, d.segnam, r.qcode, d.field_name) AS loc,
          max(CASE WHEN d.field_name = 'BETRG' THEN nullif(d.value, '') END) OVER (PARTITION BY d.__f, d.document_key, d.segnum) AS rec_betrg,
          max(CASE WHEN d.field_name = 'KOTXT' THEN nullif(d.value, '') END) OVER (PARTITION BY d.__f, d.document_key, d.segnum) AS rec_kotxt
-  FROM df d JOIN rec r USING (__f, document_key, segnum)
+  FROM dfb d JOIN rec r USING (__f, document_key, segnum)
   LEFT JOIN ct c ON c.segnam = d.segnam AND c.field_name = d.field_name
                 AND c.qualifier_kind IS NOT DISTINCT FROM CASE WHEN c.segnam IN ('E1EDK05', 'E1EDKT1', 'E1EDKT2') OR r.qkind <> 'condition' THEN r.qkind END
                 AND c.qualifier_source IS NOT DISTINCT FROM CASE WHEN r.qkind IN ('condition', 'text_id') THEN CASE WHEN r.concept IS NOT NULL AND r.concept <> 'skip' THEN '*' END
-                                                                 ELSE r.concept END
-  WHERE d.field_name IS NULL OR d.value <> ''),
+                                                                 ELSE r.concept END),
 f1 AS (
   SELECT f.*, t.vcat, t.vrate, t.vcode, t.vmsg, t.vfield, t.mwskz,
-         CASE WHEN f.rule = 'decimal' THEN __erpl_edi_idoc_dec(f.value) END AS num,
+         CASE WHEN f.rule = 'decimal' AND __erpl_edi_idoc_fits(__erpl_edi_idoc_dec(f.value), f.ctarget) THEN __erpl_edi_idoc_dec(f.value) END AS num,
          CASE WHEN f.rule = 'date' THEN __erpl_edi_idoc_date(f.value) END AS dt,
          CASE
            WHEN f.field_name IS NULL THEN 'map.not_carried'
@@ -308,7 +336,7 @@ f1 AS (
            WHEN f.pstate = 'shadowed' THEN 'map.not_carried'
            WHEN f.pstate = 'repeated' THEN 'map.repeated'
            WHEN f.ctarget IS NULL THEN 'map.not_carried'
-           WHEN f.rule = 'decimal' AND __erpl_edi_idoc_dec(f.value) IS NULL THEN 'map.value'
+           WHEN f.rule = 'decimal' AND NOT coalesce(__erpl_edi_idoc_fits(__erpl_edi_idoc_dec(f.value), f.ctarget), false) THEN 'map.value'
            WHEN f.rule = 'date' AND f.value <> '00000000' AND __erpl_edi_idoc_date(f.value) IS NULL THEN 'map.value'
          END AS code0
   FROM f0 f LEFT JOIN txr t ON t.__f = f.__f AND t.document_key = f.document_key AND t.segnum = f.segnum),
@@ -366,6 +394,7 @@ SELECT f.__f, f.filename, f.document_key, ctl.c.docnum AS docnum, f.segnum, f.ps
        CASE WHEN f.code IN ('map.not_carried', 'map.other_tax', 'map.repeated') THEN NULL ELSE f.ctarget END AS target,
        f.ctarget,
        CASE WHEN f.code IN ('map.assumed') THEN 'info'
+            WHEN f.code = 'map.not_carried' AND f.field_name IS NULL AND NOT f.unknown THEN 'info'
             WHEN f.code = 'map.not_carried' AND (f.unknown OR f.segnam = 'E1EDK05' AND f.concept IS NULL) THEN 'warning'
             WHEN f.code = 'map.not_carried' THEN 'info'
             WHEN f.code IS NOT NULL THEN 'warning' END AS severity,
@@ -382,24 +411,33 @@ SELECT f.__f, f.filename, f.document_key, ctl.c.docnum AS docnum, f.segnum, f.ps
        CASE f.code
          WHEN 'map.not_carried' THEN
            CASE WHEN f.unknown THEN f.segnam || ' is not in the dictionary: its SDATA is kept whole in value'
+                WHEN f.field_name IS NULL THEN f.loc || ' has a value in no field: a blank record, kept as one'
                 WHEN f.pstate = 'shadowed' THEN f.segnam || '+' || f.qualifier || ' is not read: the ' || f.prole || ' is the '
-                     || CASE f.prole WHEN 'buyer' THEN 'bill-to party (RE)' ELSE 'invoicing party (RS)' END
+                     || coalesce(prc.codes, '?') || ' (partner_role ' || f.prole || ')'
                 WHEN f.segnam = 'E1EDK05' AND f.concept = 'skip' THEN 'condition ''' || f.qualifier || ''' is a subtotal (skip)'
                 WHEN f.segnam = 'E1EDK05' THEN 'condition ' || coalesce('''' || f.qualifier || '''', 'without KSCHL')
                      || coalesce(' (' || array_to_string(list_filter(['KOTXT ''' || f.rec_kotxt || '''', 'BETRG ' || f.rec_betrg], lambda x: x IS NOT NULL), ', ') || ')', '')
                      || ' is not read: mapping ' || (SELECT mname FROM mn) || ' has no condition row'
-                     || coalesce(' for it; add (''condition'', ''' || f.qualifier || ''', ''charge:<UNCL 7161>'' or ''allowance:<UNCL 5189>'' or ''skip'', ''in'')', '')
+                     || coalesce(' for it; add one, e.g. ' || (SELECT ins FROM fix) || '(''condition'', ' || __erpl_edi_literal(f.qualifier)
+                                 || ', ''charge:FC'', ''in'')' || (SELECT insx FROM fix)
+                                 || ' (charge:<UNCL 7161 code>, allowance:<UNCL 5189 code>, or skip for a subtotal)', '')
                 ELSE f.loc || ' ''' || f.value || ''' has no place in the invoice columns' END
          WHEN 'map.other_tax' THEN
            f.segnam || CASE WHEN f.segnam = 'E1EDP04' AND f.txjcd IS NULL THEN ' is the second tax of its item'
                             ELSE ' has the jurisdiction code ' || f.txjcd END || ': a tax that is not VAT, not in the VAT columns'
-         WHEN 'map.value' THEN f.loc || ' ''' || f.value || ''' is not a ' || CASE f.rule WHEN 'date' THEN 'date (YYYYMMDD)' ELSE 'number' END
+         WHEN 'map.value' THEN f.loc || ' ''' || f.value || ''' '
+                               || CASE WHEN f.rule = 'date' THEN 'is not a date (YYYYMMDD)'
+                                       WHEN __erpl_edi_idoc_dec(f.value) IS NOT NULL
+                                       THEN 'does not fit ' || f.ctarget || ' (' || __erpl_edi_idoc_dtype(f.ctarget) || ')'
+                                       ELSE 'is not a number' END
          WHEN 'map.repeated' THEN
            CASE WHEN f.pstate = 'repeated' THEN f.segnam || '+' || f.qualifier || ' again: the first one is read'
                 ELSE f.loc || ' ''' || f.value || ''' is not read: ' || f.rloc || ' has ''' || f.rfirst || ''' first' END
          WHEN 'mapping.missing' THEN
            CASE WHEN f.field_name = 'BSART' THEN 'mapping ' || (SELECT mname FROM mn) || ' has no document_type for BSART ''' || f.value
-                     || '''; add (''document_type'', ''<UNTDID 1001 code>'', ''' || f.value || ''', ''in'')'
+                     || '''; add it with its UNTDID 1001 code (380 invoice, 381 credit note, 384 corrected invoice, ...), e.g. '
+                     || (SELECT ins FROM fix) || '(''document_type'', ''380'', ' || __erpl_edi_literal(f.value) || ', ''in'')'
+                     || (SELECT insx FROM fix)
                 ELSE f.vmsg END
          WHEN 'mapping.ambiguous' THEN coalesce(CASE WHEN f.segnam IN ('E1EDK04', 'E1EDP04', 'E1EDK05') THEN f.vmsg END, f.unit_msg, f.po_msg,
                                                list_filter(f.party_rows, lambda x: x.code IS NOT NULL)[1].message)
@@ -412,8 +450,10 @@ SELECT f.__f, f.filename, f.document_key, ctl.c.docnum AS docnum, f.segnum, f.ps
        -- internal
        f.item, f.concept, f.prole, f.pstate, f.loc, f.num, f.dt, f.vcat, f.vrate, f.mwskz, f.doc_type, f.unit_src, f.po_src, f.party_rows,
        f.unknown, f.rprio, f.txjcd,
-       f.code = 'map.not_carried' AND NOT f.unknown AND f.pstate IS DISTINCT FROM 'shadowed' AND f.segnam <> 'E1EDK05' AS generic_nc
+       f.code = 'map.not_carried' AND NOT f.unknown AND f.field_name IS NOT NULL AND f.pstate IS DISTINCT FROM 'shadowed'
+         AND f.segnam <> 'E1EDK05' AS generic_nc
 FROM f6 f LEFT JOIN ctl ON ctl.__f = f.__f AND ctl.document_key = f.document_key
+LEFT JOIN prc ON f.pstate = 'shadowed' AND prc.source = f.prole
 UNION ALL BY NAME
 -- the control record's fields
 SELECT ctl.__f, ctl.filename, ctl.document_key, ctl.c.docnum AS docnum, NULL::INTEGER AS segnum, NULL::INTEGER AS psgnum, 'EDI_DC40' AS segnam,
@@ -573,7 +613,7 @@ li AS MATERIALIZED (
          arg_min({'category': vcat, 'rate': vrate}, segnum) FILTER (WHERE segnam = 'E1EDP04') AS vat,
          arg_min(value, CASE concept WHEN 'seller_item_id' THEN 0 ELSE 1 END * 1000000 + segnum)
            FILTER (WHERE segnam = 'E1EDP19' AND field_name = 'KTEXT') AS ktext,
-         arg_min(value, psgnum * 1000000 + segnum) FILTER (WHERE segnam = 'E1EDPT2' AND field_name = 'TDLINE') AS tdline,
+         arg_min(value, (psgnum, segnum)) FILTER (WHERE segnam = 'E1EDPT2' AND field_name = 'TDLINE') AS tdline,
          arg_min(value, segnum) FILTER (WHERE target = 'lines[].item.seller_item_id') AS seller_item_id,
          arg_min(value, segnum) FILTER (WHERE target = 'lines[].item.buyer_item_id') AS buyer_item_id,
          arg_min(value, segnum) FILTER (WHERE target = 'lines[].item.standard_id') AS gtin
@@ -614,11 +654,13 @@ vb0 AS (
 vb AS (
   SELECT v.__f, v.document_key,
          list({'category': v.category, 'rate': CAST(v.rate AS DECIMAL(7, 4)),
-               'taxable': CAST((SELECT sum(l.net_amount) FROM li l WHERE l.__f = v.__f AND l.document_key = v.document_key AND l.uepos IS NULL
-                                  AND l.vat.category IS NOT DISTINCT FROM v.category AND l.vat.rate = v.rate)
-                               + coalesce((SELECT sum(CASE WHEN a.is_charge THEN a.amount ELSE -a.amount END)
-                                           FROM ac, unnest(ac.acs) AS t(a) WHERE ac.__f = v.__f AND ac.document_key = v.document_key
-                                             AND a.vat_category IS NOT DISTINCT FROM v.category AND a.vat_rate = v.rate), 0) AS DECIMAL(19, 4)),
+               -- the lines and the allowances/charges of the category and rate; either may have none (a charge-only
+               -- category), NULL only when both have none
+               'taxable': CAST(list_sum([(SELECT sum(l.net_amount) FROM li l WHERE l.__f = v.__f AND l.document_key = v.document_key AND l.uepos IS NULL
+                                            AND l.vat.category IS NOT DISTINCT FROM v.category AND l.vat.rate = v.rate),
+                                         (SELECT sum(CASE WHEN a.is_charge THEN a.amount ELSE -a.amount END)
+                                          FROM ac, unnest(ac.acs) AS t(a) WHERE ac.__f = v.__f AND ac.document_key = v.document_key
+                                            AND a.vat_category IS NOT DISTINCT FROM v.category AND a.vat_rate = v.rate)]) AS DECIMAL(19, 4)),
                'tax': CAST(v.tax AS DECIMAL(19, 4)), 'exemption_reason': NULL::VARCHAR, 'exemption_code': NULL::VARCHAR} ORDER BY v.segnum) AS vat_breakdown
   FROM vb0 v GROUP BY v.__f, v.document_key),
 -- E1EDS01 by SUMID
@@ -676,7 +718,8 @@ fw AS (
                      -- every field of the record has one code: the record is not read at all
                      min(coalesce(code, '')) OVER (PARTITION BY __f, document_key, segnum)
                        = max(coalesce(code, '')) OVER (PARTITION BY __f, document_key, segnum) AS whole
-              FROM f WHERE segnam <> 'EDI_DC40'
+              -- a blank record (one row without a field) is kept in the fields, nothing to warn about
+              FROM f WHERE segnam <> 'EDI_DC40' AND (field_name IS NOT NULL OR unknown)
                 AND (__f, document_key) IN (SELECT (__f, document_key) FROM docs WHERE mestyp = 'INVOIC' AND idoctyp = 'INVOIC02')) f
         WHERE code IS NOT NULL)
   GROUP BY __f, document_key, severity, code, grp, fold, whole),
@@ -772,7 +815,10 @@ SELECT t.* FROM __erpl_edi_require_extension('erpl_idoc', 'invoic02_to_invoice',
 )SQL";
 
 const char *PUBLIC_FIELDS_SQL = R"SQL(
-SELECT t.filename, t.document_key, t.docnum, t.segnum, t.psgnum, t.segnam, t.qualifier, t.field_name, t.value, t.target,
+SELECT t.filename, t.document_key,
+       -- invoic02_to_invoice's document_index: join the two on (filename, document_index)
+       CAST(dense_rank() OVER (PARTITION BY t.__f ORDER BY t.document_key) - 1 AS BIGINT) AS document_index,
+       t.docnum, t.segnum, t.psgnum, t.segnam, t.qualifier, t.field_name, t.value, t.target,
        t.severity, t.code, t.kind, t.source, t.message
 FROM __erpl_edi_require_extension('erpl_idoc', 'invoic02_to_invoice_fields', min_version := ')SQL" ERPL_EDI_IDOC_MIN_VERSION R"SQL('),
      __erpl_edi_invoic02_reverse(idocs, dict, mapping, encoding, ignore_errors, allow_empty) AS t
@@ -808,16 +854,20 @@ void RegisterIdocReverseFunctions(ExtensionLoader &loader) {
 	                       "glob or list), a table or view of records (sap_idoc_read_raw's columns), or a query in "
 	                       "parentheses. Qualifiers and codes are read back through the mapping's in and both rows; what "
 	                       "the columns cannot hold is a map.not_carried note naming the record (segnum N SEG+QUAL FIELD). "
-	                       "Needs the erpl_idoc extension.",
+	                       "ignore_errors := true is lenient reading (erpl_idoc's lenient: the complete records of a "
+	                       "damaged file), not a per-file error row: a file it cannot frame, such as one under 524 bytes, "
+	                       "still stops the batch. Needs the erpl_idoc extension.",
 	                       "SELECT number, issue_date, seller.name, totals.payable, status FROM "
 	                       "invoic02_to_invoice('inbox/*.idoc', 'invoic02.dict.csv')");
 	RegisterIdocTableMacro(loader, "invoic02_to_invoice_fields", {"idocs", "dict"},
 	                       {{"mapping", "NULL"}, {"encoding", "'utf-8'"}, {"ignore_errors", "false"}, {"allow_empty", "false"}},
 	                       PUBLIC_FIELDS_SQL,
 	                       "What invoic02_to_invoice reads from INVOIC02 IDocs, field by field: one row per non-blank "
-	                       "field of every record (and per record of a segment the dictionary does not know), with the "
-	                       "invoice column it fills (target) or why it does not (code, severity, message), and the "
-	                       "mapping row it was read through (kind, source). Needs the erpl_idoc extension.",
+	                       "field of every record (and one per record of a segment the dictionary does not know, or with "
+	                       "every field blank), with invoic02_to_invoice's document_index, the invoice column it fills "
+	                       "(target) or why it does not (code, severity, message), and the mapping row it was read "
+	                       "through (kind, source). ignore_errors as in invoic02_to_invoice. Needs the erpl_idoc "
+	                       "extension.",
 	                       "SELECT segnum, segnam, qualifier, field_name, value, target, code FROM "
 	                       "invoic02_to_invoice_fields('in.idoc', 'invoic02.dict.csv')");
 }

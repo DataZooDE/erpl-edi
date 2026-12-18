@@ -113,7 +113,7 @@ CREATE TABLE recs AS FROM invoic02_fields_to_records('reviewed_fields', 'invoic0
 | Macro | Returns | Needs erpl_idoc |
 |---|---|---|
 | `invoic02_to_invoice(idocs, dict, mapping := NULL, encoding := 'utf-8', ignore_errors := false, allow_empty := false)` | `read_invoice`'s columns, in its order (decision 9, 10). | yes |
-| `invoic02_to_invoice_fields(idocs, dict, mapping := NULL, encoding := 'utf-8', ignore_errors := false, allow_empty := false)` | `filename, document_key, docnum, segnum, psgnum, segnam, qualifier, field_name, value, target, severity, code, kind, source, message` | yes |
+| `invoic02_to_invoice_fields(idocs, dict, mapping := NULL, encoding := 'utf-8', ignore_errors := false, allow_empty := false)` | `filename, document_key, document_index, docnum, segnum, psgnum, segnam, qualifier, field_name, value, target, severity, code, kind, source, message` | yes |
 | `invoic02_field_contract()` | the shipped field contract of both directions: `segnam, qualifier_kind, qualifier_source, field_name, target, bt, direction, rule, note` (decision 4) | no |
 | `invoic02_fields_to_records(fields, dict, structure, control := NULL)` | records in `sap_idoc_read_raw` shape (decision 11) | yes (R2) |
 | `invoice_to_invoic02_fields(invoices, mapping := NULL, structure := NULL)` (existing) | gains `segnum`, `psgnum`, `severity` (decision 11) | no |
@@ -124,9 +124,13 @@ CREATE TABLE recs AS FROM invoic02_fields_to_records('reviewed_fields', 'invoic0
   read with `sap_idoc_read_raw(…, filename := true, encoding := …, lenient := ignore_errors)`. A bare name such as
   `0000000010276229` is a path when a file of that name exists, else a table name.
 - With `allow_empty := true` the role expands a glob itself first (DuckDB's file system), and gives the empty
-  records shape when nothing matches. erpl_idoc stops at bind otherwise (probe 7).
-- A query in parentheses, a table or a view is a records relation. It may have a `filename` column and may mix the
-  records sources listed under Context.
+  records shape when nothing matches. erpl_idoc stops at bind otherwise (probe 7). In a list, the patterns that
+  match nothing are left out, so one empty inbox of several reads as nothing (crew review F9).
+- A query in parentheses, a table or a view is a records relation; the name may be schema-qualified (`staging.recs`,
+  `"s"."t"`, `db.main.recs`; crew review F9). It may have a `filename` column and may mix the records sources listed
+  under Context.
+- The role dispatches by its name, not by the number of arguments (crew review F16): `idocs` takes the read options,
+  the other roles take none.
 - A name that is neither a file nor a table fails with both forms in the message, and suggests `'./name'`.
 - IDoc-XML goes through `CREATE TABLE r AS FROM sap_idoc_xml_to_records('x.xml', dict)` first.
 
@@ -159,7 +163,22 @@ CREATE TABLE recs AS FROM invoic02_fields_to_records('reviewed_fields', 'invoic0
      (probe 5), and without R1 files mix (probe 2). A version that is not `vYYYY.MM.DD` (a local build, `1ccccba`)
      passes. The tests run against such a build until the release exists. The guard is added to
      `invoice_to_invoic02`'s macros too, because `invoic02_fields_to_records` underlies them (decision 11).
-3. **One mapping table for both directions, with a `direction` column (`both`, `out`, `in`).**
+   - **The guard stays, and I1 merges after the release (owner, 2026-12-17, crew review F1).** CI installs
+     erpl_idoc from community, which is older than `ERPL_EDI_IDOC_MIN_VERSION` until v2026.12.18 is published, so
+     the IDoc tests of this branch skip or stop there until then. That is accepted: I1 is merged only after erpl_idoc
+     v2026.12.18 is published. CI is not rerouted to a local build.
+   - **The public decoder only (owner, 2026-12-17, crew review F5).** The records are decoded with
+     `sap_idoc_decode_fields('(SELECT filename, document_key, record_index, record_type, raw_record FROM r0 WHERE
+     record_type = ''D'')', dict, encoding := …)` over a CTE of the read records, no internal function of erpl_idoc.
+     erpl_idoc before PR #104 took a `(query)` argument with a `/` in it (a path in the CTE) for a file;
+     v2026.12.18 reads it as a query. A session that sets `erpl_idoc_query_arguments = false` refuses query
+     arguments, and with it `invoic02_to_invoice`; the error is erpl_idoc's.
+3. **One mapping table for both directions, with a `direction` column (`both`, `out`, `in`).** The column is the
+   last: `invoic02_default_mapping()` is `(kind, source, target, note, direction)` (owner, 2026-12-17), so its first
+   four columns are the ones the mapping always had, in their order, and a fifth positional value is the direction.
+   DuckDB refuses four positional `VALUES` for a five-column table (`table "t" has 5 columns but 4 values were
+   supplied`), so a full copy of the default mapping that gets rows with four positional values needs the column
+   list `(kind, source, target, note)`; a direction-less row then inherits as below.
    - **Two sides.** The forward side is the `both` and `out` rows. The reverse side is the `both` and `in` rows.
    - **Keys per side.** The forward key is `(kind, source)`, as today. The reverse key depends on the kind's
      orientation (table below). For concept → code kinds it is `(kind, target)`, the SAP code. For the code-keyed
@@ -235,12 +254,20 @@ CREATE TABLE recs AS FROM invoic02_fields_to_records('reviewed_fields', 'invoic0
    - **Location format:** `segnum 83 E1EDP26+003 BETRG`. That is the SEGNUM, the segment type, `+` and the
      qualifier (omitted for an unqualified segment), and the field, in the same shape as EDI's `segment 7 NAD+SU`.
      It is SEGNUM, not `record_index`. Guide 03's `location` row (`03-errors.md:25`) gets this form.
-   - A value that does not parse is NULL plus `map.value` at that location. A first value wins over a repeated one
+   - A value that does not parse, or parses but does not fit its column's type (`DECIMAL(19,6)` for a quantity,
+     `DECIMAL(7,4)` for a rate, `DECIMAL(19,4)` for an amount; crew review F4), is NULL plus `map.value` at that
+     location; the other IDocs of the batch are read as before. A first value wins over a repeated one
      (`map.repeated`, both locations), as ADR 0006 decision 8.
    - Message templates, written out in guide 03 with their remedy. A warning has no `kind`/`source` fields, so the
-     message names the row to add:
-     - `mapping.missing`: `mapping sd_map has no tax_code for MWSKZ 'O1' at 0 %; add ('tax_code', '<category>/0',
-       'O1', 'in')`;
+     message carries the statement that adds the row, ready to paste (crew review F15). It inserts into the
+     caller's mapping table when `mapping :=` names one, else into `my_map` with "and pass mapping := 'my_map'":
+     - `mapping.missing`: `mapping sd_map has no tax_code for MWSKZ 'O1' at 0 %; add it with its VAT category (E
+       exempt, Z zero rated, AE reverse charge, K intra-community, G export, O not subject to VAT), e.g. INSERT INTO
+       sd_map (kind, source, target, direction) VALUES ('tax_code', 'E/0', 'O1', 'in')`;
+     - `mapping.missing` for BSART and `map.not_carried` for an E1EDK05 without a condition row likewise
+       (`('document_type', '380', 'ZF2', 'in')`, `('condition', 'ZFHF', 'charge:FC', 'in')`);
+     - a partner that is not read because another fills its role names that partner's code from the reverse
+       mapping: `E1EDKA1+AG is not read: the buyer is the RE (partner_role buyer)` (crew review F13);
      - `mapping.ambiguous`: `mapping sd_map: unit 'PCE' inverts to C62 and H87; mark one of them 'out'`.
      - `invoic02_to_invoice_fields` keeps `kind` and `source` as columns.
 8. **Nothing is lost silently.** `invoic02_to_invoice_fields` returns a row for every non-blank field of every
@@ -251,17 +278,27 @@ CREATE TABLE recs AS FROM invoic02_fields_to_records('reviewed_fields', 'invoic0
    - each non-blank decoded field of a known segment appears exactly once in `_fields`;
    - each data record of an unknown segment (probe 6: `field_name` NULL) appears exactly once, with its trimmed
      SDATA in `value` and a `map.not_carried` warning.
+
+   A record of a known segment whose every field is blank (an empty E1EDKT2 text line) has no non-blank field. It
+   gets one row of its own (crew review F12): `field_name` NULL, `value` `''`, `map.not_carried` info, not folded
+   into `invoic02_to_invoice`'s warnings. `invoic02_fields_to_records` writes it back as a blank record, so the
+   numbering of the records after it is kept.
 9. **Identity and envelope.**
    - `filename` and `document_key` come from the records (R1 keeps `filename`).
    - `document_index` is `dense_rank() OVER (PARTITION BY filename ORDER BY document_key) − 1`. For a file this is
      `document_key − 1`, because erpl_idoc numbers per file (probe 1). For `sap_idoc_sap_records`, where
-     `document_key` is the DOCNUM, it is an ordinal.
+     `document_key` is the DOCNUM, it is an ordinal. `invoic02_to_invoice_fields` has the same column (crew review
+     F8), so the two join on `(filename, document_index)`.
    - `format` is `'idoc'`, `syntax` the IDOCTYP, `version` the DOCREL, and **`profile` the CIMTYP** (NULL when
      blank). The writers ignore `profile` as a provenance column (`register_write.cpp:65`), so a user can filter
      extended IDocs without the model changing.
    - `envelope.sender` is `{scheme: SNDPRT, id: SNDPRN}`, `receiver` is `{RCVPRT, RCVPRN}`, `control_reference` is
      DOCNUM, `prepared_at` is CREDAT + CRETIM, and `test` is TEST = `X`. ADR 0004's consequence ("`envelope` is filled
      by EDIFACT and X12 only") gains "and IDocs".
+   - **The writers ignore `envelope` as provenance, like `profile` (owner, 2026-12-17).** The XML writers
+     (XRechnung, Peppol, UBL, CII, ZUGFeRD), KSeF, EDIFACT/X12 and `check_invoice` neither write nor report it: no
+     `write.not_carried`, no note. An interchange written by `COPY … (FORMAT edifact | x12)` is addressed by the
+     COPY's options, never by the row's envelope. The row keeps it, so a user can still filter or route by it.
    - There is no `raw` column (`include_raw`): the records are the raw form, and the user already has them.
 10. **Status, rules and damaged input (CONTRACTS §4, guide 03 namespaces).**
     - `status`:
@@ -288,9 +325,16 @@ CREATE TABLE recs AS FROM invoic02_fields_to_records('reviewed_fields', 'invoic0
     - **Reading:** every warning names its record (decision 7), and `_fields` carries `segnum` and `psgnum`.
     - **One segment-instance plan.** A plan of every segment instance of the forward is built before validation and
       encoding. That includes instances whose fields are rejected, and invoices that are rejected as a whole. It has
-      `ord` from the structure's `nr` (today's `ord` expression, `SEGMENTS_SQL` `:790ff`), and `segnum` = row number
-      by `ord` per document, `psgnum` and `hlevel` from the structure. Numbering, validation, encoding and
-      diagnostics all read this one plan. Encoder errors (`errs`, `:758`) get their `segnum` from it.
+      `ord` from the structure's `nr`, and `segnum` = row number by `ord` per document, `psgnum` and `hlevel` from
+      the structure. Numbering, validation, encoding and diagnostics all read this one plan. Encoder errors get their
+      `segnum` from it. The plan is one internal macro (`__erpl_edi_invoic02_plan`) that both
+      `invoice_to_invoic02_fields` and `invoic02_fields_to_records` call (crew review F7). Its `ord` is a list
+      `[nr, seg_index, 0, qualifier rank]` (a child: `[parent nr, parent_index, nr, qualifier rank]`), so no index
+      overflows into the next; a `seg_index` or `parent_index` outside 1..999999 (a SEGNUM has six digits) is a
+      problem of `invoic02_fields_to_records` that names its record.
+    - **The fields once (crew review F6).** `invoice_to_invoic02` computes `invoice_to_invoic02_fields` once
+      (a materialized CTE), takes the rejections from it, and writes the records of the invoices without one through
+      the same fields-to-records core, which does not run the encoder's check a second time.
     - **`structure := NULL`** on `invoice_to_invoic02_fields` and `_rejections`. Without it, `segnum` and `psgnum`
       are NULL, and `_fields` keeps needing no erpl_idoc. The numbering is erpl_edi's own. A test holds it equal to
       `sap_idoc_number`: for every encoded field, `_fields.segnum` = the SEGNUM in `invoice_to_invoic02`'s output.
@@ -527,7 +571,7 @@ release with R1 and R2 (`require-env ERPL_EDI_IDOC_EXT_DIR`).
      electronic addresses, the seller contact, `payment.means_code` (from the original: the forward writes no E1EDK28,
      so a `payment_means` row has nothing to read), `payment.accounts` (BR-DE-23) and text `payment.terms` (BR-CO-25),
      and drops what `check_invoice` names as not carried: per-line PO references without an order line, CII's
-     price base unit. The synthetic SD sample also drops `envelope` and the per-line delivery note (corrected in steps
+     price base unit. The synthetic SD sample also drops the per-line delivery note (corrected in steps
      8 and 9; 27 of 80 samples encode, 24 pass, 3 fail on the seller VAT id that goes out through the `*` vendor and,
      for 02.05a, on allowances accepted as not carried). Then `check_invoice` gives `[]`, the COPY writes, KoSIT 1.6.3 accepts, and `golden_terms.py` equals the original on everything
      INVOIC02 carries.
@@ -549,6 +593,19 @@ release with R1 and R2 (`require-env ERPL_EDI_IDOC_EXT_DIR`).
    and over the forward `_fields` of the derived samples; the refactored `invoice_to_invoic02` equals the frozen
    goldens.
 6. **Volume:** 10,000 IDocs from the derived set. Time and memory are reported next to ADR 0003's 10 s / 5 GB.
+   Measured 2026-12-17 after the crew review fixes (F6: the fields once), on the shared 32-core workstation under a
+   load average of 40 to 55 from other sessions, so the times are upper bounds. The 46 invoices of the frozen goldens
+   that encode, copied to 10,000 with a file name and number each; `overlay` = the goldens' mapping; one DuckDB
+   process per step, peak RSS of the process:
+
+   | step | before F6 (HEAD 782ec07) | after |
+   |---|---|---|
+   | `invoice_to_invoic02` (10,000 invoices → 298,866 records) | 74.1 s, 7.8 GB | 26.5 s, 5.5 GB |
+   | `invoic02_to_invoice` (those 10,000 IDocs → 10,000 invoices, all `ok`/`warning`) | 28.8 s, 5.0 GB | 32.2 s, 5.1 GB |
+
+   The earlier 12.5 s for 10,000 was taken under a lower load and is not comparable with these. Under this load
+   neither step meets 10 s, and the forward's memory is above ADR 0003's 5 GB; a run on a quiet machine is still
+   open.
 7. **Docs:** `make check_docs` (including the contract comparison) and `make examples` run the new SQL.
 
 ## What A4H can verify, and how

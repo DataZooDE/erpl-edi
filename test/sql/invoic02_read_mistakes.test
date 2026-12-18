@@ -88,7 +88,7 @@ CREATE TABLE r2 AS FROM invoic02_to_invoice('zero', getvariable('dict'), mapping
 query TTTT
 SELECT w.severity, w.rule, w.location, w.message FROM r2, unnest(warnings) AS t(w) WHERE w.rule LIKE 'mapping.%';
 ----
-warning	mapping.missing	segnum 16 E1EDK04 MWSKZ	mapping sd_map has no tax_code for MWSKZ 'O1' at 0 %; add ('tax_code', '<category>/0', 'O1', 'in')
+warning	mapping.missing	segnum 16 E1EDK04 MWSKZ	mapping sd_map has no tax_code for MWSKZ 'O1' at 0 %; add it with its VAT category (E exempt, Z zero rated, AE reverse charge, K intra-community, G export, O not subject to VAT), e.g. INSERT INTO sd_map (kind, source, target, direction) VALUES ('tax_code', 'E/0', 'O1', 'in')
 
 # the 0 % row keeps its rate and amount, without a category; A1 reads through the customer's row, without assuming
 query TTT

@@ -18,11 +18,11 @@ INSTALL erpl_idoc FROM community; LOAD erpl_idoc;
 
 -- Step 1. Your SD output's mapping, read backwards ('in'): what your output tax codes mean, and how customers pay
 -- (SEPA credit transfer to the bank account SAP puts in E1EDK28; the IDoc does not say the payment means).
-CREATE TABLE sd_billing_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR, note VARCHAR);
+CREATE TABLE sd_billing_map (kind VARCHAR, source VARCHAR, target VARCHAR, note VARCHAR, direction VARCHAR);
 INSERT INTO sd_billing_map VALUES
-  ('tax_code', 'S/19', 'A1', 'in', 'output tax, 19 %'),
-  ('tax_code', 'S/7', 'A2', 'in', 'output tax, 7 %'),
-  ('payment_means', '*', '58', NULL, 'SEPA credit transfer to the accounts in E1EDK28');
+  ('tax_code', 'S/19', 'A1', 'output tax, 19 %', 'in'),
+  ('tax_code', 'S/7', 'A2', 'output tax, 7 %', 'in'),
+  ('payment_means', '*', '58', 'SEPA credit transfer to the accounts in E1EDK28', NULL);
 
 -- Step 2. Read the IDocs of the file port: one row per IDoc, in read_invoice's columns.
 CREATE TABLE idoc AS
@@ -58,11 +58,10 @@ SELECT i.* REPLACE (
 FROM idoc i
 LEFT JOIN customers c ON c.kunnr = list_filter(i.buyer.ids, lambda x: x.scheme IS NULL)[1].id;
 
--- Step 5. What XRechnung cannot hold: the IDoc's control record (envelope, SAP's transport data) and the delivery
--- note per line (XRechnung has one per invoice, BT-16, which E1EDK02 012 fills). Leave them out and check again.
+-- Step 5. What XRechnung cannot hold: the delivery note per line (XRechnung has one per invoice, BT-16, which E1EDK02
+-- 012 fills). Leave it out and check again. The IDoc's control record (envelope) can stay: the writers ignore it.
 CREATE TABLE billing AS
-SELECT * REPLACE (NULL AS envelope,
-                  list_transform(lines, lambda l: struct_update(l, despatch_advice_reference := NULL)) AS lines)
+SELECT * REPLACE (list_transform(lines, lambda l: struct_update(l, despatch_advice_reference := NULL)) AS lines)
 FROM completed;
 SELECT b.number, b.status, len(check_invoice(b, 'xrechnung')) AS problems FROM billing b ORDER BY b.number;
 
@@ -97,8 +96,8 @@ SELECT CASE WHEN list(p.location ORDER BY p.location) = ['buyer.electronic_addre
             THEN 'PASS step 3: check_invoice names the five terms an IDoc does not carry' ELSE error('FAIL step 3') END
 FROM idoc i, unnest(check_invoice(i, 'xrechnung')) AS t(p) WHERE i.number = '0090012345';
 
--- after the master data only what XRechnung cannot hold: the envelope and the two lines' delivery notes
-SELECT CASE WHEN list(p.rule || ' ' || p.location ORDER BY p.location) = ['write.not_carried envelope',
+-- after the master data only what XRechnung cannot hold: the two lines' delivery notes (the envelope is not reported)
+SELECT CASE WHEN list(p.rule || ' ' || p.location ORDER BY p.location) = [
                       'write.not_carried lines[1].despatch_advice_reference', 'write.not_carried lines[2].despatch_advice_reference']
             THEN 'PASS step 4: the German invoice is complete but for what XRechnung cannot hold' ELSE error('FAIL step 4') END
 FROM completed i, unnest(check_invoice(i, 'xrechnung')) AS t(p) WHERE i.number = '0090012345';

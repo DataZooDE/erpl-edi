@@ -208,11 +208,11 @@ if [ -n "$IDOC_R1_DIR" ]; then
 LOAD '$EXT';
 SET extension_directory = '$IDOC_R1_DIR';
 LOAD erpl_idoc;
-CREATE TABLE sd_billing_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR, note VARCHAR);
+CREATE TABLE sd_billing_map (kind VARCHAR, source VARCHAR, target VARCHAR, note VARCHAR, direction VARCHAR);
 INSERT INTO sd_billing_map VALUES
-  ('tax_code', 'S/19', 'A1', 'in', 'output tax, 19 %'),
-  ('tax_code', 'S/7', 'A2', 'in', 'output tax, 7 %'),
-  ('payment_means', '*', '58', NULL, 'SEPA credit transfer to the accounts in E1EDK28');
+  ('tax_code', 'S/19', 'A1', 'output tax, 19 %', 'in'),
+  ('tax_code', 'S/7', 'A2', 'output tax, 7 %', 'in'),
+  ('payment_means', '*', '58', 'SEPA credit transfer to the accounts in E1EDK28', NULL);
 CREATE TABLE customers (kunnr VARCHAR, leitweg_id VARCHAR, einvoice_mail VARCHAR);
 INSERT INTO customers VALUES ('0000200100', '04011000-12345-03', 'eingangsrechnungen@stadtwerke.example');
 CREATE TABLE billing AS
@@ -222,7 +222,6 @@ SELECT i.* REPLACE (
          struct_update(i.seller, electronic_address := {'scheme': 'EM', 'id': 'rechnung@pumpenwerk.example'},
                        contact := {'name': 'Debitorenbuchhaltung', 'phone': i.seller.contact.phone,
                                    'email': 'rechnung@pumpenwerk.example'}) AS seller,
-         NULL AS envelope,
          list_transform(i.lines, lambda l: struct_update(l, despatch_advice_reference := NULL)) AS lines)
 FROM invoic02_to_invoice('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
                          'test/data/committed/idoc/invoic02.dict.csv', mapping := 'sd_billing_map') i

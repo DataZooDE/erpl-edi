@@ -252,6 +252,10 @@ A row **without a direction** (no column, NULL or empty) takes the direction of 
 `kind` and `source`, and is `out` when there is none. So every table written before the column existed means what it
 meant: your `('unit', 'XPP', 'PCE')` above is written only. A row you also want read back says `in` or `both`.
 
+`direction` is the last column of `invoic02_default_mapping()`: `(kind, source, target, note, direction)`. A full copy
+of it (`CREATE TABLE m AS FROM invoic02_default_mapping()`) has five columns, so an `INSERT` of four values names
+them: `INSERT INTO m (kind, source, target, note) VALUES …` (DuckDB refuses four positional values for five columns).
+
 Most shipped rows are `both`. These are not:
 
 ```sql
@@ -276,15 +280,15 @@ An `in` row never removes a row that is written, and an `out` row never removes 
 'ST', 'in')` adds "ST is H87" to the reading and leaves the writing of `H87` as `PCE` alone:
 
 ```sql
-CREATE TABLE sd_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR, note VARCHAR);
+CREATE TABLE sd_map (kind VARCHAR, source VARCHAR, target VARCHAR, note VARCHAR, direction VARCHAR);
 INSERT INTO sd_map VALUES
-  ('unit', 'H87', 'ST', 'in', 'our SD bills pieces as ST'),
-  ('partner_role', 'buyer', 'AG', 'in', 'the sold-to party is the buyer'),
-  ('partner_role', 'buyer_alt', 'RE', 'in', 'the bill-to party only when there is no AG'),
-  ('condition', 'ZFHF', 'charge:FC', NULL, 'freight'),
-  ('condition', 'ZFR1', 'charge:FC', NULL, 'freight, second condition type'),
-  ('text_id', '0001', '*', NULL, 'header text: a note without a subject'),
-  ('payment_means', '*', '58', NULL, 'SEPA credit transfer to the accounts in E1EDK28');
+  ('unit', 'H87', 'ST', 'our SD bills pieces as ST', 'in'),
+  ('partner_role', 'buyer', 'AG', 'the sold-to party is the buyer', 'in'),
+  ('partner_role', 'buyer_alt', 'RE', 'the bill-to party only when there is no AG', 'in'),
+  ('condition', 'ZFHF', 'charge:FC', 'freight', NULL),
+  ('condition', 'ZFR1', 'charge:FC', 'freight, second condition type', NULL),
+  ('text_id', '0001', '*', 'header text: a note without a subject', NULL),
+  ('payment_means', '*', '58', 'SEPA credit transfer to the accounts in E1EDK28', NULL);
 
 -- none of these rows is written: the IDoc fields are the same with them as without (rejection texts aside,
 -- which name the mapping)
@@ -467,8 +471,11 @@ FROM invoic02_to_invoice('test/data/committed/idoc/samples/synthetic/invoic02_de
 
 - **What it reads.** `idocs` is a file, a glob or a list of files (read with `sap_idoc_read_raw`), a table or view of
   records in `sap_idoc_read_raw`'s columns, or a query in parentheses. A bare name is a file when one of that name
-  exists, else a table or view; write `'./name'` to mean the file. `allow_empty := true` gives no rows for an empty
-  inbox, and `ignore_errors := true` reads damaged files leniently (erpl_idoc's `lenient`). One row per IDoc, with
+  exists, else a table or view (schema-qualified too: `staging.recs`); write `'./name'` to mean the file.
+  `allow_empty := true` gives no rows for an empty inbox (in a list, a pattern that matches nothing is left out), and
+  `ignore_errors := true` reads damaged files leniently (erpl_idoc's `lenient`: the complete records of a damaged
+  file). It is not `read_invoice`'s error row: a file erpl_idoc cannot frame, such as one under 524 bytes, still
+  stops the batch. One row per IDoc, with
   `filename` and `document_index` (the IDoc's place in its file), `format` `idoc`, `syntax` the IDoc type, `version`
   DOCREL, `profile` the extension type (CIMTYP), and the control record in `envelope` (sender, receiver, DOCNUM as
   `control_reference`, creation time, test flag).
@@ -510,9 +517,11 @@ FROM invoic02_to_invoice('test/data/committed/idoc/samples/blueseer/ACME_IDOC_IN
 ```
 
 **Field by field.** `invoic02_to_invoice_fields` is the seam under it: one row per non-blank field of every record
-(and one per record of a segment the dictionary does not know, its SDATA in `value`), with the invoice column it
-fills (`target`) or why it does not (`code`, `severity`, `message`), and the mapping row it was read through (`kind`,
-`source`). It answers "where did this value come from" and "what did the invoice leave out":
+(and one per record of a segment the dictionary does not know, its SDATA in `value`, and one per record whose every
+field is blank, `value` `''`), with the `document_index` of `invoic02_to_invoice` (join the two on `filename` and
+`document_index`), the invoice column it fills (`target`) or why it does not (`code`, `severity`, `message`), and the
+mapping row it was read through (`kind`, `source`). It answers "where did this value come from" and "what did the
+invoice leave out":
 
 ```sql
 SELECT segnum, segnam, qualifier, field_name, value, target, code
@@ -544,11 +553,11 @@ an IDoc does not carry, check and write. First the mapping of your SD output: wh
 how the customer pays (the bank accounts of E1EDK28 are read; the payment means is not in the IDoc):
 
 ```sql
-CREATE TABLE sd_billing_map (kind VARCHAR, source VARCHAR, target VARCHAR, direction VARCHAR, note VARCHAR);
+CREATE TABLE sd_billing_map (kind VARCHAR, source VARCHAR, target VARCHAR, note VARCHAR, direction VARCHAR);
 INSERT INTO sd_billing_map VALUES
-  ('tax_code', 'S/19', 'A1', 'in', 'output tax, 19 %'),
-  ('tax_code', 'S/7', 'A2', 'in', 'output tax, 7 %'),
-  ('payment_means', '*', '58', NULL, 'SEPA credit transfer to the accounts in E1EDK28');
+  ('tax_code', 'S/19', 'A1', 'output tax, 19 %', 'in'),
+  ('tax_code', 'S/7', 'A2', 'output tax, 7 %', 'in'),
+  ('payment_means', '*', '58', 'SEPA credit transfer to the accounts in E1EDK28', NULL);
 
 CREATE TABLE idoc AS
 FROM invoic02_to_invoice('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
@@ -580,14 +589,14 @@ SELECT p.rule, p.location FROM completed i, unnest(check_invoice(i, 'xrechnung')
 ```
 
 A customer without a row in `customers` keeps its BT-10 and BT-49 errors, so it is never written half done. Then
-`check_invoice` names what XRechnung cannot hold (`write.not_carried`): the IDoc's control record (`envelope`, SAP's
-transport data) and the delivery note per line (XRechnung has one per invoice, BT-16, which E1EDK02 012 fills).
-Leave them out, check again, and write:
+`check_invoice` names what XRechnung cannot hold (`write.not_carried`): the delivery note per line (XRechnung has one
+per invoice, BT-16, which E1EDK02 012 fills). The IDoc's control record (`envelope`, SAP's transport data) is not
+reported: the writers ignore it, as they ignore `profile`, and the table keeps it. Leave the delivery notes out, check
+again, and write:
 
 ```sql
 CREATE TABLE billing AS
-SELECT * REPLACE (NULL AS envelope,
-                  list_transform(lines, lambda l: struct_update(l, despatch_advice_reference := NULL)) AS lines)
+SELECT * REPLACE (list_transform(lines, lambda l: struct_update(l, despatch_advice_reference := NULL)) AS lines)
 FROM completed;
 
 SELECT number, len(check_invoice(b, 'xrechnung')) AS problems FROM billing b;

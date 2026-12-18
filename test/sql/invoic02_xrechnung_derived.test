@@ -95,8 +95,8 @@ SELECT count(*), count(*) FILTER (WHERE p.number = o.number) FROM pair p JOIN or
 27	27
 
 # ---- what check_invoice names ---------------------------------------------------------------------------------------
-# - every file: the terms INVOIC02 has no place for (ADR "What is lossy": BT-10, BT-34/49, BT-41..43, BT-81) and the
-#   envelope (the IDoc's control record);
+# - every file: the terms INVOIC02 has no place for (ADR "What is lossy": BT-10, BT-34/49, BT-41..43, BT-81); the
+#   envelope (the IDoc's control record) is provenance the writers ignore, not reported;
 # - 12 files whose payment terms are text only (the forward does not write them, not_carried payment_terms is
 #   accepted) and which have no due date: BR-CO-25;
 # - the three that do not pass (below).
@@ -159,8 +159,8 @@ CREATE VIEW done_cii AS SELECT d.* FROM done d JOIN orig o USING (filename) WHER
 #   needs the order line (LineID) to write it (write.not_carried; the six UBL files whose PO the mapping turns into
 #   4500000123, whose lines have no order line);
 # - CII: the price's base unit (write.not_carried).
-# Unlike the synthetic sample (invoic02_xrechnung.test) the envelope and the per-line delivery note need no drop: the
-# forward's control record carries no partner here, and these samples have no delivery note.
+# Unlike the synthetic sample (invoic02_xrechnung.test) the per-line delivery note needs no drop: these samples have
+# no delivery note.
 statement ok
 CREATE VIEW kept_ubl AS SELECT d.* REPLACE (p.lines AS lines) FROM done_ubl d JOIN pair p USING (filename);
 

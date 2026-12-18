@@ -118,13 +118,20 @@ SELECT number, buyer.name, totals.tax_inclusive, status FROM billed;
 SELECT w.severity, w.rule, w.location FROM billed, unnest(warnings) AS t(w) ORDER BY ALL;
 ```
 
-- `idocs`: files (path, glob, list), a records table or view (`sap_idoc_read_raw` columns), or a query in
-  parentheses. A bare name is a file if one exists, else a table (`'./name'` forces the file).
+- `idocs`: files (path, glob, list), a records table or view (`sap_idoc_read_raw` columns; `staging.recs` works), or
+  a query in parentheses. A bare name is a file if one exists, else a table (`'./name'` forces the file).
+- `ignore_errors := true` here is lenient reading (erpl_idoc's `lenient`), not an error row per file: a file under
+  524 bytes or one erpl_idoc cannot frame still stops the batch. Tell the user so for a scheduled job.
 - The mapping is read backwards: only `in` and `both` rows. Use a separate SD mapping (customers, output tax codes),
   not the receiving one. Seller RS else LF, buyer RE else AG, WE = `delivery.party`.
 - A tax code without an `in`/`both` `tax_code` row is category `S` from its rate (`map.assumed`), at 0 % unknown
-  (`mapping.missing`: add `('tax_code', '<category>/0', '<MWSKZ>', 'in')`). An E1EDK05 condition needs a `condition`
-  row (`charge:<code>`, `allowance:<code>`, `skip`), else it is a `map.not_carried` warning.
+  (`mapping.missing`; the message carries `INSERT INTO <mapping> (kind, source, target, direction) VALUES ('tax_code',
+  'E/0', '<MWSKZ>', 'in')`: ask the user for the VAT category, never pick one). An E1EDK05 condition needs a
+  `condition` row (`charge:<code>`, `allowance:<code>`, `skip`), else it is a `map.not_carried` warning.
+- `invoic02_to_invoice_fields` has `document_index`: join it with `invoic02_to_invoice` on `(filename,
+  document_index)`. A blank record is a row with `field_name` NULL and `value` `''`.
+- `invoic02_default_mapping()` is `(kind, source, target, note, direction)`: name the columns when inserting four
+  values into a copy of it.
 - `map.totals`, `map.other_tax` (US jurisdiction tax), `map.missing` (a cut file) make the status `warning`; another
   IDoc type is `not_an_invoice`. Every rule: guide 03, "IDocs read back".
 - `invoic02_to_invoice needs erpl_idoc >= v2026.12.18 (loaded: …)`: `FORCE INSTALL erpl_idoc FROM community;` and
@@ -135,8 +142,9 @@ SELECT w.severity, w.rule, w.location FROM billed, unnest(warnings) AS t(w) ORDE
 SAP billing to XRechnung: `check_invoice(i, 'xrechnung')` names what an IDoc lacks (BT-10 Leitweg-ID, BT-34/BT-49
 electronic addresses, BT-41/BT-43 seller contact; BT-81 without a `payment_means` row). Ask the user for the master
 data table that holds them (by customer number: the RE's PARTN, `list_filter(buyer.ids, lambda x: x.scheme IS NULL)[1].id`),
-add them with `struct_update` in SQL, set `envelope` and the lines' `despatch_advice_reference` to NULL (XRechnung
-cannot hold them), and write only rows with `status = 'ok'` and an empty `check_invoice`. Never invent a Leitweg-ID.
+add them with `struct_update` in SQL, set the lines' `despatch_advice_reference` to NULL (XRechnung cannot hold it;
+the `envelope` can stay, the writers ignore it), and write only rows with `status = 'ok'` and an empty
+`check_invoice`. Never invent a Leitweg-ID.
 
 ## The mapping table
 

@@ -1750,11 +1750,7 @@ private:
 				unplaced(Idx("attachments", i) + ".content");
 			}
 		}
-		if (v_.envelope.test) {
-			if (routing_noted.insert("envelope").second) {
-				Problem("write.not_carried", "envelope", "envelope is routing metadata; KSeF does not have it", Severity::Info);
-			}
-		}
+
 	}
 };
 

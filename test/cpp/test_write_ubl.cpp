@@ -1262,7 +1262,8 @@ TEST_CASE("UBL writer: a value that has no place in UBL is reported", "[write][u
 	inv.delivery.party.name = "Warehouse";
 	inv.delivery.party.ids = {{"0088", "4000"}, {"0060", "123"}};
 	Out o(inv, true);
-	CHECK(o.Has("envelope"));
+	CHECK(!o.Has("envelope")); // provenance, like profile: not written and not reported
+	CHECK(o.w.payload.find("ICR-1") == std::string::npos);
 	CHECK(o.Has("other_parties"));
 	CHECK(o.Has("lines[1].despatch_advice_reference"));
 	CHECK(o.Has("delivery.party.vat_id"));
@@ -1458,7 +1459,9 @@ void CheckDropped(const Invoice &inv, bool ext) {
 	INFO("extension=" << ext << " type=" << inv.type_code);
 	REQUIRE(!w.payload.empty());
 	auto d = Read(w.payload);
-	auto before = Leaves(inv), after = Leaves(d.back);
+	auto content = inv;
+	content.envelope = Envelope(); // provenance, like profile: not written and not reported
+	auto before = Leaves(content), after = Leaves(d.back);
 	std::vector<std::string> not_back, wrongly_dropped, invented;
 	for (auto &kv : before) {
 		bool back = after.count(kv.first) && after[kv.first] == kv.second;
@@ -1527,7 +1530,7 @@ TEST_CASE("UBL writer: the sentinel invoice reports what UBL cannot hold, and on
 	auto inv = Sentinel("380", false);
 	auto w = WriteUbl(inv, true);
 	std::set<std::string> got(w.dropped.begin(), w.dropped.end());
-	CHECK(got.count("envelope"));
+	CHECK(!got.count("envelope"));
 	CHECK(got.count("other_parties"));
 	CHECK(got.count("lines[1].despatch_advice_reference"));
 	CHECK(got.count("payment.accounts[1].account_number"));

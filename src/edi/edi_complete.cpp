@@ -1791,6 +1791,9 @@ void VisitInvoiceStrings(Invoice &inv, const std::function<void(const std::strin
 
 WriteOutcome WriteInvoice(Invoice inv, const WriteRequest &request) {
 	WriteOutcome r;
+	// envelope is provenance, like profile (ADR 0011 decision 9): not checked, written or reported; the outcome keeps it
+	Envelope provenance = std::move(inv.envelope);
+	inv.envelope = Envelope();
 	r.problems = CompleteInvoice(inv, request);
 	Problems pr(r.problems);
 	if (pr.HasErrors()) {
@@ -1824,12 +1827,17 @@ WriteOutcome WriteInvoice(Invoice inv, const WriteRequest &request) {
 		r.payload = std::move(written.payload);
 		r.dropped = std::move(written.dropped);
 		r.invoice = std::move(inv);
+		r.invoice.envelope = std::move(provenance);
 	}
 	return r;
 }
 
 WriteOutcome WriteEdiInvoice(Invoice inv, const WriteRequest &request, const EdiWriteEnvelope &envelope) {
 	WriteOutcome r;
+	// the invoice's envelope is provenance, like profile (ADR 0011 decision 9): the interchange is addressed by
+	// `envelope` (the COPY options); the read one is not checked, written or reported, and the outcome keeps it
+	Envelope provenance = std::move(inv.envelope);
+	inv.envelope = Envelope();
 	Problems pr(r.problems);
 	const auto target = request.format == WriteFormat::X12 ? EdiTarget::X12 : EdiTarget::Edifact;
 	if (!IsEdi(request.format)) {
@@ -1860,6 +1868,7 @@ WriteOutcome WriteEdiInvoice(Invoice inv, const WriteRequest &request, const Edi
 		r.payload = std::move(written.payload);
 		r.dropped = std::move(written.dropped);
 		r.invoice = std::move(inv);
+		r.invoice.envelope = std::move(provenance);
 	}
 	return r;
 }
