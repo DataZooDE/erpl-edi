@@ -27,8 +27,9 @@ the version you have.
   query that selects `*` from `invoice_to_invoic02_fields` or `_rejections` into a stored table** gets the new
   columns: list the columns, or use `INSERT … BY NAME`.
 - **`invoice_to_invoic02` and `invoice_to_invoic02_rejections` need erpl_idoc v2026.12.18 or later** (they encode
-  with its segment name from a column); an older one stops the query and says so. `invoice_to_invoic02_fields` still
-  needs no erpl_idoc.
+  with its segment name from a column); an older one stops the query and says so (`FORCE INSTALL erpl_idoc FROM
+  'https://get.erpl.io'`, which has each release before DuckDB's community repository). `invoice_to_invoic02_fields`
+  still needs no erpl_idoc.
 - **`make oracle` checks IDocs derived from XRechnung:** every committed XRechnung sample that encodes is written as
   INVOIC02, read back, completed from the original, written as XRechnung and validated by KoSIT; its EN 16931 terms
   are compared with the original's.

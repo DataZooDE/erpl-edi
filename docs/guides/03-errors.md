@@ -65,7 +65,7 @@ ORDER BY file;
 
 The IDoc macros stop with a message, without a rule: `invoic02_to_invoice needs the erpl_idoc extension: INSTALL
 erpl_idoc FROM community; LOAD erpl_idoc;` when it is not loaded; `invoic02_to_invoice needs erpl_idoc >= v2026.12.18
-(loaded: v2026.12.15): FORCE INSTALL erpl_idoc FROM community; then restart DuckDB` when it is too old (a local
+(loaded: v2026.12.15): FORCE INSTALL erpl_idoc FROM 'https://get.erpl.io'; then restart DuckDB` when it is too old (a local
 build without a date version passes); and `'0000000010276229' is neither a file nor a table or view: for a file in
 the working directory write './0000000010276229'` for a name that is neither.
 

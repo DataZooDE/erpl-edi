@@ -544,8 +544,9 @@ WHERE segnam = 'E1EDS01' AND field_name = 'SUMME';
 - **Only INVOIC02.** Another IDoc type (an ORDERS05) is a row with status `not_an_invoice` and the rule
   `read.not_an_invoice`. ORDERS, ORDRSP and DESADV IDocs are not read yet.
 - **Version.** The reverse needs erpl_idoc v2026.12.18 or later; an older one stops the query with
-  `invoic02_to_invoice needs erpl_idoc >= v2026.12.18 (loaded: …): FORCE INSTALL erpl_idoc FROM community; then
-  restart DuckDB`.
+  `invoic02_to_invoice needs erpl_idoc >= v2026.12.18 (loaded: …): FORCE INSTALL erpl_idoc FROM
+  'https://get.erpl.io'; then restart DuckDB`. get.erpl.io has each erpl_idoc release first; DuckDB's community
+  repository follows.
 
 ### SAP billing to XRechnung
 

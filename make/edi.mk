@@ -43,7 +43,7 @@ IDOC_EXT_DIR ?= $(abspath build/erpl_idoc_ext)
 .PHONY: idoc_extension
 idoc_extension:
 	@mkdir -p $(IDOC_EXT_DIR)
-	build/release/duckdb -no-agent :memory: -c "INSTALL httpfs; LOAD httpfs; SET extension_directory = '$(IDOC_EXT_DIR)'; INSTALL erpl_idoc FROM community; LOAD erpl_idoc; SELECT extension_name, extension_version FROM duckdb_extensions() WHERE extension_name = 'erpl_idoc';"
+	build/release/duckdb -no-agent :memory: -c "INSTALL httpfs; LOAD httpfs; SET extension_directory = '$(IDOC_EXT_DIR)'; INSTALL erpl_idoc FROM 'https://get.erpl.io'; LOAD erpl_idoc; SELECT extension_name, extension_version FROM duckdb_extensions() WHERE extension_name = 'erpl_idoc';"
 ifneq ($(wildcard $(IDOC_EXT_DIR)/*/*/erpl_idoc.duckdb_extension),)
 export ERPL_EDI_IDOC_EXT_DIR ?= $(IDOC_EXT_DIR)
 endif
@@ -53,7 +53,8 @@ endif
 # local release build of erpl_idoc copied to build/erpl_idoc_local/v2.0.1/linux_amd64/, and are skipped without one.
 # Once the release is out, point ERPL_EDI_IDOC_R1_EXT_DIR at $(IDOC_EXT_DIR). invoic02_version_guard.test needs an
 # older community build by file (ERPL_EDI_IDOC_OLD_EXT=<path>/erpl_idoc.duckdb_extension).
-IDOC_R1_EXT_DIR ?= $(abspath build/erpl_idoc_local)
+# A local build wins; otherwise the installed release (v2026.12.18 has R1/R2).
+IDOC_R1_EXT_DIR ?= $(if $(wildcard build/erpl_idoc_local/*/*/erpl_idoc.duckdb_extension),$(abspath build/erpl_idoc_local),$(IDOC_EXT_DIR))
 ifneq ($(wildcard $(IDOC_R1_EXT_DIR)/*/*/erpl_idoc.duckdb_extension),)
 export ERPL_EDI_IDOC_R1_EXT_DIR ?= $(IDOC_R1_EXT_DIR)
 endif

@@ -71,7 +71,7 @@ unique_ptr<FunctionData> RequireBind(ClientContext &context, TableFunctionBindIn
 		auto wanted = kv.second.ToString();
 		// the dates compare as text: vYYYY.MM.DD
 		if (IsReleaseVersion(loaded) && IsReleaseVersion(wanted) && loaded < wanted) {
-			throw BinderException("%s needs %s >= %s (loaded: %s): FORCE INSTALL %s FROM community; then restart DuckDB",
+			throw BinderException("%s needs %s >= %s (loaded: %s): FORCE INSTALL %s FROM 'https://get.erpl.io'; then restart DuckDB",
 			                      caller, name, wanted, loaded, name);
 		}
 	}

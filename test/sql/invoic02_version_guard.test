@@ -26,7 +26,7 @@ statement error
 SELECT * FROM invoic02_to_invoice('test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt',
                                   'test/data/committed/idoc/invoic02.dict.csv');
 ----
-<REGEX>:.*invoic02_to_invoice needs erpl_idoc >= v2026\.12\.18 \(loaded: v2026\.12\.[0-9]{2}\): FORCE INSTALL erpl_idoc FROM community; then restart DuckDB.*
+<REGEX>:.*invoic02_to_invoice needs erpl_idoc >= v2026\.12\.18 \(loaded: v2026\.12\.[0-9]{2}\): FORCE INSTALL erpl_idoc FROM 'https://get.erpl.io'; then restart DuckDB.*
 
 statement error
 SELECT * FROM invoic02_to_invoice_fields('test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt',
