@@ -114,7 +114,9 @@ def error_code_of(body):
 
 
 def make_relay(provider, budget, scrub, upstream):
-    """A loopback HTTP relay to the provider's https origin; one per worker so requests map to the file read."""
+    """A loopback HTTP relay to the provider's https origin; one per worker so requests map to the file read.
+    With srv.canned set (a list, --rescore) it sends nothing: it answers each request with the next stored
+    (status, body) of the file being read, and 599 when they are used up."""
     spec = PROVIDERS[provider]
     ctx = ssl.create_default_context()
 
@@ -137,6 +139,14 @@ def make_relay(provider, budget, scrub, upstream):
             n = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(n)
             rec = self.server.log
+            if self.server.canned is not None:
+                if not self.server.canned:
+                    rec.append({"status": 599, "refused": "rescore: no stored answer left"})
+                    return self.answer(599, json.dumps({"error": {"code": "pilot.rescore",
+                                                                  "message": "no stored answer left"}}).encode())
+                status, data = self.server.canned.pop(0)
+                rec.append({"status": status, "latency_s": 0.0, "usage": {}, "error_code": None, "canned": True})
+                return self.answer(status, data)
             if not budget.take():
                 rec.append({"status": 599, "refused": budget.stop_reason})
                 return self.answer(599, json.dumps({"error": {"code": "pilot.budget",
@@ -178,8 +188,28 @@ def make_relay(provider, budget, scrub, upstream):
 
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
     srv.log = []
+    srv.canned = None
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
+
+
+def load_stored(run_id):
+    """tag -> [(status, body bytes)] of a pilot run, in the order the requests were sent."""
+    d = os.path.join(ROOT, "build/llm-pilot", run_id)
+    out = {}
+    with open(os.path.join(d, "results.jsonl"), encoding="utf-8") as f:
+        for line in f:
+            r = json.loads(line)
+            tag = f"{r['derivative']}-{r['mode']}-run{r['run']}-{r['source_sha256'][:16]}"
+            answers = []
+            for i, q in enumerate(r["requests"]):
+                path = os.path.join(d, "raw", f"{tag}-{i}.json")
+                if q.get("status") is None or not os.path.isfile(path):
+                    raise SystemExit(f"FAIL --rescore {run_id}: {tag} request {i} has no stored answer")
+                with open(path, "rb") as b:
+                    answers.append((q["status"], b.read()))
+            out[tag] = answers
+    return out
 
 
 def json_safe(v):
@@ -236,6 +266,10 @@ def main():
     ap.add_argument("--split", default="test/data/llm/split_v1.csv")
     ap.add_argument("--truth", default="build/llm-pilot/truth")
     ap.add_argument("--run-id", default=datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    ap.add_argument("--rescore", metavar="RUN_ID",
+                    help="send nothing: read the files of build/llm-pilot/RUN_ID again with --extension, answering "
+                         "each request with that run's stored answer (its files, runs and model); to measure a change "
+                         "of the confidence or mapping code without new requests")
     ap.add_argument("--upstream", help=argparse.SUPPRESS)  # host:port of a loopback replay, for the offline self-test
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--plan", action="store_true", help="print the plan and send nothing")
@@ -247,11 +281,20 @@ def main():
         if other != a.provider:
             os.environ.pop(s["env"], None)
     jobs, n_groups, n_orig, n_chosen = plan_files(a)
+    stored = None
+    if a.rescore:
+        stored = load_stored(a.rescore)
+        with open(os.path.join(ROOT, "build/llm-pilot", a.rescore, "plan.json")) as f:
+            old = json.load(f)
+        if old["provider"] != a.provider:
+            raise SystemExit(f"FAIL --rescore {a.rescore} is a {old['provider']} run")
+        jobs, model, a.runs = old["jobs"], old["model"], old["runs"]
+        a.cap = 10 ** 9  # nothing is sent
     if a.only:
         keep = {tuple(x.split(":")) for x in a.only.split(",")}
         jobs = [j for j in jobs if (j["derivative"], j["mode"]) in keep]
     # the offline self-test against a loopback replay keeps its own count
-    budget = Budget(a.cap, BUDGET_FILE.replace(".json", "-replay.json") if a.upstream else BUDGET_FILE)
+    budget = Budget(a.cap, BUDGET_FILE.replace(".json", "-replay.json") if a.upstream or stored else BUDGET_FILE)
     planned = len(jobs) * a.runs
     print(f"plan: provider {a.provider}, model {model or '(release default)'}; tuning groups with truth {n_groups}, "
           f"originals {n_orig}, sent {n_chosen} (at most {a.max_per_group} per group)")
@@ -264,6 +307,8 @@ def main():
         raise SystemExit(f"FAIL the plan ({planned}) does not fit the remaining budget ({a.cap - budget.used})")
     if a.plan:
         return
+    if stored is not None:
+        os.environ[spec["env"]] = "rescore-sends-nothing"  # the secret needs a value; the relay never forwards
     key = os.environ.get(spec["env"], "")
     if not key:
         raise SystemExit(f"FAIL {spec['env']} is not set")
@@ -307,6 +352,9 @@ def main():
                     break
                 run, j = queue.pop(0)
             relay.log = []
+            tag = f"{j['derivative']}-{j['mode']}-run{run}-{j['source_sha256'][:16]}"
+            if stored is not None:
+                relay.canned = list(stored.get(tag, []))
             args = [os.path.join(ROOT, j["derived_path"]), j["mode"]]
             model_sql = ", llm_model := ?" if model else ""
             if model:
@@ -322,7 +370,6 @@ def main():
                 row, exc = None, scrub(e)[:300]
             dt = time.monotonic() - t0
             reqs = relay.log
-            tag = f"{j['derivative']}-{j['mode']}-run{run}-{j['source_sha256'][:16]}"
             for i, q in enumerate(reqs):
                 if "body" in q:
                     with open(os.path.join(out, "raw", f"{tag}-{i}.json"), "w", encoding="utf-8") as f:
