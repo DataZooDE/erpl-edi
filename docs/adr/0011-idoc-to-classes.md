@@ -603,9 +603,17 @@ release with R1 and R2 (`require-env ERPL_EDI_IDOC_EXT_DIR`).
    | `invoice_to_invoic02` (10,000 invoices → 298,866 records) | 74.1 s, 7.8 GB | 26.5 s, 5.5 GB |
    | `invoic02_to_invoice` (those 10,000 IDocs → 10,000 invoices, all `ok`/`warning`) | 28.8 s, 5.0 GB | 32.2 s, 5.1 GB |
 
-   The earlier 12.5 s for 10,000 was taken under a lower load and is not comparable with these. Under this load
-   neither step meets 10 s, and the forward's memory is above ADR 0003's 5 GB; a run on a quiet machine is still
-   open.
+   The earlier 12.5 s for 10,000 was taken under a lower load and is not comparable with these.
+
+   Measured again 2026-12-18 on a quiet machine (load average about 5), HEAD 2140618, same data and steps:
+
+   | step | default memory limit | `SET memory_limit = '4GB'` |
+   |---|---|---|
+   | `invoice_to_invoic02` | 6.7 s, 5.5 GB | 16.6 s, 3.9 GB |
+   | `invoic02_to_invoice` | 6.8 s, 5.5 GB | 8.9 s, 4.1 GB |
+
+   Both steps are within ADR 0003's 10 s. With DuckDB's default limit (80 % of RAM) both peak about 10 % above
+   5 GB; with a 4 GB limit they stay below, the forward at 16.6 s.
 7. **Docs:** `make check_docs` (including the contract comparison) and `make examples` run the new SQL.
 
 ## What A4H can verify, and how
@@ -622,6 +630,12 @@ release with R1 and R2 (`require-env ERPL_EDI_IDOC_EXT_DIR`).
 
   This proves the EDID4 path (type names in SEGNAM, SAP's padding) and that SAP stored what was sent.
 - **The dictionary.** `deploy.py idoc check` stays at 0 differences.
+- **Result, 2026-12-18** (erpl-sap-demo PR #35, `tests/live/idoc/invoic_readback.sql`, this branch at 2140618):
+  IDoc 0000000000010141 status 53, document 5105702633, `INVOIC E2E 10 ok` (check 7b, payment terms, is new on
+  erpl-sap-demo main); `INVOIC READBACK 4 ok`: 1 control and 19 data records, one difference in 57 fields, E1EDP02+001
+  ZEILE 10, which the e2e sets itself after the forward; `deploy.py idoc check` 0 differences. SAP stores E1EDK01 at
+  hlevel 1, as `invoic02.structure.csv` says. The customer's mapping rows must be `both`, and the shipped H87 unit row
+  `out`, for the read-back (decision 3).
 - **Not on A4H:** SD billing output (no SD, no `IDOC_OUTPUT_INVOIC`; no emulation in I1, decision 15), real LIV
   behaviour, ORDERS05/ORDRSP, DESADV.
 
