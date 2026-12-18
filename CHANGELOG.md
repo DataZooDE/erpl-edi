@@ -4,6 +4,12 @@ What changed in each release of `erpl_edi`, newest first. Where a change needs s
 or a scheduled query, the entry says what. The release text on GitHub repeats each section. `SELECT erpl_edi_version()` shows
 the version you have.
 
+## Unreleased
+
+- **LLM extraction measured on held-back invoices:** 104 invoices of 46 groups the tuning never saw, read with
+  `gemini-4-hydrogen` from text PDFs: 94.8 % of the values printed on the page right, 96.9 % of those rated 0.9 or
+  higher right, 0.5 % hallucinated ([guide 10](docs/guides/10-llm-extraction.md)). The extraction stays a preview.
+
 ## v2026.12.18
 
 New since v2026.12.17:
