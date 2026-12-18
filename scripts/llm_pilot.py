@@ -208,10 +208,12 @@ def load_stored(run_id):
                 if os.path.isfile(path):
                     with open(path, "rb") as b:
                         answers.append((q["status"], b.read()))
-                else:  # refused by the budget (599) or a transport error (no status): as the relay answered then
-                    status = q.get("status") or 502
-                    answers.append((status, json.dumps({"error": {"code": "pilot.rescore", "message":
-                                                                  f"stored request {i} had no body"}}).encode()))
+                elif q.get("refused"):  # refused by the budget: the relay's answer then
+                    answers.append((599, json.dumps({"error": {"code": "pilot.budget",
+                                                               "message": q["refused"]}}).encode()))
+                else:  # a transport error: no status, the relay answered 502
+                    answers.append((502, json.dumps({"error": {"code": "relay",
+                                                               "message": q.get("error") or "OSError"}}).encode()))
             out[tag] = answers
     return out
 
@@ -285,11 +287,15 @@ def main():
         if other != a.provider:
             os.environ.pop(s["env"], None)
     jobs, n_groups, n_orig, n_chosen = plan_files(a)
-    stored = None
+    stored = stored_rows = None
     if a.rescore:
         if a.model:
             raise SystemExit("FAIL --rescore uses the stored run's model; leave out --model")
         stored = load_stored(a.rescore)
+        with open(os.path.join(ROOT, "build/llm-pilot", a.rescore, "results.jsonl"), encoding="utf-8") as f:
+            stored_rows = {f"{r['derivative']}-{r['mode']}-run{r['run']}-{r['source_sha256'][:16]}":
+                           {"prompt_version": (r.get("extraction") or {}).get("prompt_version")}
+                           for r in map(json.loads, f)}
         with open(os.path.join(ROOT, "build/llm-pilot", a.rescore, "plan.json")) as f:
             old = json.load(f)
         if old["provider"] != a.provider:
@@ -384,6 +390,10 @@ def main():
                 row, exc = None, scrub(e)[:300]
             dt = time.monotonic() - t0
             reqs = relay.log
+            old_prompt = ((stored_rows or {}).get(tag) or {}).get("prompt_version")
+            new_prompt = ((row.get("extraction") or {}).get("prompt_version") if row else None)
+            if stored is not None and old_prompt and new_prompt and old_prompt != new_prompt:
+                mismatched.append(f"{tag}: prompt {new_prompt}, the stored answers are for {old_prompt}")
             if stored is not None and (relay.canned or any(q.get("refused") for q in reqs)):
                 mismatched.append(f"{tag}: {len(relay.canned)} stored answers left, "
                                   f"{sum(1 for q in reqs if q.get('refused'))} requests without one")

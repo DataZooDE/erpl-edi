@@ -79,15 +79,18 @@ the page at least 95 %, fields rated 0.9 or higher at least 97 % correct, at mos
 | scan images | 92.5 % [88.8, 96.0] | 95.3 % | 52 / 66 | 13.4 s / 25.9 s | 8,149 / 879 |
 
 Equal to Flash and OpenAI within the intervals; as fast as OpenAI, five times faster than Flash at p95; two to three
-times Flash's input tokens. (Scored before the scorer fix below; with it, 95.4 / 95.9 / 96.3 % on the page.)
+times Flash's input tokens. (Scored before the scorer fix below; with it, 95.3 / 95.8 / 96.2 % on the page.)
 
 ## Scorer: unsigned fields by magnitude (2026-12-18)
 
 The prompt asks for allowance and charge amounts, their totals and the prepaid amount without their sign
 (`edi_llm.cpp`); the truth is the XML, which keeps a correction's minus (-0.10 where the model answers 0.10, as asked).
-The scorer counted those answers wrong; `scripts/llm_score.py` now compares these four fields by magnitude (test in
-`scripts/test_llm_score.py`). Every number below is scored that way; the tables above were scored before and are
-1 to 2 points low for documents with allowances.
+The scorer counted those answers wrong. `scripts/llm_score.py` now scores these four fields one-sided: the answer
+keeps its sign (no answer of the three runs has a minus on them), the truth is read in the document's direction (the
+sign of its line total), so the asked 0.10 matches a correction's -0.10, and an XML allowance of -0.10 on a positive
+invoice (it adds) matches nothing (tests in `scripts/test_llm_score.py`, which also pin the scorer's and the rater's
+list of these fields to the prompt's). Every number below is scored that way; the tables above were scored before and
+are about 1 point low for documents with allowances.
 
 ## Confidence calibrated (2026-12-18)
 
@@ -99,7 +102,8 @@ a correction 384). Changed in `edi_llm_confidence.cpp`, red/green:
   akretion page only in "paiement 30 jours net");
 - a minus on a value asked for without its sign counts one failed check, for that value only.
 
-A first version also lowered every operand of a totals relation that held only as magnitudes; the crew review showed
+Not checked: the amounts behind a stated allowance or charge total are not summed against it (nor does the reader's
+totals check); a wrong amount there keeps its rating. A first version also lowered every operand of a totals relation that held only as magnitudes; the crew review showed
 that it rated down credit notes answered exactly as the prompt asks (the totals check reads the unsigned fields in the
 document's direction), and that the gain it seemed to bring was the scorer's sign mismatch above. It was removed.
 
@@ -122,8 +126,8 @@ are 73 to 75 % correct, so the rating separates them. The confident errors left 
 (item names without their article number, discount reasons without their base). These numbers are fitted on the
 tuning groups.
 
-`gemini-4-hydrogen` against the owner's target, on the tuning groups: values printed on the page 95.4 % (pdf), 95.9 %
-(stripped images), 96.3 % (scans), target 95 %; rated 0.9 or higher 97.5 / 97.6 / 100 %, target 97 %;
+`gemini-4-hydrogen` against the owner's target, on the tuning groups: values printed on the page 95.3 % (pdf), 95.8 %
+(stripped images), 96.2 % (scans), target 95 %; rated 0.9 or higher 97.5 / 97.6 / 100 %, target 97 %;
 hallucinations 0.4 to 0.5 %, target at most 1 %. All three met; the held-back run says whether they hold.
 
 ## What is next

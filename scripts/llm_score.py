@@ -111,7 +111,8 @@ def _date(v):
     return "-".join(m.groups()) if m else s
 
 
-#: Asked for without their sign (prompt invoice-v2, edi_llm.cpp); the truth keeps a correction's minus.
+#: Asked for without their sign (prompt invoice-v2, edi_llm.cpp); the truth keeps a correction's minus. They align
+#: and agree by magnitude (norm); scoring is one-sided (classify).
 UNSIGNED = {"allowances_charges[].amount", "totals.allowances", "totals.charges", "totals.prepaid"}
 
 
@@ -251,8 +252,25 @@ class TextIndex:
 
 # ---- scoring one document ------------------------------------------------------------------------------------------
 
-def classify(path, truth, value, text):
+def direction(truth):
+    """-1 for a document printed with negative amounts (its truth's line total, else total with tax, else amount due
+    is negative), else 1."""
+    for p in ("totals.line_net", "totals.tax_inclusive", "totals.payable"):
+        d = _decimal(truth.get((p, ""))) if truth.get((p, "")) is not None else None
+        if d is not None:
+            return -1 if d.startswith("-") else 1
+    return 1
+
+
+def classify(path, truth, value, text, sign=1):
+    """`sign`: the document's direction. An unsigned field (UNSIGNED) is scored one-sided: the answer keeps its sign,
+    the truth is read in the document's direction, so the asked 0.10 matches a correction's -0.10 and nothing else."""
     t, v = norm(path, truth), norm(path, value)
+    if path in UNSIGNED and t is not None:
+        ts, vs = _decimal(truth), _decimal(value) if value is not None else None
+        if ts is not None:
+            t = ts if sign > 0 else (ts[1:] if ts.startswith("-") else ("-" + ts if ts != "0" else ts))
+            v = vs
     if t is not None:
         return "correct" if v == t else ("missing" if v is None else "wrong")
     if v is None:
@@ -286,11 +304,12 @@ def score_doc(truth, ext, aside, text):
     """Cells of one document: [{path, t_idx, e_idx, truth, value, cls}] (cls None cells are dropped).
     truth / ext: {(path, idx): raw}; aside: {(path, idx)} of truth cells set aside."""
     cells = []
+    sign = direction(truth)
 
     def add(path, ti, ei, tv, ev):
         if (path, ti or "") in aside:
             return
-        cls = classify(path, tv, ev, text)
+        cls = classify(path, tv, ev, text, sign)
         if cls:
             cells.append({"path": path, "t_idx": ti or "", "e_idx": ei or "", "truth": tv, "value": ev, "cls": cls})
 

@@ -40,7 +40,31 @@ check("decimal: sign matters", S.norm("totals.payable", "-8.79") != S.norm("tota
 # the prompt (edi_llm.cpp, invoice-v2) asks for these four without their sign; the truth (the XML) keeps a
 # correction's minus: compare magnitudes, as the reader's own totals check does
 for p in ("allowances_charges[].amount", "totals.allowances", "totals.charges", "totals.prepaid"):
-    eq(f"decimal: {p} is compared without its sign", S.norm(p, "-0.10"), S.norm(p, "0.1000"))
+    eq(f"decimal: {p} aligns without its sign", S.norm(p, "-0.10"), S.norm(p, "0.1000"))
+# One list in four places (prompt, rater, scorer; the totals check reads them as magnitudes): pinned to the prompt's
+# field table, whose descriptions say "without its sign".
+import re as _re
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_src = open(os.path.join(ROOT, "src/edi/edi_llm.cpp"), encoding="utf-8").read()
+_asked = set(_re.findall(r'\{"([a-z_.\[\]]+)", ValueKind::Decimal, "[^"]*without its sign', _src))
+_rater = open(os.path.join(ROOT, "src/edi/edi_llm_confidence.cpp"), encoding="utf-8").read()
+_m = _re.search(r"bool AskedUnsigned\(.*?\n\}", _rater, _re.S)
+eq("unsigned: the scorer's list is the prompt's", S.UNSIGNED, _asked)
+eq("unsigned: the rater's list is the prompt's", set(_re.findall(r'"([a-z_.\[\]]+)"', _m.group(0))) if _m else None,
+   _asked)
+# Scoring is one-sided: the answer keeps its sign (a minus breaks the contract), the truth is read in the document's
+# direction (the sign of its line total): on a correction printed negative the XML's -0.10 is the asked 0.10; on a
+# positive invoice an XML allowance of -0.10 adds, which an unsigned answer cannot say.
+A = "allowances_charges[].amount"
+eq("unsigned: correction, truth -0.10, answer 0.10", S.classify(A, "-0.10", "0.1000", None, -1), "correct")
+eq("unsigned: correction, answer -0.10 breaks the contract", S.classify(A, "-0.10", "-0.10", None, -1), "wrong")
+eq("unsigned: invoice, truth 0.10, answer 0.10", S.classify(A, "0.10", "0.10", None, 1), "correct")
+eq("unsigned: invoice, truth -0.10 (adds), answer 0.10", S.classify(A, "-0.10", "0.10", None, 1), "wrong")
+eq("unsigned: correction, truth +0.10 (adds), answer 0.10", S.classify(A, "0.10", "0.10", None, -1), "wrong")
+eq("signed fields are unchanged", S.classify("totals.payable", "-8.79", "-8.79", None, -1), "correct")
+eq("direction of a document: line total, else total with tax, else amount due",
+   [S.direction({("totals.line_net", ""): "-7.90"}), S.direction({("totals.tax_inclusive", ""): "0"}),
+    S.direction({("totals.payable", ""): "-1"}), S.direction({})], [-1, 1, -1, 1])
 eq("decimal: garbage is None", S.norm("totals.payable", "abc"), None)
 eq("date: ISO with time", S.norm("issue_date", "2026-01-31 00:00:00"), "2026-01-31")
 eq("date: German form", S.norm("issue_date", "31.1.2026"), "2026-01-31")
