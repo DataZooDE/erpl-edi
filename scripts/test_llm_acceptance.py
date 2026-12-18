@@ -81,12 +81,9 @@ inside = os.path.join(P.ROOT, "build", "acceptance-test-inside")
 os.makedirs(inside, exist_ok=True)
 try:
     make(inside, [("z.pdf", b"%PDF-1.4 z", "g")])
-    refused("a folder inside the repository is refused", lambda: P.acceptance_jobs(inside, 4), "outside")
+    refused("a folder inside the repository is refused", lambda: P.acceptance_jobs(inside, 4), "git work tree")
 finally:
-    for root, dirs, names in os.walk(inside, topdown=False):
-        for n in names:
-            os.unlink(os.path.join(root, n))
-        os.rmdir(root)
+    __import__("shutil").rmtree(inside)
 
 with tempfile.TemporaryDirectory() as adir:
     committed = os.path.join(P.ROOT, "test/data/committed/akretion/pdf/invoice_EN16931.pdf")
@@ -95,7 +92,95 @@ with tempfile.TemporaryDirectory() as adir:
         w = csv.DictWriter(f, fieldnames=["path", "sha256", "group"], lineterminator="\n")
         w.writeheader()
         w.writerow({"path": committed, "sha256": hashlib.sha256(data).hexdigest(), "group": "g"})
-    refused("a listed file inside the repository is refused", lambda: P.acceptance_jobs(adir, 4), "outside")
+    refused("a listed file inside the repository is refused", lambda: P.acceptance_jobs(adir, 4), "git work tree")
+
+# ---- crew review 2026-12-18 (F1, F5-F8, F10) ----
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+
+def seeded_set(rows, n):
+    """Independent of the pilot: the n rows with the smallest sha256(SEED:sha256)."""
+    key = {r["sha256"]: hashlib.sha256(f"{P.SEED}:{r['sha256']}".encode()).hexdigest() for r in rows}
+    return set(sorted(key, key=key.get)[:n])
+
+
+with tempfile.TemporaryDirectory() as adir:
+    rows = make(adir, [(f"s{i}.pdf", b"%PDF-1.4 s" + bytes([i]), "g") for i in range(7)])
+    want = seeded_set(rows, 4)
+    got = {j["sha256"] for j in P.acceptance_jobs(adir, 4)[0]}
+    with open(os.path.join(adir, "files.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["path", "sha256", "group"], lineterminator="\n")
+        w.writeheader()
+        w.writerows(reversed(rows))
+    got_rev = {j["sha256"] for j in P.acceptance_jobs(adir, 4)[0]}
+    check("seeded pick: the four smallest seeded hashes, whatever the row order", got == want == got_rev,
+          f"{got} / {got_rev} / {want}")
+    refused("max_per_group below 1 is refused", lambda: P.acceptance_jobs(adir, 0), "max-per-group")
+
+with tempfile.TemporaryDirectory() as adir:
+    rows = make(adir, [("d.pdf", b"%PDF-1.4 d", "g")])
+    with open(os.path.join(adir, "files.csv"), "a", encoding="utf-8") as f:
+        f.write(f"{rows[0]['path']},{rows[0]['sha256']},other\n")
+    refused("a file listed twice is refused", lambda: P.acceptance_jobs(adir, 4), "twice")
+
+with tempfile.TemporaryDirectory() as adir:
+    refused("a folder without files.csv is refused", lambda: P.acceptance_jobs(adir, 4), "files.csv")
+    with open(os.path.join(adir, "files.csv"), "w", encoding="utf-8") as f:
+        f.write("file,hash\nx.pdf,00\n")
+    refused("files.csv without the columns path, sha256, group is refused", lambda: P.acceptance_jobs(adir, 4),
+            "columns")
+
+with tempfile.TemporaryDirectory() as adir, tempfile.TemporaryDirectory() as elsewhere:
+    data = b"%PDF-1.4 rel"
+    os.makedirs(os.path.join(adir, "pdf"))
+    with open(os.path.join(adir, "pdf", "r.pdf"), "wb") as f:
+        f.write(data)
+    with open(os.path.join(adir, "files.csv"), "w", newline="", encoding="utf-8") as f:
+        f.write(f"path,sha256,group\npdf/r.pdf,{hashlib.sha256(data).hexdigest()},g\n")
+    cwd = os.getcwd()
+    os.chdir(elsewhere)
+    try:
+        jobs = P.acceptance_jobs(adir, 4)[0]
+    finally:
+        os.chdir(cwd)
+    check("a relative path in files.csv is read against the acceptance folder, not the working directory",
+          [j["path"] for j in jobs] == [os.path.realpath(os.path.join(adir, "pdf", "r.pdf"))], jobs)
+
+with tempfile.TemporaryDirectory() as outer:
+    link = os.path.join(outer, "link-to-repo")
+    os.symlink(os.path.join(P.ROOT, "build"), link)
+    refused("an acceptance folder that is a symlink into the repository is refused",
+            lambda: P.acceptance_jobs(link, 4), "git work tree")
+    adir = os.path.join(outer, "acc")
+    os.makedirs(adir)
+    committed = os.path.join(P.ROOT, "test/data/committed/akretion/pdf/invoice_EN16931.pdf")
+    os.symlink(committed, os.path.join(adir, "l.pdf"))
+    with open(os.path.join(adir, "files.csv"), "w", newline="", encoding="utf-8") as f:
+        f.write(f"path,sha256,group\nl.pdf,{P.sha256_file(committed)},g\n")
+    refused("a listed file that is a symlink into the repository is refused", lambda: P.acceptance_jobs(adir, 4),
+            "git work tree")
+
+with tempfile.TemporaryDirectory() as outer:
+    subprocess.run(["git", "init", "-q", outer], check=True)
+    adir = os.path.join(outer, "acc")
+    os.makedirs(adir)
+    make(adir, [("w.pdf", b"%PDF-1.4 w", "g")])
+    refused("an acceptance folder in any git work tree (another checkout too) is refused",
+            lambda: P.acceptance_jobs(adir, 4), "git work tree")
+
+with tempfile.TemporaryDirectory() as adir:
+    a = SimpleNamespace(acceptance=adir, run_id="acc-1")
+    check("run dir: DIR/runs/RUN_ID", P.run_dir(a) == os.path.join(os.path.realpath(adir), "runs", "acc-1"),
+          P.run_dir(a))
+    for bad in ("/tmp/elsewhere", "../escape", "a/b", "", ".", ".."):
+        refused(f"run id {bad!r} is refused", lambda bad=bad: P.run_dir(SimpleNamespace(acceptance=adir, run_id=bad)),
+                "run id")
+    os.symlink(os.path.join(P.ROOT, "build"), os.path.join(adir, "runs"))
+    refused("a runs folder that is a symlink into the repository is refused", lambda: P.run_dir(a), "git work tree")
+check("run dir without --acceptance: build/llm-pilot/RUN_ID",
+      P.run_dir(SimpleNamespace(acceptance=None, run_id="t1")) == os.path.join(P.ROOT, "build/llm-pilot", "t1"))
 
 if failures:
     print(f"FAIL test_llm_acceptance: {len(failures)} failed")
