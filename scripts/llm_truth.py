@@ -2,11 +2,11 @@
 # requires-python = ">=3.10"
 # dependencies = ["duckdb==2.0.1", "lxml", "pypdf", "scipy"]
 # ///
-"""Truth for the pilot's tuning originals (ADR 0010, "Truth and scoring").
+"""Truth for the pilot's originals of one part, tuning or held back (ADR 0010, "Truth and scoring").
 
-    uv run --script scripts/llm_truth.py [--split test/data/llm/split_v1.csv] [--out build/llm-pilot/truth]
+    uv run --script scripts/llm_truth.py [--part tuning|held] [--split test/data/llm/split_v1.csv] [--out DIR]
 
-For every original of a tuning group: the scored paths (scripts/llm_score.py SCORED, the v1 allowlist) from
+--out defaults to build/llm-pilot/truth (tuning) or build/llm-pilot/truth-held (held). For every original of the part: the scored paths (scripts/llm_score.py SCORED, the v1 allowlist) from
 codegen/golden_terms.py (lxml over the embedded XML: independent of the C++ mappers), cross-checked with read_invoice
 on the same original (the XML path, not the LLM path). A cell (path, index) where the two disagree after the
 scorer's normalisation is set aside: never scored, listed in disagreements.csv. A file golden_terms cannot read
@@ -46,12 +46,14 @@ def golden_cells(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--split", default="test/data/llm/split_v1.csv")
-    ap.add_argument("--out", default="build/llm-pilot/truth")
+    ap.add_argument("--part", choices=("tuning", "held"), default="tuning")
+    ap.add_argument("--out")
     a = ap.parse_args()
+    a.out = a.out or ("build/llm-pilot/truth" if a.part == "tuning" else "build/llm-pilot/truth-held")
     out = os.path.join(ROOT, a.out)
     os.makedirs(os.path.join(out, "text"), exist_ok=True)
     with open(os.path.join(ROOT, a.split), newline="", encoding="utf-8") as f:
-        rows = [r for r in csv.DictReader(f) if r["split"] == "tuning" and r["derivative"] == "original"]
+        rows = [r for r in csv.DictReader(f) if r["split"] == a.part and r["derivative"] == "original"]
     con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
     con.execute(f"LOAD '{EXT}'")
     truth, disagree, no_truth = [], [], []
@@ -90,7 +92,7 @@ def main():
             w.writeheader()
             w.writerows(data)
     files = len(rows) - len(no_truth)
-    print(f"tuning originals {len(rows)}: truth for {files} ({len(truth)} cells), no truth {len(no_truth)}, "
+    print(f"{a.part} originals {len(rows)}: truth for {files} ({len(truth)} cells), no truth {len(no_truth)}, "
           f"disagreements {len(disagree)} cells (set aside)")
     for n in no_truth:
         print(f"  no truth: {n['path']}: {n['reason']}")
