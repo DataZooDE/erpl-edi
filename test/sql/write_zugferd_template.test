@@ -49,9 +49,14 @@ SELECT count(*) FROM glob('{TEST_DIR}/own_loop/*');
 ----
 0
 
-# the helper directory is a setting
+# the helper directory is a setting. A new directory per run, directly under /tmp: the helper refuses a directory
+# whose parents belong to another user (as the build tree does in CI's container), and a shared fixed name would
+# count helpers left by earlier runs.
 statement ok
-SET erpl_edi_helper_dir = '{TEST_DIR}/helper2';
+SET VARIABLE helper2 = '/tmp/erpl_edi_sqltest_helper2_' || replace(uuid()::VARCHAR, '-', '');
+
+statement ok
+SET erpl_edi_helper_dir = getvariable('helper2');
 
 statement ok
 COPY (SELECT to_zugferd_pdf(b, template := 'test/data/assets/minimal.typ') AS content FROM billing b
@@ -63,6 +68,6 @@ SELECT number FROM read_invoice('{TEST_DIR}/own_blob.pdf');
 RE-2026-002
 
 query I
-SELECT count(*) FROM glob('{TEST_DIR}/helper2/erpl-edi-render-*');
+SELECT count(*) FROM glob(getvariable('helper2') || '/erpl-edi-render-*');
 ----
 1
