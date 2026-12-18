@@ -45,8 +45,28 @@ page) and should be described that way in guide 10; it is not a probability of c
 Scans: no text layer, so values sit at 0.8 and only arithmetic lowers them; 92.4 % of the 0.8 values
 are correct (v1: 92.4 %).
 
+## Gemini on the same groups (2026-12-18)
+
+`gemini-3.8-flash`, prompt invoice-v2, the same 33 tuning files and three modes, two runs each, 198 requests, all
+HTTP 200, no 429. Scored with OpenAI v2 in one report (`uv run --script scripts/llm_score.py --run
+build/llm-pilot/openai-v2 --run build/llm-pilot/gemini-v2`).
+
+| Mode | Gemini all fields | OpenAI all fields | Gemini, truth on page | OpenAI, truth on page | Gemini every booking field | OpenAI every booking field |
+|---|---|---|---|---|---|---|
+| pdf | 93.9 % [91.1, 96.6] | 93.0 % [89.8, 96.1] | 96.3 % | 95.6 % | 52 / 66 | 52 / 66 |
+| stripped images | 93.0 % [90.1, 96.0] | 92.5 % [89.5, 95.5] | 95.6 % | 95.1 % | 54 / 66 | 53 / 66 |
+| scan images | 93.3 % [90.7, 96.0] | 91.9 % [88.8, 95.4] | 96.0 % | 94.6 % | 51 / 66 | 54 / 66 |
+
+- The providers are equal within the intervals. Gemini misses fewer values (42 to 53 missing cells against 104 to
+  114) and has as few hallucinations (0.4 %).
+- Gemini is slower at the tail: p50 20 to 25 s, p95 109 to 123 s per file; OpenAI p50 12 to 15 s, p95 21 to 28 s.
+  Gemini spends thinking tokens (out about 1,000 per read; in 2,600 to 5,200, against OpenAI's 9,500 to 10,600).
+- Confidence works the same way: Gemini fields at 0.9 or more are 98.5 % correct (n = 791, scan), at 0.8 to 0.9
+  92.6 %.
+- The weakest fields are the same as OpenAI's: allowance sign and reason text, Rec 20 units (H87 against C62),
+  `sales_order_reference`, `payment.reference`.
+
 ## What is next
 
-1. Gemini on the same tuning groups once its spending cap allows (`scripts/llm_pilot.py --provider gemini`).
-2. The owner sets the acceptance target after that (decision recorded 2026-12-17).
-3. Held-back groups and the acceptance run on the owner's invoices only after that.
+1. The owner sets the acceptance target (decision recorded 2026-12-17: after Gemini and v2).
+2. Held-back groups and the acceptance run on the owner's invoices only after that.
