@@ -1414,49 +1414,47 @@ Extraction FromAnswerText(const std::string &text, ParseContext &ctx) {
 }
 
 //! A 0 % invoice (reverse charge, zero-rated supply) often prints a 0 % rate and no tax line; the model then gives
-//! no tax total. When the answer has no tax total, no other tax, at least one VAT rate and every rate is 0, and its
-//! totals without and with tax are equal, the tax total is 0: llm.derived, rated by the values it follows from.
+//! no tax total. When the answer has no tax total and no other tax, gives at least one VAT rate on a line or in the
+//! breakdown, every VAT rate it gives (lines, breakdown, allowances and charges; as returned, so a rejected rate
+//! counts) is 0, no category is S, every breakdown tax it gives is 0, and its totals without and with tax are equal
+//! in magnitude, the tax total is 0 (llm.derived). Rated by the two totals, whose equality is the arithmetic proof.
 void DeriveZeroTax(Extraction &x) {
 	auto &t = x.invoice.totals;
 	if (!t.tax.empty() || x.other_taxes) {
 		return;
 	}
-	std::vector<std::string> from;
 	auto zero = [](const std::string &v) {
 		Decimal d;
 		return Decimal::Parse(v, d) && d.IsZero();
 	};
-	for (size_t i = 0; i < x.invoice.lines.size(); i++) {
-		auto &rate = x.invoice.lines[i].vat.rate;
-		if (rate.empty()) {
-			continue;
-		}
-		if (!zero(rate)) {
+	auto field = [](const std::string &key) { // "lines[3].vat.rate" -> "lines[].vat.rate"
+		auto open = key.find('['), close = key.find(']');
+		return open == std::string::npos || close < open ? key : key.substr(0, open + 1) + key.substr(close);
+	};
+	bool any_rate = false;
+	for (auto &kv : x.raw) {
+		auto f = field(kv.first);
+		if (f == "lines[].vat.rate" || f == "vat_breakdown[].rate" || f == "allowances_charges[].vat_rate" ||
+		    f == "vat_breakdown[].tax") {
+			if (!zero(kv.second)) {
+				return;
+			}
+			any_rate = any_rate || f == "lines[].vat.rate" || f == "vat_breakdown[].rate";
+		} else if ((f == "lines[].vat.category" || f == "vat_breakdown[].category" ||
+		            f == "allowances_charges[].vat_category") &&
+		           kv.second == "S") {
 			return;
 		}
-		from.push_back("lines[" + std::to_string(i + 1) + "].vat.rate");
-	}
-	for (size_t i = 0; i < x.invoice.vat_breakdown.size(); i++) {
-		auto &rate = x.invoice.vat_breakdown[i].rate;
-		if (rate.empty()) {
-			continue;
-		}
-		if (!zero(rate)) {
-			return;
-		}
-		from.push_back("vat_breakdown[" + std::to_string(i + 1) + "].rate");
 	}
 	Decimal without, with;
-	if (from.empty() || !Decimal::Parse(t.tax_exclusive, without) || !Decimal::Parse(t.tax_inclusive, with) ||
-	    !(without == with)) {
+	if (!any_rate || !Decimal::Parse(t.tax_exclusive, without) || !Decimal::Parse(t.tax_inclusive, with) ||
+	    !(without.Abs() == with.Abs())) {
 		return;
 	}
-	from.push_back("totals.tax_exclusive");
-	from.push_back("totals.tax_inclusive");
 	t.tax = "0";
-	x.derived["totals.tax"] = std::move(from);
+	x.derived["totals.tax"] = {"totals.tax_exclusive", "totals.tax_inclusive"};
 	Diagnostic d;
-	d.kind = DiagKind::Mapping;
+	d.kind = DiagKind::Llm;
 	d.severity = Severity::Info;
 	d.rule = "llm.derived";
 	d.location = "totals.tax";

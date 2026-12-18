@@ -2,9 +2,10 @@
 
 Many suppliers still send a plain PDF, or a scan, instead of an e-invoice. `read_invoice` and `read_document` can
 send such a PDF to an LLM provider and read the answer into the same invoice columns as XML. Measured with
-`gemini-4-hydrogen` on text PDFs ([llm-pilot-v2.md](../dev/llm-pilot-v2.md)): on 24 real mailbox invoices 97 % of
-the booking values were right and 99 % of those rated 0.9 or higher, none invented; on 104 held-back sample invoices
-95 % of the values printed on the page were right. An `extracted` row is still a reading, not a document: look at the
+`gemini-4-hydrogen` on text PDFs ([llm-pilot-v2.md](../dev/llm-pilot-v2.md)): on 24 real mailbox invoices 96.4 % of
+the booking values were right (97.3 % after the 0 % tax rule, which three of these invoices prompted) and 99 % of
+those rated 0.9 or higher, none invented; on 104 held-back sample invoices 94.8 % of the values printed on the page
+were right. OpenAI and scanned PDFs were measured on the tuning invoices only (section 5). An `extracted` row is still a reading, not a document: look at the
 rows below the threshold (section 5), and verify payment details before paying.
 
 Nothing leaves your machine unless the query says `llm := 'fallback'` **and** a secret for a provider exists. A PDF
@@ -112,7 +113,8 @@ query is an error row with the same rule, "(not sent: an earlier file got …)",
 `extraction.confidence` is the lowest confidence of the booking fields: number, issue date, seller name, currency and
 amount due (each counts as 0 when the model returned none, with the info `llm.missing`), and the seller's VAT id and
 the tax total when present. A 0 % invoice (reverse charge, zero-rated supply) often prints no tax line: when every VAT
-rate in the answer is 0 and the totals without and with tax are equal, the tax total is set to 0 (`llm.derived`). A confidence is **consistency evidence, not a probability**: a value found in the PDF's
+rate in the answer is 0 and the totals without and with tax are equal, the tax total is set to 0 (`llm.derived`),
+rated by those two totals; it then counts in `extraction.confidence` like a tax total the model gave. A confidence is **consistency evidence, not a probability**: a value found in the PDF's
 text layer and in totals that add up is rated high; a value not on the page (`llm.not_on_page`), failing a check (IBAN,
 BIC, VAT id, code lists, issue date before due date, a minus on an allowance, charge or prepaid amount, which are
 read without their sign) or in totals that do not add up is rated lower. Units, the payment means code and the type
@@ -121,7 +123,8 @@ warn, and above it every line's unit warns. A scan has no text layer (`llm.no_te
 pilot ([llm-pilot-v2.md](../dev/llm-pilot-v2.md), tuning invoices) 2 to 3 % of values rated 0.9 or higher on text
 PDFs were still wrong (2.5 % with `gemini-4-hydrogen`, none on scans); on 104 held-back invoices the tuning never saw,
 3.1 % (`gemini-4-hydrogen`, text PDFs), and 94.8 % of the values printed on the page were read right; on 24 real
-mailbox invoices (booking fields only) 96.4 % were right and 0.8 % of those rated 0.9 or higher were wrong. About a quarter
+mailbox invoices (booking fields only) 96.4 % were right (97.3 % with the 0 % tax rule) and 0.8 % of those rated 0.9
+or higher were wrong. About a quarter
 of the values rated 0.8 to 0.9 were wrong: the wrong values left at 0.9 are
 mostly texts cut short or run on (an item name without its article number, a discount reason without its base),
 which no check can see. Allowance and charge amounts are not summed against a stated allowance or charge total. A low rating is a reason to look; a high one is not proof. Values a forger printed consistently pass every check: **verify

@@ -8,7 +8,8 @@ the version you have.
 
 - **A 0 % invoice without a tax line gets tax 0:** when the LLM answer gives no tax total, every VAT rate in it is 0
   and the totals without and with tax are equal (reverse charge, zero-rated supply), `totals.tax` is 0 with the info
-  `llm.derived` ([guide 03](docs/guides/03-errors.md)); it was NULL before, which counted against the row.
+  `llm.derived` ([guide 03](docs/guides/03-errors.md)), rated by those two totals; it was NULL before. The tax total
+  now takes part in `extraction.confidence` for these rows.
 - **LLM extraction measured on held-back invoices:** 104 invoices of 46 groups the tuning never saw, read with
   `gemini-4-hydrogen` from text PDFs: 94.8 % of the values printed on the page right, 96.9 % of those rated 0.9 or
   higher right, 0.5 % hallucinated ([guide 10](docs/guides/10-llm-extraction.md)); and on 24 of the owner's own
