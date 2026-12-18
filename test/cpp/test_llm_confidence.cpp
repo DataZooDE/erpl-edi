@@ -843,13 +843,12 @@ TEST_CASE("derived: every rate 0 and equal totals without and with tax make the 
 		                    "tax are equal, so the tax total is 0");
 		CHECK(Find(x.warnings, "map.totals", "totals") == nullptr);
 		CHECK(x.raw.count("totals.tax") == 0); // not the model's value
+		CHECK(d->kind == DiagKind::Llm);
+		CHECK(x.derived.at("totals.tax") == std::vector<std::string> {"totals.tax_exclusive", "totals.tax_inclusive"});
 		auto c = Assess(x, kZeroRatedPage);
-		double lowest = 1.0;
-		for (auto &key : x.derived.at("totals.tax")) {
-			lowest = std::min(lowest, c.fields.at(key));
-		}
-		CHECK(c.fields.at("totals.tax") == Approx(lowest));
-		CHECK(c.fields.at("totals.tax") > 0.0);
+		CHECK(c.fields.at("totals.tax") ==
+		      Approx(std::min(c.fields.at("totals.tax_exclusive"), c.fields.at("totals.tax_inclusive"))));
+		CHECK(c.fields.at("totals.tax") == Approx(1.0));
 	}
 }
 
@@ -886,5 +885,69 @@ TEST_CASE("derived: no tax total is made up without the evidence", "[llm][confid
 		auto x = Parse(With(kZeroRated, R"("payable": "20.00"})", R"("payable": "20.00"}, "other_taxes": "true")"));
 		CHECK(x.invoice.totals.tax.empty());
 		CHECK(Find(x.warnings, "llm.derived", "totals.tax") == nullptr);
+	}
+}
+
+TEST_CASE("derived: crew review of the 0 % tax rule", "[llm][confidence]") {
+	SECTION("a non-zero tax in the breakdown keeps the tax empty and the totals failure (F1)") {
+		auto json = With(kZeroRated, R"("totals":)",
+		                 R"("vat_breakdown": [{"category": "AE", "rate": "0", "taxable": "20.00", "tax": "3.80"}], "totals":)");
+		auto x = Parse(json);
+		CHECK(x.invoice.totals.tax.empty());
+		CHECK(Find(x.warnings, "llm.derived", "totals.tax") == nullptr);
+	}
+	SECTION("a breakdown tax of 0.00 still derives") {
+		auto json = With(kZeroRated, R"("totals":)",
+		                 R"("vat_breakdown": [{"category": "AE", "rate": "0", "taxable": "20.00", "tax": "0.00"}], "totals":)");
+		CHECK(Parse(json).invoice.totals.tax == "0");
+	}
+	SECTION("a rate the page does not print does not lower the derived tax or the document (F2)") {
+		std::vector<std::string> page = {"Invoice INV-0019 Date of issue January 15, 2026 Example Software Inc. "
+		                                 "Pro plan 1 $20.00 Subtotal $20.00 Total $20.00 Amount due $20.00 USD"};
+		auto x = Parse(kZeroRated);
+		auto c = Assess(x, page);
+		CHECK(c.fields.at("lines[1].vat.rate") < 0.8);
+		CHECK(c.fields.at("totals.tax") == Approx(1.0));
+		CHECK(c.document == Approx(1.0));
+	}
+	SECTION("a rate the reader rejects vetoes the rule (F4)") {
+		auto x = Parse(With(kZeroRated, R"("rate": "0")", R"("rate": "19 %")"));
+		CHECK(x.invoice.totals.tax.empty());
+		CHECK(Find(x.warnings, "llm.derived", "totals.tax") == nullptr);
+	}
+	SECTION("a non-zero allowance or charge rate vetoes the rule (F4)") {
+		auto x = Parse(With(kZeroRated, R"("totals":)",
+		                    R"("allowances_charges": [{"is_charge": "true", "amount": "0.00", "vat_rate": "19"}], "totals":)"));
+		CHECK(x.invoice.totals.tax.empty());
+	}
+	SECTION("a credit note in either sign form derives (F5)") {
+		for (auto *with : {R"("tax_exclusive": "-20.00", "tax_inclusive": "-20.00")",
+		                   R"("tax_exclusive": "-20.00", "tax_inclusive": "20.00")"}) {
+			INFO(with);
+			auto x = Parse(With(kZeroRated, R"("tax_exclusive": "20.00", "tax_inclusive": "20.00")", with));
+			CHECK(x.invoice.totals.tax == "0");
+		}
+	}
+	SECTION("a standard-rated category with rate 0 vetoes the rule (F7)") {
+		auto x = Parse(With(kZeroRated, R"("category": "AE", "rate": "0")", R"("category": "S", "rate": "0")"));
+		CHECK(x.invoice.totals.tax.empty());
+	}
+	SECTION("one 0 % line next to lines without a rate derives") {
+		auto two = With(kZeroRated, R"("vat": {"category": "AE", "rate": "0"}}])",
+		                R"("vat": {"category": "AE", "rate": "0"}}, {"item": {"name": "Seat"}, "quantity": "1",
+		                "net_amount": "0.00"}])");
+		CHECK(Parse(two).invoice.totals.tax == "0");
+	}
+	SECTION("a low derived tax names the values it follows from (F10)") {
+		auto x = Parse(kZeroRated);
+		std::vector<std::string> page = {"nothing printed"};
+		auto c = Assess(x, page);
+		bool named = false;
+		for (auto &w : c.warnings) {
+			if (w.rule == "llm.low_confidence" && w.location == "totals.tax") {
+				named = w.message.find("derived from totals.tax_exclusive, totals.tax_inclusive") != std::string::npos;
+			}
+		}
+		CHECK(named);
 	}
 }
