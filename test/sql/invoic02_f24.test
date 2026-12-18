@@ -1,0 +1,286 @@
+# name: test/sql/invoic02_f24.test
+# description: ADR 0011 decision 11 and Tests 5 (crew finding F24): a rejected field names its record.
+#   - invoice_to_invoic02_fields(..., structure := ...) gains segnum, psgnum and severity from one segment-instance
+#     plan; without a structure they are NULL. For every encoded field the segnum equals the SEGNUM of the record
+#     the frozen forward wrote (test/data/golden/invoic02_records, written by sap_idoc_number before the refactor).
+#   - A 40-character NAME1 is rejected with segnum, segment, qualifier and field: "segnum 3 E1EDKA1+RS NAME1" (the
+#     RS of KoSIT 01.01a is record 3 of its frozen records).
+#   - invoic02_fields_to_records(fields, dict, structure, control := NULL) writes a fields relation back as records:
+#     the forward's fields of every frozen sample give the frozen records byte for byte, numbered by segnum or by
+#     the plan; the reverse's fields of the synthetic SD sample and of blueseer (with its Z segments) give the
+#     original records' numbers and SDATA.
+#   Needs an erpl_idoc with R1/R2 (ERPL_EDI_IDOC_R1_EXT_DIR, make/edi.mk).
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+require-env ERPL_EDI_IDOC_R1_EXT_DIR
+
+statement ok
+SET extension_directory = '{ERPL_EDI_IDOC_R1_EXT_DIR}';
+
+statement ok
+LOAD erpl_idoc;
+
+statement ok
+SET VARIABLE dict = 'test/data/committed/idoc/invoic02.dict.csv';
+
+statement ok
+SET VARIABLE struct = 'test/data/committed/idoc/invoic02.structure.csv';
+
+# the freeze mapping and control record of scripts/freeze_invoic02_golden.sh
+statement ok
+CREATE TABLE overlay AS FROM read_csv('test/data/golden/invoic02_records/mapping.csv', all_varchar := true, header := true);
+
+statement ok
+CREATE TABLE freeze_map AS
+SELECT d.kind, d.source, d.target, d.note FROM invoic02_default_mapping() d WHERE NOT EXISTS (SELECT 1 FROM overlay o WHERE o.kind = d.kind AND o.source = d.source)
+UNION ALL SELECT kind, source, coalesce(target, ''), note FROM overlay;
+
+statement ok
+SET VARIABLE ctl = {mandt: '001', sndpor: 'SAPEDI', sndprt: 'LS', sndprn: 'EINVOICE', rcvpor: 'SAPA4H', rcvprt: 'LS',
+                    rcvprn: 'A4HCLNT001', credat: DATE '2026-12-11', cretim: '093005'};
+
+statement ok
+CREATE TABLE idx AS FROM read_csv('test/data/golden/invoic02_records/INDEX.csv', all_varchar := true, header := true);
+
+statement ok
+SET VARIABLE frozen = (SELECT list(file ORDER BY file) FROM idx WHERE result = 'frozen');
+
+statement ok
+CREATE TABLE inv AS FROM read_invoice(getvariable('frozen'));
+
+# the frozen records (1375, counted from the CSV files), and their data records decoded: the oracle for segnum and
+# psgnum
+statement ok
+CREATE TABLE golden AS
+SELECT CAST(document_key AS BIGINT) AS document_key, filename, CAST(document_index AS BIGINT) AS document_index, number,
+       CAST(record_index AS BIGINT) AS record_index, record_type, raw_record
+FROM read_csv('test/data/golden/invoic02_records/*.records.csv', all_varchar := true, header := true);
+
+statement ok
+CREATE TABLE gfields AS
+SELECT filename, segnum, psgnum, segnam, field_name, value
+FROM sap_idoc_decode_fields('(SELECT document_key, filename, record_index, record_type, CAST(raw_record AS BLOB) AS raw_record FROM golden)',
+                            'test/data/committed/idoc/invoic02.dict.csv')
+WHERE field_name IS NOT NULL AND trim(value) <> '';
+
+# ---- segnum, psgnum and severity on the forward ------------------------------------------------------------------------
+query TTT
+SELECT column_name, column_type, (SELECT count(*) FROM invoice_to_invoic02_fields('inv', mapping := 'freeze_map') WHERE segnum IS NOT NULL OR psgnum IS NOT NULL)
+FROM (DESCRIBE SELECT * FROM invoice_to_invoic02_fields('inv', mapping := 'freeze_map'))
+WHERE column_name IN ('segnum', 'psgnum', 'severity') ORDER BY column_name;
+----
+psgnum	INTEGER	0
+segnum	INTEGER	0
+severity	VARCHAR	0
+
+statement ok
+CREATE TABLE f AS FROM invoice_to_invoic02_fields('inv', mapping := 'freeze_map', structure := getvariable('struct'));
+
+# every field with a value is in the frozen records under the same segnum and psgnum (dates as the record holds
+# them, YYYYMMDD); and each frozen field is one of them
+query III
+SELECT count(*) = (SELECT count(*) FROM gfields), count(g.segnum) = count(*), count(*) FILTER (WHERE g.psgnum = f.psgnum) = count(*)
+FROM f LEFT JOIN gfields g ON g.filename = f.filename AND g.segnum = f.segnum AND g.segnam = f.segnam AND g.field_name = f.field_name
+  AND rtrim(g.value) = CASE WHEN regexp_full_match(f.value, '[0-9]{4}-[0-9]{2}-[0-9]{2}') THEN replace(f.value, '-', '') ELSE f.value END
+WHERE f.value IS NOT NULL AND f.value <> '';
+----
+true	true	true
+
+query I
+SELECT count(*) FROM gfields g
+WHERE NOT EXISTS (SELECT 1 FROM f WHERE f.filename = g.filename AND f.segnum = g.segnum AND f.segnam = g.segnam AND f.field_name = g.field_name);
+----
+0
+
+# no rejections, so no severity
+query I
+SELECT count(*) FROM f WHERE severity IS NOT NULL OR rejection IS NOT NULL;
+----
+0
+
+# ---- a rejected field names its record ------------------------------------------------------------------------------
+# KoSIT 01.01a with a seller name of 40 characters (E1EDKA1-NAME1 holds 35). Its frozen records: 1 E1EDK01, 2 the RE,
+# 3 the RS
+query TT
+SELECT record_index, rtrim(left(raw_record, 7) || ' ' || substr(raw_record, 64, 3)) FROM golden
+WHERE filename = 'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml' AND record_index BETWEEN 1 AND 3 ORDER BY ALL;
+----
+1	E1EDK01
+2	E1EDKA1 RE
+3	E1EDKA1 RS
+
+statement ok
+CREATE TABLE long AS
+SELECT * REPLACE (struct_update(seller, name := repeat('X', 40)) AS seller)
+FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
+
+query ITTTT
+SELECT segnum, psgnum, segnam, qualifier, field_name FROM invoice_to_invoic02_fields('long', mapping := 'freeze_map', structure := getvariable('struct'))
+WHERE field_name = 'NAME1' ORDER BY segnum;
+----
+2	0	E1EDKA1	RE	NAME1
+3	0	E1EDKA1	RS	NAME1
+
+query TIITTT
+SELECT code, segnum, psgnum, location, field_name, rejection FROM invoice_to_invoic02_rejections('long', getvariable('dict'), mapping := 'freeze_map', structure := getvariable('struct'));
+----
+encode.value	3	0	segnum 3 E1EDKA1+RS NAME1	NAME1	sap_idoc_encode_segment: E1EDKA1-NAME1: 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX' is 40 characters, the field holds 35
+
+# without a structure there is no segnum; the location still names the segment, qualifier and field
+query TIT
+SELECT code, segnum, location FROM invoice_to_invoic02_rejections('long', getvariable('dict'), mapping := 'freeze_map');
+----
+encode.value	NULL	E1EDKA1+RS NAME1
+
+statement error
+SELECT * FROM invoice_to_invoic02('long', getvariable('dict'), getvariable('struct'), mapping := 'freeze_map');
+----
+<REGEX>:.*invoice_to_invoic02: 1 invoice\(s\) rejected, e\.g\. 123456XX at segnum 3 E1EDKA1\+RS NAME1: sap_idoc_encode_segment: E1EDKA1-NAME1: .*is 40 characters, the field holds 35.*
+
+# a mapping rejection of a field names its record too: a unit without a row, on the E1EDP01 of KoSIT 01.01a's two
+# lines (records 7 and 12 of its frozen records)
+query TT
+SELECT record_index, left(raw_record, 7) FROM golden
+WHERE filename = 'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml' AND left(raw_record, 7) = 'E1EDP01';
+----
+7	E1EDP01
+12	E1EDP01
+
+statement ok
+CREATE TABLE zzz AS SELECT * REPLACE (list_transform(lines, lambda l: struct_update(l, unit := 'ZZZ')) AS lines)
+FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
+
+query TIT
+SELECT code, segnum, severity FROM invoice_to_invoic02_fields('zzz', mapping := '(FROM freeze_map WHERE NOT (kind = ''unit'' AND source = ''*''))',
+                                                              structure := getvariable('struct'))
+WHERE rejection IS NOT NULL ORDER BY segnum;
+----
+mapping.missing	7	error
+mapping.missing	12	error
+
+query TIT
+SELECT code, segnum, location FROM invoice_to_invoic02_rejections('zzz', getvariable('dict'),
+    mapping := '(FROM freeze_map WHERE NOT (kind = ''unit'' AND source = ''*''))', structure := getvariable('struct'))
+ORDER BY segnum;
+----
+mapping.missing	7	segnum 7 E1EDP01 MENEE
+mapping.missing	12	segnum 12 E1EDP01 MENEE
+
+# ---- invoic02_fields_to_records ---------------------------------------------------------------------------------
+# the forward's fields of every frozen sample, numbered by their segnum, give the frozen records byte for byte
+# (the frozen ones were encoded one file at a time, so document_key is 1 there)
+statement ok
+CREATE TABLE r1 AS FROM invoic02_fields_to_records('f', getvariable('dict'), getvariable('struct'), control := getvariable('ctl'));
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE FROM r1);
+----
+document_key	BIGINT
+filename	VARCHAR
+document_index	BIGINT
+number	VARCHAR
+record_index	BIGINT
+record_type	VARCHAR
+raw_record	BLOB
+
+query III
+SELECT (SELECT count(*) FROM golden), (SELECT count(*) FROM r1),
+       (SELECT count(*) FROM golden g JOIN (SELECT * REPLACE (CAST(raw_record AS VARCHAR) AS raw_record) FROM r1) r
+          USING (filename, document_index, number, record_index, record_type, raw_record));
+----
+1375	1375	1375
+
+# the same fields without a segnum (structure := NULL): numbered through the plan from seg_index and parent_index
+statement ok
+CREATE TABLE r2 AS FROM invoic02_fields_to_records(
+    '(SELECT * EXCLUDE (segnum, psgnum) FROM invoice_to_invoic02_fields(''inv'', mapping := ''freeze_map''))',
+    getvariable('dict'), getvariable('struct'), control := getvariable('ctl'));
+
+query I
+SELECT count(*) FROM (SELECT filename, record_index, CAST(raw_record AS VARCHAR) FROM r2 EXCEPT ALL SELECT filename, record_index, raw_record FROM golden);
+----
+0
+
+query I
+SELECT count(*) FROM r2;
+----
+1375
+
+# the reverse's fields of the synthetic SD sample: every data record of the original (37 lines after the control
+# record) comes back with its SEGNUM,
+# PSGNUM, HLEVEL and SDATA (the original names the segment definitions, E2EDK01005; the records name the types)
+statement ok
+CREATE TABLE srec AS FROM sap_idoc_read_raw('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc', filename := true);
+
+statement ok
+CREATE TABLE sfields AS FROM invoic02_to_invoice_fields('srec', getvariable('dict'));
+
+statement ok
+CREATE TABLE sback AS FROM invoic02_fields_to_records('sfields', getvariable('dict'), getvariable('struct'));
+
+query III
+SELECT (SELECT count(*) FROM srec WHERE record_type = 'D'), (SELECT count(*) FROM sback WHERE record_type = 'D'),
+       (SELECT count(*) FROM srec o JOIN sback b ON b.record_type = 'D' AND o.record_type = 'D'
+          AND substr(CAST(o.raw_record AS VARCHAR), 50, 14) = substr(CAST(b.raw_record AS VARCHAR), 50, 14)
+          AND rtrim(substr(CAST(o.raw_record AS VARCHAR), 64)) = rtrim(substr(CAST(b.raw_record AS VARCHAR), 64)));
+----
+37	37	37
+
+# and it reads back as the same invoice. The control record is the default one (control := NULL): the envelope and
+# the release (DOCREL 750, version) are not the original's
+query II
+SELECT (SELECT count(*) FROM (SELECT * EXCLUDE (filename, envelope, version) FROM invoic02_to_invoice('srec', getvariable('dict'))
+                              EXCEPT ALL SELECT * EXCLUDE (filename, envelope, version) FROM invoic02_to_invoice('sback', getvariable('dict')))),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (filename, envelope, version) FROM invoic02_to_invoice('sback', getvariable('dict'))
+                              EXCEPT ALL SELECT * EXCLUDE (filename, envelope, version) FROM invoic02_to_invoice('srec', getvariable('dict'))));
+----
+0	0
+
+# blueseer: 111 data records whose SEGNUMs have gaps (they run to 379), three of them extension segments
+# (ZE1EDK81/ZE1EDP81, lines starting ZE) the dictionary does not have: the reverse keeps each as one row with the
+# SDATA, which is written back as it was
+statement ok
+CREATE TABLE brec AS FROM sap_idoc_read_raw('test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt', filename := true);
+
+statement ok
+CREATE TABLE bback AS FROM invoic02_fields_to_records(
+    '(FROM invoic02_to_invoice_fields(''brec'', ''test/data/committed/idoc/invoic02.dict.csv''))', getvariable('dict'), getvariable('struct'));
+
+query IIII
+SELECT (SELECT count(*) FROM brec WHERE record_type = 'D'), (SELECT count(*) FROM bback WHERE record_type = 'D'),
+       (SELECT count(*) FROM brec o JOIN bback b ON b.record_type = 'D' AND o.record_type = 'D'
+          AND substr(CAST(o.raw_record AS VARCHAR), 50, 12) = substr(CAST(b.raw_record AS VARCHAR), 50, 12)
+          AND rtrim(substr(CAST(o.raw_record AS VARCHAR), 64)) = rtrim(substr(CAST(b.raw_record AS VARCHAR), 64))),
+       (SELECT count(*) FROM bback WHERE left(CAST(raw_record AS VARCHAR), 2) = 'ZE');
+----
+111	111	111	3
+
+# ---- what it refuses, with the record ------------------------------------------------------------------------------
+# a field the segment cannot hold
+statement error
+FROM invoic02_fields_to_records('(SELECT * REPLACE (CASE WHEN field_name = ''NAME1'' AND qualifier = ''RS'' THEN repeat(''X'', 40) ELSE value END AS value) FROM f WHERE filename LIKE ''%01.01a-INVOICE_ubl.xml'')',
+                                getvariable('dict'), getvariable('struct'));
+----
+<REGEX>:.*invoic02_fields_to_records: 1 problem\(s\), e\.g\. test/data/committed/kosit/standard/01\.01a-INVOICE_ubl\.xml IDoc [0-9]+ segnum 3 E1EDKA1\+RS NAME1: .*is 40 characters, the field holds 35.*
+
+# a field the forward rejected (its value is NULL): not written as a blank
+statement error
+FROM invoic02_fields_to_records('(SELECT * FROM invoice_to_invoic02_fields(''long'', mapping := ''(FROM freeze_map WHERE kind <> ''''vendor'''')'', structure := ''test/data/committed/idoc/invoic02.structure.csv''))',
+                                getvariable('dict'), getvariable('struct'));
+----
+<REGEX>:.*invoic02_fields_to_records: .*IDoc 1 segnum 3 E1EDKA1\+RS PARTN: mapping .* has no vendor for the seller.*
+
+# the input contract: document_key, segnam, field_name and value; segnum or seg_index
+statement error
+FROM invoic02_fields_to_records('(SELECT segnam, field_name, value FROM f)', getvariable('dict'), getvariable('struct'));
+----
+<REGEX>:.*invoic02_fields_to_records: the fields need the columns document_key, segnam, field_name and value.*
+
+statement error
+FROM invoic02_fields_to_records('(SELECT document_key, segnam, field_name, value FROM f)', getvariable('dict'), getvariable('struct'));
+----
+<REGEX>:.*invoic02_fields_to_records: .*neither segnum nor seg_index.*

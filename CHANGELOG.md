@@ -12,7 +12,7 @@ the version you have.
   confidence per value and per document, and the same value and totals checks as XML. Nothing is sent without both;
   a PDF is only sent after the helper process has inspected it (`llm.inspect` otherwise). Every call is billed by the
   provider and there is no cache: read with `ignore_errors := true` and store the results
-  ([guide 10](docs/guides/10-llm-extraction.md), [example 14](examples/14_llm_fallback.sql)). The accuracy is being
+  ([guide 10](docs/guides/10-llm-extraction.md), [example 15](examples/15_llm_fallback.sql)). The accuracy is being
   measured; check every extracted row before booking it.
 - **New column `extraction`** (STRUCT(method, provider, model, prompt_version, confidence, field_confidence)), only
   in a query with `llm := 'fallback'`. A table stored with `CREATE TABLE … AS SELECT * FROM read_invoice(…)` without
@@ -20,6 +20,84 @@ the version you have.
   columns or use `INSERT INTO … BY NAME`. A job that filters `status = 'ok'` never sees an extracted row.
 - **New error kind `llm`** with the rules in [guide 03](docs/guides/03-errors.md#llm-extraction); an `llm_*` argument
   without `llm := 'fallback'` is the bind error `llm.config`.
+
+- **Fix, INVOIC02 macros:** a table or view passed by name (or read by a query in parentheses) whose name was also
+  the name of a step inside the macros (`big`, `d`, `f`, `inv`, `c`, `st`, `rm`, ...) was silently read as that step
+  instead: `invoice_to_invoic02_rejections('big', ...)` rejected invoices that do not exist, and every macro that reads
+  a relation (`invoice_to_invoic02`, `_fields`, `_rejections`, `_omitted`, `invoic02_fields_to_records`,
+  `invoic02_to_invoice`, `_fields`) was exposed. The steps are now named `__erpl_edi_*`, a prefix your names must not
+  start with; `make check_docs` fails on a macro step without it.
+- **Fix, UBL writer:** a line's order number without its order line (BT-132) wrote a `cac:OrderLineReference`
+  without `cbc:LineID`, which the UBL schema rejects (`write.schema`). It is now reported as `write.not_carried`
+  (`lines[n].purchase_order_reference`) like other values UBL cannot hold.
+- **INVOIC02 fields back into records:** `invoic02_fields_to_records(fields, dict, structure)` writes a fields
+  relation (the rows of `invoice_to_invoic02_fields` or `invoic02_to_invoice_fields`, reviewed or edited) as IDoc
+  records; `invoice_to_invoic02` is now that macro over the fields of the invoices without a rejection, and its records
+  are byte-identical to before ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#reviewed-or-edited-fields-back-into-records)).
+  An IDoc read and written this way keeps every record, Z segments included.
+- **Rejections name their record:** `invoice_to_invoic02_fields(..., structure := ...)` gives each field its `segnum`
+  and `psgnum` (new columns `segnum`, `psgnum`, `severity`, at the end), `invoice_to_invoic02_rejections` gains
+  `structure`, `segnum`, `psgnum` and `location` (`segnum 3 E1EDKA1+RS NAME1`), and the error of `invoice_to_invoic02`
+  quotes the location ([guide 03](docs/guides/03-errors.md#rejections-an-invoice-that-cannot-become-an-idoc)). **A
+  query that selects `*` from `invoice_to_invoic02_fields` or `_rejections` into a stored table** gets the new
+  columns: list the columns, or use `INSERT … BY NAME`.
+- **`invoice_to_invoic02` and `invoice_to_invoic02_rejections` need erpl_idoc v2026.12.18 or later** (they encode
+  with its segment name from a column); an older one stops the query and says so (`FORCE INSTALL erpl_idoc FROM
+  'https://get.erpl.io'`, which has each release before DuckDB's community repository). `invoice_to_invoic02_fields`
+  still needs no erpl_idoc.
+- **`make oracle` checks IDocs derived from XRechnung:** every committed XRechnung sample that encodes is written as
+  INVOIC02, read back, completed from the original, written as XRechnung and validated by KoSIT; its EN 16931 terms
+  are compared with the original's.
+
+- **The INVOIC02 mapping has a `direction` column** (`both`, `out`, `in`), so one table can also serve reading SAP's
+  IDocs back into invoices ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#writing-and-reading-back-the-direction-column)).
+  A row without one keeps its meaning (written only, or the shipped row's direction). `invoic02_default_mapping()`
+  gains the column as its last, after `note`, and ten read-only (`in`) rows: the dates 026/028/001, the references
+  002/012, the partners LF/AG/WE, E1EDP02 012 and E1EDP26 005. **A full copy of it** (`CREATE TABLE m AS FROM
+  invoic02_default_mapping()`) that gets rows with four positional values (`INSERT INTO m VALUES ('unit', 'XPP', 'PCE',
+  '…')`) now fails, because DuckDB needs a value for every column: name the columns (`INSERT INTO m (kind, source,
+  target, note) VALUES …`) or add the direction as a fifth value. A copy unioned by position with a four-column table
+  needs `UNION ALL BY NAME`.
+- **The writers ignore an invoice's `envelope`, as they ignore `profile`:** `check_invoice` and `COPY … (FORMAT
+  xrechnung | peppol | ubl | cii | zugferd | ksef | edifact | x12)` no longer report it as `write.not_carried` (or, for
+  EDIFACT, X12 and KSeF, as a note). An invoice read from an IDoc or an interchange therefore needs no
+  `NULL AS envelope` before it is written. The interchange `COPY … (FORMAT edifact | x12)` writes is still addressed
+  by the COPY's options only.
+- **INVOIC02 reading, fixes from the review:** an IDoc whose item texts sit at SEGNUM 2148 or later no longer stops the
+  query with an INTEGER overflow; a VAT rate that only a document charge has gets its taxable amount (it was NULL); a
+  number that parses but does not fit its column (a quantity of 10^13) is NULL plus `map.value` instead of stopping
+  the batch; a record whose every field is blank is kept in `invoic02_to_invoice_fields` and written back by
+  `invoic02_fields_to_records`. `invoic02_to_invoice_fields` gains `document_index` (after `document_key`), to join
+  with `invoic02_to_invoice`. The fix-it of a `mapping.missing` or condition message is an `INSERT INTO <mapping>
+  (kind, source, target, direction) VALUES (…)` ready to paste. The `idocs` argument takes a schema-qualified table
+  (`staging.recs`), and with `allow_empty := true` a list in which only some patterns match nothing.
+- **INVOIC02 writing, fixes from the review:** `invoice_to_invoic02` builds the fields once instead of three times;
+  `invoic02_fields_to_records` rejects a `seg_index` or `parent_index` outside 1 to 999999, naming the record.
+- **Two concepts with one item reference or line amount qualifier** (E1EDP02, E1EDP26) now stop the query, as the other
+  qualifier kinds always did. New mapping kinds `condition`, `text_id`, `payment_means` (read only), and the message
+  codes `[mapping.invalid]` and `[mapping.ambiguous]` ([guide 03](docs/guides/03-errors.md#rejections-an-invoice-that-cannot-become-an-idoc)).
+
+- **SAP's INVOIC02 IDocs are read back into invoices:** `invoic02_to_invoice(idocs, dict)` gives `read_invoice`'s
+  columns for SD billing output, so `check_invoice` and the writers work on it (SAP billing to XRechnung);
+  `invoic02_to_invoice_fields` shows every field with the column it fills or why it does not, and
+  `invoic02_field_contract()` the fields both directions know
+  ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#6-from-sap-invoic02-idocs-back-into-invoices)). Warnings name
+  the IDoc record (`segnum 83 E1EDP26+003 BETRG`). Needs erpl_idoc v2026.12.18 or later (an older one stops the query
+  and says so).
+- **SAP billing to XRechnung, end to end:** guide 04 shows an SD billing IDoc read, completed from master data in SQL
+  (Leitweg-ID, electronic addresses, seller contact, payment means), checked and written as XRechnung
+  ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#sap-billing-to-xrechnung)); `make oracle` has the KoSIT validator
+  check the file. What an IDoc → invoice → IDoc round trip keeps, and the six things it does not, are listed
+  ([guide 04](docs/guides/04-invoices-to-sap-idocs.md#what-a-round-trip-keeps)).
+- **Example 14** ([examples/14_sap_billing_to_xrechnung.sql](examples/14_sap_billing_to_xrechnung.sql)): a file port's
+  billing IDocs into XRechnung files, with master data, `check_invoice`, and only complete invoices written; the US
+  excerpt next to the German invoice is held back. `make examples` runs it against an erpl_idoc with R1/R2 and reports
+  `SKIP-IDOC-R1` without one, as `make check_docs` does for the guides.
+- **Not supported: ORDERS05, ORDRSP and DESADV IDocs.** They wait for a committed definition and a sample SAP produced
+  ([ADR 0011](docs/adr/0011-idoc-to-classes.md), decision 12); the README says so.
+- **`make check_docs` compares ADR 0011's INVOIC02 mapping tables with `invoic02_field_contract()`**
+  (`scripts/check_invoic02_contract.py`): target, BT and direction of every field, and every contract row named by
+  the tables, so the decision record and the code cannot drift apart.
 
 ## v2026.12.17
 

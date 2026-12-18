@@ -1,0 +1,385 @@
+# name: test/sql/invoic02_read.test
+# description: ADR 0011 decisions 5-10, Tests 1: INVOIC02 IDocs into the invoice class with invoic02_to_invoice.
+#   - The main story: a real SAP SD billing IDoc (blueseer, an excerpt), every expected value from the ADR's
+#     hand-read table (Tests 1) and samples/blueseer/HAND-READ.md, which were read from the raw bytes.
+#   - The synthetic German SD billing sample (decision 14), every value from samples/synthetic/HAND-READ.md and the
+#     arithmetic of samples/synthetic/README.md.
+#   - The derived samples: the frozen INVOIC02 records of every committed e-invoice that encodes
+#     (test/data/golden/invoic02_records), read back and compared with codegen/golden_xpath.py --detail over the
+#     original e-invoice (test/data/golden/invoic02_derived_detail.csv) on what INVOIC02 carries.
+#   Never values from erpl_edi's own output. Needs an erpl_idoc with R1/R2 (ERPL_EDI_IDOC_R1_EXT_DIR, make/edi.mk).
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+require-env ERPL_EDI_IDOC_R1_EXT_DIR
+
+statement ok
+SET extension_directory = '{ERPL_EDI_IDOC_R1_EXT_DIR}';
+
+statement ok
+LOAD erpl_idoc;
+
+# ================================================================================================================
+# 1. blueseer: a real SD billing INVOIC02 (direction 1, DOCREL 750, CIMTYP ZINVOIC02_EXT), an excerpt
+# ================================================================================================================
+statement ok
+CREATE TABLE bs AS FROM invoic02_to_invoice('test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt',
+                                            'test/data/committed/idoc/invoic02.dict.csv');
+
+# the shape is read_invoice's, in its order, with its types (decision 1, 9)
+query I
+SELECT (SELECT list(column_name || ' ' || column_type) FROM (DESCRIBE bs)) =
+       (SELECT list(column_name || ' ' || column_type) FROM (DESCRIBE SELECT * FROM read_invoice([]::VARCHAR[], allow_empty := true)));
+----
+true
+
+query IT
+SELECT count(*), any_value(filename) FROM bs;
+----
+1	test/data/committed/idoc/samples/blueseer/ACME_IDOC_INVOIC02out.txt
+
+# number, issue date, type: E1EDK02 009 (= E1EDK01 BELNR), E1EDK03 012, BSART INVO
+query TTT
+SELECT number, issue_date, type_code FROM bs;
+----
+0012345678	2022-10-28	380
+
+# currency, PO, sales order: CURCY; E1EDK02 001, 002. The delivery note E1EDK02 012 and the delivery date E1EDK03 001
+query TTTTT
+SELECT currency, purchase_order_reference, sales_order_reference, despatch_advice_reference, delivery.date FROM bs;
+----
+USD	XXXXTESTPO	0001130235	0091210686	2022-10-31
+
+# format, syntax, version, profile: 'idoc', IDOCTYP, DOCREL, CIMTYP; document_index from 0
+query TTTTI
+SELECT format, syntax, version, profile, document_index FROM bs;
+----
+idoc	INVOIC02	750	ZINVOIC02_EXT	0
+
+# the envelope: LS/PENCLNT110 -> KU/0009999999, DOCNUM 0000000010276229, CREDAT + CRETIM 20221028 220249, TEST blank
+query TTTTTTT
+SELECT envelope.sender.scheme, envelope.sender.id, envelope.receiver.scheme, envelope.receiver.id,
+       envelope.control_reference, envelope.prepared_at, envelope.test FROM bs;
+----
+LS	PENCLNT110	KU	0009999999	0000000010276229	2022-10-28 22:02:49	false
+
+# seller: E1EDKA1 RS, with LIFNR (our number at the customer) and no PARTN
+query TTTTTTTT
+SELECT seller.name, seller.address.lines, seller.address.city, seller.address.postcode, seller.address.country,
+       seller.address.subdivision, seller.contact.phone, seller.ids FROM bs;
+----
+BLUESEER	[9999 MAINHWY RD]	DILLON	292536	US	SC	704-365-7300	[{'scheme': NULL, 'id': 0001234567}]
+
+# buyer: RE (bill-to); the PARTN without a buyer_partner row goes to ids with scheme NULL
+query TTTTTTTT
+SELECT buyer.name, buyer.address.lines, buyer.address.city, buyer.address.postcode, buyer.address.country,
+       buyer.address.subdivision, buyer.contact.phone, buyer.ids FROM bs;
+----
+ACME    #3205	[2001 CANDID ST]	DILLON	999992781	US	SC	999-999-9999	[{'scheme': NULL, 'id': 0001234567}]
+
+# deliver-to: WE
+query TTTTTT
+SELECT delivery.party.name, delivery.party.address.lines, delivery.party.address.city, delivery.party.address.postcode,
+       delivery.party.address.country, delivery.party.ids FROM bs;
+----
+ACME    #3205	[2001 CANDID ST]	DILLON	999992781	US	[{'scheme': NULL, 'id': 0001234567}]
+
+# RG (payer) and the AG next to RE are not parties of the invoice (decision 5)
+query I
+SELECT coalesce(len(other_parties), 0) FROM bs;
+----
+0
+
+# due date and terms: 028 2022-12-31; 024 2022-10-28 + 64 days (E1EDK18 002, PRZNT 0) = 028; E1EDK18 001 48 days 5 %
+query TT
+SELECT due_date, payment.terms FROM bs;
+----
+2022-12-31	#SKONTO#TAGE=48#PROZENT=5.00#
+
+# line 1: E1EDP01 segnum 67 and its children (P26 003 segnum 83, P19 002/001/003, P02 001/016)
+query TTTTTTT
+SELECT l.id, l.quantity, l.unit, l.net_amount, l.price.net, l.price.base_quantity, l.price.base_unit
+FROM (SELECT unnest(lines) AS l FROM bs) ORDER BY l.id;
+----
+000010	68.000000	EA	474.3700	474.3700000000	68.000000	EA
+000020	44.000000	EA	306.9400	306.9400000000	44.000000	EA
+
+query TTTTT
+SELECT l.id, l.item.name, l.item.seller_item_id, l.item.buyer_item_id, l.item.standard_id
+FROM (SELECT unnest(lines) AS l FROM bs) ORDER BY l.id;
+----
+000010	TRICYCLE	000000000099999991	1311196	{'scheme': 0160, 'id': 00099999999999}
+000020	BICYCLE	000000000099999992	1311206	{'scheme': 0160, 'id': 00088888888888}
+
+query TTTT
+SELECT l.id, l.purchase_order_reference, l.purchase_order_line_reference, l.despatch_advice_reference
+FROM (SELECT unnest(lines) AS l FROM bs) WHERE l.id = '000010';
+----
+000010	XXXX68505946	000001	0081210686
+
+# no line is a sub-line; the jurisdiction tax is no VAT, so no line has a VAT category or rate
+query II
+SELECT count(*) FILTER (l.parent_line_id IS NOT NULL), count(*) FILTER (l.vat.category IS NOT NULL OR l.vat.rate IS NOT NULL)
+FROM (SELECT unnest(lines) AS l FROM bs);
+----
+0	0
+
+# totals: E1EDS01 010, 005, 011; payable is 011; the line total is the sum of the two lines of the excerpt
+query TTTTT
+SELECT totals.tax_exclusive, totals.tax, totals.tax_inclusive, totals.payable, totals.line_net FROM bs;
+----
+7349.6800	0.0000	7349.6800	7349.6800	781.3100
+
+# no E1EDK04 (the tax is US jurisdiction tax), no condition row for ZFHF: neither VAT nor allowances or charges
+query II
+SELECT coalesce(len(vat_breakdown), 0), coalesce(len(allowances_charges), 0) FROM bs;
+----
+0	0
+
+query T
+SELECT status FROM bs;
+----
+warning
+
+# the warnings (ADR Tests 1): map.totals (781.31 is not 7349.68: the excerpt); map.other_tax (O1 with TXJCD);
+# map.not_carried warnings for the extension segments (unknown to the dictionary) and E1EDK05 (ZFHF 1281.11 and the
+# subtotal without KSCHL), which change the totals
+query TTT
+SELECT w.severity, w.rule, w.location FROM bs, unnest(warnings) AS t(w) WHERE w.severity <> 'info' ORDER BY ALL;
+----
+warning	map.not_carried	segnum 11 ZE1EDK810000
+warning	map.not_carried	segnum 23 E1EDK05
+warning	map.not_carried	segnum 24 E1EDK05+ZFHF
+warning	map.not_carried	segnum 70 ZE1EDP810000
+warning	map.other_tax	segnum 89 E1EDP04 TXJCD
+warning	map.totals	segnum 379 E1EDS01+010 SUMME
+
+query I
+SELECT count(*) FROM bs, unnest(warnings) AS t(w) WHERE w.rule = 'map.totals' AND contains(w.message, '781.31') AND contains(w.message, '7349.68');
+----
+1
+
+query I
+SELECT count(*) FROM bs, unnest(warnings) AS t(w) WHERE w.rule = 'map.not_carried' AND w.location = 'segnum 24 E1EDK05+ZFHF'
+  AND contains(w.message, '1281.11');
+----
+1
+
+# info: map.not_carried for E1EDK14 (x8, eight qualifiers), E1EDK17 (x2), E1EDP03, E1EDP05, RG and the AG next to RE
+query TI
+SELECT regexp_extract(w.location, 'segnum [0-9]+ ([A-Z0-9]+)', 1) AS seg, count(*)
+FROM bs, unnest(warnings) AS t(w) WHERE w.severity = 'info' AND w.rule = 'map.not_carried'
+  AND regexp_extract(w.location, 'segnum [0-9]+ ([A-Z0-9]+)', 1) IN ('E1EDK14', 'E1EDK17')
+GROUP BY ALL ORDER BY ALL;
+----
+E1EDK14	8
+E1EDK17	2
+
+query T
+SELECT DISTINCT w.location FROM bs, unnest(warnings) AS t(w)
+WHERE w.severity = 'info' AND w.rule = 'map.not_carried'
+  AND (w.location LIKE '% E1EDKA1+RG%' OR w.location LIKE '% E1EDKA1+AG%' OR w.location LIKE '% E1EDP05%')
+ORDER BY ALL;
+----
+segnum 3 E1EDKA1+AG
+segnum 5 E1EDKA1+RG
+segnum 88 E1EDP05
+
+# E1EDP03 is folded per qualifier: the seven dates of both items
+query I
+SELECT count(*) FROM bs, unnest(warnings) AS t(w) WHERE w.rule = 'map.not_carried' AND w.location LIKE '% E1EDP03+%';
+----
+7
+
+# every warning names an IDoc record in the location form of guide 03, or a column
+query I
+SELECT count(*) FROM bs, unnest(warnings) AS t(w)
+WHERE NOT regexp_full_match(w.location, 'segnum [0-9]+ [A-Z0-9_]+(\+[A-Z0-9]+)?( [A-Z0-9_]+)?|[a-z_.\[\]0-9]+');
+----
+0
+
+# ================================================================================================================
+# 2. the synthetic German SD billing sample (decision 14): every value from its HAND-READ.md and README.md
+# ================================================================================================================
+statement ok
+CREATE TABLE de AS FROM invoic02_to_invoice('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
+                                            'test/data/committed/idoc/invoic02.dict.csv');
+
+query TTTTTTTTT
+SELECT number, issue_date, type_code, currency, purchase_order_reference, sales_order_reference,
+       despatch_advice_reference, delivery.date, profile FROM de;
+----
+0090012345	2026-12-15	380	EUR	PO-4711-2026	0000123456	0080012345	2026-12-10	NULL
+
+# due date 028 2027-01-14 (= baseline 2026-12-15 + 30 net days); 2 % within 14 days
+query TT
+SELECT due_date, payment.terms FROM de;
+----
+2027-01-14	#SKONTO#TAGE=14#PROZENT=2.00#
+
+# the seller's VAT id is EIGENUINR, the buyer's KUNDEUINR (Q14)
+query TTTTTTTTT
+SELECT seller.name, seller.address.lines, seller.address.city, seller.address.postcode, seller.address.country,
+       seller.address.subdivision, seller.contact.phone, seller.vat_id, seller.ids FROM de;
+----
+Muster Pumpenwerk GmbH	[Industriestrasse 12]	Stuttgart	70565	DE	08	0711 123456-0	DE123456789	[{'scheme': NULL, 'id': 0000470815}]
+
+# the buyer is RE (bill-to), because RE comes before AG
+query TTTTTTTTT
+SELECT buyer.name, buyer.address.lines, buyer.address.city, buyer.address.postcode, buyer.address.country,
+       buyer.address.subdivision, buyer.contact.phone, buyer.vat_id, buyer.ids FROM de;
+----
+Beispiel Stadtwerke AG	[Am Hafen 5]	Hamburg	20457	DE	02	040 987654-0	DE987654321	[{'scheme': NULL, 'id': 0000200100}]
+
+query TTTTTT
+SELECT delivery.party.name, delivery.party.address.lines, delivery.party.address.city, delivery.party.address.postcode,
+       delivery.party.address.country, delivery.party.ids FROM de;
+----
+Beispiel Stadtwerke AG Werk Nord	[Kaistrasse 9]	Kiel	24103	DE	[{'scheme': NULL, 'id': 0000200101}]
+
+# E1EDK28: an IBAN by its shape, a BIC by its shape, the account holder; no payment_means row, no means code
+query TT
+SELECT payment.accounts, payment.means_code FROM de;
+----
+[{'iban': DE02120300000000202051, 'account_number': NULL, 'bic': COBADEFFXXX, 'name': Muster Pumpenwerk GmbH}]	NULL
+
+# VAT by rate (README "VAT breakdown"): A1 19 % on 5000.00 is 950.00, A2 7 % on 149.70 is 10.48. Without a two-way
+# tax_code row the category is S, assumed from the rate above 0 (map.assumed, info)
+query TTTT
+SELECT v.category, v.rate, v.taxable, v.tax FROM (SELECT unnest(vat_breakdown) AS v FROM de) ORDER BY v.rate DESC;
+----
+S	19.0000	5000.0000	950.0000
+S	7.0000	149.7000	10.4800
+
+# lines (README "Arithmetic"); PCE reads back as H87 through the shipped unit row (decision 3)
+query TTTTTTTTT
+SELECT l.id, l.quantity, l.unit, l.net_amount, l.price.net, l.price.base_quantity, l.price.base_unit, l.vat.category, l.vat.rate
+FROM (SELECT unnest(lines) AS l FROM de) ORDER BY l.id;
+----
+000010	4.000000	H87	5000.0000	1250.0000000000	1.000000	H87	S	19.0000
+000020	3.000000	H87	149.7000	49.9000000000	1.000000	H87	S	7.0000
+
+# the delivery note per line (E1EDP02 016, segnums 22 and 29 in HAND-READ.md)
+query TTTTTTT
+SELECT l.id, l.item.name, l.item.seller_item_id, l.item.standard_id, l.purchase_order_reference,
+       l.purchase_order_line_reference, l.despatch_advice_reference
+FROM (SELECT unnest(lines) AS l FROM de) ORDER BY l.id;
+----
+000010	Kreiselpumpe KP-40	KP-40-STD	{'scheme': 0160, 'id': 04012345000016}	PO-4711-2026	000010	0080012345
+000020	Wartungshandbuch Pumpen	HB-PUMP-DE	{'scheme': 0160, 'id': 04012345000023}	PO-4711-2026	000020	0080012345
+
+# totals (README "Totals"): every check adds up, so nothing but notes
+query TTTTT
+SELECT totals.line_net, totals.tax_exclusive, totals.tax, totals.tax_inclusive, totals.payable FROM de;
+----
+5149.7000	5149.7000	960.4800	6110.1800	6110.1800
+
+query TI
+SELECT status, len(list_filter(warnings, lambda w: w.severity <> 'info')) FROM de;
+----
+ok	0
+
+query TT
+SELECT envelope.sender, envelope.receiver FROM de;
+----
+{'scheme': LS, 'id': S4DCLNT100}	{'scheme': KU, 'id': 0000200100}
+
+query TTT
+SELECT envelope.control_reference, envelope.prepared_at, envelope.test FROM de;
+----
+0000000000421337	2026-12-15 10:15:00	false
+
+# the assumed category S names the tax code and the category, at the record
+query T
+SELECT DISTINCT w.location FROM de, unnest(warnings) AS t(w) WHERE w.rule = 'map.assumed' AND contains(w.message, '''A1''')
+  AND contains(w.message, 'S') ORDER BY ALL;
+----
+segnum 15 E1EDK04 MWSKZ
+segnum 26 E1EDP04 MWSKZ
+
+# ================================================================================================================
+# 3. the derived samples: our INVOIC02 records of every committed e-invoice that encodes, against golden_xpath.py
+# ================================================================================================================
+statement ok
+CREATE TABLE drec AS
+SELECT CAST(document_key AS BIGINT) AS document_key, filename, CAST(record_index AS BIGINT) AS record_index, record_type,
+       CAST(raw_record AS BLOB) AS raw_record
+FROM read_csv('test/data/golden/invoic02_records/*.records.csv', all_varchar := true, header := true);
+
+statement ok
+CREATE TABLE der AS FROM invoic02_to_invoice('drec', 'test/data/committed/idoc/invoic02.dict.csv');
+
+# one invoice per records file, each under its own file name (the e-invoice it was written from)
+query II
+SELECT count(*), count(DISTINCT filename) FROM der;
+----
+46	46
+
+statement ok
+CREATE TABLE gold AS FROM read_csv('test/data/golden/invoic02_derived_detail.csv', all_varchar := true);
+
+# the reverse as long rows in golden_xpath.py's shape (path, grp, idx, field, value), for what INVOIC02 carries.
+# Not compared, by name (ADR 0011 "Round trip, defined", named exceptions): the line id (POSEX numbered 1..n, Q5),
+# the line unit (C62 and XPP are written as PCE, which reads back as H87), the PO references (the freeze mapping's
+# po_number and po_item rows are forward-only), the VAT ids (INVOIC02 carries the vendor number, Q14), document-level
+# allowances, charges, prepaid amounts and payees (not written), and the VAT category at 0 % (exception 4).
+statement ok
+CREATE TABLE got AS
+SELECT filename AS path, 'header' AS grp, '0' AS idx, x.f AS field, x.v AS value
+FROM der, unnest([{'f': 'number', 'v': number}, {'f': 'type_code', 'v': type_code},
+                  {'f': 'issue_date', 'v': CAST(issue_date AS VARCHAR)}, {'f': 'currency', 'v': currency}]) AS t(x)
+UNION ALL
+SELECT filename, p.g, '0', x.f, x.v
+FROM der, unnest([{'g': 'seller', 'p': seller}, {'g': 'buyer', 'p': buyer}]) AS s(p),
+          unnest([{'f': 'name', 'v': p.p.name}, {'f': 'city', 'v': p.p.address.city}, {'f': 'postcode', 'v': p.p.address.postcode},
+                  {'f': 'country', 'v': p.p.address.country}, {'f': 'street', 'v': p.p.address.lines[1]}]) AS t(x)
+UNION ALL
+SELECT filename, 'totals', '0', x.f, CAST(x.v AS VARCHAR)
+FROM der, unnest([{'f': 'tax_exclusive', 'v': totals.tax_exclusive}, {'f': 'tax', 'v': totals.tax},
+                  {'f': 'tax_inclusive', 'v': totals.tax_inclusive}, {'f': 'payable', 'v': totals.payable},
+                  {'f': 'line_net', 'v': totals.line_net}]) AS t(x)
+UNION ALL
+SELECT filename, 'vat', CAST(n AS VARCHAR), x.f, x.v
+FROM (SELECT filename, unnest(vat_breakdown) AS v, generate_subscripts(vat_breakdown, 1) AS n FROM der),
+     unnest([{'f': 'rate', 'v': CAST(v.rate AS VARCHAR)}, {'f': 'tax', 'v': CAST(v.tax AS VARCHAR)},
+             {'f': 'category', 'v': v.category}]) AS t(x)
+UNION ALL
+SELECT filename, 'line', CAST(n AS VARCHAR), x.f, x.v
+FROM (SELECT filename, unnest(lines) AS l, generate_subscripts(lines, 1) AS n FROM der),
+     unnest([{'f': 'quantity', 'v': CAST(l.quantity AS VARCHAR)}, {'f': 'net', 'v': CAST(l.net_amount AS VARCHAR)},
+             {'f': 'price', 'v': CAST(l.price.net AS VARCHAR)}, {'f': 'price_base', 'v': CAST(l.price.base_quantity AS VARCHAR)},
+             {'f': 'name', 'v': l.item.name}, {'f': 'seller_item_id', 'v': l.item.seller_item_id},
+             {'f': 'buyer_item_id', 'v': l.item.buyer_item_id}, {'f': 'vat_rate', 'v': CAST(l.vat.rate AS VARCHAR)}]) AS t(x);
+
+statement ok
+CREATE TABLE cmp AS
+SELECT g.path, g.grp, g.idx, g.field, g.value AS expected, o.value AS got
+FROM gold g LEFT JOIN got o ON o.path = g.path AND o.grp = g.grp AND o.idx = g.idx AND o.field = g.field
+WHERE g.field NOT IN ('id', 'unit', 'purchase_order_reference', 'purchase_order_line_reference', 'vat_id',
+                      'price_base_unit', 'prepaid', 'rounding')
+  AND g.grp NOT IN ('allowance_charge', 'payee')
+  AND NOT (g.grp = 'vat' AND g.field = 'category' AND g.value <> 'S');
+
+# the comparison is not vacuous: every file, every group
+query II
+SELECT count(DISTINCT path), count(*) > 1500 FROM cmp;
+----
+44	true
+
+# decimals by value (104.90 = 104.9000), everything else as text
+query TTTTTT
+SELECT * FROM cmp
+WHERE got IS DISTINCT FROM expected
+  AND (TRY_CAST(expected AS DECIMAL(38, 10)) IS NULL OR TRY_CAST(got AS DECIMAL(38, 10)) IS DISTINCT FROM TRY_CAST(expected AS DECIMAL(38, 10)))
+ORDER BY ALL;
+----
+
+# nothing the oracle does not have: the reverse invents no line or VAT row
+query I
+SELECT count(*) FROM got o WHERE o.grp IN ('line', 'vat') AND o.path IN (SELECT path FROM gold)
+  AND NOT EXISTS (SELECT 1 FROM gold g WHERE g.path = o.path AND g.grp = o.grp AND g.idx = o.idx);
+----
+0

@@ -154,4 +154,4 @@ Rows with `status = 'error'` are stored too, so a file that failed is not sent a
 ones that can succeed later, delete them first: `DELETE FROM llm_invoices WHERE status = 'error' AND error.rule IN
 ('llm.timeout', 'llm.rate_limit', 'llm.http')`. After an `llm.quota`, add credit first.
 
-[Example 14](../../examples/14_llm_fallback.sql) runs this end to end (it prints `SKIP` without a secret).
+[Example 15](../../examples/15_llm_fallback.sql) runs this end to end (it prints `SKIP` without a secret).

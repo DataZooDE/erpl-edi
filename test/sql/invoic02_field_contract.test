@@ -1,0 +1,196 @@
+# name: test/sql/invoic02_field_contract.test
+# description: ADR 0011 decision 4: invoic02_field_contract(), the one field contract of both INVOIC02 directions.
+#   One row per (segment, qualifier, field) with the model path, the BT, the direction and the value rule. It names
+#   qualifiers as concepts (kind, source), never as codes: the codes come from the mapping. Ties to the code:
+#   - every row invoice_to_invoic02_fields writes, over every committed e-invoice, has a contract row (both or out);
+#   - every both row is written by the forward for some committed e-invoice;
+#   - every concept the contract names has a shipped mapping row ("no literal code without a mapping row");
+#   - semantic assertions written by hand from the ADR's mapping tables and SAP's documented qualifier meanings
+#     (test/data/committed/idoc/invoic02.qualifiers.csv), never from the extension's output.
+#   Needs no erpl_idoc.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+# --- the shape ----------------------------------------------------------------------------------------------------
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE SELECT * FROM invoic02_field_contract());
+----
+segnam,qualifier_kind,qualifier_source,field_name,target,bt,direction,rule,note
+
+# one row per (segment, qualifier, field)
+query I
+SELECT count(*) FROM (SELECT segnam, qualifier_kind, qualifier_source, field_name, count(*) AS n FROM invoic02_field_contract()
+                      GROUP BY ALL HAVING n > 1);
+----
+0
+
+query I
+SELECT count(*) FROM invoic02_field_contract()
+WHERE direction NOT IN ('both', 'out', 'in') OR target IS NULL OR rule IS NULL
+   OR NOT regexp_full_match(rule, 'text|decimal|date|derived|code:[a-z_]+');
+----
+0
+
+# --- semantic assertions, by hand (ADR 0011 "INVOIC02 mapping", SAP's qualifier meanings) -------------------------
+# E1EDK03 IDDAT 028 is the due date (BT-9), read only; 012 is the document date (BT-2), written and read
+query TTTTT
+SELECT c.qualifier_source, m.target, c.target, c.bt, c.direction FROM invoic02_field_contract() c
+JOIN invoic02_default_mapping() m ON m.kind = c.qualifier_kind AND m.source = c.qualifier_source
+WHERE c.segnam = 'E1EDK03' AND c.field_name = 'DATUM' AND m.target IN ('028', '012') ORDER BY m.target;
+----
+issue_date	012	issue_date	BT-2	both
+due_date	028	due_date	BT-9	in
+
+# the invoice number: E1EDK02 009 BELNR, else E1EDK01 BELNR (BT-1), both written
+query TTTT
+SELECT c.segnam, coalesce(m.target, ''), c.target, c.direction FROM invoic02_field_contract() c
+LEFT JOIN invoic02_default_mapping() m ON m.kind = c.qualifier_kind AND m.source = c.qualifier_source
+WHERE c.field_name = 'BELNR' AND c.target = 'number' ORDER BY c.segnam;
+----
+E1EDK01	(empty)	number	both
+E1EDK02	009	number	both
+
+# the partners: RS seller, RE buyer (both directions); LF, AG and WE read only; the name is BT-27 / BT-44 / BT-70
+query TTTT
+SELECT m.target, c.target, c.bt, c.direction FROM invoic02_field_contract() c
+JOIN invoic02_default_mapping() m ON m.kind = c.qualifier_kind AND m.source = c.qualifier_source
+WHERE c.segnam = 'E1EDKA1' AND c.field_name = 'NAME1' ORDER BY m.target;
+----
+AG	buyer.name	BT-44	in
+LF	seller.name	BT-27	in
+RE	buyer.name	BT-44	both
+RS	seller.name	BT-27	both
+WE	delivery.party.name	BT-70	in
+
+# the line net amount: E1EDP26 003, else 005, else E1EDP01 NETWR (BT-131)
+query TTTT
+SELECT c.segnam, coalesce(m.target, ''), c.target, c.direction FROM invoic02_field_contract() c
+LEFT JOIN invoic02_default_mapping() m ON m.kind = c.qualifier_kind AND m.source = c.qualifier_source
+WHERE c.target = 'lines[].net_amount' ORDER BY ALL;
+----
+E1EDP01	(empty)	lines[].net_amount	both
+E1EDP26	003	lines[].net_amount	both
+E1EDP26	005	lines[].net_amount	in
+
+# the totals by SUMID: 010 net (BT-109), 005 tax (BT-110), 011 gross (BT-112, and BT-115)
+query TTT
+SELECT m.target, c.target, c.bt FROM invoic02_field_contract() c
+JOIN invoic02_default_mapping() m ON m.kind = c.qualifier_kind AND m.source = c.qualifier_source
+WHERE c.segnam = 'E1EDS01' AND c.field_name = 'SUMME' ORDER BY m.target;
+----
+005	totals.tax	BT-110
+010	totals.tax_exclusive	BT-109
+011	totals.tax_inclusive	BT-112
+
+# values: amounts and quantities are decimals, dates are dates, codes go through their mapping kind
+query TTT
+SELECT segnam, field_name, rule FROM invoic02_field_contract()
+WHERE (segnam, field_name) IN (('E1EDP01', 'MENGE'), ('E1EDP01', 'MENEE'), ('E1EDK04', 'MWSKZ'), ('E1EDK01', 'BSART'),
+                               ('E1EDK01', 'CURCY'))
+   OR (segnam = 'E1EDK03' AND qualifier_source = 'issue_date' AND field_name = 'DATUM')
+   OR (segnam = 'E1EDS01' AND qualifier_source = 'tax' AND field_name = 'SUMME')
+ORDER BY ALL;
+----
+E1EDK01	BSART	code:document_type
+E1EDK01	CURCY	code:currency
+E1EDK03	DATUM	date
+E1EDK04	MWSKZ	code:tax_code
+E1EDP01	MENEE	code:unit
+E1EDP01	MENGE	decimal
+E1EDS01	SUMME	decimal
+
+# read only, from SD billing: EIGENUINR and KUNDEUINR are the VAT ids (Q14); the bank account of E1EDK28
+query TTTT
+SELECT segnam, field_name, target, direction FROM invoic02_field_contract()
+WHERE (segnam = 'E1EDK01' AND field_name IN ('EIGENUINR', 'KUNDEUINR')) OR segnam = 'E1EDK28' ORDER BY ALL;
+----
+E1EDK01	EIGENUINR	seller.vat_id	in
+E1EDK01	KUNDEUINR	buyer.vat_id	in
+E1EDK28	ACNAM	payment.accounts[].name	in
+E1EDK28	ACNUM	payment.accounts[].iban	in
+E1EDK28	BRNUM	payment.accounts[].bic	in
+
+# E1EDK18 is classified by PRZNT, so its rows are derived: discounts become the terms, the net days the due date
+query TTTT
+SELECT qualifier_source, field_name, target, rule FROM invoic02_field_contract() WHERE segnam = 'E1EDK18' ORDER BY ALL;
+----
+discount_1	PRZNT	payment.terms	derived
+discount_1	QUALF	derived:qualifier	code:payment_term_qualifier
+discount_1	TAGE	payment.terms	derived
+discount_2	PRZNT	payment.terms	derived
+discount_2	QUALF	derived:qualifier	code:payment_term_qualifier
+discount_2	TAGE	payment.terms	derived
+net	QUALF	derived:qualifier	code:payment_term_qualifier
+net	TAGE	derived:net_days	derived
+
+# --- no literal code without a mapping row: every concept the contract names is a shipped (kind, source) ----------
+query TTT
+SELECT DISTINCT c.segnam, c.qualifier_kind, c.qualifier_source FROM invoic02_field_contract() c
+WHERE c.qualifier_kind IS NOT NULL AND c.qualifier_kind NOT IN ('condition', 'text_id')
+  AND NOT EXISTS (SELECT 1 FROM invoic02_default_mapping() m WHERE m.kind = c.qualifier_kind AND m.source = c.qualifier_source);
+----
+
+# the code-keyed kinds have no shipped rows: the contract names them with * (any row of the customer's mapping)
+query TTT
+SELECT DISTINCT segnam, qualifier_kind, qualifier_source FROM invoic02_field_contract()
+WHERE qualifier_kind IN ('condition', 'text_id') ORDER BY ALL;
+----
+E1EDK05	condition	*
+E1EDKT1	text_id	*
+E1EDKT2	text_id	*
+
+# every code kind the rules name is a mapping kind
+query T
+SELECT DISTINCT substr(rule, 6) FROM invoic02_field_contract() c WHERE rule LIKE 'code:%'
+  AND substr(rule, 6) NOT IN (SELECT kind FROM invoic02_default_mapping())
+  AND substr(rule, 6) NOT IN ('vendor', 'buyer_partner', 'po_number', 'condition', 'text_id');
+----
+
+# --- tied to the forward: every row it writes, over every committed e-invoice, has a contract row ----------------
+# the customer mapping of the frozen goldens (test/data/golden/invoic02_records/mapping.csv), so most files encode
+statement ok
+CREATE TABLE freeze_map AS
+  SELECT d.kind, d.source, d.target FROM invoic02_default_mapping() d
+  WHERE NOT EXISTS (SELECT 1 FROM read_csv('test/data/golden/invoic02_records/mapping.csv', all_varchar := true) o
+                    WHERE o.kind = d.kind AND o.source = d.source)
+  UNION ALL SELECT kind, source, coalesce(target, '') FROM read_csv('test/data/golden/invoic02_records/mapping.csv', all_varchar := true);
+
+statement ok
+CREATE TABLE inv AS FROM read_invoice('test/data/committed/**/*', ignore_errors := true) WHERE status IN ('ok', 'warning');
+
+statement ok
+CREATE TABLE fwd AS
+  SELECT f.segnam, f.field_name, f.qualifier, m.kind AS qkind, m.source AS concept
+  FROM invoice_to_invoic02_fields('inv', mapping := 'freeze_map') f
+  LEFT JOIN (SELECT kind, source, target FROM __erpl_edi_invoic02_mapping('freeze_map') WHERE side = 'out'
+             AND (ends_with(kind, '_qualifier') OR kind = 'partner_role')) m
+         ON m.target = f.qualifier
+        AND m.kind = CASE f.segnam WHEN 'E1EDKA1' THEN 'partner_role' WHEN 'E1EDK02' THEN 'reference_qualifier'
+                       WHEN 'E1EDK03' THEN 'date_qualifier' WHEN 'E1EDK18' THEN 'payment_term_qualifier'
+                       WHEN 'E1EDP02' THEN 'item_reference_qualifier' WHEN 'E1EDP19' THEN 'item_id_qualifier'
+                       WHEN 'E1EDP26' THEN 'line_amount_qualifier' WHEN 'E1EDS01' THEN 'summary_qualifier' END
+  WHERE f.segnam IS NOT NULL AND f.value IS NOT NULL;
+
+# a lot of rows from many files: the check is not vacuous
+query I
+SELECT count(*) > 5000 AND count(DISTINCT segnam) = 12 FROM fwd;
+----
+true
+
+query TTT
+SELECT DISTINCT segnam, concept, field_name FROM fwd f
+WHERE NOT EXISTS (SELECT 1 FROM invoic02_field_contract() c
+                  WHERE c.segnam = f.segnam AND c.field_name = f.field_name AND c.direction IN ('both', 'out')
+                    AND c.qualifier_source IS NOT DISTINCT FROM f.concept);
+----
+
+# and every both row is written for some committed e-invoice
+query TTT
+SELECT segnam, qualifier_source, field_name FROM invoic02_field_contract() c WHERE direction = 'both'
+  AND NOT EXISTS (SELECT 1 FROM fwd f WHERE c.segnam = f.segnam AND c.field_name = f.field_name
+                    AND c.qualifier_source IS NOT DISTINCT FROM f.concept)
+ORDER BY ALL;
+----

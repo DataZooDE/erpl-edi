@@ -61,3 +61,6 @@ edi_fields	the field registry (src/edi/edi_fields.*), ADR 0010
 document_kind	a key of the LLM output schema v1, ADR 0010
 edi_llm_confidence	source file name (src/edi/edi_llm_confidence.cpp), cited in the pilot report
 erpl-edi-llmtools	dev-only crate rust/erpl-edi-llmtools, cited in the pilot report
+invoic02_read	sqllogictest file name (test/sql/invoic02_read.test, docs/adr/0011)
+invoic02_roundtrip	sqllogictest file name (test/sql/invoic02_roundtrip.test, docs/adr/0011)
+invoic02_de_sd_billing	sample file name (test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc, docs/adr/0011)

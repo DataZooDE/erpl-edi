@@ -6,7 +6,7 @@
 -- there is no secret, so this example also runs offline and never sends anything then.
 --
 -- Run it from a checkout of the repository:
---   duckdb -unsigned -cmd "LOAD erpl_edi" < examples/14_llm_fallback.sql
+--   duckdb -unsigned -cmd "LOAD erpl_edi" < examples/15_llm_fallback.sql
 -- To let it call a provider, create a secret first in the same session, e.g. with the key in GEMINI_API_KEY:
 --   CREATE TEMPORARY SECRET gemini (TYPE datazoo_ai, PROVIDER env, SERVICE 'gemini');
 -- Sending costs money and hands the PDF to the provider: see docs/guides/10-llm-extraction.md.

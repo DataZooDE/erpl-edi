@@ -22,11 +22,12 @@ CREATE TABLE inv AS FROM read_invoice(getvariable('files'));
 statement ok
 CREATE TABLE f AS FROM invoice_to_invoic02_fields('inv');
 
-query TTT
-SELECT kind, source, target FROM invoic02_default_mapping() WHERE kind = 'item_reference_qualifier' ORDER BY ALL;
+query TTTT
+SELECT kind, source, target, direction FROM invoic02_default_mapping() WHERE kind = 'item_reference_qualifier' ORDER BY ALL;
 ----
-item_reference_qualifier	despatch_advice_reference	016
-item_reference_qualifier	purchase_order_reference	001
+item_reference_qualifier	despatch_advice_alt	012	in
+item_reference_qualifier	despatch_advice_reference	016	both
+item_reference_qualifier	purchase_order_reference	001	both
 
 # the samples have despatch references: at least one line-level one that differs from its invoice's
 query I

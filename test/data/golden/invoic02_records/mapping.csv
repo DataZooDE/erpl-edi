@@ -1,0 +1,19 @@
+kind,source,target,note
+not_carried,allowance_charge,accept,test: akretion has allowances and charges of the whole invoice
+not_carried,payee,accept,test: akretion and KoSIT 01.02a name another payee
+not_carried,payment_terms,accept,terms in text only: we pay by the vendor's terms in SAP
+tax_code,E/0,,test: akretion's exempt lines; the tax code is left to SAP
+tax_code,K/0,,test: akretion's intra-community lines; the same
+vendor,VAT:DE 123456789,0000100001,KoSIT 01.01a seller
+vendor,VAT:DE123456789,0000100002,KoSIT 01.02a seller
+vendor,0088:587451236587,0000100042,akretion seller by GLN
+buyer_partner,*,1000,one company code receives every invoice
+unit,XPP,PCE,this customer books XPP (piece; package code) as PCE
+po_item_rule,0000100001,"as_is,po_dot_item",this vendor writes <PO>.<item>
+po_number,0000100042|*,*,akretion quotes our PO numbers
+po_number,0000100001|*,*,the KoSIT 01.01a seller quotes our PO numbers
+po_number,0000100002|Dummywert,4500000123,the KoSIT 01.02a/01.10a seller quotes its customer's reference
+vendor,*,0000199999,freeze: every other seller is one vendor
+po_item_rule,0000199999,"as_is,po_dot_item",freeze: that vendor's PO item rules
+po_number,*|*,*,freeze: every other reference passes through
+unit,*,*,freeze: every other unit code passes through

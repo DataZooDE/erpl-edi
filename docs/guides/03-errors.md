@@ -24,7 +24,7 @@ releases, rules stay.
 | `kind` | `io`, `parse`, `pdf`, `limit`, `mapping`, `edi-syntax`, `edi-structure`, `llm` |
 | `severity` | `error`, `warning`, `info` (`info` is a note, not a problem; it does not make `status` a warning) |
 | `rule` | the stable id, listed below |
-| `location` | where: an XPath (`/rsm:CrossIndustryInvoice/…`), a column path (`totals.payable`, `lines[3].price.net`) or a PDF position (`pdf:obj 12`, `pdf:attachment factur-x.xml`) |
+| `location` | where: an XPath (`/rsm:CrossIndustryInvoice/…`), a column path (`totals.payable`, `lines[3].price.net`), a PDF position (`pdf:obj 12`, `pdf:attachment factur-x.xml`), an EDI segment (`segment 7 NAD+SU`) or an IDoc record (`segnum 83 E1EDP26+003 BETRG`: the record's SEGNUM, the segment type, `+` and the qualifier when the segment has one, and the field) |
 | `message` | what is wrong and, where there is one, what to do |
 
 Group the problems of an inbox by rule:
@@ -64,6 +64,12 @@ ORDER BY file;
 | `read.option` | an option is NULL, out of range or unknown (`format := 'xrechnungg'`) | the message lists the allowed values |
 | `read.json` | the `document`/`raw` columns need DuckDB's json extension, which could not be loaded | `INSTALL json; LOAD json;`, or leave those columns out |
 | `validate.schema` | `schema :=` names no known schema | the message lists the schema ids |
+
+The IDoc macros stop with a message, without a rule: `invoic02_to_invoice needs the erpl_idoc extension: INSTALL
+erpl_idoc FROM community; LOAD erpl_idoc;` when it is not loaded; `invoic02_to_invoice needs erpl_idoc >= v2026.12.18
+(loaded: v2026.12.15): FORCE INSTALL erpl_idoc FROM 'https://get.erpl.io'; then restart DuckDB` when it is too old (a local
+build without a date version passes); and `'0000000010276229' is neither a file nor a table or view: for a file in
+the working directory write './0000000010276229'` for a name that is neither.
 
 A misspelt parameter name is reported by DuckDB with a suggestion:
 `Invalid named parameter "ignore_error" for function read_invoice … Did you mean: "ignore_errors"`.
@@ -208,12 +214,17 @@ A file that cannot be read gives one row with the read rule from the tables abov
 ## Rejections: an invoice that cannot become an IDoc
 
 `invoice_to_invoic02_fields` and `invoice_to_invoic02_rejections` ([guide 04](04-invoices-to-sap-idocs.md))
-give one row per problem with a stable `code`. For a mapping gap, `kind` and `source` are the row to add:
+give one row per problem with a stable `code`. For a mapping gap, `kind` and `source` are the row to add. With
+`structure := ...` each row also names the record the problem is in: `segnum` and `psgnum`, and in the rejections a
+`location` like the reader's, `segnum 3 E1EDKA1+RS NAME1` (without the tree: `E1EDKA1+RS NAME1`). The error of
+`invoice_to_invoic02` quotes it (`e.g. 123456XX at segnum 3 E1EDKA1+RS NAME1: ...`), and so does every error of
+`invoic02_fields_to_records` (`in.xml IDoc 1 segnum 3 E1EDKA1+RS NAME1: ...`).
 
 | Code | Means | What to do |
 |---|---|---|
 | `mapping.missing` | a value has no row in your mapping or the shipped one | yours to fix: add a row for `kind`, `source` |
 | `mapping.invalid` | a row has a target the mapping does not know (a misspelt `po_item_rule`, a `not_carried` other than `reject`/`accept`) | yours to fix: correct the row |
+| `mapping.ambiguous` | reading an IDoc back: one SAP code inverts to two rows of your mapping (`mapping sd_map: unit 'PCE' inverts to C62 and H87; mark one of them 'out'`). For a unit, tax code or PO number only that value is NULL, with this warning | yours to fix: give one of the rows `direction` `out` ([guide 04](04-invoices-to-sap-idocs.md#writing-and-reading-back-the-direction-column)) |
 | `invoice.incomplete` | no number, issue date, document type, currency, seller, buyer, net total, gross total or amount due | ask the supplier for a correct invoice |
 | `invoice.no_lines` | a header-only invoice (Factur-X MINIMUM, BASIC WL) | book it by hand, or ask for a profile with lines |
 | `invoice.lines_total` | the lines do not add up to the line total | ask the supplier |
@@ -224,9 +235,48 @@ give one row per problem with a stable `code`. For a mapping gap, `kind` and `so
 | `invoice.not_an_invoice` | another document, or a PDF without an e-invoice | nothing, or file it elsewhere |
 | `encode.value` | a value does not fit its SAP field (too long); it is never cut | shorten it at the source, or book it by hand |
 
+A broken mapping table is no row: it stops the query with `mapping <name>: <what is wrong>`, naming the row. Two
+cases end in their code, so a job can tell them apart:
+- `[mapping.invalid]`: a `direction` other than `both`, `out` or `in`; a direction a kind cannot have (`condition`,
+  `text_id` and `payment_means` are only read, `not_carried` only written); a target the read-only kinds do not take
+  (`condition 'ZFHF' has the target 'FC'; use charge:<UNCL 7161 code>, allowance:<UNCL 5189 code> or skip`).
+- `[mapping.ambiguous]`: reading an IDoc back, two rows are read with one code of a qualifier, partner role or document
+  type, or two rows with one `condition` or `text_id`:
+  `mapping sd_map: partner_role 'AG' inverts to buyer and buyer_alt; mark one of them 'out' [mapping.ambiguous]`.
+  A query that only writes IDocs does not check this.
+
 Content that the IDoc leaves out without a rejection (bank accounts, notes, accepted `not_carried` kinds) is no
 problem row: `invoice_to_invoic02_omitted` lists it. Internally those rows carry the code `invoice.omitted`, which
 `invoice_to_invoic02_fields` and `_rejections` never return.
+
+## IDocs read back: INVOIC02 into invoices
+
+`invoic02_to_invoice` ([guide 04](04-invoices-to-sap-idocs.md#6-from-sap-invoic02-idocs-back-into-invoices)) puts
+its findings in `warnings` like a reader, with `kind` `mapping` and a `location` that names the IDoc record:
+`segnum 83 E1EDP26+003 BETRG` is the record's SEGNUM (not its position in the file), the segment type, `+` and the
+qualifier when the segment has one, and the field. A whole record without a field (`segnum 5 E1EDKA1+RG`), or a
+column (`totals.tax_inclusive`) when something is missing. `invoic02_to_invoice_fields` has the same rules per field
+in `code`, with `kind` and `source` as columns: the mapping row the value was read through, or the one to add.
+
+| Rule | Means | What to do |
+|---|---|---|
+| `map.not_carried` | a field or record the invoice columns have no place for, folded per segment and qualifier with a count (`(8 records)`). Info, except where totals may change: an extension segment the dictionary does not know (its SDATA is kept whole in `_fields.value`), and an E1EDK05 condition without a `condition` row (`condition 'ZFHF' (KOTXT 'Est. Line Haul Frt.', BETRG 1281.11) is not read: mapping sd_map has no condition row for it; add one, e.g. INSERT INTO sd_map (kind, source, target, direction) VALUES ('condition', 'ZFHF', 'charge:FC', 'in') (charge:<UNCL 7161 code>, allowance:<UNCL 5189 code>, or skip for a subtotal)`), which are warnings. RG (payer) and an AG next to an RE are info, naming the partner that is read (`E1EDKA1+AG is not read: the buyer is the RE (partner_role buyer)`). A record whose every field is blank is an info row of its own in `_fields`, not a warning | for a condition, run the statement with the code you mean; for an extension segment, read it from `invoic02_to_invoice_fields` |
+| `map.other_tax` | an E1EDK04/E1EDP04 with a tax jurisdiction code (TXJCD), or a second E1EDP04 under one item: a tax that is not VAT, kept out of the VAT columns | check the totals by hand |
+| `map.value` | a value that is not a number (SAP's `12-` is −12; `1.234,56` is not a number) or a date (`YYYYMMDD`; `00000000` is no date), or a number its column cannot hold (`segnum 20 E1EDP01 MENGE '10000000000000' does not fit lines[].quantity (DECIMAL(19,6))`); the column is NULL, the other IDocs are read | ask the sender |
+| `map.repeated` | a value the invoice has once comes again with another value (two E1EDK02 009, E1EDK01 BELNR ≠ E1EDK02 009, a second partner of one role); the first is kept, the message names both records | check which one SAP meant |
+| `map.missing` | no number, issue date, currency, seller, buyer, line or gross total (E1EDS01 011); `location` is the column. A file cut inside a record reads without an error (erpl_idoc), and this is how it shows | ask for the IDoc again |
+| `map.totals` | the lines (less allowances, plus charges) are not E1EDS01 010, the VAT of E1EDK04 is not 005, or 010 + 005 is not 011; the stated totals are kept. `location` is the E1EDS01 record | check the invoice before you use it |
+| `map.due_date` | E1EDK03 028 and the baseline date plus the net days of E1EDK18 disagree; 028 is kept | check the payment terms |
+| `map.assumed` | info: an E1EDK04/E1EDP04 tax code without a `tax_code` row is VAT category `S` from its rate above 0 (`mapping sd_map has no tax_code for MWSKZ 'A1': category S assumed from the rate 19 %`); a PARTN without a `vendor`/`buyer_partner` row is an id without a scheme; the cash discount days count from a baseline date other than the issue date | map the tax code with an `in` row to be sure |
+| `mapping.missing` | a tax code at 0 % without a `tax_code` row (the category is unknown: `mapping sd_map has no tax_code for MWSKZ 'O1' at 0 %; add it with its VAT category (E exempt, Z zero rated, AE reverse charge, K intra-community, G export, O not subject to VAT), e.g. INSERT INTO sd_map (kind, source, target, direction) VALUES ('tax_code', 'E/0', 'O1', 'in')`), or a BSART without a `document_type` row (`… e.g. INSERT INTO sd_map (kind, source, target, direction) VALUES ('document_type', '380', 'ZF2', 'in')`). Without `mapping :=` the statement inserts into `my_map` and adds `and pass mapping := 'my_map'` | run the statement with the category or code you mean |
+| `mapping.ambiguous` | a unit, tax code or PO number that two rows of your mapping read back; the value is NULL | give one of the rows `direction` `out` |
+| `read.not_an_invoice` | the IDoc's message type is not INVOIC or its IDoc type not INVOIC02 (an ORDERS05): status `not_an_invoice`, no columns filled | read it with the reader of its type |
+
+A file erpl_idoc cannot read stops the query with erpl_idoc's message (file and byte), also with
+`ignore_errors := true`. Here `ignore_errors` means lenient reading (erpl_idoc's `lenient`: the complete records of a
+damaged file), not `read_invoice`'s error row: a file it cannot frame (a file under 524 bytes, for example) still
+stops the whole batch. `allow_empty := true` gives no rows for a pattern that matches no file, also in a list of
+patterns.
 
 ## Writing invoices
 

@@ -45,7 +45,12 @@ From the repo root (needs `uv`):
         test/data/committed/kosit/standard/*.xml test/data/committed/corpus/CII/*.xml \
         test/data/committed/corpus/UBL/*.xml test/data/committed/corpus/FX/*.pdf
 
-`make goldens` wraps exactly these two commands. The CSVs are regenerated
+`invoic02_derived_detail.csv` (ADR 0011, `invoic02_read.test`) is `--detail` over the e-invoices whose INVOIC02
+records are frozen in `invoic02_records/` (`INDEX.csv`, result `frozen`), without the two KSeF files (the oracle
+has no KSeF reader): 44 files. The reverse reads those records back and is compared with it, except for what
+INVOIC02 does not carry (the named exceptions in the test).
+
+`make goldens` wraps these commands and the `--detail` files. The CSVs are regenerated
 only deliberately and reviewed as diffs; a changed golden value means either the
 inputs or the oracle changed and must be explained in the commit. Never
 regenerate to make a failing extension test pass.

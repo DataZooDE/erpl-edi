@@ -1,0 +1,190 @@
+file,documents,result
+test/data/committed/akretion/pdf/invoice_EN16931.pdf,1,frozen
+test/data/committed/akretion/xml/factur-x-basic.xml,1,frozen
+test/data/committed/akretion/xml/factur-x-basicwl.xml,1,invoice.no_lines
+test/data/committed/akretion/xml/factur-x-en16931.xml,1,frozen
+test/data/committed/akretion/xml/factur-x-extended.xml,1,invoice.not_carried not_carried:reader_warning
+test/data/committed/akretion/xml/factur-x-minimum.xml,1,invoice.no_lines
+test/data/committed/akretion/xml/ubl-21-en16931.xml,1,invoice.not_carried not_carried:prepaid; mapping.missing po_item:DV843873
+test/data/committed/akretion/xml/ubl-21-extended-ctc-fr.xml,1,invoice.not_carried not_carried:prepaid; mapping.missing po_item:DV843873
+test/data/committed/akretion/xml/zugferd-basic.xml,1,encode.value; invoice.incomplete
+test/data/committed/akretion/xml/zugferd-comfort.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/akretion/xml/zugferd-extended.xml,1,invoice.not_carried not_carried:cash_discount; invoice.not_carried not_carried:reader_warning
+test/data/committed/corpus/CII/EN16931_1_Teilrechnung.cii.xml,1,encode.value; invoice.not_carried not_carried:cash_discount; invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/CII/EN16931_2_Teilrechnung.cii.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/CII/EN16931_AbweichenderZahlungsempf.cii.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/CII/EN16931_Betriebskostenabrechnung.cii.xml,1,invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/CII/EN16931_Einfach.cii.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/CII/EN16931_Einfach_DueDate.cii.xml,1,frozen
+test/data/committed/corpus/CII/EN16931_Einfach_negativePaymentDue.cii.xml,1,invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/CII/EN16931_Elektron.cii.xml,1,mapping.missing document_type:204
+test/data/committed/corpus/CII/EN16931_ElektronischeAdresse.cii.xml,1,mapping.missing document_type:387
+test/data/committed/corpus/CII/EN16931_Gutschrift.cii.xml,1,mapping.missing document_type:389
+test/data/committed/corpus/CII/EN16931_Haftpflichtversicherung_Versicherungssteuer.cii.xml,1,encode.value; mapping.missing document_type:575
+test/data/committed/corpus/CII/EN16931_Innergemeinschaftliche_Lieferungen.cii.xml,1,mapping.missing document_type:389
+test/data/committed/corpus/CII/EN16931_Kraftfahrversicherung_Bruttopreise.cii.xml,1,encode.value; invoice.not_carried not_carried:prepaid; mapping.missing document_type:575
+test/data/committed/corpus/CII/EN16931_Miete.cii.xml,1,mapping.missing document_type:387
+test/data/committed/corpus/CII/EN16931_OEPNV.cii.xml,1,frozen
+test/data/committed/corpus/CII/EN16931_Physiotherapeut.cii.xml,1,frozen
+test/data/committed/corpus/CII/EN16931_Rabatte.cii.xml,1,invoice.not_carried not_carried:cash_discount; invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/CII/EN16931_RechnungsUebertragung.cii.xml,1,frozen
+test/data/committed/corpus/CII/EN16931_Rechnungskorrektur.cii.xml,1,invoice.not_carried not_carried:negative_amount; mapping.missing document_type:384
+test/data/committed/corpus/CII/EN16931_Reisekostenabrechnung.cii.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/CII/EN16931_SEPA_Prenotification.cii.xml,1,invoice.not_carried not_carried:seller_collects
+test/data/committed/corpus/CII/EN16931_Sachversicherung_berechneter_Steuersatz.cii.xml,1,encode.value; mapping.missing document_type:575
+test/data/committed/corpus/CII/XRECHNUNG_Betriebskostenabrechnung.cii.xml,1,invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/CII/XRECHNUNG_Einfach.cii.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/CII/XRECHNUNG_Elektron.cii.xml,1,mapping.missing document_type:877
+test/data/committed/corpus/CII/XRECHNUNG_Reisekostenabrechnung.cii.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/CII/not_validating_full_invoice_based_onTest_EeISI_300_CENfullmodel.cii.xml,1,frozen
+test/data/committed/corpus/FX/EN16931_1_Teilrechnung.pdf,1,encode.value; invoice.not_carried not_carried:cash_discount; invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/FX/EN16931_2_Teilrechnung.pdf,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/FX/EN16931_AbweichenderZahlungsempf.pdf,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/FX/EN16931_Betriebskostenabrechnung.pdf,1,invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/FX/EN16931_Einfach.pdf,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/FX/EN16931_Einfach_DueDate.pdf,1,frozen
+test/data/committed/corpus/FX/EN16931_Einfach_negativePaymentDue.pdf,1,invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/FX/EN16931_Elektron.pdf,1,mapping.missing document_type:204
+test/data/committed/corpus/FX/EN16931_ElektronischeAdresse.pdf,1,mapping.missing document_type:387
+test/data/committed/corpus/FX/EN16931_Gutschrift.pdf,1,mapping.missing document_type:389
+test/data/committed/corpus/FX/EN16931_Haftpflichtversicherung_Versicherungssteuer.pdf,1,encode.value; mapping.missing document_type:575
+test/data/committed/corpus/FX/EN16931_Innergemeinschaftliche_Lieferungen.pdf,1,mapping.missing document_type:389
+test/data/committed/corpus/FX/EN16931_Kraftfahrversicherung_Bruttopreise.pdf,1,encode.value; invoice.not_carried not_carried:prepaid; mapping.missing document_type:575
+test/data/committed/corpus/FX/EN16931_Miete.pdf,1,mapping.missing document_type:387
+test/data/committed/corpus/FX/EN16931_OEPNV.pdf,1,frozen
+test/data/committed/corpus/FX/EN16931_Physiotherapeut.pdf,1,frozen
+test/data/committed/corpus/FX/EN16931_Rabatte.pdf,1,invoice.not_carried not_carried:cash_discount; invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/FX/EN16931_RechnungsUebertragung.pdf,1,frozen
+test/data/committed/corpus/FX/EN16931_Rechnungskorrektur.pdf,1,invoice.not_carried not_carried:negative_amount; mapping.missing document_type:384
+test/data/committed/corpus/FX/EN16931_Reisekostenabrechnung.pdf,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/FX/EN16931_SEPA_Prenotification.pdf,1,invoice.not_carried not_carried:seller_collects
+test/data/committed/corpus/FX/EN16931_Sachversicherung_berechneter_Steuersatz.pdf,1,encode.value; mapping.missing document_type:575
+test/data/committed/corpus/FX/XRECHNUNG_Betriebskostenabrechnung.pdf,1,invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/FX/XRECHNUNG_Einfach.pdf,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/FX/XRECHNUNG_Elektron.pdf,1,mapping.missing document_type:877
+test/data/committed/corpus/FX/XRECHNUNG_Reisekostenabrechnung.pdf,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/UBL/EN16931_1_Teilrechnung.ubl.xml,1,encode.value; invoice.not_carried not_carried:cash_discount; invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/UBL/EN16931_2_Teilrechnung.ubl.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/UBL/EN16931_AbweichenderZahlungsempf.ubl.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/UBL/EN16931_Betriebskostenabrechnung.ubl.xml,1,invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/UBL/EN16931_Einfach.ubl.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/UBL/EN16931_Einfach_DueDate.ubl.xml,1,frozen
+test/data/committed/corpus/UBL/EN16931_Einfach_negativePaymentDue.ubl.xml,1,invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/UBL/EN16931_Elektron.ubl.xml,1,mapping.missing document_type:204
+test/data/committed/corpus/UBL/EN16931_ElektronischeAdresse.ubl.xml,1,mapping.missing document_type:387
+test/data/committed/corpus/UBL/EN16931_Gutschrift.ubl.xml,1,mapping.missing document_type:389
+test/data/committed/corpus/UBL/EN16931_Haftpflichtversicherung_Versicherungssteuer.ubl.xml,1,encode.value; mapping.missing document_type:575
+test/data/committed/corpus/UBL/EN16931_Innergemeinschaftliche_Lieferungen.ubl.xml,1,mapping.missing document_type:389
+test/data/committed/corpus/UBL/EN16931_Kraftfahrversicherung_Bruttopreise.ubl.xml,1,encode.value; invoice.not_carried not_carried:prepaid; mapping.missing document_type:575
+test/data/committed/corpus/UBL/EN16931_Miete.ubl.xml,1,mapping.missing document_type:387
+test/data/committed/corpus/UBL/EN16931_OEPNV.ubl.xml,1,frozen
+test/data/committed/corpus/UBL/EN16931_Physiotherapeut.ubl.xml,1,frozen
+test/data/committed/corpus/UBL/EN16931_Rabatte.ubl.xml,1,invoice.not_carried not_carried:cash_discount; invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/UBL/EN16931_RechnungsUebertragung.ubl.xml,1,frozen
+test/data/committed/corpus/UBL/EN16931_Rechnungskorrektur.ubl.xml,1,invoice.not_carried not_carried:negative_amount; mapping.missing document_type:384
+test/data/committed/corpus/UBL/EN16931_Reisekostenabrechnung.ubl.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/UBL/EN16931_SEPA_Prenotification.ubl.xml,1,invoice.not_carried not_carried:seller_collects
+test/data/committed/corpus/UBL/EN16931_Sachversicherung_berechneter_Steuersatz.ubl.xml,1,encode.value; mapping.missing document_type:575
+test/data/committed/corpus/UBL/XRECHNUNG_Betriebskostenabrechnung.ubl.xml,1,invoice.not_carried not_carried:prepaid
+test/data/committed/corpus/UBL/XRECHNUNG_Einfach.ubl.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/UBL/XRECHNUNG_Elektron.ubl.xml,1,mapping.missing document_type:877
+test/data/committed/corpus/UBL/XRECHNUNG_Reisekostenabrechnung.ubl.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/corpus/UBL/not_validating_full_invoice_based_onTest_EeISI_300_CENfullmodel.ubl.xml,1,invoice.lines_total
+test/data/committed/corpus/UBL/ubl-tc434-creditnote1.xml,1,frozen
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,1,invoice.incomplete; invoice.no_lines; invoice.not_carried not_carried:reader_warning; mapping.missing document_type:393
+test/data/committed/edinet/x12.810a.edi,1,invoice.incomplete; invoice.not_carried not_carried:reader_warning
+test/data/committed/kosit/extension/04.01a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:prepaid
+test/data/committed/kosit/extension/04.02a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:seller_collects
+test/data/committed/kosit/extension/04.03a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:prepaid; mapping.missing document_type:877
+test/data/committed/kosit/extension/04.04a-INVOICE_ubl.xml,1,mapping.missing document_type:877
+test/data/committed/kosit/extension/04.05a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/extension/05.01a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:payable
+test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml,1,frozen
+test/data/committed/kosit/standard/01.01a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/standard/01.02a-INVOICE_ubl.xml,1,frozen
+test/data/committed/kosit/standard/01.02a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/standard/01.03a-INVOICE_ubl.xml,1,frozen
+test/data/committed/kosit/standard/01.03a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/standard/01.04a-INVOICE_ubl.xml,1,mapping.missing tax_code:O/; mapping.missing tax_code:O/0
+test/data/committed/kosit/standard/01.04a-INVOICE_uncefact.xml,1,mapping.missing tax_code:O/; mapping.missing tax_code:O/0
+test/data/committed/kosit/standard/01.05a-INVOICE_ubl.xml,1,frozen
+test/data/committed/kosit/standard/01.05a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/standard/01.06a-INVOICE_ubl.xml,1,frozen
+test/data/committed/kosit/standard/01.06a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/standard/01.07a-INVOICE_ubl.xml,1,frozen
+test/data/committed/kosit/standard/01.07a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/standard/01.08a-INVOICE_ubl.xml,1,encode.value
+test/data/committed/kosit/standard/01.08a-INVOICE_uncefact.xml,1,encode.value
+test/data/committed/kosit/standard/01.09a-INVOICE_ubl.xml,1,frozen
+test/data/committed/kosit/standard/01.09a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/standard/01.10a-INVOICE_ubl.xml,1,frozen
+test/data/committed/kosit/standard/01.10a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/standard/01.11a-INVOICE_ubl.xml,1,frozen
+test/data/committed/kosit/standard/01.11a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/standard/01.12a-INVOICE_ubl.xml,1,frozen
+test/data/committed/kosit/standard/01.12a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/standard/01.13a-INVOICE_ubl.xml,1,frozen
+test/data/committed/kosit/standard/01.13a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/standard/01.14a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:due_date
+test/data/committed/kosit/standard/01.14a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:due_date
+test/data/committed/kosit/standard/01.15a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/kosit/standard/01.15a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:cash_discount
+test/data/committed/kosit/standard/01.17a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:rounding
+test/data/committed/kosit/standard/01.17a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:rounding
+test/data/committed/kosit/standard/01.18a-INVOICE_ubl.xml,1,mapping.missing document_type:384
+test/data/committed/kosit/standard/01.18a-INVOICE_uncefact.xml,1,mapping.missing document_type:384
+test/data/committed/kosit/standard/01.19a-INVOICE_ubl.xml,1,frozen
+test/data/committed/kosit/standard/01.19a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/standard/01.20a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:negative_amount; mapping.missing document_type:389
+test/data/committed/kosit/standard/01.20a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:negative_amount; mapping.missing document_type:389
+test/data/committed/kosit/standard/01.21a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:cash_discount; mapping.missing tax_code:AE/0
+test/data/committed/kosit/standard/01.21a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:cash_discount; mapping.missing tax_code:AE/0
+test/data/committed/kosit/standard/02.01a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:due_date; invoice.po_conflict
+test/data/committed/kosit/standard/02.01a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:due_date; invoice.po_conflict
+test/data/committed/kosit/standard/02.02a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:due_date; invoice.po_conflict
+test/data/committed/kosit/standard/02.02a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:due_date; invoice.po_conflict
+test/data/committed/kosit/standard/02.03a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:due_date; invoice.not_carried not_carried:prepaid; invoice.po_conflict
+test/data/committed/kosit/standard/02.03a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:due_date; invoice.not_carried not_carried:prepaid; invoice.po_conflict
+test/data/committed/kosit/standard/02.04a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:due_date; invoice.po_conflict
+test/data/committed/kosit/standard/02.04a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:due_date; invoice.po_conflict
+test/data/committed/kosit/standard/02.05a-INVOICE_ubl.xml,1,frozen
+test/data/committed/kosit/standard/02.05a-INVOICE_uncefact.xml,1,frozen
+test/data/committed/kosit/standard/02.06a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:negative_amount
+test/data/committed/kosit/standard/02.06a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:negative_amount
+test/data/committed/kosit/standard/03.01a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:prepaid; invoice.not_carried not_carried:seller_collects
+test/data/committed/kosit/standard/03.01a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:prepaid; invoice.not_carried not_carried:seller_collects
+test/data/committed/kosit/standard/03.02a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:cash_discount; invoice.not_carried not_carried:seller_collects
+test/data/committed/kosit/standard/03.02a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:cash_discount; invoice.not_carried not_carried:seller_collects
+test/data/committed/kosit/standard/03.03a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:cash_discount; invoice.not_carried not_carried:seller_collects
+test/data/committed/kosit/standard/03.03a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:cash_discount; invoice.not_carried not_carried:seller_collects
+test/data/committed/kosit/standard/03.04a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:prepaid; invoice.not_carried not_carried:seller_collects
+test/data/committed/kosit/standard/03.04a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:prepaid; invoice.not_carried not_carried:seller_collects
+test/data/committed/kosit/standard/03.05a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:seller_collects
+test/data/committed/kosit/standard/03.05a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:seller_collects
+test/data/committed/kosit/standard/03.06a-INVOICE_ubl.xml,1,encode.value; invoice.not_carried not_carried:negative_amount; mapping.missing tax_code:Z/0
+test/data/committed/kosit/standard/03.06a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:negative_amount; mapping.missing tax_code:Z/0
+test/data/committed/kosit/standard/03.07a-INVOICE_ubl.xml,1,invoice.not_carried not_carried:due_date; invoice.po_conflict
+test/data/committed/kosit/standard/03.07a-INVOICE_uncefact.xml,1,invoice.not_carried not_carried:due_date; invoice.po_conflict
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests-invoice-template-fa-3-with-custom-Subject2.xml,1,encode.value; invoice.not_carried not_carried:payable
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests-invoice-template-fa-3-with-custom-Subject3.xml,1,encode.value; invoice.not_carried not_carried:payable
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests-invoice-template-fa-3.xml,1,encode.value
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-attachment.xml,1,frozen
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-custom-Subject2.xml,1,frozen
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-custom-Subject3.xml,1,encode.value; invoice.not_carried not_carried:payable
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-disallowed-unicode-characters.xml,1,encode.value
+test/data/committed/ksef/fa3/cs-KSeF.Client.Tests.Core-invoice-template-fa-3-with-multiple-Subject3.xml,1,encode.value; invoice.not_carried not_carried:payable
+test/data/committed/ksef/fa3/cs-KSeF.DemoWebApp-invoice-template-fa-3.xml,1,encode.value
+test/data/committed/ksef/fa3/java-invoices-invoice-template-fa-3-with-custom-subject_2.xml,1,encode.value; invoice.not_carried not_carried:payable
+test/data/committed/ksef/fa3/java-invoices-invoice-template-fa-3-with-custom-subject_3.xml,1,encode.value; invoice.not_carried not_carried:payable
+test/data/committed/ksef/fa3/java-invoices-invoice-template_v3.xml,1,encode.value
+test/data/committed/ksef/fa3/java-invoices-invoice_template_v3_self_invoicing.xml,1,encode.value; mapping.missing document_type:389
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,1,encode.value; invoice.incomplete; invoice.not_carried not_carried:reader_warning
+test/data/committed/smooks/invoic.txt,1,encode.value; invoice.incomplete; invoice.not_carried not_carried:reader_warning
+test/data/committed/staedi/invoic_d93a_una.edi,1,invoice.incomplete; invoice.not_carried not_carried:reader_warning
+test/data/committed/staedi/invoic_d97b.edi,1,invoice.incomplete; invoice.not_carried not_carried:reader_warning
+test/data/committed/staedi/invoic_d97b_bad.edi,1,invoice.incomplete; invoice.not_carried not_carried:reader_warning
+test/data/committed/staedi/invoic_d97b_una.edi,1,invoice.incomplete; invoice.not_carried not_carried:reader_warning
+test/data/committed/staedi/invoice810_po850_dual.edi,2,invoice.incomplete; invoice.not_carried not_carried:reader_warning
+test/data/committed/staedi/simple810.edi,2,invoice.incomplete; invoice.not_carried not_carried:reader_warning
+test/data/committed/staedi/wrapped_invoic_d97b.edi,1,invoice.incomplete; invoice.not_carried not_carried:reader_warning
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,1,invoice.incomplete

@@ -117,6 +117,24 @@ Release-750 additions:
 | X5 | https://github.com/blueseerERP/blueseer/blob/master/sf/edi/sampledata/ACME_IDOC_INVOIC02out.txt (sample flat INVOIC02, DOCREL 750) | segment definition names and SDATA lengths 625/186/282: the consistency check |
 | X6 | erpl-idoc `test/fixtures/idocs/FLIGHTBOOKING_CREATEFROMDAT01.dict.csv` / `.structure.csv` (a real SAP export) | E1IDOCENHANCEMENT fields and placement |
 | X7 | https://ecosio.com/en/blog/idocs-in-s4hana/ | candidate list of S/4 additions |
+| X8 | Braun EDI, WE60 export "Structure of extension ZINVOIC1" (basic type INVOIC01), https://www.cs.hs-rm.de/~werntges/lv/edi/specs_EN/SAPdoc/zinvoic1_d.htm (third-party copy of SAP-generated documentation, fetched 2026-12-17) | one literal offset independent of the CSV: E1EDK01, segment definition E2EDK01005, BELNR "Position in Segment : 010, Offset : 0146. external length : 000035", counted from the start of the data record (ACTION at 0063), so SDATA offset 83. `scripts/test_golden_idoc.py` checks it against the dictionary and both samples |
+
+Samples (ADR 0011, committed under `test/data/committed/idoc/samples/`, MANIFEST source `idoc`):
+
+| id | File | Licence | What it is |
+|---|---|---|---|
+| X5 | `samples/blueseer/ACME_IDOC_INVOIC02out.txt` (SHA-256 `cffa28d1…4b72`), with `samples/blueseer/LICENSE`, from blueseerERP/blueseer at `17a891d1857df02f868f64ae8fc769531beff47a` (`sf/edi/sampledata/`) | MIT | A real SD billing output (direction 1, DOCREL 750, CIMTYP `ZINVOIC02_EXT`), an excerpt: SEGNUM gaps, 2 of 11 items, lines do not add up to the totals. USD, US jurisdiction tax. Hand-read values: `samples/blueseer/HAND-READ.md` |
+| X9 | `samples/blueseer/ACME_IDOC_ORDERS05.txt` (SHA-256 `574f5fa3…0135`), same repository, commit and licence as X5 | MIT | A real ORDERS05 (MESTYP ORDERS, 1 control and 24 data records): the IDoc that is not an invoice (test/sql/invoic02_read_mistakes.test, status `not_an_invoice`) |
+| S1 | `samples/synthetic/invoic02_de_sd_billing.idoc` (SHA-256 `978fae82…71c8`) | written for erpl_edi | **SYNTHETIC** (ADR 0011 decision 14): a German SD billing INVOIC02 hand-made from X5's record sequence, EUR, VAT 19 % and 7 %, RS/AG/RE/WE, E1EDK28 IBAN, consistent totals (arithmetic in `samples/synthetic/README.md`). Written by `scripts/gen_invoic02_de_sample.py`; `sap_idoc_validate` returns no rows. A real German SD billing IDoc replaces it when one exists |
+
+Hostile IDoc files (`test/data/hostile/idoc/`, written by `scripts/gen_hostile_idoc.py` from X5; `--check` compares):
+`short_500.idoc`, X5's first 500 bytes (too short to detect the framing: erpl_idoc's error), and
+`blueseer_cut_3000.txt`, X5's first 3000 bytes (a file cut inside a record, which erpl_idoc reads without an error:
+ADR 0011 decision 10).
+
+`codegen/golden_idoc.py` is the independent slicer over these files (ADR 0011 step 1); the golden records of
+`invoice_to_invoic02` before the ADR 0011 refactor are under `test/data/golden/invoic02_records/`
+(`scripts/freeze_invoic02_golden.sh`).
 
 **Correction 2026-12-12, `invoic02.structure.csv` column `hlevel`:** E1EDK01 2 → 1. The transcription
 derived the level as "top segment = 2, child = parent + 1"; SAP stores a top segment that occurs once

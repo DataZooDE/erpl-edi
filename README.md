@@ -25,7 +25,8 @@
   (preview).
 - **Write** XRechnung, Peppol, UBL and CII files, ZUGFeRD PDFs, KSeF FA(3), EDIFACT INVOIC and X12 810 from a billing
   table, checked before anything is written.
-- **Check** files against their XSD, and turn invoices into SAP INVOIC02 IDocs (preview).
+- **Check** files against their XSD, turn invoices into SAP INVOIC02 IDocs, and read SAP's INVOIC02 billing IDocs
+  back into invoices, for example to send them as XRechnung (preview).
 
 Who it is for: accounts payable teams with an inbox of e-invoices, developers who must issue e-invoices (in Germany
 from 1 January 2027), EDI engineers, and SAP teams. You need SQL, not XML.
@@ -252,6 +253,24 @@ is checked (counts, control numbers, cut-off messages). This is structural valid
 codes, tax codes and units come from a mapping table; a value without a mapping rejects the invoice with the reason,
 nothing is guessed. Guide: [invoices to SAP IDocs](docs/guides/04-invoices-to-sap-idocs.md).
 
+### From SAP: billing IDocs into invoices and XRechnung (preview)
+
+The other way: `invoic02_to_invoice` reads the INVOIC02 IDocs SAP's SD billing writes into the same columns as
+`read_invoice`, through the same mapping table read backwards (its `in` and `both` rows). `check_invoice` then names
+what an IDoc does not carry and XRechnung needs (the Leitweg-ID, the electronic addresses, a seller contact); add it
+from your master data in SQL and `COPY … (FORMAT xrechnung)`. Whatever the invoice cannot hold is a warning that names
+its record (`segnum 24 E1EDK05+ZFHF`), never dropped silently. Needs erpl_idoc v2026.12.18 or later.
+
+```sql
+INSTALL erpl_idoc FROM community; LOAD erpl_idoc;
+SELECT number, issue_date, buyer.name AS buyer, len(lines) AS lines, totals.payable, status
+FROM invoic02_to_invoice('test/data/committed/idoc/samples/synthetic/invoic02_de_sd_billing.idoc',
+                         'test/data/committed/idoc/invoic02.dict.csv');
+```
+
+Guide: [from SAP](docs/guides/04-invoices-to-sap-idocs.md#6-from-sap-invoic02-idocs-back-into-invoices); the whole
+story from IDoc file to XRechnung file is [example 14](examples/14_sap_billing_to_xrechnung.sql).
+
 ## What is supported
 
 | Format | Read | Write |
@@ -268,7 +287,8 @@ nothing is guessed. Guide: [invoices to SAP IDocs](docs/guides/04-invoices-to-sa
 | Order confirmations: X12 855, UBL OrderResponse | preview | planned |
 | Despatch advices: EDIFACT DESADV, X12 856, UBL DespatchAdvice | preview | planned |
 | Forecasts: X12 830 | preview | planned |
-| SAP INVOIC02 IDoc, from any invoice above (with erpl_idoc) | – | preview |
+| SAP INVOIC02 IDoc, from any invoice above (with erpl_idoc) | preview: SD billing output, into invoices | preview |
+| SAP ORDERS05, ORDRSP and DESADV IDocs | not supported | – |
 | Order-X, KSeF FA(2), EDIFACT ORDRSP, ORDCHG, DELFOR, DELJIT, RECADV, X12 860 to 862 | recognised, kept in `raw` | – |
 | VDA, ENGDAT | waiting for sample files | – |
 | PDFs without embedded XML (plain or scanned), read by an LLM (Gemini, OpenAI) | preview | – |
@@ -285,7 +305,7 @@ send such a PDF to Gemini or OpenAI, and the row has `status = 'extracted'`
 | [01 Reading an inbox](docs/guides/01-reading-an-inbox.md) | formats and profiles, `status`, lines, plausibility checks, the daily job, `raw`, remote files |
 | [02 Validation](docs/guides/02-validation.md) | `validate_document`, which schema is used, a gate in one query |
 | [03 Errors and warnings](docs/guides/03-errors.md) | every rule: what it means and what to do |
-| [04 Invoices into SAP](docs/guides/04-invoices-to-sap-idocs.md) | the mapping table, rejections, writing the IDoc file with erpl_idoc |
+| [04 Invoices into SAP](docs/guides/04-invoices-to-sap-idocs.md) | the mapping table, rejections, writing the IDoc file with erpl_idoc; SAP's billing IDocs back into invoices and XRechnung |
 | [05 Writing e-invoices](docs/guides/05-writing-invoices.md) | XRechnung, Peppol, UBL, CII from billing tables; `check_invoice`; what is computed |
 | [06 EDIFACT and X12](docs/guides/06-edi.md) | reading and writing INVOIC and 810, segments, envelopes, partner quirks |
 | [07 ZUGFeRD PDFs](docs/guides/07-zugferd-pdf.md) | profiles, language, logo, your own template |
@@ -303,7 +323,7 @@ shows its results and ends with checks. Run one from a checkout with
 
 `plugins/erpl-edi` is a Claude Code plugin. Its skills let Claude do the tasks above for you: read an inbox and explain
 what is wrong with a file, check files, write e-invoices and EDI, read orders and ASNs, work with KSeF, and prepare
-SAP IDocs.
+SAP IDocs or read SAP's billing IDocs back.
 
 ```text
 /plugin marketplace add DataZooDE/erpl-edi
@@ -319,6 +339,10 @@ SAP IDocs.
   `pdf.multiple_candidates`; `pdf_attachments` lists them all. Encrypted PDFs are refused (`pdf.encrypted`).
 - **Hostile input is bounded.** DTDs are refused (no entity bombs, no XXE); file size (16 MiB by default),
   decompressed size, node count, depth and attachments are capped. Ctrl-C stops a long query.
+- **SAP IDocs: INVOIC02 only.** ORDERS05, ORDRSP and DESADV IDocs are not supported: a type starts only when a
+  committed definition and a sample that SAP produced exist, and none does for these yet
+  ([ADR 0011](docs/adr/0011-idoc-to-classes.md), "Scope" and decision 12). An ORDERS05 file read with
+  `invoic02_to_invoice` is a row with status `not_an_invoice`.
 - **Any file system DuckDB has**: local, `s3://`, `https://` and others. Globs are case-sensitive on Linux and S3,
   so prefer `inbox/**` over `*.pdf` and let detection decide.
 
