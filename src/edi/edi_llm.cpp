@@ -1413,6 +1413,58 @@ Extraction FromAnswerText(const std::string &text, ParseContext &ctx) {
 	return x;
 }
 
+//! A 0 % invoice (reverse charge, zero-rated supply) often prints a 0 % rate and no tax line; the model then gives
+//! no tax total. When the answer has no tax total, no other tax, at least one VAT rate and every rate is 0, and its
+//! totals without and with tax are equal, the tax total is 0: llm.derived, rated by the values it follows from.
+void DeriveZeroTax(Extraction &x) {
+	auto &t = x.invoice.totals;
+	if (!t.tax.empty() || x.other_taxes) {
+		return;
+	}
+	std::vector<std::string> from;
+	auto zero = [](const std::string &v) {
+		Decimal d;
+		return Decimal::Parse(v, d) && d.IsZero();
+	};
+	for (size_t i = 0; i < x.invoice.lines.size(); i++) {
+		auto &rate = x.invoice.lines[i].vat.rate;
+		if (rate.empty()) {
+			continue;
+		}
+		if (!zero(rate)) {
+			return;
+		}
+		from.push_back("lines[" + std::to_string(i + 1) + "].vat.rate");
+	}
+	for (size_t i = 0; i < x.invoice.vat_breakdown.size(); i++) {
+		auto &rate = x.invoice.vat_breakdown[i].rate;
+		if (rate.empty()) {
+			continue;
+		}
+		if (!zero(rate)) {
+			return;
+		}
+		from.push_back("vat_breakdown[" + std::to_string(i + 1) + "].rate");
+	}
+	Decimal without, with;
+	if (from.empty() || !Decimal::Parse(t.tax_exclusive, without) || !Decimal::Parse(t.tax_inclusive, with) ||
+	    !(without == with)) {
+		return;
+	}
+	from.push_back("totals.tax_exclusive");
+	from.push_back("totals.tax_inclusive");
+	t.tax = "0";
+	x.derived["totals.tax"] = std::move(from);
+	Diagnostic d;
+	d.kind = DiagKind::Mapping;
+	d.severity = Severity::Info;
+	d.rule = "llm.derived";
+	d.location = "totals.tax";
+	d.message = "the answer has no tax total; every VAT rate it gives is 0 and the totals without and with tax are "
+	            "equal, so the tax total is 0";
+	x.warnings.push_back(std::move(d));
+}
+
 } // namespace
 
 TaxForCheck TaxForTotals(const Invoice &invoice, bool other_taxes) {
@@ -1483,6 +1535,7 @@ Extraction ParseInvoiceJson(ByteView text, ParseContext &ctx) {
 			x.warnings.push_back(std::move(d));
 		}
 	}
+	DeriveZeroTax(x);
 	CheckTotals(x.invoice, x.warnings, x.other_taxes);
 	return x;
 }

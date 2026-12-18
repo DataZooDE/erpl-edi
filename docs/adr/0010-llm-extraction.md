@@ -3,6 +3,9 @@
 Status: accepted, 2026-12-17 (owner decisions on test set, helper, providers, status and cache). Revised after the design crew (run 20261217_095406, findings F1–F18, all four members
 REQUEST_CHANGES); every finding is addressed below, the crew's resolutions of its disagreements are adopted, and the
 owner's decisions of the same day are marked **(PO)**:
+- measured and accepted 2026-12-18 on the owner's invoices (booking fields: 96.4 %, with the 0 % tax rule
+  `llm.derived` 97.3 %; 99.2 % of values rated 0.9 or higher right; no hallucinations); out of preview by the owner's
+  decision the same day (docs/dev/llm-pilot-v2.md);
 - default provider and model Gemini (`gemini-4-hydrogen` since 2026-12-18, first `gemini-3.8-flash`), native PDF input;
 - page images and the text layer from hayro 0.7.1 (already in `rust/Cargo.lock` through Typst 0.15, pinned to Typst's
   version; no pdfium), run in the **existing guarded helper process** of ADR 0007 from the start;
@@ -219,7 +222,7 @@ A test checks that `WHERE status = 'ok'` over a mixed inbox returns no LLM row.
     rows: `llm.http`, `llm.auth` (401, 403), `llm.model` (404: no such model), `llm.quota` (no credit, a spending
     limit or cap: never retried), `llm.rate_limit` (429 after retries), `llm.timeout` (the file's deadline),
     `llm.refused`, `llm.truncated`, `llm.schema`, `llm.limit`, `llm.inspect`, `llm.render`. Warning:
-    `llm.low_confidence`. Info: `llm.not_on_page`, `llm.no_text`, `llm.missing`, `llm.not_an_invoice`, `llm.schema`
+    `llm.low_confidence`. Info: `llm.not_on_page`, `llm.no_text`, `llm.missing`, `llm.derived` (2026-12-18: a 0 % invoice without a tax total gets tax 0), `llm.not_an_invoice`, `llm.schema`
     (an unknown key dropped). Totals use `map.totals`.
 
 13. **Prompts are files, versioned, embedded.** `src/edi/llm/prompts/invoice_v2.inc`, compiled in;

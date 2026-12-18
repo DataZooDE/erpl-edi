@@ -1,9 +1,11 @@
-# 10 Invoices from PDFs without XML: LLM extraction (preview)
+# 10 Invoices from PDFs without XML: LLM extraction
 
 Many suppliers still send a plain PDF, or a scan, instead of an e-invoice. `read_invoice` and `read_document` can
-send such a PDF to an LLM provider and read the answer into the same invoice columns as XML. This is a **preview**:
-the accuracy is being measured on a pilot, and the numbers will be published here. Until then, treat every
-`extracted` row as a draft that a person checks.
+send such a PDF to an LLM provider and read the answer into the same invoice columns as XML. Measured with
+`gemini-4-hydrogen` on text PDFs ([llm-pilot-v2.md](../dev/llm-pilot-v2.md)): on 24 real mailbox invoices 97 % of
+the booking values were right and 99 % of those rated 0.9 or higher, none invented; on 104 held-back sample invoices
+95 % of the values printed on the page were right. An `extracted` row is still a reading, not a document: look at the
+rows below the threshold (section 5), and verify payment details before paying.
 
 Nothing leaves your machine unless the query says `llm := 'fallback'` **and** a secret for a provider exists. A PDF
 that carries an e-invoice (ZUGFeRD, Factur-X, XRechnung) is never sent: its XML is read as always.
@@ -109,7 +111,8 @@ query is an error row with the same rule, "(not sent: an earlier file got …)",
 
 `extraction.confidence` is the lowest confidence of the booking fields: number, issue date, seller name, currency and
 amount due (each counts as 0 when the model returned none, with the info `llm.missing`), and the seller's VAT id and
-the tax total when present. A confidence is **consistency evidence, not a probability**: a value found in the PDF's
+the tax total when present. A 0 % invoice (reverse charge, zero-rated supply) often prints no tax line: when every VAT
+rate in the answer is 0 and the totals without and with tax are equal, the tax total is set to 0 (`llm.derived`). A confidence is **consistency evidence, not a probability**: a value found in the PDF's
 text layer and in totals that add up is rated high; a value not on the page (`llm.not_on_page`), failing a check (IBAN,
 BIC, VAT id, code lists, issue date before due date, a minus on an allowance, charge or prepaid amount, which are
 read without their sign) or in totals that do not add up is rated lower. Units, the payment means code and the type
