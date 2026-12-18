@@ -178,6 +178,21 @@ eq("family of paths", [S.family(p) for p in ("number", "seller.vat_id", "payee.n
    ["header", "parties", "parties", "payment", "vat", "totals", "lines", "allowances", "header"])
 eq("scored paths: the v1 allowlist (63 paths) without document_kind", len(S.SCORED), 62)
 
+# ---- acceptance: only the booking fields are annotated (ADR 0010, "Acceptance") ----
+bt = {("number", ""): "RE-7", ("issue_date", ""): "2026-04-15", ("seller.name", ""): "Beispiel GmbH",
+      ("currency", ""): "EUR", ("totals.tax", ""): "19.00", ("totals.payable", ""): "119.00"}
+bx = dict(bt)
+bx[("buyer.name", "")] = "Kunde AG"            # annotated nowhere: not a hallucination when only booking counts
+bx[("lines[].quantity", "0")] = "1"
+bx[("seller.vat_id", "")] = "DE123456789"      # booking field with truth absent, not on the page: a hallucination
+bcells = S.score_doc(bt, bx, set(), empty, only=S.BOOKING)
+eq("acceptance: only booking paths are scored", sorted({c["path"] for c in bcells}), sorted(S.BOOKING))
+eq("acceptance: an absent booking value invented is a hallucination",
+   [c["cls"] for c in bcells if c["path"] == "seller.vat_id"], ["hallucination"])
+eq("acceptance: the annotated booking values are correct",
+   sorted(c["cls"] for c in bcells if c["path"] != "seller.vat_id"), ["correct"] * 6)
+eq("default: every scored path still counts", "buyer.name" in {c["path"] for c in S.score_doc(bt, bx, set(), empty)}, True)
+
 if failures:
     raise SystemExit(f"FAIL test_llm_score: {len(failures)} check(s)")
 print("ok   test_llm_score")

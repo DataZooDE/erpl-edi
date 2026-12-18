@@ -300,9 +300,10 @@ def align(t_items, e_items, fields):
     return [(ti[r], ei[c]) for r, c in zip(rows, cols)]
 
 
-def score_doc(truth, ext, aside, text):
+def score_doc(truth, ext, aside, text, only=None):
     """Cells of one document: [{path, t_idx, e_idx, truth, value, cls}] (cls None cells are dropped).
-    truth / ext: {(path, idx): raw}; aside: {(path, idx)} of truth cells set aside."""
+    truth / ext: {(path, idx): raw}; aside: {(path, idx)} of truth cells set aside; only: the paths to score (the
+    acceptance run annotates the booking fields only), default every scored path."""
     cells = []
     sign = direction(truth)
 
@@ -344,7 +345,7 @@ def score_doc(truth, ext, aside, text):
                     if cls:
                         cells.append({"path": f, "t_idx": "", "e_idx": str(b), "truth": None,
                                       "value": e_items[b].get(f), "cls": cls})
-    return cells
+    return cells if only is None else [c for c in cells if c["path"] in only]
 
 
 def location(path, e_idx):
@@ -438,7 +439,7 @@ def load_results(rdirs):
 # ---- the report ----------------------------------------------------------------------------------------------------
 
 
-def analyse(results, truth, aside, texts):
+def analyse(results, truth, aside, texts, only=None):
     idx_cache = {}
 
     def text_of(sha):
@@ -461,7 +462,7 @@ def analyse(results, truth, aside, texts):
             w = 1.0 / (len(files_per_group[r["group"]]) * len(runs))
             ok = r.get("status") == "extracted" and r.get("invoice") is not None
             ext = flatten(r["invoice"]) if ok else {}
-            cells = score_doc(truth.get(src, {}), ext, aside.get(src, set()), text_of(src))
+            cells = score_doc(truth.get(src, {}), ext, aside.get(src, set()), text_of(src), only)
             fc = (r.get("extraction") or {}).get("field_confidence") or {}
             warn = collections.defaultdict(set)
             for wv in r.get("warnings") or []:
@@ -669,11 +670,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--truth", default="build/llm-pilot/truth")
     ap.add_argument("--run", action="append", required=True, help="a run directory (repeatable)")
+    ap.add_argument("--fields", choices=("all", "booking"), default="all",
+                    help="booking: score the booking fields only (the acceptance run's annotation)")
     ap.add_argument("--md")
     ap.add_argument("--json")
     a = ap.parse_args()
     truth, aside, texts, _ = load_truth(a.truth)
-    report = analyse(load_results(a.run), truth, aside, texts)
+    report = analyse(load_results(a.run), truth, aside, texts, BOOKING if a.fields == "booking" else None)
     md = markdown(report)
     if a.md:
         with open(a.md, "w", encoding="utf-8") as f:

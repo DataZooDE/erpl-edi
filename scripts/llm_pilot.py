@@ -278,6 +278,39 @@ def plan_files(a):
     return jobs, len(groups), len(originals), len(chosen)
 
 
+def _inside(path, root):
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    return os.path.commonpath([path, root]) == root
+
+
+def acceptance_jobs(adir, max_per_group):
+    """The acceptance run (ADR 0010, "Acceptance"): the owner's PDFs, listed in <adir>/files.csv (path, sha256,
+    group = the seller), sent whole with llm_input 'pdf'. The folder and every file must lie outside the repository
+    (never recorded, never committed), each file's bytes must have the listed SHA-256; at most max_per_group files
+    per group, seeded as for the pilot."""
+    if _inside(adir, ROOT):
+        raise SystemExit(f"FAIL {adir}: the acceptance folder must lie outside the repository: refused")
+    with open(os.path.join(adir, "files.csv"), newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    groups = {}
+    for r in rows:
+        if _inside(r["path"], ROOT):
+            raise SystemExit(f"FAIL {r['path']}: an owner file must lie outside the repository: refused")
+        if not r.get("group"):
+            raise SystemExit(f"FAIL {r['path']}: no group (the seller) in files.csv: refused")
+        if not os.path.isfile(r["path"]) or sha256_file(r["path"]) != r["sha256"]:
+            raise SystemExit(f"FAIL {r['path']}: missing or not the bytes whose SHA-256 files.csv lists: refused")
+        groups.setdefault(r["group"], []).append(r)
+    jobs = []
+    for g in sorted(groups):
+        rs = sorted(groups[g], key=lambda r: hashlib.sha256(f"{SEED}:{r['sha256']}".encode()).hexdigest())
+        for r in rs[:max_per_group]:
+            p = os.path.realpath(r["path"])
+            jobs.append({"derivative": "original", "mode": "pdf", "sha256": r["sha256"], "derived_path": p,
+                         "source_sha256": r["sha256"], "group": g, "path": p})
+    return jobs, len(groups), len(rows)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--provider", choices=sorted(PROVIDERS), default="openai")
@@ -291,6 +324,9 @@ def main():
     ap.add_argument("--split", default="test/data/llm/split_v1.csv")
     ap.add_argument("--truth", help="default build/llm-pilot/truth, with --held build/llm-pilot/truth-held")
     ap.add_argument("--held", action="store_true", help="the held-back groups instead of the tuning ones")
+    ap.add_argument("--acceptance", metavar="DIR",
+                    help="the owner's files listed in DIR/files.csv (outside the repository); truth DIR/truth, "
+                         "results DIR/runs/RUN_ID")
     ap.add_argument("--run-id", default=datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     ap.add_argument("--rescore", metavar="RUN_ID",
                     help="send nothing: read the files of build/llm-pilot/RUN_ID again with --extension, answering "
@@ -302,14 +338,22 @@ def main():
     g.add_argument("--send", action="store_true", help="send (counts against --cap)")
     a = ap.parse_args()
     a.truth = a.truth or ("build/llm-pilot/truth-held" if a.held else "build/llm-pilot/truth")
-    if a.held and a.rescore:
-        raise SystemExit("FAIL --rescore takes the files of the stored run; leave out --held")
+    if (a.held or a.acceptance) and a.rescore:
+        raise SystemExit("FAIL --rescore takes the files of the stored run; leave out --held and --acceptance")
+    if a.held and a.acceptance:
+        raise SystemExit("FAIL --held or --acceptance, not both")
+    if a.acceptance:
+        a.acceptance = os.path.realpath(a.acceptance)
     spec = PROVIDERS[a.provider]
     model = a.model or spec["model"]
     for other, s in PROVIDERS.items():  # nothing may reach a provider that was not asked for
         if other != a.provider:
             os.environ.pop(s["env"], None)
-    jobs, n_groups, n_orig, n_chosen = plan_files(a)
+    if a.acceptance:
+        jobs, n_groups, n_orig = acceptance_jobs(a.acceptance, a.max_per_group)
+        n_chosen = len(jobs)
+    else:
+        jobs, n_groups, n_orig, n_chosen = plan_files(a)
     stored = stored_rows = None
     if a.rescore:
         if a.model:
@@ -338,9 +382,9 @@ def main():
     # the offline self-test against a loopback replay keeps its own count
     budget = Budget(a.cap, BUDGET_FILE.replace(".json", "-replay.json") if a.upstream or stored else BUDGET_FILE)
     planned = len(jobs) * a.runs
-    print(f"plan: provider {a.provider}, model {model or '(release default)'}; {'held-back' if a.held else 'tuning'} groups with truth {n_groups}, "
+    print(f"plan: provider {a.provider}, model {model or '(release default)'}; {'acceptance' if a.acceptance else 'held-back' if a.held else 'tuning'} groups {n_groups}, "
           f"originals {n_orig}, sent {n_chosen} (at most {a.max_per_group} per group)")
-    for der, mode in COMBOS:
+    for der, mode in [("original", "pdf")] + COMBOS:
         n = sum(1 for j in jobs if (j["derivative"], j["mode"]) == (der, mode))
         if n:
             print(f"  {der:8} x llm_input {mode!r:9}: {n} files x {a.runs} runs = {n * a.runs} requests")
@@ -358,7 +402,7 @@ def main():
     def scrub(s):
         return str(s).replace(key, "***")
 
-    out = os.path.join(ROOT, "build/llm-pilot", a.run_id)
+    out = os.path.join(a.acceptance, "runs", a.run_id) if a.acceptance else os.path.join(ROOT, "build/llm-pilot", a.run_id)
     os.makedirs(os.path.join(out, "raw"), exist_ok=True)
     with open(os.path.join(out, "plan.json"), "w") as f:
         json.dump({"provider": a.provider, "model": model, "runs": a.runs, "jobs": jobs, "cap": a.cap,
