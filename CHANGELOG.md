@@ -4,7 +4,9 @@ What changed in each release of `erpl_edi`, newest first. Where a change needs s
 or a scheduled query, the entry says what. The release text on GitHub repeats each section. `SELECT erpl_edi_version()` shows
 the version you have.
 
-## Unreleased
+## v2026.12.18
+
+New since v2026.12.17:
 
 - **PDFs without embedded XML are read with an LLM (preview):** `read_invoice` and `read_document` with
   `llm := 'fallback'` and a `CREATE SECRET (TYPE datazoo_ai, SERVICE 'gemini' | 'openai', PROVIDER env)` send a plain
