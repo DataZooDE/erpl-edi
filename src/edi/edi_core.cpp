@@ -31,6 +31,8 @@ const char *ToString(DiagKind kind) {
 		return "io";
 	case DiagKind::Write:
 		return "write";
+	case DiagKind::Llm: // ADR 0010 decision 12: the kind of every llm.* rule
+		return "llm";
 	}
 	return "unknown";
 }

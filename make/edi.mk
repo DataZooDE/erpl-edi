@@ -74,9 +74,18 @@ sql_tests:
 
 # Story checks that need a process around DuckDB: the hostile battery under ulimit -v, the remote read
 # over loopback http (INSTALL httpfs needs network once; SKIP offline unless ERPL_EDI_REQUIRE_REMOTE=1)
-# the telemetry sentinel (loopback recorder, no network), Connection.interrupt() end to end, and the IDoc
-# oracle (codegen/golden_idoc.py) against the hand-read INVOIC02 samples and SAP's documented E1EDK01 offset.
+# the telemetry sentinel (loopback recorder, no network), Connection.interrupt() end to end, the IDoc
+# oracle (codegen/golden_idoc.py) against the hand-read INVOIC02 samples and SAP's documented E1EDK01 offset, the
+# self-test of the LLM replay server and the LLM stories against it (stdlib, loopback only; ADR 0010), the pilot
+# split's manifest invariants and the pilot scorer's unit tests (offline), and the LLM
+# HTTPS path against a loopback TLS replay with a throw-away CA (Linux: an LD_PRELOAD resolver shim, see the script).
 process_tests:
+	python3 -I scripts/test_llm_replay.py
+	python3 -I scripts/test_llm_split.py
+	uv run --script scripts/test_llm_score.py
+	uv run --script scripts/test_llm.py
+	uv run --script scripts/test_llm_tls.py
+	uv run --script scripts/test_datazoo_ai_secret.py
 	scripts/test_hostile_ulimit.sh
 	scripts/test_remote.sh
 	scripts/test_telemetry_optout.sh
@@ -138,6 +147,27 @@ size:
 .PHONY: rust_tests
 rust_tests: oracle_tools
 	ERPL_EDI_VERAPDF=$(CURDIR)/build/oracle/verapdf/verapdf rust/check.sh
+
+# Dev-only LLM test-set tools (ADR 0010): `erpl-edi-llmtools strip` removes the embedded e-invoice from a PDF. Not
+# shipped, not linked into the extension, not part of release or gate. llmtools_check needs a built extension.
+.PHONY: llmtools llmtools_check
+llmtools:
+	cd rust && cargo build -p erpl-edi-llmtools --release --locked
+llmtools_check:
+	scripts/llmtools_check.sh
+
+# Real provider responses for CI replay (ADR 0010): the provider's key from the environment (GEMINI_API_KEY or
+# OPENAI_API_KEY), never in CI. PROVIDER=gemini|openai (default gemini), LLM_INPUT=pdf|images (default pdf): one request
+# per file, with the release's default model. Sends only files under test/data/committed or test/data/external
+# (scripts/llm_record.py refuses the rest) and keeps only HTTP 200. Check the new recording for credentials before
+# committing it.
+PROVIDER ?= gemini
+LLM_INPUT ?= pdf
+LLM_RECORD_INPUTS ?= test/data/committed/llm/invoice_EN16931-stripped.pdf
+.PHONY: llm-record
+llm-record:
+	uv run --script scripts/llm_record.py build/release/extension/erpl_edi/erpl_edi.duckdb_extension \
+	    --provider $(PROVIDER) --input $(LLM_INPUT) $(LLM_RECORD_INPUTS)
 
 # The local phase gate (see CLAUDE.md). Oracles join at P1b/P2.
 gate:

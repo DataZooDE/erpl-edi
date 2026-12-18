@@ -44,6 +44,8 @@ struct Party {
 
 struct AllowanceCharge {
 	bool is_charge = false;
+	//! LLM path only: the answer did not say (is_charge NULL); left out of the totals relation (2).
+	bool is_charge_unknown = false;
 	std::string amount, base_amount, percent, reason, reason_code, vat_category, vat_rate;
 };
 

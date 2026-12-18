@@ -1,0 +1,23 @@
+{
+  "comment": "HTTP 401 invalid_api_key: the key of the secret is refused. llm_model := 'erpl-edi-replay-openai-401'.",
+  "cites": "https://developers.openai.com/api/docs/guides/error-codes",
+  "match": {
+    "model": "erpl-edi-replay-openai-401"
+  },
+  "responses": [
+    {
+      "status": 401,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "error": {
+          "message": "Incorrect API key provided: erpl-edi************-key. You can find your API key at https://platform.openai.com/account/api-keys.",
+          "type": "invalid_request_error",
+          "param": null,
+          "code": "invalid_api_key"
+        }
+      }
+    }
+  ]
+}

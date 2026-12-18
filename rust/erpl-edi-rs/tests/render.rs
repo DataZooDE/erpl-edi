@@ -7,8 +7,10 @@ use common::*;
 use serde_json::{json, Value};
 
 #[test]
-fn abi_version_is_2() {
-    assert_eq!(erpl_edi_rs::erpl_edi_rs_abi_version(), 2);
+fn abi_version_is_3_and_matches_the_header() {
+    assert_eq!(erpl_edi_rs::erpl_edi_rs_abi_version(), 3);
+    let h = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../include/erpl_edi_rs.h")).unwrap();
+    assert!(h.contains("#define ERPL_EDI_RS_ABI 3u"), "include/erpl_edi_rs.h has another ABI version");
 }
 
 /// Expected page text of a sample, written from the sample JSON by hand (independent of the view code).

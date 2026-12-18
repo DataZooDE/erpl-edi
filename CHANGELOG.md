@@ -6,6 +6,23 @@ the version you have.
 
 ## Unreleased
 
+- **PDFs without embedded XML are read with an LLM (preview):** `read_invoice` and `read_document` with
+  `llm := 'fallback'` and a `CREATE SECRET (TYPE datazoo_ai, SERVICE 'gemini' | 'openai', PROVIDER env)` send a plain
+  or scanned PDF to Gemini or OpenAI and read the answer into the invoice columns, with `status = 'extracted'`, a
+  confidence per value and per document, and the same value and totals checks as XML. Nothing is sent without both;
+  a PDF is only sent after the helper process has inspected it (`llm.inspect` otherwise). Every call is billed by the
+  provider and there is no cache: read with `ignore_errors := true` and store the results
+  ([guide 10](docs/guides/10-llm-extraction.md), [example 15](examples/15_llm_fallback.sql)). Gemini's default model
+  is `gemini-4-hydrogen` (`llm_model` picks another). On the tuning invoices it reads 95.3 to 96.2 % of the values
+  printed on the page right, and 97.5 % or more of those rated 0.9 or higher; the held-back measurement is still to come, so
+  check every extracted row before booking it.
+- **New column `extraction`** (STRUCT(method, provider, model, prompt_version, confidence, field_confidence)), only
+  in a query with `llm := 'fallback'`. A table stored with `CREATE TABLE … AS SELECT * FROM read_invoice(…)` without
+  it lacks the column, and one stored with it has one more: `INSERT INTO … SELECT *` between the two fails; name the
+  columns or use `INSERT INTO … BY NAME`. A job that filters `status = 'ok'` never sees an extracted row.
+- **New error kind `llm`** with the rules in [guide 03](docs/guides/03-errors.md#llm-extraction); an `llm_*` argument
+  without `llm := 'fallback'` is the bind error `llm.config`.
+
 - **Fix, INVOIC02 macros:** a table or view passed by name (or read by a query in parentheses) whose name was also
   the name of a step inside the macros (`big`, `d`, `f`, `inv`, `c`, `st`, `rm`, ...) was silently read as that step
   instead: `invoice_to_invoic02_rejections('big', ...)` rejected invoices that do not exist, and every macro that reads

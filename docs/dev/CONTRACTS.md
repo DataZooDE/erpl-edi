@@ -79,7 +79,8 @@ the fetched XSDs (`make xsd_diff` checks it and compares every corpus file with 
 
 ## 4. Errors
 
-`EdiError` carries a `Diagnostic` (kind, severity, location, rule, message). Messages
+`EdiError` carries a `Diagnostic` (kind, severity, location, rule, message). `DiagKind::Llm` (SQL `kind = 'llm'`)
+is the kind of every `llm.*` rule (ADR 0010). Messages
 never contain document content beyond a location, with two bounded exceptions: the bad value in
 `map.value` (32 characters) and the first 16 characters of a text file in `detect.unknown`, so a user can
 tell which stray file it is. The message never contains the rule; the DuckDB layer adds it once.
@@ -98,7 +99,8 @@ The SQL surface has two shapes, nothing else:
 document class) → `not_a_<class>` (a class reader, another class: `not_an_invoice` in read_invoice,
 `not_an_order`, `not_an_order_change`, `not_an_order_response`, `not_a_despatch_advice`,
 `not_a_delivery_schedule`; with the warning `read.not_a_<class>` and NULL class columns) → `unmapped` (no canonical
-model) → `warning` (any warning that is not `info`) → `ok`. A class reader's `ok` needs the class minimum (ADR 0008,
+model) → `extracted` (the invoice was read by an LLM, ADR 0010: always this status, whatever the warnings) →
+`warning` (any warning that is not `info`) → `ok`. A class reader's `ok` needs the class minimum (ADR 0008,
 Surface), else `map.missing`.
 
 Values: read_invoice converts the model's exact decimal strings and ISO dates to DECIMAL/DATE in

@@ -1,0 +1,1 @@
+{"candidates":[{"content":{"role":"model","parts":[{"text":"{\"number\":\"INV-1\",\"totals\":{\"payable\":\"100.00\",\"payable\":\"0.00\"}}"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":1234},"modelVersion":"gemini-3.8-flash"}

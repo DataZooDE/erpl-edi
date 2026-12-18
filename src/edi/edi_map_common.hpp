@@ -4,12 +4,14 @@
 // time, party, item, note and envelope readers, the role picker (RoleParties), the specification id, the closed unit
 // maps, and the UBL helpers (namespace ubl). The invoice, order, despatch and schedule mappers read the same way.
 
+#include "edi_decimal.hpp"
 #include "edi_groups.hpp"
 #include "edi_map.hpp"
 #include "edi_model.hpp"
 #include "edi_segments.hpp"
 #include "edi_xml.hpp"
 
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <set>
@@ -200,5 +202,58 @@ Address AddressOfLocation(const XmlNode *location);
 //! UN/ECE Rec 20 <-> X12 355, both ways (closed map); "" where there is no entry.
 std::string X12UnitFor(const std::string &rec20);
 std::string Rec20ForX12Unit(const std::string &x12);
+
+// ---- totals (ADR 0006; ADR 0010 decision 10: one checker for EDI and LLM rows) ---------------------------------
+
+//! An amount as the totals checker reads it: non-empty and a plain decimal (Decimal::Parse).
+bool ParseAmount(const std::string &text, Decimal &d);
+
+//! What CheckTotals compares, beyond the invoice's own columns: the tax when no total states it (the sum of the VAT
+//! breakdown rows, or of X12 TXI*VA), and taxes other than VAT that the totals include (X12 TXI*ST).
+struct TaxForCheck {
+	Decimal vat, other;
+	bool known = true;       // false: a tax amount is missing or not a number, so the tax relationships are not checked
+	std::string why_unknown; // for map.totals_unchecked
+};
+
+//! The VAT the totals include: the stated total tax, else the sum of the breakdown rows (each must have an amount).
+TaxForCheck StatedOrSummedTax(const Invoice &v);
+
+//! Where CheckTotals sends a finding: the message, the rule (map.totals, warning; map.totals_unchecked, info).
+using TotalsReport = std::function<void(const std::string &message, const char *rule, Severity severity)>;
+
+//! The outcome of one totals relationship, for callers that weigh the operands (the LLM confidence).
+enum class Relation { NotChecked, Holds, Fails };
+
+struct TotalsOutcome {
+	Relation lines = Relation::NotChecked;    // (1)
+	Relation with_tax = Relation::NotChecked; // (2)
+	Relation payable = Relation::NotChecked;  // (3)
+	//! (3) compared against the computed total with tax, because none is stated: (2)'s operands are its operands.
+	bool with_tax_computed = false;
+};
+
+//! The stated totals against the lines and against each other. Three relationships, each checked on its own when its
+//! operands are known: (1) the lines = the line total; (2) line total - allowances + charges + VAT + other taxes = the
+//! total with tax; (3) total with tax - prepaid + rounding = the amount due. Stated values are never corrected. A check
+//! that cannot be made says why (info map.totals_unchecked), so no warning means checked and fine. `outcome`, if
+//! given, receives which relationships held and which failed (the findings are the same either way).
+//! `signs`: AsWritten (XML, EDI) uses every amount with its sign. Magnitudes (LLM rows, prompt invoice-v2) takes
+//! allowances, charges and the prepaid amount without their sign and applies them in the direction of the document:
+//! allowances reduce and charges increase the size of the line total (on a credit note printed with negative lines,
+//! an allowance of 15.00 takes -150.00 to -135.00), the prepaid amount reduces the size of the total with tax.
+enum class TotalsSigns { AsWritten, Magnitudes };
+void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &report,
+                 TotalsOutcome *outcome = nullptr, TotalsSigns signs = TotalsSigns::AsWritten);
+
+//! Where CheckVatRows sends a finding: the 0-based row, the message, the rule, the severity.
+using VatRowReport =
+    std::function<void(size_t row, const std::string &message, const char *rule, Severity severity)>;
+
+//! (4) Per VAT breakdown row (ADR 0010 decision 10): tax = taxable x rate / 100, rounded half away from zero to 2
+//! places, within +-0.01; a larger difference is map.totals (warning). A row with some but not all of taxable, rate
+//! and tax as amounts is map.totals_unchecked (info); a row with none of them is skipped. `outcome`, if given, gets
+//! one entry per row. Only the LLM path runs it: EDI and XML results do not change (opt-in, see llm::CheckTotals).
+void CheckVatRows(const Invoice &v, const VatRowReport &report, std::vector<Relation> *outcome = nullptr);
 
 } // namespace edi

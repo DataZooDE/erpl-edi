@@ -1,0 +1,105 @@
+{
+ "document_kind": "invoice",
+ "type_code": "380",
+ "number": "RE-2026-0042",
+ "issue_date": "2026-03-15",
+ "due_date": "2026-04-14",
+ "currency": "EUR",
+ "buyer_reference": "",
+ "purchase_order_reference": "PO 7781",
+ "delivery": {
+  "date": "2026-03-10"
+ },
+ "seller": {
+  "name": "Muster Maschinenbau GmbH",
+  "vat_id": "DE123456789",
+  "tax_number": "",
+  "address": {
+   "lines": [
+    "Hauptstraße 1"
+   ],
+   "city": "Stuttgart",
+   "postcode": "70173",
+   "country": "DE"
+  },
+  "contact": {
+   "email": "rechnung@muster.example"
+  }
+ },
+ "buyer": {
+  "name": "Kunde AG",
+  "vat_id": "",
+  "address": {
+   "lines": [],
+   "city": "Lyon",
+   "postcode": "69001",
+   "country": "FR"
+  }
+ },
+ "payment": {
+  "means_code": "58",
+  "reference": "RE-2026-0042",
+  "terms": "14 Tage 2 % Skonto, 30 Tage netto",
+  "accounts": [
+   {
+    "iban": "DE89 3704 0044 0532 0130 00",
+    "bic": "COBADEFFXXX"
+   }
+  ]
+ },
+ "allowances_charges": [],
+ "vat_breakdown": [
+  {
+   "category": "S",
+   "rate": "19",
+   "taxable": "150.00",
+   "tax": "28.50",
+   "exemption_reason": ""
+  }
+ ],
+ "totals": {
+  "line_net": "150.00",
+  "allowances": "",
+  "charges": "",
+  "tax_exclusive": "150.00",
+  "tax": "28.50",
+  "tax_inclusive": "178.50",
+  "prepaid": "",
+  "rounding": "",
+  "payable": "178.50"
+ },
+ "lines": [
+  {
+   "id": "1",
+   "item": {
+    "name": "Pumpe P-100"
+   },
+   "quantity": "2",
+   "unit": "H87",
+   "price": {
+    "net": "50.00"
+   },
+   "net_amount": "100.00",
+   "vat": {
+    "category": "S",
+    "rate": "19"
+   }
+  },
+  {
+   "id": "2",
+   "item": {
+    "name": "Montage"
+   },
+   "quantity": "1",
+   "unit": "HUR",
+   "price": {
+    "net": "50.00"
+   },
+   "net_amount": "50.00",
+   "vat": {
+    "category": "S",
+    "rate": "19"
+   }
+  }
+ ]
+}

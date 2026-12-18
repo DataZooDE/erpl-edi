@@ -78,7 +78,8 @@ Every file is a row, and `status` says in one word what happened to it:
 | `warning` | an invoice, read and mapped, with warnings (see `warnings`) | filled; a value that did not fit its column is NULL |
 | `unmapped` | a document we recognise but cannot map yet (Order-X, KSeF FA(2), EDIFACT ORDRSP and the other messages without a reader) | NULL; read it from `raw` (§7) |
 | `not_an_invoice` | `read_invoice` only: a recognised document of another class (an order, a despatch advice); read it with its own reader ([guide 08](08-orders-and-despatch.md)) | NULL |
-| `unrecognised` | readable, but no business document we know: a PDF without an e-invoice, other well-formed XML | NULL |
+| `extracted` | only with `llm := 'fallback'`: a PDF without an e-invoice, read by an LLM (preview, [guide 10](10-llm-extraction.md)); always this status, also without warnings, because the values come from a model, not from XML | filled; check them before booking |
+| `unrecognised` | readable, but no business document we know: a PDF without an e-invoice (unless read with an LLM, [guide 10](10-llm-extraction.md)), other well-formed XML | NULL |
 | `error` | the file could not be read, or is not XML, PDF or EDI at all (a text file, an HTML page); `error` says why | NULL |
 
 ```sql

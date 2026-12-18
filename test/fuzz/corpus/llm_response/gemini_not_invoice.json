@@ -1,0 +1,1 @@
+{"candidates":[{"content":{"role":"model","parts":[{"text":"{\"document_kind\": \"other\", \"number\": \"\", \"lines\": []}"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":1234},"modelVersion":"gemini-3.8-flash"}

@@ -14,6 +14,7 @@ pub mod logo;
 pub mod model;
 pub mod options;
 pub mod package;
+pub mod pdfread;
 pub mod view;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -24,8 +25,9 @@ use erpl_edi_render::{Page, RenderError};
 use serde_json::{json, Value};
 use typst::foundations::Bytes;
 
-/// Version of the C ABI between the C++ shell and this crate. 2: erpl_edi_render_pdf.
-pub const ABI_VERSION: u32 = 2;
+/// Version of the C ABI between the C++ shell and this crate. 2: erpl_edi_render_pdf. 3: erpl_edi_pdf_text,
+/// erpl_edi_pdf_pages (ADR 0010 decision 7).
+pub const ABI_VERSION: u32 = 3;
 
 pub const ERPL_RENDER_OK: i32 = 0;
 pub const ERPL_RENDER_INVOICE: i32 = 1;
@@ -303,7 +305,7 @@ fn give(v: Vec<u8>) -> ErplBufOut {
     ErplBufOut { ptr: Box::into_raw(b) as *mut u8, len }
 }
 
-/// Version of the C ABI. 2: erpl_edi_render_pdf.
+/// Version of the C ABI. 2: erpl_edi_render_pdf. 3: erpl_edi_pdf_text, erpl_edi_pdf_pages.
 #[no_mangle]
 pub extern "C" fn erpl_edi_rs_abi_version() -> u32 {
     ABI_VERSION
@@ -365,6 +367,93 @@ pub unsafe extern "C" fn erpl_edi_render_pdf(
         }
     }));
     written.unwrap_or(ERPL_RENDER_INTERNAL)
+}
+
+/// The cancel callback of the PDF calls: non-zero = stop. Called from the calling thread, every 100 ms.
+pub type ErplCancelFn = Option<unsafe extern "C" fn(ctx: *mut std::ffi::c_void) -> i32>;
+
+/// Shared by erpl_edi_pdf_text and erpl_edi_pdf_pages.
+unsafe fn pdf_call(
+    kind: erpl_edi_render::frame::PdfKind,
+    pdf: ErplBufIn,
+    options_json: ErplBufIn,
+    cancel: ErplCancelFn,
+    cancel_ctx: *mut std::ffi::c_void,
+    result: *mut ErplBufOut,
+    error_json: *mut ErplBufOut,
+) -> i32 {
+    use erpl_edi_render::frame::PdfKind;
+    use pdfread::{PdfFailure, ERPL_PDF_INTERNAL, ERPL_PDF_OK};
+    if !result.is_null() {
+        result.write(ErplBufOut { ptr: std::ptr::null_mut(), len: 0 });
+    }
+    if !error_json.is_null() {
+        error_json.write(ErplBufOut { ptr: std::ptr::null_mut(), len: 0 });
+    }
+    if result.is_null() || error_json.is_null() {
+        return ERPL_PDF_INTERNAL;
+    }
+    let mut poll = || match cancel {
+        Some(f) => f(cancel_ctx) != 0,
+        None => false,
+    };
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let items = match kind {
+            PdfKind::Text => pdfread::pdf_text(pdf.slice(), options_json.slice(), &mut poll)
+                .map(|t| t.into_iter().map(String::into_bytes).collect()),
+            PdfKind::Pages => pdfread::pdf_pages(pdf.slice(), options_json.slice(), &mut poll),
+        }?;
+        let mut out = Vec::new();
+        erpl_edi_render::frame::write_items(&mut out, &items).map_err(|e| PdfFailure::internal(e.to_string()))?;
+        Ok(out)
+    }))
+    .unwrap_or_else(|p| {
+        Err(PdfFailure::internal(format!("panic inside erpl_edi_pdf_{}: {}", kind.name(), panic_message(p.as_ref()))))
+    });
+    let written = catch_unwind(AssertUnwindSafe(|| match outcome {
+        Ok(bytes) => {
+            result.write(give(bytes));
+            ERPL_PDF_OK
+        }
+        Err(f) => {
+            error_json.write(give(f.to_json().into_bytes()));
+            f.status
+        }
+    }));
+    written.unwrap_or(ERPL_PDF_INTERNAL)
+}
+
+/// See include/erpl_edi_rs.h.
+///
+/// # Safety
+/// Every input buffer must be valid for its length; `result` and `error_json` must be NULL or valid for writes;
+/// `cancel` (if not NULL) must be callable with `cancel_ctx` from this thread for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn erpl_edi_pdf_text(
+    pdf: ErplBufIn,
+    options_json: ErplBufIn,
+    cancel: ErplCancelFn,
+    cancel_ctx: *mut std::ffi::c_void,
+    result: *mut ErplBufOut,
+    error_json: *mut ErplBufOut,
+) -> i32 {
+    pdf_call(erpl_edi_render::frame::PdfKind::Text, pdf, options_json, cancel, cancel_ctx, result, error_json)
+}
+
+/// See include/erpl_edi_rs.h.
+///
+/// # Safety
+/// As erpl_edi_pdf_text.
+#[no_mangle]
+pub unsafe extern "C" fn erpl_edi_pdf_pages(
+    pdf: ErplBufIn,
+    options_json: ErplBufIn,
+    cancel: ErplCancelFn,
+    cancel_ctx: *mut std::ffi::c_void,
+    result: *mut ErplBufOut,
+    error_json: *mut ErplBufOut,
+) -> i32 {
+    pdf_call(erpl_edi_render::frame::PdfKind::Pages, pdf, options_json, cancel, cancel_ctx, result, error_json)
 }
 
 /// Releases a buffer returned by this crate. A zeroed buffer is fine.

@@ -29,6 +29,61 @@ SQL
 }
 echo "ok   hostile battery under ulimit -v ${CAP_MB} MiB: files,errors = $out"
 
+# The same battery with llm := 'fallback' (ADR 0010 decision 7), against the loopback replay server: every clean PDF
+# without an e-invoice goes to the guarded helper for its text layer ('pdf') or its page images ('images') and to the
+# replay server, whose fault file valid_answer.json answers for llm_model 'erpl-edi-replay-valid'. Nothing may die:
+# - 'pdf': the text layer is read before sending; a PDF the helper refuses for a limit (no pages, too many pages, an
+#   image or drawing bomb) is the error row llm.limit and is never sent; never llm.render (another failure of the text
+#   layer is the info llm.no_text and the file is still sent);
+# - 'images': a page set the helper refuses is an error row llm.limit / llm.render.
+# In both, the other error rows are exactly those without llm, and every PDF that read as unrecognised is now either
+# extracted or one of these llm error rows.
+none_count=$("$DUCKDB" -unsigned -csv -noheader :memory: <<SQL
+LOAD '$EXT';
+SELECT count(*) FROM read_document('test/data/hostile/**/*.{pdf,xml}', ignore_errors := true, include_raw := false)
+WHERE format = 'none' AND container = 'pdf' AND status = 'unrecognised';
+SQL
+)
+tmp=$(mktemp -d)
+python3 -I scripts/llm_replay.py --dir test/data/llm >"$tmp/port" 2>"$tmp/replay.err" &
+replay=$!
+trap 'kill $replay 2>/dev/null || true; rm -rf "$tmp"' EXIT
+for _ in $(seq 100); do grep -q '^LLM_REPLAY_PORT=' "$tmp/port" && break; sleep 0.1; done
+port=$(sed -n 's/^LLM_REPLAY_PORT=//p' "$tmp/port")
+[ -n "$port" ] || { echo "FAIL: the replay server did not start"; cat "$tmp/replay.err"; exit 1; }
+for input in pdf images; do
+	out=$( (ulimit -v $((CAP_MB * 1024)); "$DUCKDB" -unsigned -csv -noheader :memory: <<SQL
+LOAD '$EXT'; LOAD json;
+SET threads = 4;
+CREATE TEMPORARY SECRET replay (TYPE datazoo_ai, SERVICE 'gemini', API_KEY 'erpl-edi-replay-dummy-key',
+                                SCOPE 'http://127.0.0.1:$port');
+SELECT count(*), count(error),
+       count(*) FILTER (WHERE status = 'extracted'),
+       count(*) FILTER (WHERE error.rule IN ('llm.limit', 'llm.render')),
+       count(*) FILTER (WHERE error.rule = 'llm.render'),
+       count(*) FILTER (WHERE error.rule LIKE 'llm.%' AND error.rule NOT IN ('llm.limit', 'llm.render')
+                              OR error.rule = 'internal'),
+       count(*) FILTER (WHERE list_contains(list_transform(warnings, lambda w: w.rule), 'llm.no_text')),
+       count(*) FILTER (WHERE len(list_filter(warnings, lambda w: w.rule = 'llm.no_text' AND regexp_matches(w.message,
+           'cause: (pages|pixels|output|text|image|operations|page_size|pdf_size)\\)'))) > 0)
+FROM read_document('test/data/hostile/**/*.{pdf,xml}', ignore_errors := true, include_raw := false,
+                   llm := 'fallback', llm_input := '$input', llm_model := 'erpl-edi-replay-valid', llm_timeout := 60);
+SQL
+) 2>&1) || { echo "FAIL: llm := 'fallback', llm_input := '$input' died under ulimit -v ${CAP_MB} MiB:"; echo "$out" | tail -5; exit 1; }
+	out=$(printf "%s\n" "$out" | tail -1) # CREATE SECRET prints "true" first
+	IFS=, read -r files errors extracted refused render other no_text sent_over_limit <<<"$out"
+	[ "$files" = "$want_files" ] && [ "$other" = 0 ] && [ "$sent_over_limit" = 0 ] && [ $((errors - refused)) = "$want_errors" ] &&
+		[ $((extracted + refused)) = "$none_count" ] && { [ "$input" = images ] || [ "$render" = 0 ]; } || {
+		echo "FAIL: hostile battery with llm := 'fallback', llm_input := '$input' under ulimit -v ${CAP_MB} MiB:" \
+			"files,errors,extracted,llm.limit/render,llm.render,other llm errors,llm.no_text,sent past a limit = $out;" \
+			"expected $want_files files, $want_errors errors besides llm.limit/render, $none_count extracted or refused"
+		exit 1
+	}
+	echo "ok   hostile battery with llm := 'fallback', llm_input := '$input' under ulimit -v ${CAP_MB} MiB:" \
+		"$files files, $errors errors ($refused llm.limit/llm.render), $extracted extracted ($no_text llm.no_text)"
+done
+kill $replay 2>/dev/null
+
 # Many hostile files in parallel: memory grows with threads x per-file budget, so the per-file decode
 # budget must stay small for small files. 32 threads read 32 copies of the flate bomb (1 MiB that
 # inflates past any budget); peak RSS must stay under RSS_CAP_MB (it was 7.1 GiB with a flat 256 MiB

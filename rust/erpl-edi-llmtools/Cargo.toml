@@ -1,0 +1,16 @@
+[package]
+name = "erpl-edi-llmtools"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Dev-only tools for the LLM test set (ADR 0010): strips the embedded e-invoice from a PDF. Not shipped, not linked into the extension."
+
+[[bin]]
+name = "erpl-edi-llmtools"
+path = "src/main.rs"
+
+[dependencies]
+# All three are already in Cargo.lock (lopdf/sha2 through erpl-edi-rs, roxmltree 0.21 likewise): no new crates.
+lopdf.workspace = true
+sha2.workspace = true
+roxmltree = "0.21"

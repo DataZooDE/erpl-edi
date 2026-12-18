@@ -1,0 +1,23 @@
+{
+  "comment": "HTTP 429 RESOURCE_EXHAUSTED with Retry-After: 60, on every attempt. llm_model := 'erpl-edi-replay-429-wait60'.",
+  "cites": "https://ai.google.dev/gemini-api/docs/troubleshooting",
+  "match": {
+    "model": "erpl-edi-replay-429-wait60"
+  },
+  "responses": [
+    {
+      "status": 429,
+      "headers": {
+        "content-type": "application/json; charset=UTF-8",
+        "retry-after": "60"
+      },
+      "body": {
+        "error": {
+          "code": 429,
+          "message": "Resource has been exhausted (e.g. check quota).",
+          "status": "RESOURCE_EXHAUSTED"
+        }
+      }
+    }
+  ]
+}

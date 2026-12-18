@@ -10,7 +10,7 @@ with a description and an example each.
 ## Functions
 | Function | Returns |
 |---|---|
-| `read_document(files, format := 'auto', ignore_errors := false, allow_empty := false, maximum_object_size := 16777216, include_raw := true)` | one row per business document. Columns: `filename`, `document_index`, `status`, `format`, `syntax`, `container`, `version`, `profile`, `class`, `specification_id`, `document` (VARIANT), `raw` (VARIANT; no such column with `include_raw := false`), `warnings`, `error`. `document` and `raw` are only built when the query selects them, and they are the expensive columns (about three times the parse time): select them only where you need them. `status` and `warnings` include the same value checks as `read_invoice`. |
+| `read_document(files, format := 'auto', ignore_errors := false, allow_empty := false, maximum_object_size := 16777216, include_raw := true)` | one row per business document. Columns: `filename`, `document_index`, `status`, `format`, `syntax`, `container`, `version`, `profile`, `class`, `specification_id`, `document` (VARIANT), `raw` (VARIANT; no such column with `include_raw := false`), `warnings`, `error`. `document` and `raw` are only built when the query selects them, and they are the expensive columns (about three times the parse time): select them only where you need them. `status` and `warnings` include the same value checks as `read_invoice`. With `llm := 'fallback'`: the LLM arguments below and an `extraction` column. |
 | `read_invoice(files, …)` | the same arguments; `include_raw` defaults to false, so `SELECT *` stays narrow. One row per document: `filename`, `document_index`, `status`, `format`, `syntax`, `container`, `version`, `profile`, every field of `edi_invoice`, then `raw` (only with `include_raw := true`), `warnings` and `error`. A file that is not an invoice (a PDF without embedded XML, an order) is still a row, with NULL invoice columns and the warning `read.not_an_invoice`. |
 | `read_despatch_advice(files, …)` | despatch advices (ASN, advance ship notice: EDIFACT DESADV, X12 856, Peppol / UBL DespatchAdvice), a preview: the same arguments and fixed columns as `read_invoice`, then every field of the class (`number`, `supplier`, `customer`, `shipment`, `packages`, `lines`, …). A document of another class is a row with `status` `not_a_despatch_advice` and NULL class columns. [Guide 08](guides/08-orders-and-despatch.md). |
 | `read_order(files, …)` | purchase orders (EDIFACT ORDERS, X12 850, Peppol / UBL Order), a preview: the fixed columns of `read_invoice`, then `number`, `issue_date`, `buyer`, `seller`, `delivery_party`, `totals`, `lines`, …; another class is `not_an_order`. [Guide 08](guides/08-orders-and-despatch.md). |
@@ -56,13 +56,23 @@ with a description and an example each.
   detection and is not a filter. To filter, use `WHERE format = '…'`. A PDF with an XRechnung-profile
   CII invoice reports `format = 'zugferd'` and `profile = 'XRECHNUNG'`.
 - **`status`**: `ok`, `warning` (see `warnings`), `unmapped` (recognised, not mapped yet: Order-X, KSeF FA(2),
-  EDIFACT ORDRSP and the other messages without a reader; read it from `raw`), `not_an_invoice` (read_invoice) or `not_a_<class>` in the other class readers (`not_an_order`, `not_an_order_change`, `not_an_order_response`, `not_a_despatch_advice`, `not_a_delivery_schedule`), `unrecognised` (no business document in the file), `error`.
+  EDIFACT ORDRSP and the other messages without a reader; read it from `raw`), `not_an_invoice` (read_invoice) or `not_a_<class>` in the other class readers (`not_an_order`, `not_an_order_change`, `not_an_order_response`, `not_a_despatch_advice`, `not_a_delivery_schedule`), `extracted` (only with `llm := 'fallback'`: a PDF without an e-invoice read by an LLM, always this status), `unrecognised` (no business document in the file), `error`.
 - **`error` and `warnings`** are STRUCT(kind, severity, rule, location, message) and a list of them.
+- **LLM extraction (preview)** of PDFs without an e-invoice, in `read_document` and `read_invoice`
+  ([guide 10](guides/10-llm-extraction.md)): `llm := 'off'` (default) or `'fallback'`; `llm_secret` (the name of a
+  `CREATE SECRET (TYPE datazoo_ai, SERVICE 'gemini' | 'openai', API_KEY … | PROVIDER env, SCOPE …)`; needed only when
+  more than one applies), `llm_model` (1-64 letters, digits, `.`, `_`, `-`), `llm_input := 'pdf'` (the whole file) or
+  `'images'` (page images and the text layer), `llm_concurrency := 4` (1-32), `llm_timeout := 300` (seconds per file,
+  (0, 86400]), `llm_max_pages := 20` (1-1000), `llm_min_confidence := 0.8` (0-1). Any `llm_*` argument without
+  `llm := 'fallback'`, and `format :=` other than `'auto'` with it, is the bind error `llm.config`. Such a row has
+  `status = 'extracted'`, `format = 'none'`, `container = 'pdf'`, and the column `extraction` STRUCT(method, provider,
+  model, prompt_version, confidence, field_confidence MAP(VARCHAR, DOUBLE)); the column exists only in a query with
+  `llm := 'fallback'` and is NULL on rows read from XML. Rules: [kind `llm`](guides/03-errors.md#llm-extraction).
 - **Types.** `edi_invoice`, `edi_party` and `edi_allowance_charge` are registered types.
   `DESCRIBE SELECT * FROM read_invoice(...)` shows the full shape.
 - **Settings.** `erpl_edi_max_decompressed_size` (bytes one document may decompress to; `0`, the default, means a few
   times the file size plus `maximum_object_size`, at most 256 MiB);
-  `erpl_edi_helper_dir` (where the helper for own ZUGFeRD templates is written; empty: the per-user cache directory,
+  `erpl_edi_helper_dir` (where the helper for own ZUGFeRD templates and the LLM pre-send inspection is written; empty: the per-user cache directory,
   [guide 07](guides/07-zugferd-pdf.md#5-your-own-template));
   `erpl_telemetry_enabled` and `erpl_telemetry_key` (the telemetry project key; leave it as it is; see
   [Telemetry](../TELEMETRY.md)).

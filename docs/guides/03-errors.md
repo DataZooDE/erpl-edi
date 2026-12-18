@@ -13,13 +13,15 @@ releases, rules stay.
 | A file reads, but is no business document we know (other XML, a PDF without an e-invoice) | a row with `status = 'unrecognised'` | the same |
 | A file is a business document of another class (an order in `read_invoice`) | a row with `status = 'not_an_invoice'` (`not_a_<class>` in the other readers) | the same |
 | A file reads, but something in it is off | a row with `status = 'warning'` and the details in `warnings` | the same |
+| A PDF without an e-invoice was read by an LLM (`llm := 'fallback'`) | a row with `status = 'extracted'`, always, also without warnings: the values come from a model, not from XML | the same |
+| The LLM call failed (`llm.*` below) | the query fails: `read_invoice: <file>: <message> [llm.…]` | a row with `status = 'error'`, `error.kind = 'llm'` |
 | A structural (XSD) finding | `validate_document` returns a row per finding; it never fails on content | – |
 
 `error` and every element of `warnings` have the same shape:
 
 | Field | Content |
 |---|---|
-| `kind` | `io`, `parse`, `pdf`, `limit`, `mapping`, `edi-syntax`, `edi-structure` |
+| `kind` | `io`, `parse`, `pdf`, `limit`, `mapping`, `edi-syntax`, `edi-structure`, `llm` |
 | `severity` | `error`, `warning`, `info` (`info` is a note, not a problem; it does not make `status` a warning) |
 | `rule` | the stable id, listed below |
 | `location` | where: an XPath (`/rsm:CrossIndustryInvoice/…`), a column path (`totals.payable`, `lines[3].price.net`), a PDF position (`pdf:obj 12`, `pdf:attachment factur-x.xml`), an EDI segment (`segment 7 NAD+SU`) or an IDoc record (`segnum 83 E1EDP26+003 BETRG`: the record's SEGNUM, the segment type, `+` and the qualifier when the segment has one, and the field) |
@@ -331,6 +333,48 @@ none contains key material:
 | `xades.root_not_allowed` | the secret signs KSeF login requests only (its `sign_roots`) | sign `ksef_auth_request(…)`; widen `sign_roots` only on purpose |
 | `xades.multiple_signatures`, `xades.duplicate_id` | the document is already signed, or uses the Ids the signature needs | sign the unsigned request |
 | `xades.bad_option` | an argument KSeF would refuse: a challenge that is not 36 characters, a NIP with a wrong check digit, an unknown `context_type`, both or no key sources in the secret, a `certificate :=` of `xades_verify` that is not an X.509 certificate | the message names the argument |
+
+## LLM extraction
+
+How to set it up, what is sent, what it costs and how to review and keep the results:
+[guide 10](10-llm-extraction.md). The rules of kind `llm`:
+
+| Rule | Means | What to do |
+|---|---|---|
+| `llm.config` | a usage mistake, a query error at bind time, nothing is sent: an `llm_*` argument without `llm := 'fallback'` (it would be ignored); `llm` other than `'off'`/`'fallback'`; no `datazoo_ai` secret for SERVICE `'gemini'` or `'openai'`, secrets of both services or two of one service that cover its origin equally without `llm_secret :=`, an unknown `llm_secret`, a secret of a service LLM extraction does not use (`anthropic`, `cloudflare`, …); a secret whose `SCOPE` is not the provider's own `https://` origin or `http://` to a literal loopback IP; `llm_model` that is not 1-64 letters, digits, `.`, `_`, `-`; `llm_input` other than `'pdf'`/`'images'`; `llm_concurrency` outside 1-32; `llm_timeout` outside (0, 86400] seconds; `llm_max_pages` outside 1-1000; `llm_min_confidence` outside 0-1; `format :=` other than `'auto'` with `llm := 'fallback'` | the message names the argument or the secret |
+| `llm.inspect` | error row, **nothing was sent**: the guarded helper could not inspect the PDF before sending, `cause:` in the message: `helper` (no usable helper directory), `noexec` (the directory does not allow programs to run), `crash`, `memory`, `time` (the helper's own limits), `pdf` (it cannot parse the PDF), `internal` (a bug). A PDF is only ever sent after the helper checked its size, page count and text layer | for `helper`/`noexec`, `SET erpl_edi_helper_dir` to a private directory programs may run from; otherwise read the invoice by hand |
+| `llm.limit` | error row: **before anything is sent**, a limit found while inspecting the PDF (and, with `llm_input := 'images'`, making the page images), named as `cause:` in the message: `pages` (more than `llm_max_pages`, or "the PDF has no pages"), `pdf_size` (more than 64 MiB), `pixels` (all page images together), `output`, `text`, `image` (an image in the PDF too large to decode), `operations` (too much drawing), `page_size` (a page over 200 inches, images only); or the answer is larger than 8 MiB, or the request larger than the provider accepts (HTTP 413) | read the invoice by hand, or raise `llm_max_pages` |
+| `llm.render` | error row (`llm_input := 'images'`), nothing was sent: the page images could not be made, `cause:` as for `llm.inspect` (`pdf`, `time`, `memory`, `stack`, `crash`, `noexec`, `helper`) | as for `llm.inspect`; or use `llm_input := 'pdf'` |
+| `llm.auth` | error row: the provider refused the API key (HTTP 401, 403, 400 with Gemini's `API_KEY_INVALID`, OpenAI's `invalid_api_key`). **Stops the scan**: the later files of the query are error rows with the same rule, "(not sent: an earlier file got llm.auth)", and are not sent | check the secret's `API_KEY` and what the key may use |
+| `llm.model` | error row: the provider does not know the model (HTTP 404); stops the scan like `llm.auth` | check `llm_model` |
+| `llm.quota` | error row, not retried: the account has no credit or reached a spending limit (OpenAI's `insufficient_quota`, `credit_balance_exhausted`, `project_spend_limit_exceeded`, `organization_spend_limit_exceeded`; Gemini's spending cap (a 429 `RESOURCE_EXHAUSTED` naming it), Prepay credit depleted, any HTTP 402); stops the scan like `llm.auth` | add credit or raise the limit; reading again later does not help |
+| `llm.rate_limit` | error row: the provider limits the rate (HTTP 429) on every attempt (three retries, honouring `Retry-After`), or a `Retry-After` longer than `llm_timeout` leaves | lower `llm_concurrency`, or read again later |
+| `llm.http` | error row: the provider could not be reached (connection, TLS certificate, proxy), answered with a redirect (never followed), an unexpected status, a compressed answer, or failed (HTTP 500, 502, 503, 504) on every attempt, or (OpenAI) answered with status `failed` | check the network and `http_proxy`; for a TLS failure point `SSL_CERT_FILE` at a PEM bundle |
+| `llm.timeout` | error row: the file was not done within `llm_timeout` (default 300 s), which covers the inspection, the page images, every attempt and wait, reading the answer and rating it; the message names the configured value and the attempts | raise `llm_timeout`, or lower `llm_concurrency` |
+| `llm.refused` | error row: the provider blocked the request or stopped without a complete answer (Gemini: safety, recitation; OpenAI: a refusal in place of the JSON, or `incomplete_details.reason` `content_filter`) | read the invoice by hand |
+| `llm.truncated` | error row: the answer was cut off at the model's output limit (an invoice with very many lines; OpenAI: status `incomplete`, `max_output_tokens` or another reason named in the message) | read it by hand, or split the PDF |
+| `llm.schema` | error row: the answer is not the JSON the output schema asks for (not JSON, a list where a value belongs, a value longer than its column allows: never cut), or its `document_kind` is missing or not `invoice`, `credit_note` or `other` (an empty answer). As info: a key the schema does not know was dropped | read the invoice again; if it repeats, report it |
+| `llm.low_confidence` | warning at the value's path: its confidence is below `llm_min_confidence` (default 0.8). Without a location (NULL): the document's confidence is below it; the message names the lowest booking field | check that value, or the named field, against the PDF |
+| `llm.missing` | info at the field's path: the answer has no value for a booking field an invoice needs (number, issue date, seller name, currency, amount due); the document confidence counts it as 0 | check the PDF; complete the row by hand |
+| `llm.not_on_page` | info at the value's path: the PDF has a text layer, and the value is not in it (after normalising spaces, case, number and date notation; a value shorter than 6 characters must stand on its own); its confidence is at most 0.5 | check that value against the PDF; a scanned page has no text layer and gets no such info |
+| `llm.no_text` | info: the inspected PDF has no text layer (a scan); it was sent, and its values are rated without text evidence (at most 0.8, 0.9 in totals that add up) | nothing; check the values of a scan against the PDF |
+| `llm.not_an_invoice` | info: the model read the PDF as no invoice; the row stays `unrecognised` with `read.not_an_invoice` | nothing |
+
+Errors of `CREATE SECRET (TYPE datazoo_ai)` name the option (`SERVICE`, `API_KEY`, `SCOPE`, `ACCOUNT_ID`) or, for
+`PROVIDER env`, the environment variable it reads; never a value. No message contains the API key or the provider's
+answer text.
+
+Read with `ignore_errors := true`: with the default `false`, the first failed file aborts the whole query, and the
+extractions of the files before it, already paid for, are thrown away.
+
+Retries: HTTP 429, 500, 502, 503, 504 with a complete answer, and a connection that failed or closed before any byte
+of an answer arrived; at most three, after 1, 2 and 4 seconds or the `Retry-After` the provider sends, all within
+`llm_timeout`. Never after an answer started and then broke off (the provider has the request and may bill it again);
+a connection that closed before the answer may still have been counted by the provider. An interrupt (Ctrl-C) stops
+the query, never as an error row, also while the helper renders pages or reads the text layer (the helper process is
+stopped). A value the model returns that does not fit its column is NULL with `map.value`, as for XML (also an
+allowance or charge that does not say which it is: it is left out of the totals check); totals that do not add up
+give `map.totals`.
 
 ## `internal`
 

@@ -1,0 +1,23 @@
+{
+  "comment": "HTTP 429 RESOURCE_EXHAUSTED because the project reached its monthly spending cap: the shape of the 429 seen while recording (status RESOURCE_EXHAUSTED, a message naming the spending cap), with Retry-After: 60. No retry can cure it, so it is llm.quota, never llm.rate_limit. llm_model := 'erpl-edi-replay-spend-cap'.",
+  "cites": "https://ai.google.dev/gemini-api/docs/troubleshooting",
+  "match": {
+    "model": "erpl-edi-replay-spend-cap"
+  },
+  "responses": [
+    {
+      "status": 429,
+      "headers": {
+        "content-type": "application/json; charset=UTF-8",
+        "retry-after": "60"
+      },
+      "body": {
+        "error": {
+          "code": 429,
+          "message": "Your project has exceeded its monthly spending cap.",
+          "status": "RESOURCE_EXHAUSTED"
+        }
+      }
+    }
+  ]
+}

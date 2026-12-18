@@ -1,5 +1,7 @@
 [workspace]
-members = ["erpl-edi-rs", "erpl-edi-render", "erpl-edi-render-helper"]
+# erpl-edi-llmtools is dev-only (ADR 0010): CMakeLists.txt imports only erpl-edi-rs through corrosion, so it is never
+# built or linked into the extension.
+members = ["erpl-edi-rs", "erpl-edi-render", "erpl-edi-render-helper", "erpl-edi-llmtools"]
 resolver = "2"
 
 [workspace.package]
@@ -24,11 +26,12 @@ lto = true
 opt-level = "s"
 panic = "unwind"
 
-# The guarded render helper (ADR 0007 decision 5): a separate process, so abort on panic is fine and keeps it small.
-# erpl-edi-rs/build.rs builds it with this profile and embeds the bytes.
+# The guarded render helper (ADR 0007 decision 5): a separate process. It unwinds on panic (ADR 0010 decision 7):
+# the `text` and `pages` kinds run hayro under catch_unwind, so a hayro panic or a limit stop is a clean exit code,
+# not an abort. erpl-edi-rs/build.rs builds it with this profile and embeds the bytes.
 [profile.helper]
 inherits = "release"
-panic = "abort"
+panic = "unwind"
 strip = true
 codegen-units = 16
 

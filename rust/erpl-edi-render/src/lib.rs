@@ -9,6 +9,7 @@
 //! Factur-X XMP) is done by trusted code in erpl-edi-rs afterwards (decision 2).
 
 pub mod frame;
+pub mod pdf;
 
 use typst::diag::{FileError, FileResult, SourceDiagnostic};
 use typst::foundations::{Bytes, Datetime, Dict, Duration, Smart, Str, Value};

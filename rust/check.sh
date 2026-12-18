@@ -9,4 +9,5 @@ for t in pdftotext pdfdetach pdfinfo pdfimages java; do
 	command -v "$t" >/dev/null || { echo "check.sh: required tool $t is missing" >&2; exit 1; }
 done
 export ERPL_EDI_MUSTANG_JAR="${ERPL_EDI_MUSTANG_JAR:-$PWD/../build/oracle/mustang.jar}"
-cargo test --workspace --locked "$@"
+# erpl-edi-llmtools is dev-only (ADR 0010) and stays out of make gate: make llmtools_check runs its tests.
+cargo test --workspace --exclude erpl-edi-llmtools --locked "$@"

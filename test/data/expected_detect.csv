@@ -163,6 +163,7 @@ test/data/committed/akretion/xml/order-x-comfort.xml,order-x,cii,xml,COMFORT,ord
 test/data/committed/akretion/xml/ubl-21-en16931.xml,ubl,ubl,xml,EN16931,invoice
 test/data/committed/akretion/xml/ubl-21-extended-ctc-fr.xml,ubl,ubl,xml,EXTENDED-CTC-FR,invoice
 test/data/committed/akretion/pdf/invoice_EN16931.pdf,zugferd,cii,pdf,EN16931,invoice
+test/data/committed/llm/invoice_EN16931-stripped.pdf,none,,pdf,,
 test/data/committed/ksef/fa3/cs-KSeF.Client.Tests-invoice-template-fa-3-with-custom-Subject2.xml,ksef,ksef,xml,,invoice
 test/data/committed/ksef/fa3/cs-KSeF.Client.Tests-invoice-template-fa-3-with-custom-Subject3.xml,ksef,ksef,xml,,invoice
 test/data/committed/ksef/fa3/cs-KSeF.Client.Tests-invoice-template-fa-3.xml,ksef,ksef,xml,,invoice

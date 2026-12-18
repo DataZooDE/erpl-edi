@@ -1,0 +1,284 @@
+# name: test/sql/llm_bind.test
+# description: ADR 0010 (LLM extraction): the llm secret and the llm* arguments, offline. Every usage mistake is a
+#   bind error [llm.config] or [read.option]; nothing here reaches a provider (the endpoint is a closed loopback port,
+#   and the only file read with llm := 'fallback' carries XML, which is never sent).
+# group: [erpl_edi]
+
+require erpl_edi
+
+# --- no secret: llm := 'fallback' is a bind error -------------------------------------------------------------------
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback');
+----
+read_invoice: llm := 'fallback' needs a datazoo_ai secret for SERVICE 'gemini' or 'openai', and there is none
+
+statement error
+SELECT * FROM read_document('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback');
+----
+[llm.config]
+
+# llm := 'off' (the default) needs no secret, and adds no column
+query I
+SELECT status FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'off');
+----
+unrecognised
+
+statement error
+SELECT extraction FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf');
+----
+extraction
+
+# --- the shared datazoo_ai secret ----------------------------------------------------------------------------------
+statement error
+CREATE TEMPORARY SECRET llm_nokey (TYPE datazoo_ai, SERVICE 'gemini');
+----
+API_KEY is required for SERVICE 'gemini'
+
+statement error
+CREATE TEMPORARY SECRET llm_noservice (TYPE datazoo_ai, API_KEY 'k-Zq7');
+----
+SERVICE is required
+
+statement error
+CREATE TEMPORARY SECRET llm_badservice (TYPE datazoo_ai, SERVICE 'gemeni', API_KEY 'k-Zq7');
+----
+SERVICE 'gemeni' is not a known service
+
+statement error
+CREATE TEMPORARY SECRET llm_noscope (TYPE datazoo_ai, SERVICE 'systemone', API_KEY 'k-Zq7');
+----
+needs a SCOPE
+
+statement error
+CREATE TEMPORARY SECRET llm_acct (TYPE datazoo_ai, SERVICE 'gemini', API_KEY 'k-Zq7', ACCOUNT_ID 'abc');
+----
+ACCOUNT_ID only applies to SERVICE 'cloudflare'
+
+statement error
+CREATE TEMPORARY SECRET llm_userinfo (TYPE datazoo_ai, SERVICE 'gemini', API_KEY 'k-Zq7', SCOPE 'http://x@127.0.0.1:9');
+----
+SCOPE must be http:// or https:// URL prefixes
+
+# SERVICE is case-insensitive and stored lower-case; without SCOPE the scope is the service's default origin
+statement ok
+CREATE TEMPORARY SECRET llm_a (TYPE datazoo_ai, SERVICE 'Gemini', API_KEY 'llm-bind-key-Xq81');
+
+query IIII
+SELECT secret_string LIKE '%api_key=redacted%', secret_string LIKE '%Xq81%', secret_string LIKE '%service=gemini%',
+       len(scope) || scope[1]
+FROM duckdb_secrets() WHERE name = 'llm_a';
+----
+true	false	true	1https://generativelanguage.googleapis.com
+
+statement ok
+CREATE TEMPORARY SECRET llm_cf (TYPE datazoo_ai, SERVICE 'cloudflare', API_KEY 'llm-bind-key-Cf33', ACCOUNT_ID 'acct-Zz90');
+
+query III
+SELECT secret_string LIKE '%account_id=redacted%', secret_string LIKE '%Zz90%', secret_string LIKE '%Cf33%'
+FROM duckdb_secrets() WHERE name = 'llm_cf';
+----
+true	false	false
+
+# --- arguments ------------------------------------------------------------------------------------------------------
+# an llm_* argument without llm := 'fallback' is never silently ignored (the user would think the LLM ran)
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm_secret := 'llm_a');
+----
+read_invoice: llm_secret has no effect without llm := 'fallback' [llm.config]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'off', llm_model := 'gemini-x');
+----
+read_invoice: llm_model has no effect without llm := 'fallback' [llm.config]
+
+statement error
+SELECT * FROM read_document('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm_timeout := 30);
+----
+read_document: llm_timeout has no effect without llm := 'fallback' [llm.config]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm_min_confidence := 0.5);
+----
+read_invoice: llm_min_confidence has no effect without llm := 'fallback' [llm.config]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'force');
+----
+read_invoice: llm is 'off' (the default) or 'fallback' [llm.config]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', format := 'zugferd');
+----
+[llm.config]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_input := 'jpeg');
+----
+read_invoice: llm_input is 'pdf' (the default: the whole file) or 'images' (page images plus the text layer) [llm.config]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_max_pages := 0);
+----
+read_invoice: llm_max_pages is 1 to 1000 (default 20) [llm.config]
+
+statement error
+SELECT * FROM read_document('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_max_pages := 1001);
+----
+read_document: llm_max_pages is 1 to 1000 (default 20) [llm.config]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_min_confidence := 1.5);
+----
+read_invoice: llm_min_confidence is a number from 0 to 1 (default 0.8) [llm.config]
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_min_confidence := -0.1);
+----
+llm_min_confidence is a number from 0 to 1
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_min_confidence := 'nan'::DOUBLE);
+----
+llm_min_confidence is a number from 0 to 1
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_concurrency := 33);
+----
+llm_concurrency is 1 to 32
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_timeout := 0);
+----
+llm_timeout is a number of seconds
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_secret := 'no_such');
+----
+there is no datazoo_ai secret named no_such; the gemini secrets are llm_a [llm.config]
+
+# the other readers refuse every llm argument
+statement error
+SELECT * FROM read_order('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback');
+----
+read_order: llm is an argument of read_invoice and read_document only [read.option]
+
+statement error
+SELECT * FROM read_despatch_advice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm_secret := 'llm_a');
+----
+read_despatch_advice: llm_secret is an argument of read_invoice and read_document only [read.option]
+
+statement error
+SELECT * FROM read_delivery_schedule('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm_timeout := 5);
+----
+[read.option]
+
+statement error
+SELECT * FROM read_order('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm_max_pages := 5);
+----
+read_order: llm_max_pages is an argument of read_invoice and read_document only [read.option]
+
+statement error
+SELECT * FROM read_despatch_advice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm_min_confidence := 0.5);
+----
+read_despatch_advice: llm_min_confidence is an argument of read_invoice and read_document only [read.option]
+
+# --- the extraction column (ADR 0010 decision 9, frozen as v1): NULL on a row that was not extracted ---------------
+query TT
+SELECT status, typeof(extraction) FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf', llm := 'fallback');
+----
+ok	STRUCT("method" VARCHAR, provider VARCHAR, model VARCHAR, prompt_version VARCHAR, confidence DOUBLE, field_confidence MAP(VARCHAR, DOUBLE))
+
+query TT
+SELECT status, extraction IS NULL FROM read_document('test/data/committed/akretion/pdf/invoice_EN16931.pdf', llm := 'fallback');
+----
+ok	true
+
+# --- several secrets: the service and the scope decide, a tie needs llm_secret; SERVICE 'gemini' and 'openai' ------
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_secret := 'llm_cf');
+----
+the datazoo_ai secret llm_cf is for SERVICE 'cloudflare', which LLM extraction does not use; use a secret with SERVICE 'gemini' or 'openai' [llm.config]
+
+statement ok
+CREATE TEMPORARY SECRET llm_b (TYPE datazoo_ai, SERVICE 'openai', API_KEY 'llm-bind-key-Yw52');
+
+# secrets of both services and no llm_secret: which provider receives the files is never guessed
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback');
+----
+read_invoice: datazoo_ai secrets for SERVICE 'gemini' (llm_a) and 'openai' (llm_b): name the one to send the files to with llm_secret := '…' [llm.config]
+
+statement error
+SELECT * FROM read_document('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback');
+----
+read_document: datazoo_ai secrets for SERVICE 'gemini' (llm_a) and 'openai' (llm_b)
+
+# naming the openai secret binds (the file carries XML: nothing is sent); an unknown name lists both services
+query TT
+SELECT status, extraction IS NULL FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf', llm := 'fallback', llm_secret := 'LLM_B');
+----
+ok	true
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_secret := 'no_such');
+----
+there is no datazoo_ai secret named no_such; the gemini secrets are llm_a; the openai secrets are llm_b [llm.config]
+
+# an OpenAI secret may only be scoped to its own origin or loopback
+statement ok
+CREATE TEMPORARY SECRET llm_b_elsewhere (TYPE datazoo_ai, SERVICE 'openai', API_KEY 'llm-bind-key-Ob55', SCOPE 'https://generativelanguage.googleapis.com');
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_secret := 'llm_b_elsewhere');
+----
+datazoo_ai secret llm_b_elsewhere: its SCOPE is no endpoint an LLM call may use
+
+statement ok
+DROP TEMPORARY SECRET llm_b_elsewhere;
+
+statement ok
+DROP TEMPORARY SECRET llm_b;
+
+# a loopback-scoped gemini secret next to the default-origin one: the default origin's secret serves (nothing is sent:
+# the file carries XML)
+statement ok
+CREATE TEMPORARY SECRET llm_replay (TYPE datazoo_ai, SERVICE 'gemini', API_KEY 'llm-bind-key-Rp11', SCOPE 'http://127.0.0.1:9');
+
+query T
+SELECT status FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf', llm := 'fallback');
+----
+ok
+
+query T
+SELECT status FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf', llm := 'fallback', llm_secret := 'llm_replay');
+----
+ok
+
+# two secrets for the official origin: a tie, name one
+statement ok
+CREATE TEMPORARY SECRET llm_a2 (TYPE datazoo_ai, SERVICE 'gemini', API_KEY 'llm-bind-key-Aa22');
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback');
+----
+two or more datazoo_ai secrets for SERVICE 'gemini' (llm_a, llm_a2, llm_replay): name one with llm_secret := '…' [llm.config]
+
+# a SCOPE erpl_edi may not send a key to over an LLM call (another https host, plain http to a host name)
+statement ok
+CREATE TEMPORARY SECRET llm_elsewhere (TYPE datazoo_ai, SERVICE 'gemini', API_KEY 'llm-bind-key-Ee44', SCOPE 'https://llm.example.com');
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_secret := 'llm_elsewhere');
+----
+datazoo_ai secret llm_elsewhere: its SCOPE is no endpoint an LLM call may use
+
+statement error
+SELECT * FROM read_invoice('test/data/committed/llm/invoice_EN16931-stripped.pdf', llm := 'fallback', llm_secret := 'llm_a', llm_model := 'gemini/../x');
+----
+llm_model: must be 1 to 64 letters, digits
+
+# the new arguments are accepted together; a file with XML is still never sent
+query T
+SELECT status FROM read_invoice('test/data/committed/akretion/pdf/invoice_EN16931.pdf', llm := 'fallback', llm_secret := 'llm_a', llm_input := 'images', llm_max_pages := 5, llm_min_confidence := 0.5);
+----
+ok
