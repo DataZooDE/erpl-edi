@@ -288,7 +288,14 @@ def main():
             old = json.load(f)
         if old["provider"] != a.provider:
             raise SystemExit(f"FAIL --rescore {a.rescore} is a {old['provider']} run")
-        jobs, model, a.runs = old["jobs"], old["model"], old["runs"]
+        jobs, a.runs = old["jobs"], old["runs"]
+        # the model the answers came from: a run planned with the release default names it only in its rows, and
+        # the default of --extension may be another one
+        models = {r.get("model") for r in map(json.loads, open(os.path.join(ROOT, "build/llm-pilot", a.rescore,
+                                                                             "results.jsonl"), encoding="utf-8"))}
+        if len(models) != 1 or None in models:
+            raise SystemExit(f"FAIL --rescore {a.rescore}: its rows name the models {sorted(map(str, models))}")
+        model = models.pop()
         a.cap = 10 ** 9  # nothing is sent
     if a.only:
         keep = {tuple(x.split(":")) for x in a.only.split(",")}

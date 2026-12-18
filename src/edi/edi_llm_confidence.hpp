@@ -8,13 +8,17 @@
 //
 //   1. evidence  e = 1.0  printed field found in the text layer after normalisation (PageText)
 //                    0.5  printed field not found while there is a text layer (cap; info llm.not_on_page)
-//                    1.0  coded field (type_code, currency, countries, units, VAT categories, means code,
-//                         is_charge): the model maps it from words, so it is not looked up on the page
+//                    1.0  coded field (currency, countries, VAT categories, is_charge): the model maps it from
+//                         words, so it is not looked up on the page
+//                    0.8  mapped code (units, means code, type code): mapped from words too, but often wrongly
+//                         (C62 read as H87, 30 as 58: pilot v2), and a short code matches any number on the page
 //                    0.8  no text layer at all (a scan, or llm.no_text), printed or coded: "starts lower"
 //                    0.9  no text layer, printed field in a totals relation that holds ("raised")
 //   2. checks    c = e * 0.5^k, k = failed checks of the field: IBAN mod 97, IBAN/BIC/VAT id shape and
 //                    country prefix, ISO 4217 currency, ISO 3166 country, UN/ECE Rec 20 unit, UNTDID 5305
-//                    VAT category, UNTDID 4461 means code, UNTDID 1001 type code; issue date after due date (both)
+//                    VAT category, UNTDID 4461 means code, UNTDID 1001 type code; issue date after due date (both);
+//                    a totals relation (below) that holds as magnitudes but not as written (a sign is wrong:
+//                    an allowance written negative, a correction's amounts of mixed signs), for each operand
 //   3. totals    c = min(c, 0.3) if the field is an operand of a map.totals relation that fails
 //                    (lines = line total; line total - allowances + charges + tax = total with tax;
 //                    total with tax - prepaid + rounding = amount due; per VAT row: tax = taxable * rate)
@@ -43,6 +47,7 @@ namespace llm {
 constexpr double kEvidenceFound = 1.0;
 constexpr double kEvidenceNotOnPage = 0.5;
 constexpr double kEvidenceCoded = 1.0;
+constexpr double kEvidenceMapped = 0.8;
 constexpr double kEvidenceNoText = 0.8;
 constexpr double kEvidenceNoTextRelationHolds = 0.9;
 constexpr double kFailedCheckFactor = 0.5;

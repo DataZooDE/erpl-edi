@@ -5,8 +5,9 @@
 // abe4b2ff...8daf). Its text layer, test/data/llm/text/invoice_EN16931-stripped.txt, is `pdftotext -layout` (poppler
 // 26.12.0) of that PDF, taken once: an independent extractor, not our helper. The extractions are hand-built JSON as
 // the model would answer, with the values read off the rendered page by hand. Expected confidences are computed by
-// hand from the formula in edi_llm_confidence.hpp (factors: found 1.0, not on page 0.5, coded 1.0, no text 0.8,
-// no text + holding relation 0.9, each failed check x0.5, failed totals relation cap 0.3, map.value 0).
+// hand from the formula in edi_llm_confidence.hpp (factors: found 1.0, not on page 0.5, coded 1.0, mapped code (unit,
+// means code, type code) 0.8, no text 0.8, no text + holding relation 0.9, each failed check x0.5 (a totals relation
+// that holds only as magnitudes counts as one for its operands), failed totals relation cap 0.3, map.value 0).
 #include "catch.hpp"
 #include "edi_core.hpp"
 #include "edi_llm.hpp"
@@ -389,9 +390,12 @@ TEST_CASE("confidence: every value found on the page is 1.0", "[llm][confidence]
 	for (auto &kv : x.raw) {
 		INFO(kv.first);
 		REQUIRE(c.fields.count(kv.first));
-		// every printed value is found (1.0) and every code is in its list (1.0); the one exception is the sample's
-		// placeholder BIC "BIC_MONCOMPTE": printed, but no BIC shape -> 1.0 x 0.5 = 0.5
-		CHECK(c.fields.at(kv.first) == Approx(kv.first == kBic ? 0.5 : 1.0));
+		// every printed value is found (1.0) and every code is in its list (1.0). Exceptions: the sample's placeholder
+		// BIC "BIC_MONCOMPTE", printed but no BIC shape -> 1.0 x 0.5 = 0.5; and the codes the model maps from words
+		// (units C62, type code 380, means code 30: none is printed as a code) -> 0.8
+		bool mapped = kv.first == "type_code" || kv.first == "payment.means_code" ||
+		              kv.first.find("].unit") != std::string::npos;
+		CHECK(c.fields.at(kv.first) == Approx(kv.first == kBic ? 0.5 : mapped ? 0.8 : 1.0));
 	}
 	CHECK(c.document == Approx(1.0)); // min over the 7 booking fields, all 1.0
 	REQUIRE(c.warnings.size() == 1);   // nothing is llm.not_on_page; the BIC is below 0.8
@@ -538,8 +542,8 @@ TEST_CASE("confidence: code lists, VAT id shape, dates and map.value", "[llm][co
 		auto c = Assess(x, Page());
 		CHECK(c.fields.at("currency") == Approx(0.5));
 		CHECK(c.fields.at("seller.address.country") == Approx(0.5));
-		CHECK(c.fields.at("lines[3].unit") == Approx(0.5));
-		CHECK(c.fields.at("lines[1].unit") == Approx(1.0));
+		CHECK(c.fields.at("lines[3].unit") == Approx(0.4)); // mapped 0.8 x 0.5
+		CHECK(c.fields.at("lines[1].unit") == Approx(0.8));
 		CHECK(c.fields.at("buyer.address.country") == Approx(1.0));
 		CHECK(c.document == Approx(0.5)); // currency is a booking field
 		CHECK(Count(c.warnings, "llm.not_on_page") == 0); // codes are not looked up on the page
@@ -600,6 +604,90 @@ TEST_CASE("confidence: code lists, VAT id shape, dates and map.value", "[llm][co
 		auto c = Assess(x, Page());
 		CHECK(c.document == Approx(1.0));
 		CHECK(Count(c.warnings, "llm.missing") == 0);
+	}
+}
+
+TEST_CASE("confidence: units, means code and type code are mapped from words, 0.8", "[llm][confidence]") {
+	// The pilot (docs/dev/llm-pilot-v2.md) found these wrong most often at 1.0 (C62 read as H87, 30 as 58, 380 for a
+	// 384). The page rarely prints them as codes, and a short number matches by chance: "30" stands on this page only
+	// in "paiement 30 jours net". So they start at 0.8 like a value without a text layer, never looked up.
+	auto x = Parse(kAkretion);
+	auto c = Assess(x, Page());
+	for (auto *f : {"lines[1].unit", "lines[2].unit", "lines[3].unit", "type_code", "payment.means_code"}) {
+		INFO(f);
+		CHECK(c.fields.at(f) == Approx(0.8));
+	}
+	// the other codes stay 1.0: currency, countries, VAT categories, is_charge
+	for (auto *f : {"currency", "seller.address.country", "vat_breakdown[2].category", "lines[1].vat.category",
+	                "allowances_charges[5].is_charge"}) {
+		INFO(f);
+		CHECK(c.fields.at(f) == Approx(1.0));
+	}
+	CHECK(Count(c.warnings, "llm.not_on_page") == 0); // not looked up, so never "not on the page"
+	CHECK(c.document == Approx(1.0));                 // none is a booking field
+	// a means code that is in its list but printed nowhere, as the pilot's 58 for 30: the same 0.8
+	auto y = Parse(With(kAkretion, R"("means_code": "30")", R"("means_code": "58")"));
+	CHECK(Assess(y, Page()).fields.at("payment.means_code") == Approx(0.8));
+}
+
+TEST_CASE("confidence: totals that hold only as magnitudes lower their operands", "[llm][confidence]") {
+	// The first allowance written negative, as the page prints it ("-5,00", found: 1.0). Relation (2) as written:
+	// 95.00 - (-5 + 1 + 1 + 2) + 14.00 + 4.90 = 114.90 != 104.90; as magnitudes 95.00 - 9.00 + 14.00 + 4.90 = 104.90
+	// holds, so the row's own check (magnitudes) does not warn. A sign is wrong somewhere: every operand of (2) counts
+	// one failed check, 1.0 x 0.5. (3) 104.90 - 0.00 = 104.90 holds both ways: payable and prepaid stay 1.0.
+	auto x = Parse(With(kAkretion, R"("amount": "5.00")", R"("amount": "-5.00")"));
+	REQUIRE(Find(x.warnings, "map.totals", "totals") == nullptr);
+	auto c = Assess(x, Page());
+	for (auto *f : {"allowances_charges[1].amount", "allowances_charges[4].amount", "allowances_charges[5].amount",
+	                "lines[2].net_amount", "totals.tax", "totals.tax_inclusive"}) {
+		INFO(f);
+		CHECK(c.fields.at(f) == Approx(0.5));
+	}
+	CHECK(c.fields.at("totals.payable") == Approx(1.0));
+	CHECK(c.fields.at("totals.prepaid") == Approx(1.0));
+	CHECK(c.fields.at("totals.tax_exclusive") == Approx(1.0)); // in no relation
+	CHECK(c.document == Approx(0.5));                           // totals.tax is a booking field
+	CHECK(Find(c.warnings, "llm.low_confidence", "totals.tax") != nullptr);
+	// every amount positive, as the sample is: unchanged (the first test case)
+	CHECK(Assess(Parse(kAkretion), Page()).fields.at("allowances_charges[1].amount") == Approx(1.0));
+}
+
+TEST_CASE("confidence: the amounts behind a stated allowance or charge total are operands of (2)", "[llm][confidence]") {
+	// With a stated allowance total (9.00) and charge total (14.00), (2) adds the totals, not the amounts; but the
+	// totals are the amounts' sums, so the amounts take the relation's outcome too. Neither total is printed: 0.5.
+	const std::string totals = R"("totals": {"tax_exclusive": "100.00", "tax": "4.90",)";
+	SECTION("written positive: (2) holds, nothing changes") {
+		auto x = Parse(With(kAkretion, totals, totals + R"( "allowances": "9.00", "charges": "14.00",)"));
+		auto c = Assess(x, Page());
+		CHECK(c.fields.at("allowances_charges[1].amount") == Approx(1.0));
+		CHECK(c.fields.at("allowances_charges[8].amount") == Approx(1.0));
+		CHECK(c.fields.at("totals.allowances") == Approx(0.5));
+	}
+	SECTION("the allowances and their total written negative: holds only as magnitudes") {
+		// as written 95.00 - (-9.00) + 14.00 + 4.90 = 122.90 != 104.90; as magnitudes 104.90. Every operand x 0.5:
+		// the eight amounts 1.0 x 0.5, the two totals 0.5 (not printed) x 0.5.
+		const std::string positive = R"({"is_charge": "false", "amount": "5.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "20"},
+    {"is_charge": "false", "amount": "1.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "20"},
+    {"is_charge": "false", "amount": "1.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "20"},
+    {"is_charge": "false", "amount": "2.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "10"},)";
+		const std::string negative = R"({"is_charge": "false", "amount": "-5.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "20"},
+    {"is_charge": "false", "amount": "-1.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "20"},
+    {"is_charge": "false", "amount": "-1.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "20"},
+    {"is_charge": "false", "amount": "-2.00", "reason": "REMISE COMMERCIALE", "vat_category": "S", "vat_rate": "10"},)";
+		std::string json = With(With(kAkretion, totals, totals + R"( "allowances": "-9.00", "charges": "14.00",)"),
+		                        positive, negative);
+		auto x = Parse(json);
+		REQUIRE(x.invoice.allowances_charges[3].amount == "-2.00");
+		REQUIRE(x.invoice.allowances_charges[1].amount == "-1.00");
+		auto c = Assess(x, Page());
+		for (int i = 1; i <= 8; i++) {
+			auto f = "allowances_charges[" + std::to_string(i) + "].amount";
+			INFO(f);
+			CHECK(c.fields.at(f) == Approx(0.5));
+		}
+		CHECK(c.fields.at("totals.allowances") == Approx(0.25));
+		CHECK(c.fields.at("totals.charges") == Approx(0.25));
+		CHECK(c.fields.at("totals.payable") == Approx(1.0));
 	}
 }
 

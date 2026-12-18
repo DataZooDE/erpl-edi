@@ -66,7 +66,48 @@ build/llm-pilot/openai-v2 --run build/llm-pilot/gemini-v2`).
 - The weakest fields are the same as OpenAI's: allowance sign and reason text, Rec 20 units (H87 against C62),
   `sales_order_reference`, `payment.reference`.
 
+## The target and the default model (owner, 2026-12-18)
+
+Acceptance target for the held-back groups and the owner's invoices: field accuracy where the truth is printed on
+the page at least 95 %, fields rated 0.9 or higher at least 97 % correct, at most 1 % hallucinations. Default model:
+`gemini-4-hydrogen`, measured the same way (198 requests, all HTTP 200):
+
+| Mode | all fields | truth on page | every booking field | p50 / p95 per file | tokens in / out per read |
+|---|---|---|---|---|---|
+| pdf | 91.8 % [88.2, 95.8] | 94.4 % | 52 / 66 | 12.6 s / 26.1 s | 8,021 / 866 |
+| stripped images | 92.3 % [88.8, 96.1] | 95.0 % | 52 / 66 | 13.0 s / 21.7 s | 9,368 / 840 |
+| scan images | 92.5 % [88.8, 96.0] | 95.3 % | 52 / 66 | 13.4 s / 25.9 s | 8,149 / 879 |
+
+Equal to Flash and OpenAI within the intervals; as fast as OpenAI, five times faster than Flash at p95; two to three
+times Flash's input tokens. On text PDFs its 94.4 % on the page is just below the target.
+
+## Confidence calibrated (2026-12-18)
+
+Before: fields rated 0.9 or higher on text PDFs were 94.4 to 94.7 % correct for all three models (98.5 % on scans).
+Two thirds of the confident errors had two causes: codes mapped from words were rated 1.0 (units C62 read as H87,
+means code 30 as 58, type 380 for a correction 384), and sign errors passed because the totals are checked as
+magnitudes (a correction's allowances written positive). Changed in `edi_llm_confidence.cpp`, red/green:
+
+- units, means code and type code are rated 0.8, never looked up (a short code matches any number: "30" stands on the
+  akretion page only in "paiement 30 jours net");
+- a totals relation that holds as magnitudes but not as written counts one failed check for each operand;
+- the amounts behind a stated allowance or charge total are operands of relation (2), as the total is their sum.
+
+Re-scored without new requests (`scripts/llm_pilot.py --rescore RUN`: the run's stored answers, read again by the new
+build; re-reading with the old build gives all 198 rows identical; the values are unchanged in all 594 rows):
+
+| Fields rated 0.9 or higher, correct | pdf | stripped images | scan images |
+|---|---|---|---|
+| gemini-4-hydrogen | 97.4 % [96.8, 97.9] (n 3,129) | 97.5 % [96.9, 98.0] | 100.0 % [99.5, 100.0] (n 753) |
+| gemini-3.8-flash | 97.0 % [96.3, 97.5] | 96.8 % [96.2, 97.4] | 100.0 % [99.5, 100.0] |
+| gpt-6.1-terra | 97.8 % [97.2, 98.3] | 97.5 % [96.8, 98.0] | 100.0 % [99.5, 100.0] |
+
+Fields rated 0.8 to 0.9 on text PDFs are 73 to 75 % correct (n about 245), so the rating now separates the doubtful
+values. The confident errors left are mostly texts cut short or run on (item names without their article number,
+discount reasons without their base, a seller name without the GLN lines the XML puts in it). These numbers are
+fitted on the tuning groups; the held-back run says whether they hold.
+
 ## What is next
 
-1. The owner sets the acceptance target (decision recorded 2026-12-17: after Gemini and v2).
-2. Held-back groups and the acceptance run on the owner's invoices only after that.
+1. The held-back groups, then the owner's invoices, against the target above (prompt invoice-v2, the release's
+   confidence code, `gemini-4-hydrogen`).
