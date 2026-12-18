@@ -291,10 +291,10 @@ story from IDoc file to XRechnung file is [example 14](examples/14_sap_billing_t
 | SAP ORDERS05, ORDRSP and DESADV IDocs | not supported | – |
 | Order-X, KSeF FA(2), EDIFACT ORDRSP, ORDCHG, DELFOR, DELJIT, RECADV, X12 860 to 862 | recognised, kept in `raw` | – |
 | VDA, ENGDAT | waiting for sample files | – |
-| PDFs without embedded XML (plain or scanned), read by an LLM (Gemini, OpenAI) | preview | – |
+| PDFs without embedded XML (plain or scanned), read by an LLM (Gemini, OpenAI) | yes: Gemini measured on held-back and real invoices, OpenAI and scans on the tuning pilot | – |
 
 `status = 'unmapped'` marks a recognised document without a reader yet; its content is in `raw`. Extraction from
-PDFs without embedded XML (plain or scanned) with an LLM is a preview: `llm := 'fallback'` and a `datazoo_ai` secret
+PDFs without embedded XML (plain or scanned) are read with an LLM: `llm := 'fallback'` and a `datazoo_ai` secret
 send such a PDF to Gemini or OpenAI, and the row has `status = 'extracted'`
 ([guide 10](docs/guides/10-llm-extraction.md)).
 
@@ -311,7 +311,7 @@ send such a PDF to Gemini or OpenAI, and the row has `status = 'extracted'`
 | [07 ZUGFeRD PDFs](docs/guides/07-zugferd-pdf.md) | profiles, language, logo, your own template |
 | [08 Orders and despatch](docs/guides/08-orders-and-despatch.md) | orders, confirmations, ASNs with packages and SSCCs, forecasts per week |
 | [09 KSeF](docs/guides/09-ksef.md) | reading and writing FA(3), corrections, the KSeF login |
-| [10 LLM extraction](docs/guides/10-llm-extraction.md) | PDFs without XML (preview): providers, what is sent, cost, review, storing the results |
+| [10 LLM extraction](docs/guides/10-llm-extraction.md) | PDFs without XML: providers, what is sent, cost, review, storing the results |
 | [Function reference](docs/reference.md) | every function, its arguments and columns, and the settings |
 | [Changelog](CHANGELOG.md) | what changed in each release, and what to act on |
 
