@@ -77,12 +77,13 @@ sql_tests:
 # the telemetry sentinel (loopback recorder, no network), Connection.interrupt() end to end, the IDoc
 # oracle (codegen/golden_idoc.py) against the hand-read INVOIC02 samples and SAP's documented E1EDK01 offset, the
 # self-test of the LLM replay server and the LLM stories against it (stdlib, loopback only; ADR 0010), the pilot
-# split's manifest invariants and the pilot scorer's unit tests (offline), and the LLM
+# split's manifest invariants, the pilot scorer's unit tests and the acceptance file list's guards (offline), and the LLM
 # HTTPS path against a loopback TLS replay with a throw-away CA (Linux: an LD_PRELOAD resolver shim, see the script).
 process_tests:
 	python3 -I scripts/test_llm_replay.py
 	python3 -I scripts/test_llm_split.py
 	uv run --script scripts/test_llm_score.py
+	uv run --script scripts/test_llm_acceptance.py
 	uv run --script scripts/test_llm.py
 	uv run --script scripts/test_llm_tls.py
 	uv run --script scripts/test_datazoo_ai_secret.py

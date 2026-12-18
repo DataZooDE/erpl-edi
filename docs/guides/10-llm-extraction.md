@@ -117,7 +117,8 @@ code are mapped from words, not printed: they are rated 0.8, so at the default `
 warn, and above it every line's unit warns. A scan has no text layer (`llm.no_text`): its values start lower. In the
 pilot ([llm-pilot-v2.md](../dev/llm-pilot-v2.md), tuning invoices) 2 to 3 % of values rated 0.9 or higher on text
 PDFs were still wrong (2.5 % with `gemini-4-hydrogen`, none on scans); on 104 held-back invoices the tuning never saw,
-3.1 % (`gemini-4-hydrogen`, text PDFs), and 94.8 % of the values printed on the page were read right. About a quarter
+3.1 % (`gemini-4-hydrogen`, text PDFs), and 94.8 % of the values printed on the page were read right; on 24 real
+mailbox invoices (booking fields only) 96.4 % were right and 0.8 % of those rated 0.9 or higher were wrong. About a quarter
 of the values rated 0.8 to 0.9 were wrong: the wrong values left at 0.9 are
 mostly texts cut short or run on (an item name without its article number, a discount reason without its base),
 which no check can see. Allowance and charge amounts are not summed against a stated allowance or charge total. A low rating is a reason to look; a high one is not proof. Values a forger printed consistently pass every check: **verify

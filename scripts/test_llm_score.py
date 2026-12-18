@@ -178,6 +178,44 @@ eq("family of paths", [S.family(p) for p in ("number", "seller.vat_id", "payee.n
    ["header", "parties", "parties", "payment", "vat", "totals", "lines", "allowances", "header"])
 eq("scored paths: the v1 allowlist (63 paths) without document_kind", len(S.SCORED), 62)
 
+# ---- acceptance: only the booking fields are annotated (ADR 0010, "Acceptance") ----
+bt = {("number", ""): "RE-7", ("issue_date", ""): "2026-04-15", ("seller.name", ""): "Beispiel GmbH",
+      ("currency", ""): "EUR", ("totals.tax", ""): "19.00", ("totals.payable", ""): "119.00"}
+bx = dict(bt)
+bx[("buyer.name", "")] = "Kunde AG"            # annotated nowhere: not a hallucination when only booking counts
+bx[("lines[].quantity", "0")] = "1"
+bx[("seller.vat_id", "")] = "DE123456789"      # booking field with truth absent, not on the page: a hallucination
+bcells = S.score_doc(bt, bx, set(), empty, only=S.BOOKING)
+eq("acceptance: only booking paths are scored", sorted({c["path"] for c in bcells}), sorted(S.BOOKING))
+eq("acceptance: an absent booking value invented is a hallucination",
+   [c["cls"] for c in bcells if c["path"] == "seller.vat_id"], ["hallucination"])
+eq("acceptance: the annotated booking values are correct",
+   sorted(c["cls"] for c in bcells if c["path"] != "seller.vat_id"), ["correct"] * 6)
+eq("default: every scored path still counts", "buyer.name" in {c["path"] for c in S.score_doc(bt, bx, set(), empty)}, True)
+
+# ---- crew review 2026-12-18 (F2-F4): the acceptance report ----
+import tempfile  # noqa: E402
+rec = {"provider": "gemini", "model": "m", "derivative": "original", "mode": "pdf", "run": 1, "group": "g",
+       "source_sha256": "a" * 64, "path": "/owner/x.pdf", "status": "extracted", "requests": [{"status": 200}],
+       "latency_s": 1.0, "warnings": [],
+       "invoice": {"number": "RE-7", "lines": [{"quantity": "1"}, {"quantity": "2"}]},
+       "extraction": {"field_confidence": {"number": 1.0}}}
+rep = S.analyse([rec], {"a" * 64: {("number", ""): "RE-7"}}, {}, {}, only=S.BOOKING)
+s1 = next(iter(rep.values()))
+eq("acceptance: no line-count measure without annotated lines", s1["line_count"], None)
+check("acceptance: the markdown leaves out the line count", "Line count" not in S.markdown(rep))
+check("acceptance: families outside booking are left out", "| lines |" not in S.markdown(rep))
+eq("acceptance: results without truth are named", S.without_truth([rec, dict(rec, source_sha256="b" * 64)],
+                                                                   {"a" * 64: {}}, {}), ["b" * 64])
+try:
+    S.report_target(os.path.join(S.ROOT, "docs", "acceptance.md"))
+    check("a report inside the repository is refused", False, "not refused")
+except SystemExit as e:
+    check("a report inside the repository is refused", "git work tree" in str(e), str(e))
+with tempfile.TemporaryDirectory() as d:
+    eq("a report outside any git work tree is allowed", S.report_target(os.path.join(d, "a.md")),
+       os.path.join(os.path.realpath(d), "a.md"))
+
 if failures:
     raise SystemExit(f"FAIL test_llm_score: {len(failures)} check(s)")
 print("ok   test_llm_score")

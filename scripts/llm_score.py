@@ -30,8 +30,14 @@ import os
 import random
 import re
 import subprocess
+import sys
 import unicodedata
 from decimal import Decimal, InvalidOperation
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from llm_private import refuse_in_git_work_tree  # noqa: E402
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 # ---- the scored paths ----------------------------------------------------------------------------------------------
 
@@ -300,9 +306,10 @@ def align(t_items, e_items, fields):
     return [(ti[r], ei[c]) for r, c in zip(rows, cols)]
 
 
-def score_doc(truth, ext, aside, text):
+def score_doc(truth, ext, aside, text, only=None):
     """Cells of one document: [{path, t_idx, e_idx, truth, value, cls}] (cls None cells are dropped).
-    truth / ext: {(path, idx): raw}; aside: {(path, idx)} of truth cells set aside."""
+    truth / ext: {(path, idx): raw}; aside: {(path, idx)} of truth cells set aside; only: the paths to score (the
+    acceptance run annotates the booking fields only), default every scored path."""
     cells = []
     sign = direction(truth)
 
@@ -344,7 +351,7 @@ def score_doc(truth, ext, aside, text):
                     if cls:
                         cells.append({"path": f, "t_idx": "", "e_idx": str(b), "truth": None,
                                       "value": e_items[b].get(f), "cls": cls})
-    return cells
+    return cells if only is None else [c for c in cells if c["path"] in only]
 
 
 def location(path, e_idx):
@@ -438,7 +445,7 @@ def load_results(rdirs):
 # ---- the report ----------------------------------------------------------------------------------------------------
 
 
-def analyse(results, truth, aside, texts):
+def analyse(results, truth, aside, texts, only=None):
     idx_cache = {}
 
     def text_of(sha):
@@ -461,7 +468,7 @@ def analyse(results, truth, aside, texts):
             w = 1.0 / (len(files_per_group[r["group"]]) * len(runs))
             ok = r.get("status") == "extracted" and r.get("invoice") is not None
             ext = flatten(r["invoice"]) if ok else {}
-            cells = score_doc(truth.get(src, {}), ext, aside.get(src, set()), text_of(src))
+            cells = score_doc(truth.get(src, {}), ext, aside.get(src, set()), text_of(src), only)
             fc = (r.get("extraction") or {}).get("field_confidence") or {}
             warn = collections.defaultdict(set)
             for wv in r.get("warnings") or []:
@@ -479,7 +486,21 @@ def analyse(results, truth, aside, texts):
                          "booking_ok": ok and all(c["cls"] in ("correct", "extra") for c in booking),
                          "ext": ext})
         report[cfg] = summarise(cfg, docs, runs)
+        if only is not None:  # no line items annotated: no line-count measure, only the families scored
+            report[cfg]["line_count"] = None
+            report[cfg]["only"] = True
     return report
+
+
+def without_truth(results, truth, aside):
+    """The source SHA-256s of results that have neither truth nor set-aside cells (scored against nothing, every
+    value would count as extra or hallucination)."""
+    return sorted({r["source_sha256"] for r in results} - set(truth) - set(aside))
+
+
+def report_target(path):
+    """A report of the acceptance run holds the owner's values: never inside a git work tree."""
+    return refuse_in_git_work_tree(path, "a report of the owner's invoices")
 
 
 def summarise(cfg, docs, runs):
@@ -612,6 +633,8 @@ def markdown(report):
         L.append("|---|---|---|---|---|---|---|")
         for fam in FAMILIES + ["booking", "all"]:
             f = s["family"][fam]
+            if s.get("only") and not f["cells"]:
+                continue
             L.append(f"| {fam} | {fmt_rate(f['acc'], f['ci'])} | {f['cells']} | {f['correct']} | {f['wrong']} | "
                      f"{f['missing']} | {fmt_rate(f['acc_printed'])} ({f['cells_printed']}) |")
         b = s["booking_docs"]
@@ -619,7 +642,8 @@ def markdown(report):
         L.append(f"- Every booking field correct: {b['k']} / {b['n']} reads = {fmt_rate(b['k'] / b['n'] if b['n'] else float('nan'), b['wilson'])} "
                  f"(Wilson 95 %); group-weighted {fmt_rate(b['weighted'], b['ci'])} (bootstrap).")
         lc = s["line_count"]
-        L.append(f"- Line count right: {lc['k']} / {lc['n']} = {fmt_rate(lc['k'] / lc['n'] if lc['n'] else float('nan'), lc['wilson'])}.")
+        if lc is not None:
+            L.append(f"- Line count right: {lc['k']} / {lc['n']} = {fmt_rate(lc['k'] / lc['n'] if lc['n'] else float('nan'), lc['wilson'])}.")
         h = s["hallucination"]
         L.append(f"- Hallucinations: {h['k']} of {h['n']} extracted values = {fmt_rate(h['rate'])}; unscored extras "
                  f"(truth NULL, value in the text): {h['extra']}.")
@@ -669,11 +693,23 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--truth", default="build/llm-pilot/truth")
     ap.add_argument("--run", action="append", required=True, help="a run directory (repeatable)")
+    ap.add_argument("--acceptance", metavar="DIR",
+                    help="score the owner's acceptance run: truth DIR/truth, the booking fields only, every result "
+                         "must have truth, --md/--json outside every git work tree")
     ap.add_argument("--md")
     ap.add_argument("--json")
     a = ap.parse_args()
+    if a.acceptance:
+        a.truth = os.path.join(refuse_in_git_work_tree(a.acceptance, "the acceptance folder"), "truth")
     truth, aside, texts, _ = load_truth(a.truth)
-    report = analyse(load_results(a.run), truth, aside, texts)
+    results = load_results(a.run)
+    if a.acceptance:
+        missing = without_truth(results, truth, aside)
+        if missing:
+            raise SystemExit(f"FAIL {len(missing)} results without truth in {a.truth}: "
+                             f"{', '.join(m[:12] for m in missing)}")
+        a.md, a.json = (report_target(x) if x else None for x in (a.md, a.json))
+    report = analyse(results, truth, aside, texts, BOOKING if a.acceptance else None)
     md = markdown(report)
     if a.md:
         with open(a.md, "w", encoding="utf-8") as f:
