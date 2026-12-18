@@ -646,6 +646,23 @@ Confidence Assess(const Extraction &x, const std::vector<std::string> &page_text
 			out.warnings.push_back(LlmDiag(Severity::Warning, "llm.low_confidence", key, buf));
 		}
 	}
+	// a derived value (llm.derived, not the model's) is as sure as the least sure value it follows from
+	for (auto &kv : x.derived) {
+		double c = 1.0;
+		std::string names;
+		for (auto &key : kv.second) {
+			auto it = out.fields.find(key);
+			c = std::min(c, it == out.fields.end() ? 0.0 : it->second);
+			names += (names.empty() ? "" : ", ") + key;
+		}
+		out.fields[kv.first] = c;
+		if (c < min_confidence) {
+			char buf[96];
+			snprintf(buf, sizeof buf, "confidence %.2f is below llm_min_confidence %.2f", c, min_confidence);
+			out.warnings.push_back(LlmDiag(Severity::Warning, "llm.low_confidence", kv.first,
+			                               std::string(buf) + " (derived from " + names + ")"));
+		}
+	}
 	double document = 1.0;
 	const char *lowest = nullptr;
 	for (auto &f : kBookingFields) {

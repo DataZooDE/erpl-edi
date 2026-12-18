@@ -172,15 +172,21 @@ with tempfile.TemporaryDirectory() as outer:
 
 with tempfile.TemporaryDirectory() as adir:
     a = SimpleNamespace(acceptance=adir, run_id="acc-1")
-    check("run dir: DIR/runs/RUN_ID", P.run_dir(a) == os.path.join(os.path.realpath(adir), "runs", "acc-1"),
-          P.run_dir(a))
+    check("run dir: DIR/runs/RUN_ID", P.run_dir(a.acceptance, a.run_id) == os.path.join(os.path.realpath(adir), "runs", "acc-1"),
+          P.run_dir(a.acceptance, a.run_id))
     for bad in ("/tmp/elsewhere", "../escape", "a/b", "", ".", ".."):
-        refused(f"run id {bad!r} is refused", lambda bad=bad: P.run_dir(SimpleNamespace(acceptance=adir, run_id=bad)),
+        refused(f"run id {bad!r} is refused", lambda bad=bad: P.run_dir(adir, bad),
                 "run id")
     os.symlink(os.path.join(P.ROOT, "build"), os.path.join(adir, "runs"))
-    refused("a runs folder that is a symlink into the repository is refused", lambda: P.run_dir(a), "git work tree")
+    refused("a runs folder that is a symlink into the repository is refused", lambda: P.run_dir(a.acceptance, a.run_id), "git work tree")
 check("run dir without --acceptance: build/llm-pilot/RUN_ID",
-      P.run_dir(SimpleNamespace(acceptance=None, run_id="t1")) == os.path.join(P.ROOT, "build/llm-pilot", "t1"))
+      P.run_dir(None, "t1") == os.path.join(P.ROOT, "build/llm-pilot", "t1"))
+
+out = subprocess.run([sys.executable, os.path.join(P.ROOT, "scripts/llm_pilot.py"), "--provider", "gemini", "--plan",
+                      "--rescore", "same-id", "--run-id", "same-id"], capture_output=True, text=True,
+                     env={k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")})
+check("--rescore into its own run id is refused (it would overwrite the stored answers)",
+      out.returncode != 0 and "overwrite" in out.stdout + out.stderr, (out.stdout + out.stderr)[-300:])
 
 if failures:
     print(f"FAIL test_llm_acceptance: {len(failures)} failed")

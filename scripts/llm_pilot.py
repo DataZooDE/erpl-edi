@@ -201,9 +201,8 @@ def make_relay(provider, budget, scrub, upstream):
     return srv
 
 
-def load_stored(run_id):
-    """tag -> [(status, body bytes)] of a pilot run, in the order the requests were sent."""
-    d = os.path.join(ROOT, "build/llm-pilot", run_id)
+def load_stored(d):
+    """tag -> [(status, body bytes)] of the run in folder d, in the order the requests were sent."""
     out = {}
     with open(os.path.join(d, "results.jsonl"), encoding="utf-8") as f:
         for line in f:
@@ -320,15 +319,14 @@ def acceptance_jobs(adir, max_per_group):
     return jobs, len(groups), len(rows)
 
 
-def run_dir(a):
+def run_dir(acceptance, rid):
     """Where a run is written: build/llm-pilot/RUN_ID, or with --acceptance DIR/runs/RUN_ID, which must stay in DIR
     and outside every git work tree. The run id is a plain name."""
-    rid = a.run_id
     if not rid or rid in (".", "..") or os.path.basename(rid) != rid or os.sep in rid or "/" in rid:
         raise SystemExit(f"FAIL run id {rid!r}: a plain name (no path)")
-    if not a.acceptance:
+    if not acceptance:
         return os.path.join(ROOT, "build/llm-pilot", rid)
-    adir = os.path.realpath(a.acceptance)
+    adir = os.path.realpath(acceptance)
     out = refuse_in_git_work_tree(os.path.join(adir, "runs", rid), "the acceptance results")
     if os.path.commonpath([out, adir]) != adir:
         raise SystemExit(f"FAIL {out}: the acceptance results must stay in {adir}: refused")
@@ -350,10 +348,11 @@ def main():
     ap.add_argument("--held", action="store_true", help="the held-back groups instead of the tuning ones")
     ap.add_argument("--acceptance", metavar="DIR",
                     help="the owner's files listed in DIR/files.csv (outside every git work tree); results in "
-                         "DIR/runs/RUN_ID; score them with llm_score.py --acceptance DIR. Not with --rescore")
+                         "DIR/runs/RUN_ID; score them with llm_score.py --acceptance DIR; with --rescore the stored run is "
+                         "read from DIR/runs too")
     ap.add_argument("--run-id", default=datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
     ap.add_argument("--rescore", metavar="RUN_ID",
-                    help="send nothing: read the files of build/llm-pilot/RUN_ID again with --extension, answering "
+                    help="send nothing: read the files of build/llm-pilot/RUN_ID (with --acceptance DIR/runs/RUN_ID) again with --extension, answering "
                          "each request with that run's stored answer (its files, runs and model); to measure a change "
                          "of the confidence or mapping code without new requests")
     ap.add_argument("--upstream", help=argparse.SUPPRESS)  # host:port of a loopback replay, for the offline self-test
@@ -362,8 +361,8 @@ def main():
     g.add_argument("--send", action="store_true", help="send (counts against --cap)")
     a = ap.parse_args()
     a.truth = a.truth or ("build/llm-pilot/truth-held" if a.held else "build/llm-pilot/truth")
-    if a.acceptance and a.rescore:
-        raise SystemExit("FAIL acceptance runs are not rescored: their answers stay in DIR/runs, outside the repository")
+    if a.rescore and a.rescore == a.run_id:
+        raise SystemExit("FAIL --run-id equals --rescore: the re-read would overwrite the stored answers")
     if a.held and a.rescore:
         raise SystemExit("FAIL --rescore takes the files of the stored run; leave out --held")
     if a.held and a.acceptance:
@@ -384,19 +383,20 @@ def main():
     if a.rescore:
         if a.model:
             raise SystemExit("FAIL --rescore uses the stored run's model; leave out --model")
-        stored = load_stored(a.rescore)
-        with open(os.path.join(ROOT, "build/llm-pilot", a.rescore, "results.jsonl"), encoding="utf-8") as f:
+        sd = run_dir(a.acceptance, a.rescore)  # DIR/runs for an acceptance run
+        stored = load_stored(sd)
+        with open(os.path.join(sd, "results.jsonl"), encoding="utf-8") as f:
             stored_rows = {f"{r['derivative']}-{r['mode']}-run{r['run']}-{r['source_sha256'][:16]}":
                            {"prompt_version": (r.get("extraction") or {}).get("prompt_version")}
                            for r in map(json.loads, f)}
-        with open(os.path.join(ROOT, "build/llm-pilot", a.rescore, "plan.json")) as f:
+        with open(os.path.join(sd, "plan.json")) as f:
             old = json.load(f)
         if old["provider"] != a.provider:
             raise SystemExit(f"FAIL --rescore {a.rescore} is a {old['provider']} run")
         jobs, a.runs = old["jobs"], old["runs"]
         # the model the answers came from: a run planned with the release default names it only in its rows, and
         # the default of --extension may be another one
-        with open(os.path.join(ROOT, "build/llm-pilot", a.rescore, "results.jsonl"), encoding="utf-8") as f:
+        with open(os.path.join(sd, "results.jsonl"), encoding="utf-8") as f:
             models = {json.loads(line).get("model") for line in f} - {None}  # an error row names none
         if len(models) != 1:
             raise SystemExit(f"FAIL --rescore {a.rescore}: its rows name the models {sorted(models)}")
@@ -428,7 +428,7 @@ def main():
     def scrub(s):
         return str(s).replace(key, "***")
 
-    out = run_dir(a)
+    out = run_dir(a.acceptance, a.run_id)
     os.makedirs(os.path.join(out, "raw"), exist_ok=True)
     with open(os.path.join(out, "plan.json"), "w") as f:
         json.dump({"provider": a.provider, "model": model, "runs": a.runs, "jobs": jobs, "cap": a.cap,

@@ -58,7 +58,7 @@ with a description and an example each.
 - **`status`**: `ok`, `warning` (see `warnings`), `unmapped` (recognised, not mapped yet: Order-X, KSeF FA(2),
   EDIFACT ORDRSP and the other messages without a reader; read it from `raw`), `not_an_invoice` (read_invoice) or `not_a_<class>` in the other class readers (`not_an_order`, `not_an_order_change`, `not_an_order_response`, `not_a_despatch_advice`, `not_a_delivery_schedule`), `extracted` (only with `llm := 'fallback'`: a PDF without an e-invoice read by an LLM, always this status), `unrecognised` (no business document in the file), `error`.
 - **`error` and `warnings`** are STRUCT(kind, severity, rule, location, message) and a list of them.
-- **LLM extraction (preview)** of PDFs without an e-invoice, in `read_document` and `read_invoice`
+- **LLM extraction** of PDFs without an e-invoice, in `read_document` and `read_invoice`
   ([guide 10](guides/10-llm-extraction.md)): `llm := 'off'` (default) or `'fallback'`; `llm_secret` (the name of a
   `CREATE SECRET (TYPE datazoo_ai, SERVICE 'gemini' | 'openai', API_KEY … | PROVIDER env, SCOPE …)`; needed only when
   more than one applies), `llm_model` (1-64 letters, digits, `.`, `_`, `-`), `llm_input := 'pdf'` (the whole file) or

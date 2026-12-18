@@ -51,7 +51,7 @@ is detected from the content, never from the file name. Three habits for real in
 | `unmapped` | recognised but not mapped yet (Order-X, KSeF FA(2), EDIFACT ORDRSP and other messages without a reader); use `raw` |
 | `not_an_invoice` | `read_invoice` only: another document class (an order, a despatch advice: read it with its own reader) |
 | `not_a_<class>` | the other class readers: `not_an_order`, `not_an_order_change`, `not_an_order_response`, `not_a_despatch_advice`, `not_a_delivery_schedule` |
-| `extracted` | only with `llm := 'fallback'`: a PDF without an e-invoice read by an LLM (preview); always this status, never `ok` |
+| `extracted` | only with `llm := 'fallback'`: a PDF without an e-invoice read by an LLM; always this status, never `ok` |
 | `unrecognised` | readable, but no business document: a PDF without an e-invoice (unless read with an LLM), other well-formed XML |
 | `error` | the file could not be read, or is not XML, PDF or EDI (a text file, an HTML page); `error.rule` and `error.message` say why |
 
@@ -160,7 +160,7 @@ WHERE tag = 'MOA';
 are errors that a partner's translator would reject. Guide 06 (docs/guides/06-edi.md) has the mapping table and
 every partner quirk.
 
-## PDFs without XML: LLM extraction (preview)
+## PDFs without XML: LLM extraction
 
 A plain or scanned PDF has no e-invoice to read. With `llm := 'fallback'` and a `datazoo_ai` secret, `read_invoice`
 and `read_document` send such a PDF to Gemini or OpenAI and read the answer into the invoice columns. Nothing is sent
@@ -184,7 +184,7 @@ WHERE status = 'extracted' AND extraction.confidence < 0.8;   -- the rows a pers
   `llm_min_confidence` (0.8). Any `llm_*` argument without `llm := 'fallback'` is the bind error `llm.config`.
 - No cache: store the rows and read only new files (anti-join on `filename`).
 - Rules: `llm.inspect`/`llm.limit` (not sent), `llm.auth`, `llm.model`, `llm.quota` (stop the scan after one
-  request), `llm.rate_limit`, `llm.timeout`, `llm.low_confidence`, `llm.missing`, `llm.not_on_page`, `llm.no_text`.
+  request), `llm.rate_limit`, `llm.timeout`, `llm.low_confidence`, `llm.missing`, `llm.not_on_page`, `llm.no_text`, `llm.derived` (tax total 0 of a 0 % invoice).
   Verify payment details of an extracted row independently.
 
 Guide: `docs/guides/10-llm-extraction.md`; rules: `docs/guides/03-errors.md#llm-extraction`.
@@ -275,4 +275,4 @@ Warnings (the file reads; `status = 'warning'` unless the note is `info`):
 | `pdf.hybrid_override` | a hybrid-reference PDF read as PDF 1.5 readers do; older viewers see another file |
 
 `internal` means a bug in erpl_edi: report it with the file. A cancelled query (Ctrl-C) stops; it is
-never an error row. PDFs without XML can be read with an LLM (preview): see "PDFs without XML" below.
+never an error row. PDFs without XML can be read with an LLM: see "PDFs without XML" below.

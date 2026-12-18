@@ -1413,6 +1413,56 @@ Extraction FromAnswerText(const std::string &text, ParseContext &ctx) {
 	return x;
 }
 
+//! A 0 % invoice (reverse charge, zero-rated supply) often prints a 0 % rate and no tax line; the model then gives
+//! no tax total. When the answer has no tax total and no other tax, gives at least one VAT rate on a line or in the
+//! breakdown, every VAT rate it gives (lines, breakdown, allowances and charges; as returned, so a rejected rate
+//! counts) is 0, no category is S, every breakdown tax it gives is 0, and its totals without and with tax are equal
+//! in magnitude, the tax total is 0 (llm.derived). Rated by the two totals, whose equality is the arithmetic proof.
+void DeriveZeroTax(Extraction &x) {
+	auto &t = x.invoice.totals;
+	if (!t.tax.empty() || x.other_taxes) {
+		return;
+	}
+	auto zero = [](const std::string &v) {
+		Decimal d;
+		return Decimal::Parse(v, d) && d.IsZero();
+	};
+	auto field = [](const std::string &key) { // "lines[3].vat.rate" -> "lines[].vat.rate"
+		auto open = key.find('['), close = key.find(']');
+		return open == std::string::npos || close < open ? key : key.substr(0, open + 1) + key.substr(close);
+	};
+	bool any_rate = false;
+	for (auto &kv : x.raw) {
+		auto f = field(kv.first);
+		if (f == "lines[].vat.rate" || f == "vat_breakdown[].rate" || f == "allowances_charges[].vat_rate" ||
+		    f == "vat_breakdown[].tax") {
+			if (!zero(kv.second)) {
+				return;
+			}
+			any_rate = any_rate || f == "lines[].vat.rate" || f == "vat_breakdown[].rate";
+		} else if ((f == "lines[].vat.category" || f == "vat_breakdown[].category" ||
+		            f == "allowances_charges[].vat_category") &&
+		           kv.second == "S") {
+			return;
+		}
+	}
+	Decimal without, with;
+	if (!any_rate || !Decimal::Parse(t.tax_exclusive, without) || !Decimal::Parse(t.tax_inclusive, with) ||
+	    !(without.Abs() == with.Abs())) {
+		return;
+	}
+	t.tax = "0";
+	x.derived["totals.tax"] = {"totals.tax_exclusive", "totals.tax_inclusive"};
+	Diagnostic d;
+	d.kind = DiagKind::Llm;
+	d.severity = Severity::Info;
+	d.rule = "llm.derived";
+	d.location = "totals.tax";
+	d.message = "the answer has no tax total; every VAT rate it gives is 0 and the totals without and with tax are "
+	            "equal, so the tax total is 0";
+	x.warnings.push_back(std::move(d));
+}
+
 } // namespace
 
 TaxForCheck TaxForTotals(const Invoice &invoice, bool other_taxes) {
@@ -1483,6 +1533,7 @@ Extraction ParseInvoiceJson(ByteView text, ParseContext &ctx) {
 			x.warnings.push_back(std::move(d));
 		}
 	}
+	DeriveZeroTax(x);
 	CheckTotals(x.invoice, x.warnings, x.other_taxes);
 	return x;
 }

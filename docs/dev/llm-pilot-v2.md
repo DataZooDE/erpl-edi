@@ -177,6 +177,11 @@ missing where the page says "amount paid", and a seller name with the account ha
 the one confident miss). The five missing values lower the document confidence (0.5 and 0.0), so those rows are
 flagged for a person. Open: a 0 % VAT breakdown without a tax total could be read as tax 0.
 
-## What is next
+**After the 0 % tax rule** (`llm.derived`, the gap above), the stored answers read again offline with the new build
+(`llm_pilot.py --acceptance DIR --rescore RUN_ID --run-id NEW_ID --send`, nothing sent): only the three tax totals change, from NULL to 0, all three
+right; booking values on the page 97.3 %, every booking field correct 21 / 24, rated 0.9 or higher 99.2 % (n 123),
+no hallucinations. The tuning and held-back answers re-read the same way are unchanged (no answer meets the rule).
 
-1. The owner decides whether the extraction leaves preview.
+## Decision
+
+The owner's decision (2026-12-18): with the 0 % tax rule the extraction leaves preview.
