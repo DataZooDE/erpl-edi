@@ -24,6 +24,12 @@
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/main/settings.hpp"
 
+#ifndef _WIN32
+#include <cerrno>
+#include <csignal>
+#include <pthread.h>
+#include <sys/socket.h>
+#endif
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -231,6 +237,45 @@ void Sleep(ClientContext &context, Clock::time_point until) {
 
 // ---- one request ----------------------------------------------------------------------------------------------------
 
+//! Holds SIGPIPE back in this thread and the threads it starts (the Watcher). OpenSSL writes without MSG_NOSIGNAL, so
+//! a connection that broke, or that stop() shut down, raises it, and that ends every program that does not ignore it:
+//! the DuckDB CLI, for one. A signal that was already waiting stays. macOS sends it to the whole process, whatever a
+//! thread blocks: there the socket is told to raise none. Windows has no SIGPIPE.
+class HoldSigpipe {
+public:
+#ifdef _WIN32
+	HoldSigpipe() = default;
+#else
+	HoldSigpipe() {
+		sigset_t waiting;
+		sigemptyset(&waiting);
+		sigpending(&waiting);
+		was_waiting = sigismember(&waiting, SIGPIPE) == 1;
+		sigemptyset(&sigpipe);
+		sigaddset(&sigpipe, SIGPIPE);
+		pthread_sigmask(SIG_BLOCK, &sigpipe, &before);
+	}
+	~HoldSigpipe() {
+		const auto saved_errno = errno;
+		sigset_t waiting;
+		sigemptyset(&waiting);
+		sigpending(&waiting);
+		if (!was_waiting && sigismember(&waiting, SIGPIPE) == 1) {
+			int which;
+			sigwait(&sigpipe, &which); // ours: taken out before the mask is as it was
+		}
+		pthread_sigmask(SIG_SETMASK, &before, nullptr);
+		errno = saved_errno;
+	}
+
+private:
+	sigset_t sigpipe, before;
+	bool was_waiting;
+#endif
+	HoldSigpipe(const HoldSigpipe &) = delete;
+	HoldSigpipe &operator=(const HoldSigpipe &) = delete;
+};
+
 struct Reply {
 	bool answered = false; // a status line and headers arrived, and the body was read
 	http::Error error = http::Error::Success;
@@ -288,6 +333,7 @@ string HostForSocket(const string &host) { // "[::1]" -> "::1"
 Reply Post(ClientContext &context, const LlmSession &s, const string &path, const string &body,
            Clock::time_point deadline) {
 	auto &e = s.secret->endpoint;
+	HoldSigpipe hold; // declared before the client: it must outlive it (the destructor writes close_notify)
 	std::unique_ptr<http::ClientImpl> client;
 	if (e.scheme == "https") {
 		auto ssl = std::unique_ptr<http::SSLClient>(new http::SSLClient(HostForSocket(e.host), e.port));
@@ -314,6 +360,12 @@ Reply Post(ClientContext &context, const LlmSession &s, const string &path, cons
 	client->set_follow_location(false); // never: a redirect is an error (decision 4)
 	client->set_keep_alive(false);
 	client->set_decompress(false);
+#ifdef SO_NOSIGPIPE
+	client->set_socket_options([](socket_t sock) {
+		int on = 1;
+		::setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+	});
+#endif
 
 	Reply reply;
 	http::Request req;

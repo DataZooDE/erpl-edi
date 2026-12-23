@@ -4,6 +4,12 @@ What changed in each release of `erpl_edi`, newest first. Where a change needs s
 or a scheduled query, the entry says what. The release text on GitHub repeats each section. `SELECT erpl_edi_version()` shows
 the version you have.
 
+## Unreleased
+
+- **A broken connection to the LLM provider no longer ends DuckDB:** on Linux and macOS the whole process ended without
+  a message (SIGPIPE) when the provider dropped the TLS connection, and also when `llm_timeout` passed or on Ctrl-C
+  while a request was running. Now these are the error `llm.http`, `llm.timeout` or DuckDB's interrupt.
+
 ## v2026.12.19
 
 New since v2026.12.18:
