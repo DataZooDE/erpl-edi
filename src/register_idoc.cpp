@@ -663,7 +663,9 @@ WHERE (SELECT bad FROM __erpl_edi_chk AS chk) IS NULL
 )SQL";
 
 // The dictionary-free half: one row per segment field the mapping will write.
-const char *FIELDS_SQL = R"SQL(
+const std::string &FieldsSql() {
+	static const std::string sql =
+	    std::string(R"SQL(
 WITH
 -- the forward side of the mapping (direction both or out), checked and overlaid by __erpl_edi_invoic02_mapping
 __erpl_edi_eff AS (SELECT kind, source, target FROM __erpl_edi_invoic02_mapping(mapping) WHERE side = 'out'),
@@ -772,7 +774,8 @@ __erpl_edi_nc AS (SELECT document_key, __mp, __mname, x.k AS k, x.what || ': not
                   || ', gross ' || coalesce(__erpl_edi_num(totals.tax_inclusive), '?') || ')'},
          {'k': 'payable', 'is': totals.payable <> totals.tax_inclusive - coalesce(totals.prepaid, 0) + coalesce(totals.rounding, 0),
           'what': 'amount due ' || __erpl_edi_num(totals.payable) || ' (gross ' || __erpl_edi_num(totals.tax_inclusive) || ', prepaid '
-                  || coalesce(__erpl_edi_num(totals.prepaid), '0') || ', rounding ' || coalesce(__erpl_edi_num(totals.rounding), '0') || ')'},
+)SQL")
+	    + R"SQL(                  || coalesce(__erpl_edi_num(totals.prepaid), '0') || ', rounding ' || coalesce(__erpl_edi_num(totals.rounding), '0') || ')'},
          {'k': 'negative_amount', 'is': totals.tax_inclusive < 0 OR __neg > 0,
           'what': 'negative amounts (gross ' || coalesce(__erpl_edi_num(totals.tax_inclusive), '?') || ', ' || __neg || ' of '
                   || len(__top) || ' lines)'}]) AS t(x)
@@ -898,7 +901,8 @@ __erpl_edi_seg AS (
           __erpl_edi_fld('BELNR', number)] AS fields
   FROM __erpl_edi_ok AS ok
   UNION ALL
-  SELECT document_key, 'E1EDKA1', __erpl_edi_lookup(__mp, 'partner_role', x.role), true, 1, NULL,
+)SQL"
+	    + R"SQL(  SELECT document_key, 'E1EDKA1', __erpl_edi_lookup(__mp, 'partner_role', x.role), true, 1, NULL,
          [__erpl_edi_mfld('PARVW', __mp, 'partner_role', x.role, __mname),
           __erpl_edi_gap('PARTN', __erpl_edi_party_lookup(__mp, x.kind, __erpl_edi_party_keys(x.p)),
                          __erpl_edi_party_unmapped(__mp, x.kind, __erpl_edi_party_keys(x.p), x.role, __mname),
@@ -1019,6 +1023,8 @@ SELECT o.document_key, d.filename, d.document_index, d.number, NULL, NULL, o.lin
        NULL, NULL
 FROM __erpl_edi_om o JOIN __erpl_edi_d AS d ON d.document_key = o.document_key
 )SQL";
+	return sql;
+}
 
 // ADR 0011 decision 11, the segment-instance plan, shared by invoice_to_invoic02_fields and invoic02_fields_to_records.
 // instances: a relation (fk, document_key, ik, segnam, qualifier, seg_index, parent_index), one row per segment
@@ -1120,7 +1126,9 @@ FROM __erpl_edi_invoic02_segments('(SELECT * FROM __erpl_edi_fwd_fields)', dict)
 //   segment the dictionary does not know, written back as its SDATA; a row with a rejection stops the query.
 // Each segment is encoded with one sap_idoc_encode_segment call (the name from the column: erpl_idoc R2). Every error
 // names its record: <file> IDoc <document_key> segnum N SEG+QUAL FIELD.
-const char *FIELDS_TO_RECORDS_CORE_SQL = R"SQL(
+const std::string &FieldsToRecordsCoreSql() {
+	static const std::string sql =
+	    std::string(R"SQL(
 SELECT q.document_key, q.filename, q.document_index, q.number, q.record_index, q.record_type,
        CASE WHEN q.record_type = 'C'
             THEN sap_idoc_encode_control(struct_update(__ctl.c, tabnam := coalesce(__ctl.c.tabnam, 'EDI_DC40'),
@@ -1222,7 +1230,8 @@ FROM -- field names as SAP writes them, in any case: MANDT is mandt. A date or t
                FROM __erpl_edi_fvals v JOIN __erpl_edi_num n ON n.fk = v.fk AND n.document_key IS NOT DISTINCT FROM v.document_key AND n.ik = v.ik
                WHERE v.n > 1
                UNION ALL
-               SELECT n.fk, n.document_key, n.segnum, n.segnam, n.qualifier, NULL,
+)SQL")
+	    + R"SQL(               SELECT n.fk, n.document_key, n.segnum, n.segnam, n.qualifier, NULL,
                       'the structure has no segment ' || n.segnam || ', so it cannot be ordered: give segnum and psgnum'
                FROM __erpl_edi_num n WHERE NOT n.given AND NOT n.planned AND n.seg_index IS NOT NULL
                UNION ALL
@@ -1264,6 +1273,8 @@ FROM -- field names as SAP writes them, in any case: MANDT is mandt. A date or t
       FROM __erpl_edi_dat d JOIN __erpl_edi_docs AS docs ON docs.fk = d.fk AND docs.document_key IS NOT DISTINCT FROM d.document_key) AS q
 WHERE __ctl.__cchk IS NULL
 )SQL";
+	return sql;
+}
 
 const char *FIELDS_TO_RECORDS_SQL = R"SQL(
 SELECT r.* FROM __erpl_edi_require_extension('erpl_idoc', 'invoic02_fields_to_records', min_version := ')SQL" ERPL_EDI_IDOC_MIN_VERSION R"SQL(') AS __g,
@@ -1381,7 +1392,7 @@ void RegisterIdocFunctions(ExtensionLoader &loader) {
 	                   "(INVOIC02 to invoice): the rows that can be inverted, mapping.ambiguous on open-kind codes that "
 	                   "invert to two rows; two rows for one code of a closed kind stop the query.",
 	                   "SELECT * FROM __erpl_edi_invoic02_reverse_mapping(NULL)");
-	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_content", {"invoices", "mapping"}, {}, FIELDS_SQL,
+	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_content", {"invoices", "mapping"}, {}, FieldsSql().c_str(),
 	                   "Internal to invoice_to_invoic02; may change without notice. The segment fields, the rejections "
 	                   "and the omitted content (code invoice.omitted) of invoices.",
 	                   "SELECT * FROM __erpl_edi_invoic02_content('inv', NULL)");
@@ -1428,7 +1439,7 @@ void RegisterIdocFunctions(ExtensionLoader &loader) {
 	                   "SELECT * FROM invoic02_fields_to_records('reviewed_fields', 'invoic02.dict.csv', "
 	                   "'invoic02.structure.csv')");
 	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_fields_to_records", {"fields", "dict", "structure", "control", "checked"},
-	                   {}, FIELDS_TO_RECORDS_CORE_SQL,
+	                   {}, FieldsToRecordsCoreSql().c_str(),
 	                   "Internal to the INVOIC02 macros; may change without notice. invoic02_fields_to_records without "
 	                   "the extension check; checked skips the encoder's check of fields invoice_to_invoic02 checked.",
 	                   "SELECT * FROM __erpl_edi_invoic02_fields_to_records('fields', 'invoic02.dict.csv', "

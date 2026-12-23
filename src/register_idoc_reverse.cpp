@@ -60,7 +60,9 @@ const DefaultMacro REVERSE_HELPER_MACROS[] = {
 // --- invoic02_field_contract() ---------------------------------------------------------------------------------
 // One row per (segment, qualifier concept, field): the model path, the BT, the direction (both, out, in) and the
 // value rule (text, decimal, date, code:<kind>, derived). The tables of ADR 0011 "INVOIC02 mapping" are its source.
-const char *CONTRACT_SQL = R"SQL(
+const std::string &ContractSql() {
+	static const std::string sql =
+	    std::string(R"SQL(
 WITH
 __erpl_edi_pf(field_name, path, bt_s, bt_b, bt_d, written) AS (VALUES
   ('PARVW', 'derived:qualifier', NULL, NULL, NULL, true),
@@ -158,7 +160,8 @@ __erpl_edi_fixed(segnam, qualifier_kind, qualifier_source, field_name, target, b
   ('E1EDKT1', 'text_id', '*', 'TDID', 'derived:qualifier', NULL, 'in', 'code:text_id', 'a text without a text_id row is not read'),
   ('E1EDKT2', 'text_id', '*', 'TDLINE', 'notes[].text', 'BT-22', 'in', 'text', 'the lines of one E1EDKT1, joined by line feeds'),
   ('E1EDP01', NULL, NULL, 'POSEX', 'lines[].id', 'BT-126', 'both', 'text', 'the forward numbers the lines 1..n (Q5)'),
-  ('E1EDP01', NULL, NULL, 'UEPOS', 'lines[].parent_line_id', NULL, 'in', 'text', NULL),
+)SQL")
+	    + R"SQL(  ('E1EDP01', NULL, NULL, 'UEPOS', 'lines[].parent_line_id', NULL, 'in', 'text', NULL),
   ('E1EDP01', NULL, NULL, 'MENGE', 'lines[].quantity', 'BT-129', 'both', 'decimal', NULL),
   ('E1EDP01', NULL, NULL, 'MENEE', 'lines[].unit', 'BT-130', 'both', 'code:unit', 'the unit row with this target, else as written'),
   ('E1EDP01', NULL, NULL, 'NETWR', 'lines[].net_amount', 'BT-131', 'both', 'decimal', 'after E1EDP26 003 and 005'),
@@ -199,11 +202,15 @@ UNION ALL
 SELECT segnam, qualifier_kind, qualifier_source, field_name, target, bt, direction, rule, note FROM __erpl_edi_parties AS parties
 ORDER BY segnam, qualifier_kind NULLS FIRST, qualifier_source NULLS FIRST, field_name
 )SQL";
+	return sql;
+}
 
 // --- __erpl_edi_invoic02_reverse(idocs, dict, mapping, encoding, ignore_errors, allow_empty) ------------------
 // The fields of every record with their target or code, plus internal columns invoic02_to_invoice reads (the
 // item a record belongs to, the concept of its qualifier, the parsed number and date, the VAT category and rate).
-const char *REVERSE_SQL = R"SQL(
+const std::string &ReverseSql() {
+	static const std::string sql =
+	    std::string(R"SQL(
 WITH
 __erpl_edi_rm AS MATERIALIZED (SELECT kind, source, target, code, message FROM __erpl_edi_invoic02_reverse_mapping(mapping)),
 __erpl_edi_mn AS (SELECT coalesce(CAST(mapping AS VARCHAR), 'invoic02_default_mapping()') AS mname,
@@ -323,7 +330,8 @@ __erpl_edi_f0 AS (
          max(CASE WHEN d.field_name = 'KOTXT' THEN nullif(d.value, '') END) OVER (PARTITION BY d.__f, d.document_key, d.segnum) AS rec_kotxt
   FROM __erpl_edi_dfb d JOIN __erpl_edi_rec r USING (__f, document_key, segnum)
   LEFT JOIN __erpl_edi_ct c ON c.segnam = d.segnam AND c.field_name = d.field_name
-                AND c.qualifier_kind IS NOT DISTINCT FROM CASE WHEN c.segnam IN ('E1EDK05', 'E1EDKT1', 'E1EDKT2') OR r.qkind <> 'condition' THEN r.qkind END
+)SQL")
+	    + R"SQL(                AND c.qualifier_kind IS NOT DISTINCT FROM CASE WHEN c.segnam IN ('E1EDK05', 'E1EDKT1', 'E1EDKT2') OR r.qkind <> 'condition' THEN r.qkind END
                 AND c.qualifier_source IS NOT DISTINCT FROM CASE WHEN r.qkind IN ('condition', 'text_id') THEN CASE WHEN r.concept IS NOT NULL AND r.concept <> 'skip' THEN '*' END
                                                                  ELSE r.concept END),
 __erpl_edi_f1 AS (
@@ -443,7 +451,8 @@ SELECT f.__f, f.filename, f.document_key, ctl.c.docnum AS docnum, f.segnum, f.ps
                                                list_filter(f.party_rows, lambda x: x.code IS NOT NULL)[1].message)
          WHEN 'map.assumed' THEN
            CASE WHEN f.field_name = 'PARTN' THEN 'mapping ' || (SELECT mname FROM __erpl_edi_mn AS mn) || ' has no '
-                     || CASE f.prole WHEN 'seller' THEN 'vendor' ELSE 'buyer_partner' END || ' row for PARTN ''' || f.value
+)SQL"
+	    + R"SQL(                     || CASE f.prole WHEN 'seller' THEN 'vendor' ELSE 'buyer_partner' END || ' row for PARTN ''' || f.value
                      || ''': it is an identifier of the ' || f.prole || ' without a scheme'
                 ELSE f.vmsg END
        END AS message,
@@ -465,9 +474,13 @@ FROM __erpl_edi_ctl AS ctl, unnest(map_entries(CAST(json_transform(to_json(ctl.c
 LEFT JOIN __erpl_edi_ct c ON c.segnam = 'EDI_DC40' AND c.field_name = upper(e.key)
 WHERE rtrim(e.value) <> ''
 )SQL";
+	return sql;
+}
 
 // --- invoic02_to_invoice ---------------------------------------------------------------------------------------
-const char *TO_INVOICE_SQL = R"SQL(
+const std::string &ToInvoiceSql() {
+	static const std::string sql =
+	    std::string(R"SQL(
 WITH
 __erpl_edi_f AS MATERIALIZED (SELECT * FROM __erpl_edi_invoic02_reverse(idocs, dict, mapping, encoding, ignore_errors, allow_empty)),
 __erpl_edi_rm AS MATERIALIZED (SELECT kind, source, target, code FROM __erpl_edi_invoic02_reverse_mapping(mapping)),
@@ -594,7 +607,8 @@ __erpl_edi_ac AS (
                any_value(vcat) AS vcat, any_value(vrate) AS vrate
         FROM __erpl_edi_u AS u WHERE segnam = 'E1EDK05' AND (concept LIKE 'charge:%' OR concept LIKE 'allowance:%') GROUP BY ALL)
   GROUP BY __f, document_key),
--- the lines: one per E1EDP01, its children by the item link
+)SQL")
+	    + R"SQL(-- the lines: one per E1EDP01, its children by the item link
 __erpl_edi_li AS MATERIALIZED (
   SELECT __f, document_key, item,
          max(value) FILTER (WHERE segnam = 'E1EDP01' AND field_name = 'POSEX') AS id,
@@ -710,7 +724,8 @@ __erpl_edi_fw AS (
   FROM (SELECT *,
                CASE WHEN NOT fold THEN loc
                     WHEN code = 'map.other_tax' AND txjcd IS NOT NULL
-                    THEN 'segnum ' || segnum || ' ' || segnam || coalesce('+' || nullif(qualifier, ''), '') || ' TXJCD'
+)SQL"
+	    + R"SQL(                    THEN 'segnum ' || segnum || ' ' || segnam || coalesce('+' || nullif(qualifier, ''), '') || ' TXJCD'
                     WHEN whole THEN 'segnum ' || segnum || ' ' || segnam || coalesce('+' || nullif(qualifier, ''), '')
                     ELSE loc END AS loc_r,
                CASE WHEN fold THEN segnam || '|' || coalesce(qualifier, '') || '|' || whole ELSE loc END AS grp
@@ -808,6 +823,8 @@ SELECT * FROM (
          coalesce(w.warnings, []) AS warnings
   FROM __erpl_edi_d AS d LEFT JOIN __erpl_edi_w AS w USING (__f, document_key))
 )SQL";
+	return sql;
+}
 
 const char *PUBLIC_TO_INVOICE_SQL = R"SQL(
 SELECT t.* FROM __erpl_edi_require_extension('erpl_idoc', 'invoic02_to_invoice', min_version := ')SQL" ERPL_EDI_IDOC_MIN_VERSION R"SQL('),
@@ -832,19 +849,19 @@ void RegisterIdocReverseFunctions(ExtensionLoader &loader) {
 		auto info = DefaultFunctionGenerator::CreateInternalMacroInfo(REVERSE_HELPER_MACROS[i]);
 		loader.RegisterFunction(*info);
 	}
-	RegisterIdocTableMacro(loader, "invoic02_field_contract", {}, {}, CONTRACT_SQL,
+	RegisterIdocTableMacro(loader, "invoic02_field_contract", {}, {}, ContractSql().c_str(),
 	                       "The INVOIC02 field contract of both directions: one row per segment, qualifier concept and "
 	                       "field with the invoice column it fills (target), the EN 16931 term (bt), the direction "
 	                       "(both, out: written by invoice_to_invoic02; in: read by invoic02_to_invoice) and the value "
 	                       "rule (text, decimal, date, code:<mapping kind>, derived). Needs no erpl_idoc.",
 	                       "SELECT segnam, qualifier_source, field_name, target, direction FROM invoic02_field_contract()");
 	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_reverse",
-	                       {"idocs", "dict", "mapping", "encoding", "ignore_errors", "allow_empty"}, {}, REVERSE_SQL,
+	                       {"idocs", "dict", "mapping", "encoding", "ignore_errors", "allow_empty"}, {}, ReverseSql().c_str(),
 	                       "Internal to invoic02_to_invoice; may change without notice. The fields of INVOIC02 records "
 	                       "with their target or code.",
 	                       "SELECT * FROM __erpl_edi_invoic02_reverse('in.idoc', 'invoic02.dict.csv', NULL, 'utf-8', false, false)");
 	RegisterIdocTableMacro(loader, "__erpl_edi_invoic02_to_invoice",
-	                       {"idocs", "dict", "mapping", "encoding", "ignore_errors", "allow_empty"}, {}, TO_INVOICE_SQL,
+	                       {"idocs", "dict", "mapping", "encoding", "ignore_errors", "allow_empty"}, {}, ToInvoiceSql().c_str(),
 	                       "Internal to invoic02_to_invoice; may change without notice.",
 	                       "SELECT * FROM __erpl_edi_invoic02_to_invoice('in.idoc', 'invoic02.dict.csv', NULL, 'utf-8', false, false)");
 	RegisterIdocTableMacro(loader, "invoic02_to_invoice", {"idocs", "dict"},
