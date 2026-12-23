@@ -78,7 +78,8 @@ sql_tests:
 # oracle (codegen/golden_idoc.py) against the hand-read INVOIC02 samples and SAP's documented E1EDK01 offset, the
 # self-test of the LLM replay server and the LLM stories against it (stdlib, loopback only; ADR 0010), the pilot
 # split's manifest invariants, the pilot scorer's unit tests and the acceptance file list's guards (offline), and the LLM
-# HTTPS path against a loopback TLS replay with a throw-away CA (Linux: an LD_PRELOAD resolver shim, see the script).
+# HTTPS path against a loopback TLS replay with a throw-away CA (Linux: an LD_PRELOAD resolver shim, see the script),
+# also over connections that break (test_llm_broken_tls.py).
 process_tests:
 	python3 -I scripts/test_llm_replay.py
 	python3 -I scripts/test_llm_split.py
@@ -86,6 +87,7 @@ process_tests:
 	uv run --script scripts/test_llm_acceptance.py
 	uv run --script scripts/test_llm.py
 	uv run --script scripts/test_llm_tls.py
+	uv run --script scripts/test_llm_broken_tls.py
 	uv run --script scripts/test_datazoo_ai_secret.py
 	scripts/test_hostile_ulimit.sh
 	scripts/test_remote.sh
