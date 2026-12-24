@@ -174,7 +174,7 @@ string TrustedRoots() {
 //! How many requests at a time and when, for one origin, key and model, as both providers limit by model. One for the
 //! process: a pause that a provider asked for outlives the scan. The limit of a scan stays llm_concurrency.
 http::SharedGovernor &GovernorOf(const http::Origin &origin, const string &key, const string &model) {
-	constexpr uint32_t no_limit_of_ours = 256;
+	static constexpr uint32_t no_limit_of_ours = 256; // static: MSVC wants it captured otherwise
 	// never destroyed; the child of a fork starts anew, because another thread may have held the lock at that moment
 	static std::atomic<http::Governors *> governors {nullptr};
 	static std::once_flag once;
