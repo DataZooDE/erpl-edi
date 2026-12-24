@@ -9,6 +9,7 @@ the version you have.
 **Breaking:** `SET enable_external_access = false` now also forbids LLM extraction: a query with `llm := 'fallback'` fails.
 Before, the PDF was sent all the same.
 
+- **Telemetry obeys `enable_external_access = false`**, and a telemetry server that hangs up no longer ends DuckDB.
 - **A broken connection to the LLM provider no longer ends DuckDB:** on Linux and macOS the whole process ended without
   a message (SIGPIPE) when the provider dropped the TLS connection, and also when `llm_timeout` passed or on Ctrl-C
   while a request was running. Now these are the error `llm.http`, `llm.timeout` or DuckDB's interrupt.
