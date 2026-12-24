@@ -1,17 +1,11 @@
 // LLM extraction, the DuckDB layer (ADR 0010 decisions 1, 4, 5, 8, 9): the llm* arguments, the provider call over
-// httplib + OpenSSL, deadlines, retries and interrupts, and the extraction column. The secret is in
-// register_llm_secret.cpp, the hook in register_read.cpp (ParseFile), request and response in the core (edi_llm).
+// datazoo-http, and the extraction column. The secret is in register_llm_secret.cpp, the hook in register_read.cpp
+// (ParseFile), request and response in the core (edi_llm).
 //
 // The key goes into the provider's auth header (Gemini x-goog-api-key, OpenAI Authorization: Bearer) and nowhere
 // else. One transport for both providers; only the request body, path, auth header and response envelope differ.
 // Every error is a fixed text per HTTP status, transport error or provider error code; a response body is never
 // quoted, and any message is scrubbed of the key once more.
-
-// httplib with OpenSSL first, as in posthog-telemetry/src/telemetry.cpp (the same macros: one definition of its
-// inline functions across both translation units).
-#include <openssl/ssl.h>
-#define CPPHTTPLIB_OPENSSL_SUPPORT
-#include "httplib.hpp"
 
 #include "edi_llm_sql.hpp"
 #include "edi_llm_secret.hpp"
@@ -19,16 +13,19 @@
 #include "edi_files.hpp"
 #include "edi_raw.hpp"
 
+#include "datazoo/http/exchange.hpp"
+#include "datazoo/http/httplib_transport.hpp"
+#include "datazoo/http_duckdb/query.hpp"
+#include "datazoo/oauth2/provider.hpp"
+
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/main/settings.hpp"
 
 #ifndef _WIN32
-#include <cerrno>
-#include <csignal>
 #include <pthread.h>
-#include <sys/socket.h>
 #endif
 #include <atomic>
 #include <chrono>
@@ -36,23 +33,24 @@
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
-#include <thread>
+#include <sstream>
 
 namespace duckdb {
 
-namespace http = duckdb_httplib_openssl;
+namespace http = datazoo::http;
 using Clock = std::chrono::steady_clock;
 
 struct LlmSession {
 	unique_ptr<LlmSecret> secret;
 	string model;      // llm_model or the release's default
 	string schema;     // the provider dialect's response schema
-	string ca_bundle;  // https: the PEM bundle used ("" = the platform store through httplib)
+	http::Origin origin;
+	unique_ptr<http::Transport> transport;
+	http::SharedGovernor *governor = nullptr; // the process's, for this origin, key and model
+	http::Redactor secrets;                   // what no message and no log entry may contain
+	bool proxied = false;                     // https only; loopback never goes through a proxy
 	string helper_dir; // the guarded helper's directory for the text layer and page images
 	string helper_error; // why there is none (HelperDir's message): every PDF is then llm.inspect, nothing is sent
-	string proxy_host; // https only; loopback never goes through a proxy
-	idx_t proxy_port = 0;
-	string proxy_user, proxy_password;
 
 	// Per scan (crew review F6): the first request goes alone; until a provider answered one, the other files wait for
 	// it. After an llm.auth, llm.model or llm.quota answer every later file of the scan fails at once with that rule,
@@ -62,19 +60,13 @@ struct LlmSession {
 	mutable std::condition_variable cv;
 	mutable Probe probe = Probe::Open;
 	mutable string tripped; // the rule that stops the scan, "" while none did
-
-	~LlmSession() {
-		if (!proxy_password.empty()) {
-			OPENSSL_cleanse(&proxy_password[0], proxy_password.size());
-		}
-	}
 };
 
 namespace {
 
 constexpr int kMaxRetries = 3;      // decision 8: at most 3 retries
-constexpr double kConnectCap = 10;  // seconds, decision 8
-constexpr double kMaxRetryAfter = 86400;
+constexpr std::chrono::seconds kConnectCap {10};
+constexpr std::chrono::hours kMaxRetryAfter {24};
 
 // ---- arguments ------------------------------------------------------------------------------------------------------
 
@@ -163,311 +155,130 @@ void LlmBindCheck(ClientContext &context, const string &caller, const string &fo
 
 namespace {
 
-// ---- TLS roots and proxy (decision 4) -------------------------------------------------------------------------------
+// ---- the way to the provider (decision 4) ---------------------------------------------------------------------------
 
-bool IsFile(const string &path) {
-	std::ifstream f(path, std::ios::binary);
-	return f.good();
+//! The PEM text of SSL_CERT_FILE; "" without the variable or without such a file: the system's roots. An empty file
+//! gives a line end, which is no certificate and thus an error.
+string TrustedRoots() {
+	const char *path = std::getenv("SSL_CERT_FILE");
+	if (!path || !*path) {
+		return string();
+	}
+	std::ifstream file(path, std::ios::binary);
+	if (!file.good()) {
+		return string();
+	}
+	std::ostringstream pem;
+	pem << file.rdbuf() << "\n";
+	return pem.str();
 }
 
-//! The PEM bundle for https: SSL_CERT_FILE, then the usual locations of the Linux distributions, Alpine, the BSDs and
-//! macOS (/etc/ssl/cert.pem). "" on Windows without SSL_CERT_FILE: httplib loads the ROOT and CA system stores.
-string FindCaBundle() {
-	const char *env = std::getenv("SSL_CERT_FILE");
-	if (env && *env && IsFile(env)) {
-		return env;
-	}
-#ifdef _WIN32
-	return string();
-#else
-	static const char *const probes[] = {
-	    "/etc/ssl/certs/ca-certificates.crt",                // Debian, Ubuntu, Arch, Gentoo
-	    "/etc/pki/tls/certs/ca-bundle.crt",                  // Fedora, RHEL, CentOS
-	    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", // RHEL 7+
-	    "/etc/ssl/ca-bundle.pem",                            // openSUSE
-	    "/etc/pki/tls/cacert.pem",                           // OpenELEC
-	    "/etc/ssl/cert.pem",                                 // Alpine, macOS, the BSDs
-	    "/usr/local/etc/openssl/cert.pem",                   // Homebrew
-	    "/usr/local/share/certs/ca-root-nss.crt",            // FreeBSD
-	};
-	for (auto *p : probes) {
-		if (IsFile(p)) {
-			return p;
-		}
-	}
-	return string();
+//! How many requests at a time and when, for one origin, key and model, as both providers limit by model. One for the
+//! process: a pause that a provider asked for outlives the scan. The limit of a scan stays llm_concurrency.
+http::SharedGovernor &GovernorOf(const http::Origin &origin, const string &key, const string &model) {
+	constexpr uint32_t no_limit_of_ours = 256;
+	// never destroyed; the child of a fork starts anew, because another thread may have held the lock at that moment
+	static std::atomic<http::Governors *> governors {nullptr};
+	static std::once_flag once;
+	std::call_once(once, [] {
+		governors = new http::Governors(no_limit_of_ours);
+#ifndef _WIN32
+		pthread_atfork(nullptr, nullptr, [] { governors = new http::Governors(no_limit_of_ours); });
 #endif
+	});
+	datazoo::oauth2::LoginParts who; // hashed
+	who.provider = "erpl_edi";
+	who.scope = model;
+	who.login = key;
+	return governors.load()->Of(origin, LoginIdentity(who));
 }
+
+//! OpenAI's key, for its origin only.
+class BearerKey : public http::Authenticator {
+public:
+	explicit BearerKey(const LlmSession &s) : s(s) {
+	}
+	const http::Origin &For() const override {
+		return s.origin;
+	}
+	std::string Authorization(const std::string &, const http::Canceller &) override {
+		return "Bearer " + s.secret->api_key;
+	}
+	std::string Identity() const override {
+		return string(); // no connection is used twice
+	}
+
+private:
+	const LlmSession &s;
+};
 
 // ---- errors ---------------------------------------------------------------------------------------------------------
-
-string Scrub(string message, const string &key) {
-	if (key.size() >= 4) {
-		for (auto pos = message.find(key); pos != string::npos; pos = message.find(key, pos + 3)) {
-			message.replace(pos, key.size(), "***");
-		}
-	}
-	return message;
-}
 
 [[noreturn]] void Fail(const LlmSession &s, const char *rule, const string &message) {
 	edi::Diagnostic d;
 	d.kind = edi::DiagKind::Llm;
 	d.severity = edi::Severity::Error;
 	d.rule = rule;
-	d.message = Scrub(message, s.secret->api_key);
+	d.message = s.secrets.Redact(message);
 	throw edi::EdiError(std::move(d));
 }
 
-//! Sleeps until `until`, polling the query's interrupt every 100 ms.
-void Sleep(ClientContext &context, Clock::time_point until) {
-	while (Clock::now() < until) {
-		if (context.IsInterrupted()) {
-			throw InterruptException();
-		}
-		auto step = std::min<Clock::duration>(std::chrono::milliseconds(100), until - Clock::now());
-		if (step.count() > 0) {
-			std::this_thread::sleep_for(step);
-		}
-	}
-	if (context.IsInterrupted()) {
+//! Throws when the query is over: DuckDB's own error for Ctrl-C or max_execution_time. `noticed`: a callback saw it.
+void CheckQuery(ClientContext &context, bool noticed = false) {
+	http::QueryCanceller(context).Check();
+	if (noticed) {
 		throw InterruptException();
 	}
 }
 
 // ---- one request ----------------------------------------------------------------------------------------------------
 
-//! Holds SIGPIPE back in this thread and the threads it starts (the Watcher). OpenSSL writes without MSG_NOSIGNAL, so
-//! a connection that broke, or that stop() shut down, raises it, and that ends every program that does not ignore it:
-//! the DuckDB CLI, for one. A signal that was already waiting stays. macOS sends it to the whole process, whatever a
-//! thread blocks: there the socket is told to raise none. Windows has no SIGPIPE.
-class HoldSigpipe {
-public:
-#ifdef _WIN32
-	HoldSigpipe() = default;
-#else
-	HoldSigpipe() {
-		sigset_t waiting;
-		sigemptyset(&waiting);
-		sigpending(&waiting);
-		was_waiting = sigismember(&waiting, SIGPIPE) == 1;
-		sigemptyset(&sigpipe);
-		sigaddset(&sigpipe, SIGPIPE);
-		pthread_sigmask(SIG_BLOCK, &sigpipe, &before);
-	}
-	~HoldSigpipe() {
-		const auto saved_errno = errno;
-		sigset_t waiting;
-		sigemptyset(&waiting);
-		sigpending(&waiting);
-		if (!was_waiting && sigismember(&waiting, SIGPIPE) == 1) {
-			int which;
-			sigwait(&sigpipe, &which); // ours: taken out before the mask is as it was
-		}
-		pthread_sigmask(SIG_SETMASK, &before, nullptr);
-		errno = saved_errno;
-	}
+constexpr const char *kMayBeBilled = "; the provider may have received the request and may bill it";
 
-private:
-	sigset_t sigpipe, before;
-	bool was_waiting;
-#endif
-	HoldSigpipe(const HoldSigpipe &) = delete;
-	HoldSigpipe &operator=(const HoldSigpipe &) = delete;
-};
-
-struct Reply {
-	bool answered = false; // a status line and headers arrived, and the body was read
-	http::Error error = http::Error::Success;
-	int status = 0;
-	string body;
-	string retry_after;
-	bool too_large = false, compressed = false, interrupted = false, timed_out = false; // the last two: the Watcher
-	bool got_bytes = false; // a status line arrived: the provider has the request (no retry after a read error, F11)
-};
-
-//! Calls stop() on the client when the query is interrupted or the file's deadline passes (decision 4: a watcher that
-//! polls every 100 ms). Joined on destruction, also when the request throws.
-class Watcher {
-public:
-	Watcher(ClientContext &context, http::ClientImpl &client, Clock::time_point deadline, Reply &reply)
-	    : thread_([this, &context, &client, deadline, &reply] {
-		      std::unique_lock<std::mutex> lock(mutex_);
-		      while (!done_) {
-			      cv_.wait_for(lock, std::chrono::milliseconds(100));
-			      if (done_) {
-				      break;
-			      }
-			      // stop() only closes a socket that is open: called before the request started it does nothing, so
-			      // it is repeated every 100 ms until the request returns (crew review F12)
-			      if (reply.interrupted || context.IsInterrupted()) {
-				      reply.interrupted = true;
-				      client.stop();
-			      } else if (reply.timed_out || Clock::now() >= deadline) {
-				      reply.timed_out = true;
-				      client.stop();
-			      }
-		      }
-	      }) {
-	}
-	~Watcher() {
-		{
-			std::lock_guard<std::mutex> lock(mutex_);
-			done_ = true;
-		}
-		cv_.notify_all();
-		thread_.join();
-	}
-
-private:
-	std::mutex mutex_;
-	std::condition_variable cv_;
-	bool done_ = false;
-	std::thread thread_;
-};
-
-string HostForSocket(const string &host) { // "[::1]" -> "::1"
-	return host.size() > 2 && host.front() == '[' && host.back() == ']' ? host.substr(1, host.size() - 2) : host;
-}
-
-Reply Post(ClientContext &context, const LlmSession &s, const string &path, const string &body,
-           Clock::time_point deadline) {
-	auto &e = s.secret->endpoint;
-	HoldSigpipe hold; // declared before the client: it must outlive it (the destructor writes close_notify)
-	std::unique_ptr<http::ClientImpl> client;
-	if (e.scheme == "https") {
-		auto ssl = std::unique_ptr<http::SSLClient>(new http::SSLClient(HostForSocket(e.host), e.port));
-		ssl->enable_server_certificate_verification(true);
-		ssl->enable_server_hostname_verification(true);
-		if (!s.ca_bundle.empty()) {
-			ssl->set_ca_cert_path(s.ca_bundle);
-		}
-		client = std::move(ssl);
-		if (!s.proxy_host.empty()) {
-			client->set_proxy(s.proxy_host, static_cast<int>(s.proxy_port));
-			if (!s.proxy_user.empty()) {
-				client->set_proxy_basic_auth(s.proxy_user, s.proxy_password);
-			}
-		}
-	} else { // plain http only to the validated loopback endpoint (ParseEndpoint)
-		client = std::unique_ptr<http::ClientImpl>(new http::ClientImpl(HostForSocket(e.host), e.port));
-	}
-	auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
-	auto connect = std::min<std::chrono::milliseconds>(left, std::chrono::milliseconds(int64_t(kConnectCap * 1000)));
-	client->set_connection_timeout(std::max<std::chrono::milliseconds>(connect, std::chrono::milliseconds(1)));
-	client->set_read_timeout(std::max<std::chrono::milliseconds>(left, std::chrono::milliseconds(1)));
-	client->set_write_timeout(std::max<std::chrono::milliseconds>(left, std::chrono::milliseconds(1)));
-	client->set_follow_location(false); // never: a redirect is an error (decision 4)
-	client->set_keep_alive(false);
-	client->set_decompress(false);
-#ifdef SO_NOSIGPIPE
-	client->set_socket_options([](socket_t sock) {
-		int on = 1;
-		::setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
-	});
-#endif
-
-	Reply reply;
-	http::Request req;
-	req.method = "POST";
-	req.path = e.base_path + path;
-	bool openai = s.secret->provider == edi::llm::Provider::OpenAi;
-	const char *auth_header = openai ? "Authorization" : "x-goog-api-key";
-	string auth;
-	auth.reserve(16 + s.secret->api_key.size()); // one buffer, built in place and cleansed below (F14)
-	if (openai) {
-		auth += "Bearer ";
-	}
-	auth += s.secret->api_key;
-	req.headers = {{auth_header, auth},
-	               {"Content-Type", "application/json"},
-	               {"Accept", "application/json"},
-	               {"Accept-Encoding", "identity"},
-	               {"User-Agent", "erpl_edi"}};
-	OPENSSL_cleanse(&auth[0], auth.size());
-	req.body = body;
-	req.response_handler = [&reply](const http::Response &r) {
-		reply.got_bytes = true;
-		reply.status = r.status;
-		auto encoding = StringUtil::Lower(r.get_header_value("Content-Encoding"));
-		StringUtil::Trim(encoding);
-		if (!encoding.empty() && encoding != "identity") {
-			reply.compressed = true;
-			return false;
-		}
-		if (r.has_header("Content-Length") && r.get_header_value_u64("Content-Length") > edi::llm::kMaxResponseBytes) {
-			reply.too_large = true;
-			return false;
-		}
-		reply.retry_after = r.get_header_value("Retry-After");
-		return true;
-	};
-	req.content_receiver = [&reply](const char *data, size_t n, size_t, size_t) {
-		if (reply.body.size() + n > edi::llm::kMaxResponseBytes) {
-			reply.too_large = true;
-			return false;
-		}
-		reply.body.append(data, n);
-		return true;
-	};
-	http::Response res;
-	http::Error error = http::Error::Success;
-	bool ok;
-	{
-		Watcher watcher(context, *client, deadline, reply);
-		ok = client->send(req, res, error);
-	}
-	for (auto &h : req.headers) { // the key's copy in the request (F14)
-		if (h.first == auth_header && !h.second.empty()) {
-			OPENSSL_cleanse(&h.second[0], h.second.size());
-		}
-	}
-	reply.answered = ok;
-	reply.error = error;
-	if (ok) {
-		reply.status = res.status;
-	}
-	return reply;
-}
-
-//! A fixed text per transport error (httplib's own names are fixed texts, too).
-string TransportMessage(const LlmSession &s, http::Error error) {
-	auto where = s.secret->endpoint.Origin();
-	switch (error) {
-	case http::Error::SSLServerVerification:
-	case http::Error::SSLServerHostnameVerification:
-		return "the TLS certificate of " + where + " could not be verified (CA bundle: " +
-		       (s.ca_bundle.empty() ? string("the platform default") : s.ca_bundle) +
-		       "); point SSL_CERT_FILE at a PEM bundle of the trusted roots";
-	case http::Error::SSLLoadingCerts:
-		return "the CA bundle " + s.ca_bundle + " could not be loaded; point SSL_CERT_FILE at a PEM bundle";
-	case http::Error::ConnectionTimeout:
-		return "no connection to " + where + " within " + std::to_string(int(kConnectCap)) + " s";
-	case http::Error::ProxyConnection:
-		return "the proxy (http_proxy) could not be reached or refused the connection to " + where;
+//! A request costs money once the provider works on it, so it is sent again only after an answer that says it did not
+//! (decision 8): REFUSED. FAILED: it may have.
+http::Verdict JudgeStatus(edi::llm::Provider provider, int status, const string &body) {
+	switch (status) {
+	case 429:
+		return edi::llm::ParseErrorBody(provider, edi::ByteView(body)).quota ? http::Verdict::FINAL : http::Verdict::REFUSED;
+	case 503:
+		return http::Verdict::REFUSED;
+	case 500:
+	case 502:
+	case 504: // Gemini bills no 4xx and 5xx (ai.google.dev/gemini-api/docs/billing); OpenAI does not say
+		return provider == edi::llm::Provider::Gemini ? http::Verdict::REFUSED : http::Verdict::FAILED;
 	default:
-		return "the request to " + where + " failed: " + http::to_string(error);
+		return http::Verdict::FINAL;
 	}
 }
 
-bool Retryable(int status) {
-	return status == 429 || status == 500 || status == 502 || status == 503 || status == 504;
+//! No answer: why, in the words of the library after ours.
+string TransportMessage(const LlmSession &s, const http::Attempt &a) {
+	auto where = s.secret->endpoint.Origin();
+	if (a.distrusted) {
+		return "the TLS certificate of " + where + " could not be verified (" + a.error +
+		       "); point SSL_CERT_FILE at a PEM bundle of the trusted roots";
+	}
+	if (s.proxied && a.failure == http::Failure::CONNECT) {
+		return "no connection to " + where + " through the proxy (http_proxy): " + a.error;
+	}
+	return "the request to " + where + " failed: " + a.error + (a.sent == http::Sent::NO ? "" : kMayBeBilled);
 }
 
 //! The words an error body may name (fixed lists in the core, edi::llm::ParseErrorBody), as "HTTP 429 code".
-string StatusText(const Reply &r, const edi::llm::ProviderError &e) {
+string StatusText(const http::Response &r, const edi::llm::ProviderError &e) {
 	return "HTTP " + std::to_string(r.status) + (e.code.empty() ? "" : " " + e.code);
 }
 
 //! A refusal for want of credit or a spending limit (OpenAI's insufficient_quota family, Gemini's spending cap and
 //! Prepay credit, HTTP 402): no retry can cure it, so it is llm.quota, never llm.rate_limit (crew review F7).
-[[noreturn]] void FailQuota(const LlmSession &s, const Reply &r, const edi::llm::ProviderError &e) {
+[[noreturn]] void FailQuota(const LlmSession &s, const http::Response &r, const edi::llm::ProviderError &e) {
 	Fail(s, "llm.quota", "the provider refuses for lack of quota (" + StatusText(r, e) +
 	                         "): the account has no credit left or reached a spending limit; not retried. Add "
 	                         "credit or raise the limit for the key of the datazoo_ai secret " + s.secret->name);
 }
 
-[[noreturn]] void FailStatus(const LlmSession &s, const Reply &r) {
+[[noreturn]] void FailStatus(const LlmSession &s, const http::Response &r) {
 	auto e = edi::llm::ParseErrorBody(s.secret->provider, edi::ByteView(r.body));
 	bool key_invalid = e.key_invalid;
 	if (e.quota || r.status == 402) {
@@ -497,19 +308,10 @@ string StatusText(const Reply &r, const edi::llm::ProviderError &e) {
 	Fail(s, "llm.http", "unexpected answer from the provider (" + status + ")");
 }
 
-bool ParseRetryAfter(const string &text, double &seconds) {
-	auto t = text;
-	StringUtil::Trim(t);
-	if (t.empty() || t.size() > 9 || t.find_first_not_of("0123456789") != string::npos) {
-		return false; // an HTTP-date: use the backoff
-	}
-	seconds = std::min<double>(std::stod(t), kMaxRetryAfter);
-	return true;
-}
-
 } // namespace
 
 shared_ptr<const LlmSession> LlmResolve(ClientContext &context, const string &caller, const LlmOptions &o) {
+	http::RequireExternalAccess(context, caller + " with llm := 'fallback'"); // the statement fails, not a row
 	auto s = make_shared_ptr<LlmSession>();
 	s->secret = ResolveLlmSecret(context, o.secret, caller, true);
 	auto provider = s->secret->provider;
@@ -524,14 +326,32 @@ shared_ptr<const LlmSession> LlmResolve(ClientContext &context, const string &ca
 			s->helper_error = "no helper directory";
 		}
 	}
-	if (s->secret->endpoint.scheme == "https") {
-		s->ca_bundle = FindCaBundle();
+	auto &endpoint = s->secret->endpoint;
+	s->origin = {endpoint.scheme, endpoint.host, endpoint.port};
+	s->governor = &GovernorOf(s->origin, s->secret->api_key, s->model);
+	s->secrets.Add(s->secret->api_key);
+	http::TransportConfig config;
+	config.user_agent = "erpl_edi";
+	config.connect_timeout = kConnectCap;
+	config.read_timeout = kMaxRetryAfter; // a model may think for minutes without a word: only llm_timeout ends that
+	if (s->origin.Secure()) {
+		config.ca_pem = TrustedRoots();
 		auto proxy = DBConfig::GetConfig(context).options.http_proxy;
 		if (!proxy.empty()) {
-			HTTPUtil::ParseHTTPProxyHost(proxy, s->proxy_host, s->proxy_port);
-			s->proxy_user = Settings::Get<HTTPProxyUsernameSetting>(context);
-			s->proxy_password = Settings::Get<HTTPProxyPasswordSetting>(context);
+			idx_t port = 0;
+			HTTPUtil::ParseHTTPProxyHost(proxy, config.proxy_host, port);
+			config.proxy_port = static_cast<int>(port);
+			config.proxy_user = Settings::Get<HTTPProxyUsernameSetting>(context);
+			config.proxy_password = Settings::Get<HTTPProxyPasswordSetting>(context);
+			s->secrets.Add(config.proxy_password);
+			s->proxied = true;
 		}
+	}
+	try {
+		s->transport = make_uniq<http::HttplibTransport>(std::move(config));
+	} catch (std::invalid_argument &) {
+		throw InvalidInputException("%s: the file that the environment variable SSL_CERT_FILE names (%s) holds no usable PEM "
+		                            "certificate [llm.config]", caller, std::getenv("SSL_CERT_FILE"));
 	}
 	return std::move(s);
 }
@@ -550,11 +370,10 @@ string Seconds(double v) {
 struct DeadlineCheck {
 	ClientContext &context;
 	Clock::time_point deadline;
-	bool interrupted = false, timed_out = false;
+	bool timed_out = false;
 	void Arm(edi::ParseContext &ctx) {
 		ctx.SetCancelCheck([this] {
-			if (context.IsInterrupted()) {
-				interrupted = true;
+			if (http::QueryCanceller(context).Stopped()) {
 				return true;
 			}
 			if (Clock::now() >= deadline) {
@@ -564,106 +383,120 @@ struct DeadlineCheck {
 			return false;
 		});
 	}
-	//! After a limit.cancelled: an interrupt throws, a passed deadline is llm.timeout.
+	//! After a limit.cancelled: the end of the query throws, a passed deadline is llm.timeout.
 	[[noreturn]] void Raise(const LlmSession &s, double timeout, const char *what) {
-		if (interrupted || !timed_out) {
-			throw InterruptException();
-		}
+		CheckQuery(context, !timed_out);
 		Fail(s, "llm.timeout", string(what) + " was not done within llm_timeout = " + Seconds(timeout) +
 		                           "; raise llm_timeout");
 	}
 };
 
-//! Sends one request (generateContent or responses) with retries until `deadline` and parses the answer. `answered`
-//! is set once the provider sent a status line (it has the request).
-edi::llm::Extraction Send(ClientContext &context, const LlmSession &s, const string &path, const string &body,
+//! Sends one request (generateContent or responses), again if that costs nothing, until `deadline`, and parses the
+//! answer. `answered` is set once the provider sent a status line (it has the request).
+edi::llm::Extraction Send(ClientContext &context, const LlmSession &s, const string &path, string body,
                           Clock::time_point deadline, double timeout, bool &answered) {
-	auto timeout_message = [&](int attempts) {
-		return "no complete answer within llm_timeout = " + Seconds(timeout) + " (" + std::to_string(attempts) +
-		       (attempts > 1 ? " attempts" : " attempt") + "); raise llm_timeout or lower llm_concurrency";
-	};
-	for (int attempt = 0;; attempt++) {
-		if (context.IsInterrupted()) {
-			throw InterruptException();
-		}
-		if (Clock::now() >= deadline) {
-			Fail(s, "llm.timeout", timeout_message(attempt));
-		}
-		auto r = Post(context, s, path, body, deadline);
-		answered |= r.got_bytes;
-		if (r.interrupted || context.IsInterrupted()) {
-			throw InterruptException();
-		}
-		if (r.timed_out || (!r.answered && Clock::now() >= deadline)) {
-			Fail(s, "llm.timeout", timeout_message(attempt + 1));
-		}
-		if (r.compressed) {
-			Fail(s, "llm.http", "the provider sent a compressed answer, which is refused");
-		}
-		if (r.too_large) {
-			Fail(s, "llm.limit", "the provider's answer is larger than " +
-			                         std::to_string(edi::llm::kMaxResponseBytes >> 20) + " MiB");
-		}
-		auto backoff = std::chrono::duration<double>(double(1 << attempt)); // 1, 2, 4 s
-		if (!r.answered) {
-			// Retried only while no byte of an answer arrived: the connection failed, or it was closed before a status
-			// line. A failure after the status line (a read error mid-answer) is never retried: the provider has the
-			// request and may bill it (crew review F11).
-			bool retry = !r.got_bytes && (r.error == http::Error::Connection || r.error == http::Error::Write ||
-			                              r.error == http::Error::Read);
-			if (retry && attempt < kMaxRetries && Clock::now() + backoff < deadline) {
-				Sleep(context, Clock::now() + std::chrono::duration_cast<Clock::duration>(backoff));
-				continue;
-			}
-			Fail(s, "llm.http", TransportMessage(s, r.error));
-		}
-		if (r.status >= 200 && r.status < 300) {
-			edi::ParseContext ctx;
-			DeadlineCheck check {context, deadline};
-			check.Arm(ctx);
-			try {
-				return edi::llm::ParseResponse(s.secret->provider, edi::ByteView(r.body), ctx);
-			} catch (edi::EdiError &e) {
-				if (e.diag.rule == "limit.cancelled") {
-					check.Raise(s, timeout, "reading the provider's answer");
-				}
-				e.diag.message = Scrub(e.diag.message, s.secret->api_key);
-				throw;
-			}
-		}
-		if (r.status == 429 || r.status == 402) {
-			auto e = edi::llm::ParseErrorBody(s.secret->provider, edi::ByteView(r.body));
-			if (e.quota || r.status == 402) {
-				FailQuota(s, r, e);
-			}
-		}
-		if (Retryable(r.status)) { // a complete answer that asks to come back: nothing was done, nothing billed
-			const char *rule = r.status == 429 ? "llm.rate_limit" : "llm.http";
-			auto what = r.status == 429 ? string("the provider limits the rate (HTTP 429)")
-			                            : "the provider failed (HTTP " + std::to_string(r.status) + ")";
-			if (attempt >= kMaxRetries) {
-				Fail(s, rule, what + " " + std::to_string(attempt + 1) + " times; try later or lower llm_concurrency");
-			}
-			double wait = backoff.count();
-			bool asked = ParseRetryAfter(r.retry_after, wait);
-			auto until = Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(wait));
-			if (until >= deadline) {
-				Fail(s, rule,
-				     what + (asked ? ", and the wait it asks for (Retry-After " + std::to_string(int64_t(wait)) +
-				                         " s) passes llm_timeout = " + Seconds(timeout)
-				                   : ", and the next attempt would pass llm_timeout = " + Seconds(timeout)) +
-				         "; raise llm_timeout or lower llm_concurrency");
-			}
-			Sleep(context, until);
-			continue;
-		}
-		FailStatus(s, r);
+	const auto provider = s.secret->provider;
+	http::Request request;
+	request.method = "POST";
+	request.origin = s.origin;
+	request.target = s.secret->endpoint.base_path + path;
+	request.headers = {{"Accept", "application/json"}, {"Accept-Encoding", "identity"}};
+	if (provider == edi::llm::Provider::Gemini) {
+		request.headers.emplace_back("x-goog-api-key", s.secret->api_key);
 	}
+	request.content_type = "application/json";
+	request.body = std::move(body);
+	request.repeat = http::Repeat::NOT_PROCESSED_ONLY;
+	request.leave_when_stopped = true;
+	request.max_body_bytes = edi::llm::kMaxResponseBytes;
+
+	http::Policy policy;
+	policy.max_retries = kMaxRetries;
+	policy.first_delay = std::chrono::seconds(1); // 1, 2, 4 s
+	policy.longest_retry_after = kMaxRetryAfter;
+	policy.judge = [provider](const http::Attempt &a) {
+		auto verdict = JudgeStatus(provider, a.response.status, a.response.body);
+		return http::Judgement {verdict, verdict == http::Verdict::REFUSED && (a.response.status == 429 || a.response.status == 503)};
+	};
+	policy.give_up = [](const http::Attempt &a, int) {
+		return !a.Answered() && a.took >= kConnectCap - std::chrono::milliseconds(100); // no connection in all that time
+	};
+	policy.observe = [&](const http::Request &sent, const http::Attempt &a) {
+		answered |= a.response.status != 0;
+		http::LogAttempt(Logger::Get(context), &s.secrets, sent, a);
+	};
+	auto canceller = http::QueryCanceller(context).Get();
+	canceller.deadline = deadline;
+	http::ConnectionPool pool; // stays empty: a request that may be billed gets a connection of its own
+	BearerKey bearer(s);
+	http::Outcome outcome;
+	try {
+		outcome = http::Exchange({*s.transport, pool, *s.governor, http::Clock::System()}, std::move(request), canceller, policy,
+		                         provider == edi::llm::Provider::OpenAi ? &bearer : nullptr).Run();
+	} catch (std::invalid_argument &) { // the key is the only part of the request that we do not check ourselves
+		Fail(s, "llm.auth", "the API key of the datazoo_ai secret " + s.secret->name +
+		                        " contains a line break or another control character; nothing was sent");
+	}
+	auto &a = outcome.attempt;
+	auto &r = a.response;
+	CheckQuery(context, a.failure == http::Failure::CANCELLED);
+
+	if (a.failure == http::Failure::DEADLINE) {
+		if (outcome.attempts == 0 && Clock::now() < deadline) {
+			Fail(s, "llm.rate_limit", "the provider limits the rate and asked for a pause that passes llm_timeout = " +
+			                              Seconds(timeout) + "; this file was not sent; try later, raise llm_timeout or lower "
+			                              "llm_concurrency");
+		}
+		Fail(s, "llm.timeout", "no complete answer within llm_timeout = " + Seconds(timeout) + " (" +
+		                           (outcome.attempts == 0 ? string("not sent") : std::to_string(outcome.attempts) +
+		                                (outcome.attempts > 1 ? " attempts" : " attempt")) +
+		                           "); raise llm_timeout or lower llm_concurrency" +
+		                           (a.sent == http::Sent::NO ? "" : kMayBeBilled));
+	}
+	if (a.failure == http::Failure::TOO_LARGE) {
+		Fail(s, "llm.limit", "the provider's answer is larger than " + std::to_string(edi::llm::kMaxResponseBytes >> 20) + " MiB");
+	}
+	if (!a.Answered()) {
+		Fail(s, "llm.http", TransportMessage(s, a));
+	}
+	if (r.status >= 200 && r.status < 300) {
+		edi::ParseContext ctx;
+		DeadlineCheck check {context, deadline};
+		check.Arm(ctx);
+		try {
+			return edi::llm::ParseResponse(provider, edi::ByteView(r.body), ctx);
+		} catch (edi::EdiError &e) {
+			if (e.diag.rule == "limit.cancelled") {
+				check.Raise(s, timeout, "reading the provider's answer");
+			}
+			e.diag.message = s.secrets.Redact(e.diag.message);
+			throw;
+		}
+	}
+	const auto verdict = JudgeStatus(provider, r.status, r.body);
+	if (verdict == http::Verdict::FAILED) {
+		Fail(s, "llm.http", "the provider failed (" + StatusText(r, edi::llm::ParseErrorBody(provider, edi::ByteView(r.body))) +
+		                        "); it may bill the request, so it was not sent again");
+	}
+	if (verdict == http::Verdict::REFUSED) {
+		const char *rule = r.status == 429 ? "llm.rate_limit" : "llm.http";
+		auto what = r.status == 429 ? string("the provider limits the rate (HTTP 429)")
+		                            : "the provider failed (HTTP " + std::to_string(r.status) + ")";
+		if (outcome.attempts > kMaxRetries) {
+			Fail(s, rule, what + " " + std::to_string(outcome.attempts) + " times; try later or lower llm_concurrency");
+		}
+		auto asked = http::ParseRetryAfter(r.Header("retry-after"), http::Clock::System().UnixSeconds());
+		Fail(s, rule, what + (asked.count() >= 0 ? ", and the wait it asks for (Retry-After " + std::to_string(asked.count() / 1000) +
+		                                               " s) passes llm_timeout = " + Seconds(timeout)
+		                                         : ", and the next attempt would pass llm_timeout = " + Seconds(timeout)) +
+		                  "; raise llm_timeout or lower llm_concurrency");
+	}
+	FailStatus(s, r);
 }
 
 // ---- the guarded helper: text layer and page images (decision 7) --------------------------------------------------
 
-//! What the cancel callback sees: the query's interrupt and the file's deadline. Polled by the Rust side every 100 ms on
+//! What the cancel callback sees: the end of the query and the file's deadline. Polled by the Rust side every 100 ms on
 //! this thread.
 struct CancelState {
 	ClientContext *context;
@@ -674,12 +507,11 @@ struct CancelState {
 int32_t PollCancel(void *ctx) {
 	auto &c = *static_cast<CancelState *>(ctx);
 	try {
-		if (c.context->IsInterrupted()) {
-			c.interrupted = true;
-			return 1;
-		}
+		c.interrupted = c.interrupted || http::QueryCanceller(*c.context).Stopped();
 	} catch (...) { // must not throw across the C ABI
 		c.interrupted = true;
+	}
+	if (c.interrupted) {
 		return 1;
 	}
 	if (Clock::now() >= c.deadline) {
@@ -820,9 +652,7 @@ PdfOutcome CallPdf(bool pages, ClientContext &context, const LlmSession &s, cons
 vector<string> TextLayer(ClientContext &context, const LlmSession &s, const LlmOptions &o, const string &pdf,
                          Clock::time_point deadline, vector<edi::Diagnostic> &notes) {
 	auto r = CallPdf(false, context, s, o, pdf, deadline);
-	if (r.interrupted || context.IsInterrupted()) {
-		throw InterruptException();
-	}
+	CheckQuery(context, r.interrupted);
 	if (r.status == ERPL_PDF_OK) {
 		bool any = false;
 		for (auto &page : r.items) {
@@ -857,9 +687,7 @@ bool Enter(ClientContext &context, const LlmSession &s) {
 	std::unique_lock<std::mutex> lock(s.mutex);
 	while (s.tripped.empty() && s.probe == LlmSession::Probe::Probing) {
 		s.cv.wait_for(lock, std::chrono::milliseconds(100));
-		if (context.IsInterrupted()) {
-			throw InterruptException();
-		}
+		CheckQuery(context);
 	}
 	if (!s.tripped.empty()) {
 		auto rule = s.tripped;
@@ -903,9 +731,7 @@ LlmResult LlmReadOne(ClientContext &context, const LlmSession &s, const LlmOptio
 	}
 	if (o.input == "images") {
 		auto pages = CallPdf(true, context, s, o, pdf, deadline);
-		if (pages.interrupted || context.IsInterrupted()) {
-			throw InterruptException();
-		}
+		CheckQuery(context, pages.interrupted);
 		if (pages.timed_out) {
 			Fail(s, "llm.timeout", "the page images were not ready within llm_timeout = " + Seconds(o.timeout) +
 			                           "; nothing was sent; raise llm_timeout");
@@ -936,7 +762,7 @@ LlmResult LlmReadOne(ClientContext &context, const LlmSession &s, const LlmOptio
 			Fail(s, e.diag.rule.c_str(), e.diag.message);
 		}
 	}
-	result.extraction = Send(context, s, path, body, deadline, o.timeout, answered);
+	result.extraction = Send(context, s, path, std::move(body), deadline, o.timeout, answered);
 	if (result.extraction.document_kind == "other") {
 		result.notes.clear(); // no invoice: nothing extracted, nothing to rate
 		return result;

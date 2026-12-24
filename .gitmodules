@@ -12,3 +12,9 @@
 	path = duckdb
 	url = https://github.com/duckdb/duckdb
 	branch = v2.0.1
+[submodule "datazoo-http"]
+	path = datazoo-http
+	url = https://github.com/DataZooDE/datazoo-http.git
+[submodule "duckdb-compat"]
+	path = duckdb-compat
+	url = https://github.com/DataZooDE/duckdb-compat.git

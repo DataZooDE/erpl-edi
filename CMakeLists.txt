@@ -29,6 +29,18 @@ add_subdirectory(posthog-telemetry)
 set(DATAZOO_BANNER_TELEMETRY ON CACHE BOOL "" FORCE)
 add_subdirectory(datazoo-banner)
 
+# The HTTP client that our extensions share, for the LLM extraction (docs/design/datazoo-http-move.md). It compiles
+# DuckDB's httplib in a namespace of its own, so it does not meet the telemetry's. duckdb-compat comes first: it takes
+# the include path from that target. Its login classes and its old client are not used here.
+if(NOT TARGET duckdb_compat)
+    add_subdirectory(duckdb-compat)
+endif()
+set(DATAZOO_HTTP_TRANSPORT ON CACHE BOOL "" FORCE)
+set(DATAZOO_OAUTH2_OLD_CLIENT OFF CACHE BOOL "" FORCE)
+if(NOT TARGET datazoo_oauth2)
+    add_subdirectory(datazoo-http)
+endif()
+
 # Rust staticlib (rust/erpl-edi-rs) linked through corrosion. Typst PDF rendering
 # will live there (P2). Target selection follows anofox-forecast: the CI tools pass
 # OS_NAME/OS_ARCH, local builds fall back to the rustc host.
@@ -97,6 +109,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 endif()
 
 foreach(t ${EXTENSION_NAME} ${LOADABLE_EXTENSION_NAME})
+    target_link_libraries(${t} datazoo_http_duckdb datazoo_http_transport datazoo_oauth2)
     target_link_libraries(${t} pugixml::pugixml ZLIB::ZLIB posthog_telemetry datazoo_banner OpenSSL::SSL OpenSSL::Crypto)
     target_link_libraries(${t} erpl_edi_rs)
     if(APPLE)

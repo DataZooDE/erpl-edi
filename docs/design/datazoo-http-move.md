@@ -1,9 +1,9 @@
 # Moving erpl_edi to datazoo-http
 
-Status: proposed. The questions of section 8 are open.
+Status: accepted with all recommendations of section 8, and built.
 
 The LLM fallback of `read_invoice` and `read_document` has an HTTP client of its own in `src/register_llm.cpp`. It moves to the shared
-library `datazoo-http` (commit 30cbe9f). The guard against SIGPIPE on this branch goes away; its test stays.
+library `datazoo-http`. The guard against SIGPIPE on this branch goes away; its test stays.
 
 **How facts are marked.** [M]: measured on Linux with the release build of this branch and DuckDB 2.0.1, against a plain-HTTP server on
 loopback. Everything else was read in the code. Nothing was measured over TLS, on macOS or Windows, or against a real provider.
@@ -101,6 +101,13 @@ merged first; it does not touch these files.
 | E | Ctrl-C and the deadline wait while the connection is made: `stop()` needs a lock that httplib holds for the name lookup, connection and TLS, 10 s each | `:305`, `:308`, httplib `stop()` | read |
 | F | An answer that comes while a large body is still being sent is lost and reported as a failed connection, after 3 repeats. Up to the first second httplib does see it: a 413 to a body of 0.4 MB arrived [M] | httplib `process_request` | read |
 | G | A time-out does not say that the request may be billed | `:581` | [M] |
+| H | The proxy's own 403 is reported as `llm.auth`, a refused API key, and stops the scan. Found while the tests were written | `FailStatus` | [M] |
+
+Bug F was measured, too: a 413 after 1.3 s, while 27 MB were being sent, cost 4 uploads and 25 s.
+
+**Found and not repaired here:** `llm_concurrency` has no effect on a plain `SELECT` and on `CREATE TABLE AS`: DuckDB
+collects rows whose order it keeps on one thread, because `read_invoice` gives them no batch index. With `ORDER BY`, an
+aggregate or `preserve_insertion_order = false` it works [M: 6 files, 9.3 s against 4.6 s].
 
 **The 15 known bugs**
 
@@ -158,7 +165,7 @@ A proxy or router that closes silent connections ends long answers, today as wel
 **Tests against real services, with the user's keys:** one PDF each with Gemini and OpenAI, a wrong key, an unknown model; if possible a 429;
 on macOS and Windows one request over TLS.
 
-## 8. Open questions
+## 8. Questions, decided as recommended
 
 1. **500, 502 and 504 from OpenAI: repeat?** *Recommended:* no. I found no official statement that they are not billed. Gemini's are repeated.
 2. **Connection lost without an answer: repeat?** *Recommended:* no, for both. It can be billed, and the user can read the failed files again.

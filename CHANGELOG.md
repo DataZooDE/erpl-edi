@@ -6,9 +6,22 @@ the version you have.
 
 ## Unreleased
 
+**Breaking:** `SET enable_external_access = false` now also forbids LLM extraction: a query with `llm := 'fallback'` fails.
+Before, the PDF was sent all the same.
+
 - **A broken connection to the LLM provider no longer ends DuckDB:** on Linux and macOS the whole process ended without
   a message (SIGPIPE) when the provider dropped the TLS connection, and also when `llm_timeout` passed or on Ctrl-C
   while a request was running. Now these are the error `llm.http`, `llm.timeout` or DuckDB's interrupt.
+- **No LLM request is paid for twice without your doing:** when the connection was lost after the PDF had been sent, it was
+  sent up to four times. Now it is sent once, and the error row says that the provider may bill it. The same holds for
+  HTTP 500, 502 and 504 from OpenAI. To try such files again, read them again.
+- **A rate limit counts for the whole process:** after an HTTP 429 or 503 every file with the same key and model waits, not
+  only the one that got it, and `Retry-After` may be a date.
+- **Ctrl-C and `max_execution_time`** end a request at once, also while the connection is made.
+- **DuckDB's HTTP log** has one entry per LLM request, without the key.
+- **One second less per PDF** with a server that does not answer `Expect: 100-continue`, which is no longer sent.
+- **Error rows:** a proxy that refuses is `llm.http`, no longer `llm.auth`, and the scan goes on. An `SSL_CERT_FILE` without a
+  certificate is `llm.config` before anything is sent. On macOS the keychain is trusted.
 
 ## v2026.12.19
 

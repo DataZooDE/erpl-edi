@@ -102,19 +102,19 @@ A test checks that `WHERE status = 'ok'` over a mixed inbox returns no LLM row.
      assembly, the endpoint validator (decision 5), response → `edi::Invoice` under `ParseContext` (bytes, depth,
      nodes, aggregate size; a new `DiagKind::Llm`, so failures travel as `EdiError` into the existing error-row
      ladder), the checks and the confidence. Catch2 tests, hostile fixtures, fuzz seeds.
-   - **DuckDB layer** `src/register_llm.cpp`: the secret type, the httplib transport, settings, arguments, the hook.
+   - **DuckDB layer** `src/register_llm.cpp`: the secret type, the HTTP transport, settings, arguments, the hook.
    - **Rust**: page images and text layer, in the helper only (decision 7).
-   Response bytes are bounded before parsing: 8 MiB on the wire, no compressed responses accepted
-   (`Accept-Encoding: identity`). A value longer than its column allows is rejected (`llm.schema`), never truncated.
+   Response bytes are bounded before parsing: 8 MiB, after unpacking if a provider sends gzip although `identity` was
+   asked for. A value longer than its column allows is rejected (`llm.schema`), never truncated.
 
-4. **HTTP: the httplib + OpenSSL the extension already links.** No new code size, the same TLS library as XAdES.
-   Verification is always on; redirects are never followed. Roots: Windows and macOS natively; on Linux `SSL_CERT_FILE`,
-   then a probe list (`/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/cert.pem`,
-   …; injectable for tests). Proxy: DuckDB's `http_proxy`, `http_proxy_username`, `http_proxy_password` (the values
-   `HTTPParams` reads, `http_util.cpp:573-582`); loopback bypasses it. Ctrl-C: a watcher polls `IsInterrupted()` every
-   100 ms and calls `stop()`; the scan then throws `InterruptException` (never an error row). `HTTPUtil` needs
-   `httpfs` installed over the network and logs requests; Rust `ureq`/`rustls` adds dependencies and moves the key
-   across the FFI.
+4. **HTTP: `datazoo-http`, the client our extensions share (revised 2026-12-24, before: httplib used directly).** The
+   same httplib and OpenSSL as before. Verification is always on; redirects are never followed. Roots: the file
+   `SSL_CERT_FILE` names, else the system's (Windows and macOS natively, a list of the usual files on Linux). Proxy: DuckDB's `http_proxy`, `http_proxy_username`, `http_proxy_password` (the values
+   `HTTPParams` reads, `http_util.cpp:573-582`); loopback bypasses it. Ctrl-C and `max_execution_time` end a request
+   at once, in any phase; the scan then throws `InterruptException` (never an error row).
+   `enable_external_access = false` fails the statement before the helper runs: it is a setting, not a fault of a file.
+   DuckDB's HTTP log gets one entry per request, without headers and bodies. `HTTPUtil` needs `httpfs` installed over
+   the network; Rust `ureq`/`rustls` adds dependencies and moves the key across the FFI.
 
 5. **Secret `TYPE datazoo_ai`, key bound to one origin (F10; revised 2026-12-17, PO).** `TYPE llm` clashes with the
    community extension `duckdb-llm`, which registers that type (a second registration is an InternalException). The
@@ -172,10 +172,13 @@ A test checks that `WHERE status = 'ok'` over a mixed inbox returns no LLM row.
 8. **Concurrency and deadlines (F9).** With `llm` on, `max_threads = min(files, llm_concurrency)`: no semaphore, no
    idle scheduler threads; the thread itself is the permit, taken before the helper runs. Default 4 (the pilot
    reports 429 count and p95 latency; the owner adjusts it). `llm_timeout` is one deadline per file over helper,
-   connect, request, retries and backoff (connect at most 10 s), parsing the answer and rating it. Retries: 429, 500,
-   502, 503, 504 with a complete answer, and a connection that failed or closed before any byte of an answer
-   arrived; never after a read error once the answer started (the provider has the request and may bill it again);
-   at most 3, exponential backoff, `Retry-After` honoured within the deadline. Every sleep is interruptible. A failed
+   connect, request, retries and backoff (connect at most 10 s), parsing the answer and rating it. Retries (revised
+   2026-12-24: **what may be billed is sent once**): only when the request never left, or when the provider answered
+   that it did not do the work: 429, 503, and from Gemini 500, 502 and 504, as Google bills no 4xx and 5xx. Not
+   OpenAI's 500, 502 and 504, for which no such statement was found, and never after a connection was lost while or
+   after the request was sent. At most 3, after 1, 2 and 4 s or `Retry-After`, within the deadline. A 429 or 503
+   holds back every request of the process with the same origin, key and model, and lowers their number for a while; a
+   file whose turn would come after its deadline is not sent (`llm.rate_limit`). Every wait is interruptible. A failed
    extraction follows `ignore_errors` like a read error. A configuration failure stops the scan (revised after the
    L1 review): the first request of a query goes alone, and after an `llm.auth`, `llm.model` or `llm.quota` answer
    every later file is an error row with the same rule, "(not sent: an earlier file got …)", and no request.
@@ -359,6 +362,7 @@ allowlisted path has a term binding) runs in `make gate`.
    20-page scan. Recommendation: measure on the pilot, set per kind, record the values in ADR 0007.
 
 ## Decision log
+- 2026-12-24 (move to `datazoo-http`, [design](../design/datazoo-http-move.md)): decisions 4 and 8 revised as marked there.
 - 2026-12-17 (PO, after the L1 review crew run 20261217_140717, F1–F17): the pre-send guard fails closed (decision 6,
   new rule `llm.inspect`; `llm.no_text` only for an inspected PDF without a text layer); `document_kind` is validated;
   missing required booking fields count as 0 (`llm.missing`); the reader runs the SQL layer's value checks before

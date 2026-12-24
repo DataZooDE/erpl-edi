@@ -176,7 +176,7 @@ def type_and_interrupt(argv, env, cwd, sql, peer):
     return p.returncode, out.decode(errors="replace"), took
 
 
-def run_case(tools, name, kind, options, expect, interrupt=False, within=None):
+def run_case(tools, name, kind, options, expect, interrupt=False, within=None, once=True):
     """One read against a broken connection, then SELECT 'still here'. `expect`: texts the output must hold."""
     cli, ext, files, shim, tmp = tools
     peer = Peer(*files["trusted"], kind)
@@ -198,6 +198,8 @@ def run_case(tools, name, kind, options, expect, interrupt=False, within=None):
     if died:
         return
     check(f"{name}: the server was reached", peer.handshakes > 0, text[-500:])
+    if once:  # the request had left, so it may be billed
+        check(f"{name}: sent once", peer.handshakes == 1, peer.handshakes)
     check(f"{name}: the next statement is answered", "still here" in text, text[-500:])
     for fragment in expect:
         check(f"{name}: the output says {fragment!r}", fragment in text, text[-500:])
@@ -227,11 +229,11 @@ def main():
         tools = (os.path.abspath(cli), os.path.abspath(ext), files, shim, tmp)
         rows = "llm_timeout := 30, ignore_errors := true"
         run_case(tools, "reset while the answer is awaited", "reset", rows,
-                 ["error,llm.http", f"the request to https://{HOST}:443 failed"])
+                 ["error,llm.http", f"the request to https://{HOST}:443 failed", "may bill it"])
         run_case(tools, "reset while the request is sent", "sending", rows,
-                 ["error,llm.http", f"the request to https://{HOST}:443 failed"])
+                 ["error,llm.http", f"the request to https://{HOST}:443 failed", "may bill it"])
         run_case(tools, "reset right after the handshake", "early", rows,
-                 ["error,llm.http", f"the request to https://{HOST}:443 failed"])
+                 ["error,llm.http", f"the request to https://{HOST}:443 failed"], once=False)
         run_case(tools, "reset, errors not ignored", "reset", "llm_timeout := 30",
                  ["[llm.http]" , f"the request to https://{HOST}:443 failed"])
         run_case(tools, "silent server, llm_timeout", "silent", "llm_timeout := 2, ignore_errors := true",

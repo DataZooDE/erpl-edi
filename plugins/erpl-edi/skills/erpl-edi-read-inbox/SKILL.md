@@ -182,6 +182,8 @@ WHERE status = 'extracted' AND extraction.confidence < 0.8;   -- the rows a pers
 - `llm_input := 'pdf'` (default) sends the whole file; `'images'` sends page images plus the text layer only.
 - Other arguments: `llm_model`, `llm_concurrency` (4), `llm_timeout` (300 s per file), `llm_max_pages` (20),
   `llm_min_confidence` (0.8). Any `llm_*` argument without `llm := 'fallback'` is the bind error `llm.config`.
+- `SET enable_external_access = false` makes such a query fail; nothing is sent. A request that may already be billed
+  (`llm.timeout`, a lost connection in `llm.http`) is not repeated by itself: the message says so.
 - No cache: store the rows and read only new files (anti-join on `filename`).
 - Rules: `llm.inspect`/`llm.limit` (not sent), `llm.auth`, `llm.model`, `llm.quota` (stop the scan after one
   request), `llm.rate_limit`, `llm.timeout`, `llm.low_confidence`, `llm.missing`, `llm.not_on_page`, `llm.no_text`, `llm.derived` (tax total 0 of a 0 % invoice).
