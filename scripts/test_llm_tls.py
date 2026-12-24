@@ -16,7 +16,7 @@ loopback, so nothing can leave the machine. Before each query the child process 
 active and stops otherwise. The endpoint validator of the extension is untouched: a user cannot point a
 key at https://127.0.0.1, and nothing in the shipped binary can be switched on to do so.
 
-Cases (SSL_CERT_FILE = the trusted CA in all of them but no_ca):
+Cases (SSL_CERT_FILE = the trusted CA in all of them but the last two):
   trusted     certificate for the official host name from the trusted CA -> extracted row, the server saw the
               request with the dummy key in its header;
   untrusted   the same name from another CA -> llm.http (TLS), the server saw no request (no key sent);
@@ -24,7 +24,8 @@ Cases (SSL_CERT_FILE = the trusted CA in all of them but no_ca):
   expired     the official name from the trusted CA, expired yesterday -> llm.http (TLS), no request;
   proxy       DuckDB's http_proxy with a login: the proxy is asked for the official origin and tunnels -> extracted row;
   proxy_no    the proxy refuses -> llm.http that names the proxy and not its password, no request;
-  no_ca       SSL_CERT_FILE is a file without a certificate -> the statement fails with llm.config, no request.
+  no_ca       SSL_CERT_FILE is a file without a certificate -> the statement fails with llm.config, no request;
+  empty_ca    the same with an empty file: never the system's roots instead.
 
     uv run --script scripts/test_llm_tls.py [extension path]
 """
@@ -277,7 +278,7 @@ def run_case(ext, case, files, shim, tmp):
             proxy = Proxy(port, refuse=case == "proxy_no")
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
         env.update({"LD_PRELOAD": shim, "ERPL_TLS_TEST_HOST": HOST, "ERPL_TLS_TEST_PORT": str(port),
-                    "SSL_CERT_FILE": files["no_ca" if case == "no_ca" else "ca"], "HOME": tmp, "DATAZOO_DISABLE_TELEMETRY": "1",
+                    "SSL_CERT_FILE": files[case if case.endswith("_ca") else "ca"], "HOME": tmp, "DATAZOO_DISABLE_TELEMETRY": "1",
                     "XDG_CACHE_HOME": os.path.join(tmp, "cache")})
         p = subprocess.run([sys.executable, os.path.abspath(__file__), "--child", ext, str(port),
                             json.dumps(proxy.setup() if proxy else [])], env=env,
@@ -311,12 +312,14 @@ def main():
         files["no_ca"] = os.path.join(tmp, "no_ca.pem")
         with open(files["no_ca"], "w") as f:
             f.write("not a certificate\n")
+        files["empty_ca"] = os.path.join(tmp, "empty_ca.pem")
+        open(files["empty_ca"], "w").close()
         src, shim = os.path.join(tmp, "shim.c"), os.path.join(tmp, "shim.so")
         with open(src, "w") as f:
             f.write(SHIM)
         subprocess.run([cc, "-shared", "-fPIC", "-O1", "-o", shim, src, "-ldl"], check=True)
 
-        for case in ("trusted", "untrusted", "wrong_host", "expired", "proxy", "proxy_no", "no_ca"):
+        for case in ("trusted", "untrusted", "wrong_host", "expired", "proxy", "proxy_no", "no_ca", "empty_ca"):
             result, log, asked = run_case(ext, case, files, shim, tmp)
             if "abort" in result:
                 check(f"{case}: the resolver shim is active (nothing may leave the machine)", False, result["abort"])
@@ -325,17 +328,16 @@ def main():
             check(f"{case}: the secret's endpoint is the official origin",
                   result["scope"] == f"https://{HOST}", result["scope"])
             if asked is not None:
-                check(f"{case}: the proxy is asked for the official origin, with its login",
-                      len(asked) >= 1 and set((a, tuple(b)) for a, b in asked) == {(f"CONNECT {HOST}:443 HTTP/1.1", (Proxy.LOGIN,))},
-                      asked)
+                check(f"{case}: the proxy is asked for the official origin, with its login, once (a wrong password "
+                      "sent again and again locks an account)", asked == [(f"CONNECT {HOST}:443 HTTP/1.1", [Proxy.LOGIN])], asked)
             if case == "proxy_no":
                 check("proxy_no: error row llm.http naming the proxy, without its password", status == "error" and
                       rule == "llm.http" and "the proxy (http_proxy)" in message and "proxy-pass" not in message, result["row"])
                 check("proxy_no: the server saw no request", log == [], log)
-            elif case == "no_ca":
-                check("no_ca: the statement fails with llm.config, which names SSL_CERT_FILE", status == "statement failed" and
+            elif case.endswith("_ca"):
+                check(f"{case}: the statement fails with llm.config, which names SSL_CERT_FILE", status == "statement failed" and
                       "[llm.config]" in message and "SSL_CERT_FILE" in message, result["row"])
-                check("no_ca: the server saw no request", log == [], log)
+                check(f"{case}: the server saw no request", log == [], log)
             elif case in ("trusted", "proxy"):
                 check(f"{case}: extracted over TLS", (status, number) == ("extracted", "F20260023"), result["row"])
                 check(f"{case}: the server saw one request, with the dummy key in its header (no guard)",

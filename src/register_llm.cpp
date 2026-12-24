@@ -32,8 +32,8 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <mutex>
-#include <sstream>
 
 namespace duckdb {
 
@@ -157,8 +157,8 @@ namespace {
 
 // ---- the way to the provider (decision 4) ---------------------------------------------------------------------------
 
-//! The PEM text of SSL_CERT_FILE; "" without the variable or without such a file: the system's roots. An empty file
-//! gives a line end, which is no certificate and thus an error.
+//! The PEM text of SSL_CERT_FILE; "" without the variable or without such a file: the system's roots. A file that is
+//! there and empty gives a line end, which is no certificate and thus an error: never other roots than the user named.
 string TrustedRoots() {
 	const char *path = std::getenv("SSL_CERT_FILE");
 	if (!path || !*path) {
@@ -168,9 +168,7 @@ string TrustedRoots() {
 	if (!file.good()) {
 		return string();
 	}
-	std::ostringstream pem;
-	pem << file.rdbuf() << "\n";
-	return pem.str();
+	return string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()) + "\n";
 }
 
 //! How many requests at a time and when, for one origin, key and model, as both providers limit by model. One for the
@@ -344,6 +342,7 @@ shared_ptr<const LlmSession> LlmResolve(ClientContext &context, const string &ca
 			config.proxy_user = Settings::Get<HTTPProxyUsernameSetting>(context);
 			config.proxy_password = Settings::Get<HTTPProxyPasswordSetting>(context);
 			s->secrets.Add(config.proxy_password);
+			s->secrets.Add(config.proxy_host.substr(0, config.proxy_host.rfind('@') + 1)); // a login that does not belong there
 			s->proxied = true;
 		}
 	}
@@ -384,10 +383,10 @@ struct DeadlineCheck {
 		});
 	}
 	//! After a limit.cancelled: the end of the query throws, a passed deadline is llm.timeout.
-	[[noreturn]] void Raise(const LlmSession &s, double timeout, const char *what) {
+	[[noreturn]] void Raise(const LlmSession &s, double timeout, const char *what) { // the answer is here, so it is billed
 		CheckQuery(context, !timed_out);
 		Fail(s, "llm.timeout", string(what) + " was not done within llm_timeout = " + Seconds(timeout) +
-		                           "; raise llm_timeout");
+		                           "; the provider may bill the request; raise llm_timeout");
 	}
 };
 
@@ -418,8 +417,10 @@ edi::llm::Extraction Send(ClientContext &context, const LlmSession &s, const str
 		auto verdict = JudgeStatus(provider, a.response.status, a.response.body);
 		return http::Judgement {verdict, verdict == http::Verdict::REFUSED && (a.response.status == 429 || a.response.status == 503)};
 	};
-	policy.give_up = [](const http::Attempt &a, int) {
-		return !a.Answered() && a.took >= kConnectCap - std::chrono::milliseconds(100); // no connection in all that time
+	policy.give_up = [&s](const http::Attempt &a, int) {
+		// no connection in all that time; or a proxy that refuses: a wrong password sent again and again locks an account
+		return !a.Answered() && (a.took >= kConnectCap - std::chrono::milliseconds(100) ||
+		                         (s.proxied && a.failure == http::Failure::CONNECT));
 	};
 	policy.observe = [&](const http::Request &sent, const http::Attempt &a) {
 		answered |= a.response.status != 0;
@@ -442,10 +443,10 @@ edi::llm::Extraction Send(ClientContext &context, const LlmSession &s, const str
 	CheckQuery(context, a.failure == http::Failure::CANCELLED);
 
 	if (a.failure == http::Failure::DEADLINE) {
-		if (outcome.attempts == 0 && Clock::now() < deadline) {
-			Fail(s, "llm.rate_limit", "the provider limits the rate and asked for a pause that passes llm_timeout = " +
-			                              Seconds(timeout) + "; this file was not sent; try later, raise llm_timeout or lower "
-			                              "llm_concurrency");
+		if (outcome.attempts == 0 && Clock::now() < deadline) { // the governor's pause, or its turn behind other files
+			Fail(s, "llm.rate_limit", "the provider asked for fewer requests (HTTP 429 or 503), and this file's turn would come "
+			                          "after llm_timeout = " + Seconds(timeout) + "; it was not sent; try later, raise llm_timeout "
+			                          "or lower llm_concurrency");
 		}
 		Fail(s, "llm.timeout", "no complete answer within llm_timeout = " + Seconds(timeout) + " (" +
 		                           (outcome.attempts == 0 ? string("not sent") : std::to_string(outcome.attempts) +
@@ -486,7 +487,8 @@ edi::llm::Extraction Send(ClientContext &context, const LlmSession &s, const str
 			Fail(s, rule, what + " " + std::to_string(outcome.attempts) + " times; try later or lower llm_concurrency");
 		}
 		auto asked = http::ParseRetryAfter(r.Header("retry-after"), http::Clock::System().UnixSeconds());
-		Fail(s, rule, what + (asked.count() >= 0 ? ", and the wait it asks for (Retry-After " + std::to_string(asked.count() / 1000) +
+		const bool too_long = asked.count() >= 0 && Clock::now() + asked >= deadline; // else another file got a longer pause
+		Fail(s, rule, what + (too_long ? ", and the wait it asks for (Retry-After " + std::to_string(asked.count() / 1000) +
 		                                               " s) passes llm_timeout = " + Seconds(timeout)
 		                                         : ", and the next attempt would pass llm_timeout = " + Seconds(timeout)) +
 		                  "; raise llm_timeout or lower llm_concurrency");

@@ -451,13 +451,41 @@ def all_files_wait():
     site.close()
 
 
+NOT_SENT = ("the provider asked for fewer requests (HTTP 429 or 503), and this file's turn would come after llm_timeout = {} s; it was "
+            "not sent; try later, raise llm_timeout or lower llm_concurrency")
+
+
+@case
+def overloaded():
+    site = Site(answer(503, headers=[("Retry-After", "60")]))
+    first, second = read(site, timeout=5), read(site, timeout=5)
+    check("a 503 with Retry-After: 60 holds back the next scan, and the row does not speak of a pause for the rate",
+          first.rule == "llm.http" and second.rule == "llm.rate_limit" and second.message == NOT_SENT.format(5) and site.count == 1,
+          (first, second, site.count))
+    site.close()
+
+
+@case
+def two_pauses():
+    def pause(seconds, after):  # both requests are out before the first answer comes
+        def act(site, sock, asked):
+            time.sleep(after)
+            answer(429, headers=[("Retry-After", str(seconds))])(site, sock, asked)
+        return act
+    site = Site(valid(), pause(60, after=1), pause(1, after=1.5))
+    r = read(site, files=copies(3), timeout=20, before=["SET threads = 8"])
+    said = sorted(x[2] for x in r.rows if x[2])
+    check("two pauses: no row says that a wait of 1 s passes llm_timeout", len(said) == 2 and "(Retry-After 60 s) passes" in "".join(said)
+          and "Retry-After 1 s" not in "".join(said) and all(x[1] == "llm.rate_limit" for x in r.rows if x[2]), (r, site.count))
+    site.close()
+
+
 @case
 def pause_outlives_the_scan():
     site = Site(answer(429, headers=[("Retry-After", "60")]), valid())
     first, second = read(site, timeout=5), read(site, timeout=5)
     check("the next scan does not ask before the pause is over, and says that nothing was sent", first.rule == "llm.rate_limit" and
-          site.count == 1 and second.rule == "llm.rate_limit" and second.message == "the provider limits the rate and asked for a pause "
-          "that passes llm_timeout = 5 s; this file was not sent; try later, raise llm_timeout or lower llm_concurrency",
+          site.count == 1 and second.rule == "llm.rate_limit" and second.message == NOT_SENT.format(5),
           (first, second, site.count))
     other = connect(site.port, before=[f"CREATE OR REPLACE TEMPORARY SECRET inbox (TYPE datazoo_ai, SERVICE 'gemini', "
                                        f"API_KEY 'another-key', SCOPE 'http://127.0.0.1:{site.port}')"])
