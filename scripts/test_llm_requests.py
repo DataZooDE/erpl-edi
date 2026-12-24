@@ -156,7 +156,8 @@ class Site:
 # ---- the user ----------------------------------------------------------------------------------------------------
 
 def connect(port, service="gemini", before=()):
-    con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
+    # an empty secret directory: the secrets that the user has stored are not read
+    con = duckdb.connect(config={"allow_unsigned_extensions": "true", "secret_directory": os.path.join(TMP, "secrets")})
     con.execute(f"LOAD '{EXT}'")
     con.execute(f"CREATE TEMPORARY SECRET inbox (TYPE datazoo_ai, SERVICE '{service}', API_KEY '{DUMMY_KEY}', "
                 f"SCOPE 'http://127.0.0.1:{port}')")
@@ -166,7 +167,8 @@ def connect(port, service="gemini", before=()):
 
 
 READ = ("SELECT status, error.rule AS rule, error.message AS message, number FROM read_invoice({files}, llm := 'fallback', "
-        "ignore_errors := {ignore}, llm_timeout := {timeout}, llm_concurrency := {concurrency})")
+        "ignore_errors := {ignore}, llm_timeout := {timeout}, llm_concurrency := {concurrency}, "
+        "maximum_object_size := 100000000)")
 
 
 def read_sql(files=(STRIPPED,), timeout=30, concurrency=4, ignore="true"):
@@ -350,6 +352,178 @@ def ctrl_c():
     site.close()
 
 
+# ---- what may be billed is sent once -------------------------------------------------------------------------------
+
+BILLED = "; the provider may have received the request and may bill it"
+
+
+@case
+def closed_without_an_answer():
+    for service in ("gemini", "openai"):
+        site = Site(closes)
+        r = read(site, service)
+        check(f"{service}: closed after the whole request, no answer: one request, the row says it may be billed",
+              r.rule == "llm.http" and site.count == 1 and r.message == f"the request to http://127.0.0.1:{site.port} failed: "
+              f"127.0.0.1 closed the connection before it answered{BILLED}", (r, site.count))
+        site.close()
+    site = Site(half)
+    r = read(site)
+    check("half an answer: the row says it may be billed", r.message == f"the request to http://127.0.0.1:{site.port} failed: "
+          f"the answer of 127.0.0.1 ends in the middle{BILLED}", r)
+    site.close()
+
+
+@case
+def openai_failures():
+    for status in (500, 502, 504):
+        site = Site(answer(status), valid("openai"))
+        r = read(site, "openai")
+        check(f"openai {status}: one request, llm.http, may be billed", (r.rule, r.message, site.count) ==
+              ("llm.http", f"the provider failed (HTTP {status}); it may bill the request, so it was not sent again", 1), (r, site.count))
+        site.close()
+
+
+@case
+def time_is_up():
+    site = Site(silent)
+    r = read(site, timeout=2)
+    check("llm_timeout passes after the request left: one request, the row says it may be billed",
+          r.rule == "llm.timeout" and site.count == 1 and r.seconds < 3.5 and r.message ==
+          f"no complete answer within llm_timeout = 2 s (1 attempt); raise llm_timeout or lower llm_concurrency{BILLED}", (r, site.count))
+    site.close()
+
+
+# ---- what ends a query, and what forbids a request -----------------------------------------------------------------
+
+@case
+def max_execution_time():
+    site = Site(silent)
+    r = read(site, timeout=8, before=["SET max_execution_time = 2000"])
+    check("max_execution_time ends a request that is waiting", not r.rows and "InterruptException" in r.error and r.seconds < 4,
+          (r, site.count))
+    site.close()
+
+
+@case
+def ctrl_c_while_connecting():
+    if not sys.platform.startswith("linux"):
+        return
+    listener = socket.socket()  # its queue is full, so connecting to it hangs
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(0)
+    filling = [socket.socket() for _ in range(4)]
+    for s in filling:
+        s.setblocking(False)
+        s.connect_ex(listener.getsockname())
+    con = connect(listener.getsockname()[1])
+    r = Read(con, read_sql(), interrupt_after=2.0)
+    check("Ctrl-C while the connection is made: over at once", "InterruptException" in r.error and r.seconds < 2.8, r)
+    con.close()
+    for s in filling + [listener]:
+        s.close()
+
+
+@case
+def external_access():
+    site = Site(valid())
+    refused = "enable_external_access is false in this session"
+    off = [f"SET allowed_paths = ['{STRIPPED}']", f"SET allowed_directories = ['{TMP}']", "SET enable_external_access = false"]
+    r = read(site, before=off)
+    check("enable_external_access = false: the statement fails, nothing is sent", not r.rows and refused in r.error and
+          "read_invoice" in r.error and site.count == 0, (r, site.count))
+    con = connect(site.port, before=[f"PREPARE inbox AS {read_sql()}"] + off)
+    r = Read(con, "EXECUTE inbox")
+    check("... also a statement that was prepared before", not r.rows and refused in r.error and site.count == 0, (r, site.count))
+    con.close()
+    site.close()
+
+
+# ---- a provider that asks to slow down -----------------------------------------------------------------------------
+
+@case
+def all_files_wait():
+    site = Site(valid(after=0.3), answer(429, headers=[("Retry-After", "3")]), valid(after=0.6))
+    r = read(site, files=copies(9), concurrency=4, before=["SET threads = 8"])
+    told = site.asked[1]["answered"] if site.count > 1 else 0
+    early = [round(a["at"] - told, 2) for a in site.asked if told + 0.2 < a["at"] < told + 2.8]
+    check("a 429 with Retry-After: 3 holds back the other files of the scan, too", site.count == 10 and not early and
+          all(x[0] == "extracted" for x in r.rows), (r, site.count, early))
+    site.close()
+
+
+@case
+def pause_outlives_the_scan():
+    site = Site(answer(429, headers=[("Retry-After", "60")]), valid())
+    first, second = read(site, timeout=5), read(site, timeout=5)
+    check("the next scan does not ask before the pause is over, and says that nothing was sent", first.rule == "llm.rate_limit" and
+          site.count == 1 and second.rule == "llm.rate_limit" and second.message == "the provider limits the rate and asked for a pause "
+          "that passes llm_timeout = 5 s; this file was not sent; try later, raise llm_timeout or lower llm_concurrency",
+          (first, second, site.count))
+    other = connect(site.port, before=[f"CREATE OR REPLACE TEMPORARY SECRET inbox (TYPE datazoo_ai, SERVICE 'gemini', "
+                                       f"API_KEY 'another-key', SCOPE 'http://127.0.0.1:{site.port}')"])
+    r = Read(other, read_sql())
+    check("... another key does not wait", r.status == "extracted" and site.count == 2, (r, site.count))
+    other.close()
+    site.close()
+
+
+@case
+def retry_after_a_date():
+    site = Site(lambda *a: answer(429, headers=[("Retry-After", email.utils.formatdate(time.time() + 4, usegmt=True))])(*a), valid())
+    r = read(site)
+    check("Retry-After with a date is waited for", r.status == "extracted" and site.count == 2 and site.gaps()[0] >= 2.5, (r, site.gaps()))
+    site.close()
+
+
+# ---- the way to the provider ---------------------------------------------------------------------------------------
+
+@case
+def no_expect():
+    site = Site(valid())
+    r = read(site)
+    headers = site.asked[0]["headers"] if site.count else {}
+    check("no Expect: 100-continue, which costs a second if the server does not know it", r.status == "extracted" and
+          "expect" not in headers, headers)
+    site.close()
+
+
+@case
+def answer_before_the_end_of_the_request():
+    def early(site, sock, asked):
+        time.sleep(1.3)
+        body = b"{}"
+        sock.sendall(b"HTTP/1.1 413 X\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        site.over.wait(3)  # the rest is never read, and closing resets the connection
+    big = os.path.join(TMP, "big.pdf")
+    with open(STRIPPED, "rb") as f, open(big, "wb") as out:
+        pdf = f.read()
+        out.write(pdf + b"\n%" + b"x" * 20_000_000 + b"\n" + pdf[pdf.rindex(b"startxref"):])
+    site = Site(early)
+    r = read(site, files=[big])
+    check("a 413 while 27 MB are still being sent is read: one request, llm.limit", r.rule == "llm.limit" and
+          "HTTP 413" in r.message and site.count == 1, (r, site.count))
+    site.close()
+
+
+@case
+def http_log():
+    site = Site(answer(503), valid())
+    con = connect(site.port, before=["CALL enable_logging('HTTP')"])
+    r = Read(con, read_sql())
+    log = con.execute("SELECT request.type, request.url, response.status, request.duration_ms >= 0 "
+                      "FROM duckdb_logs_parsed('HTTP') ORDER BY timestamp").fetchall()
+    url = f"http://127.0.0.1:{site.port}/v1beta/models/gemini-4-hydrogen:generateContent"
+    check("DuckDB's HTTP log has one entry per request", r.status == "extracted" and log ==
+          [("POST", url, "ServiceUnavailable_503", True), ("POST", url, "OK_200", True)], (r, log))
+    everything = repr(con.execute("SELECT * FROM duckdb_logs").fetchall())
+    check("the key is not in the log", DUMMY_KEY not in everything and "generateContent" in everything)
+    con.close()
+    site.close()
+
+
+TMP = tempfile.mkdtemp(prefix="erpl-llm-requests-")
+
+
 def copies(n):
     folder = tempfile.mkdtemp(dir=TMP)
     out = [os.path.join(folder, f"invoice{i}.pdf") for i in range(n)]
@@ -359,8 +533,6 @@ def copies(n):
 
 
 def main():
-    global TMP
-    TMP = tempfile.mkdtemp(prefix="erpl-llm-requests-")
     try:
         with ThreadPoolExecutor(8) as pool:
             for f in [pool.submit(c) for c in CASES]:
