@@ -210,7 +210,11 @@ bool TableExists(ClientContext &context, const string &name) {
 			if (Catalog::GetEntry(context, lookup, OnEntryNotFound::RETURN_NULL)) {
 				return true;
 			}
-		} catch (CatalogException &) { // a schema or catalog that does not exist
+		} catch (std::exception &e) { // not by its type: on macOS an error that DuckDB throws has another one than the extension's
+			if (ErrorData(e).Type() != ExceptionType::CATALOG) {
+				throw;
+			}
+			// a schema or catalog that does not exist
 		}
 	}
 	return false;
