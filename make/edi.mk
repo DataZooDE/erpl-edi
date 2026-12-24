@@ -79,13 +79,14 @@ sql_tests:
 # self-test of the LLM replay server and the LLM stories against it (stdlib, loopback only; ADR 0010), the pilot
 # split's manifest invariants, the pilot scorer's unit tests and the acceptance file list's guards (offline), and the LLM
 # HTTPS path against a loopback TLS replay with a throw-away CA (Linux: an LD_PRELOAD resolver shim, see the script),
-# also over connections that break (test_llm_broken_tls.py).
+# also over connections that break (test_llm_broken_tls.py); and how often each file is sent (test_llm_requests.py).
 process_tests:
 	python3 -I scripts/test_llm_replay.py
 	python3 -I scripts/test_llm_split.py
 	uv run --script scripts/test_llm_score.py
 	uv run --script scripts/test_llm_acceptance.py
 	uv run --script scripts/test_llm.py
+	uv run --script scripts/test_llm_requests.py
 	uv run --script scripts/test_llm_tls.py
 	uv run --script scripts/test_llm_broken_tls.py
 	uv run --script scripts/test_datazoo_ai_secret.py
