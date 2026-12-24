@@ -85,7 +85,11 @@ Use `'images'` when the PDF may carry content you do not want to hand over. The 
 and versioned (`extraction.prompt_version`); the PDF's content is passed as data, never as instructions.
 
 **Privacy.** Whatever you send is processed by the provider under its terms and retention rules (OpenAI requests
-carry `store: false`). Send only documents you may hand to that provider.
+carry `store: false`). Send only documents you may hand to that provider. `SET enable_external_access = false` makes
+a query with `llm := 'fallback'` fail before anything is sent, also a prepared one.
+
+**What was sent.** `CALL enable_logging('HTTP')` writes one entry per request to `duckdb_logs`: the address, the status
+and the duration, never the key, the PDF or the answer.
 
 ## 4. Cost and limits
 
@@ -106,7 +110,8 @@ reading the same file again pays again. Store the results (section 6).
 A configuration problem stops a scan after one request: the first file goes alone, and when the provider refuses the
 key (`llm.auth`), does not know the model (`llm.model`) or has no credit left (`llm.quota`), every other file of the
 query is an error row with the same rule, "(not sent: an earlier file got …)", and is not sent. A rate limit
-(`llm.rate_limit`) is retried up to three times; `llm.quota` never is. All rules: [guide 03](03-errors.md#llm-extraction).
+(`llm.rate_limit`) is retried up to three times; `llm.quota` never is. A request that may already be billed is never
+sent again by itself: a lost connection or a time-out is an error row that says so. All rules: [guide 03](03-errors.md#llm-extraction).
 
 ## 5. Review the rows below the threshold
 

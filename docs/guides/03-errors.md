@@ -348,9 +348,9 @@ How to set it up, what is sent, what it costs and how to review and keep the res
 | `llm.auth` | error row: the provider refused the API key (HTTP 401, 403, 400 with Gemini's `API_KEY_INVALID`, OpenAI's `invalid_api_key`). **Stops the scan**: the later files of the query are error rows with the same rule, "(not sent: an earlier file got llm.auth)", and are not sent | check the secret's `API_KEY` and what the key may use |
 | `llm.model` | error row: the provider does not know the model (HTTP 404); stops the scan like `llm.auth` | check `llm_model` |
 | `llm.quota` | error row, not retried: the account has no credit or reached a spending limit (OpenAI's `insufficient_quota`, `credit_balance_exhausted`, `project_spend_limit_exceeded`, `organization_spend_limit_exceeded`; Gemini's spending cap (a 429 `RESOURCE_EXHAUSTED` naming it), Prepay credit depleted, any HTTP 402); stops the scan like `llm.auth` | add credit or raise the limit; reading again later does not help |
-| `llm.rate_limit` | error row: the provider limits the rate (HTTP 429) on every attempt (three retries, honouring `Retry-After`), or a `Retry-After` longer than `llm_timeout` leaves | lower `llm_concurrency`, or read again later |
-| `llm.http` | error row: the provider could not be reached (connection, TLS certificate, proxy), answered with a redirect (never followed), an unexpected status, a compressed answer, or failed (HTTP 500, 502, 503, 504) on every attempt, or (OpenAI) answered with status `failed` | check the network and `http_proxy`; for a TLS failure point `SSL_CERT_FILE` at a PEM bundle |
-| `llm.timeout` | error row: the file was not done within `llm_timeout` (default 300 s), which covers the inspection, the page images, every attempt and wait, reading the answer and rating it; the message names the configured value and the attempts | raise `llm_timeout`, or lower `llm_concurrency` |
+| `llm.rate_limit` | error row: the provider limits the rate (HTTP 429) on every attempt (three retries, honouring `Retry-After`), or a `Retry-After` longer than `llm_timeout` leaves; "it was not sent" when an earlier request got a 429 or 503 and this file's turn would come too late | lower `llm_concurrency`, or read again later |
+| `llm.http` | error row: the provider could not be reached (connection, TLS certificate, proxy), answered with a redirect (never followed), an unexpected status, or failed (HTTP 503, Gemini also 500, 502, 504: on every attempt; OpenAI's 500, 502, 504: not repeated); the connection was lost after the request left (not repeated, it may be billed); or (OpenAI) answered with status `failed` | check the network and `http_proxy`; for a TLS failure point `SSL_CERT_FILE` at a PEM bundle |
+| `llm.timeout` | error row: the file was not done within `llm_timeout` (default 300 s), which covers the inspection, the page images, every attempt and wait, reading the answer and rating it; the message names the configured value and the attempts, and says so when the provider may bill the request | raise `llm_timeout`, or lower `llm_concurrency` |
 | `llm.refused` | error row: the provider blocked the request or stopped without a complete answer (Gemini: safety, recitation; OpenAI: a refusal in place of the JSON, or `incomplete_details.reason` `content_filter`) | read the invoice by hand |
 | `llm.truncated` | error row: the answer was cut off at the model's output limit (an invoice with very many lines; OpenAI: status `incomplete`, `max_output_tokens` or another reason named in the message) | read it by hand, or split the PDF |
 | `llm.schema` | error row: the answer is not the JSON the output schema asks for (not JSON, a list where a value belongs, a value longer than its column allows: never cut), or its `document_kind` is missing or not `invoice`, `credit_note` or `other` (an empty answer). As info: a key the schema does not know was dropped | read the invoice again; if it repeats, report it |
@@ -368,10 +368,15 @@ answer text.
 Read with `ignore_errors := true`: with the default `false`, the first failed file aborts the whole query, and the
 extractions of the files before it, already paid for, are thrown away.
 
-Retries: HTTP 429, 500, 502, 503, 504 with a complete answer, and a connection that failed or closed before any byte
-of an answer arrived; at most three, after 1, 2 and 4 seconds or the `Retry-After` the provider sends, all within
-`llm_timeout`. Never after an answer started and then broke off (the provider has the request and may bill it again);
-a connection that closed before the answer may still have been counted by the provider. An interrupt (Ctrl-C) stops
+Retries: a file is sent again only if that cannot be billed twice: when no connection came about, after HTTP 429 and
+503, and with Gemini also after 500, 502 and 504 (Google bills no failed requests); at most three times, after 1, 2 and 4
+seconds or the `Retry-After` the provider sends, all within `llm_timeout`. When the connection was lost after the
+request left, when `llm_timeout` passed, or after OpenAI's 500, 502 and 504, the message says that the provider may bill
+the request; read the file again if you accept that. After a 429 or 503 the other files that use the same key and model
+wait, too, in every query of the process.
+
+`SET enable_external_access = false` forbids LLM extraction: the query fails with "enable_external_access is false in
+this session", and nothing is sent. An interrupt (Ctrl-C) or `max_execution_time` stops
 the query, never as an error row, also while the helper renders pages or reads the text layer (the helper process is
 stopped). A value the model returns that does not fit its column is NULL with `map.value`, as for XML (also an
 allowance or charge that does not say which it is: it is left out of the totals check); totals that do not add up

@@ -67,7 +67,7 @@ with a description and an example each.
   `llm := 'fallback'`, and `format :=` other than `'auto'` with it, is the bind error `llm.config`. Such a row has
   `status = 'extracted'`, `format = 'none'`, `container = 'pdf'`, and the column `extraction` STRUCT(method, provider,
   model, prompt_version, confidence, field_confidence MAP(VARCHAR, DOUBLE)); the column exists only in a query with
-  `llm := 'fallback'` and is NULL on rows read from XML. Rules: [kind `llm`](guides/03-errors.md#llm-extraction).
+  `llm := 'fallback'` and is NULL on rows read from XML. With `enable_external_access = false` such a query fails. Rules: [kind `llm`](guides/03-errors.md#llm-extraction).
 - **Types.** `edi_invoice`, `edi_party` and `edi_allowance_charge` are registered types.
   `DESCRIBE SELECT * FROM read_invoice(...)` shows the full shape.
 - **Settings.** `erpl_edi_max_decompressed_size` (bytes one document may decompress to; `0`, the default, means a few

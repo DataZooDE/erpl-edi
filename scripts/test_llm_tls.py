@@ -16,15 +16,20 @@ loopback, so nothing can leave the machine. Before each query the child process 
 active and stops otherwise. The endpoint validator of the extension is untouched: a user cannot point a
 key at https://127.0.0.1, and nothing in the shipped binary can be switched on to do so.
 
-Cases (SSL_CERT_FILE = the trusted CA in all of them):
+Cases (SSL_CERT_FILE = the trusted CA in all of them but the last two):
   trusted     certificate for the official host name from the trusted CA -> extracted row, the server saw the
               request with the dummy key in its header;
   untrusted   the same name from another CA -> llm.http (TLS), the server saw no request (no key sent);
   wrong_host  a certificate from the trusted CA for another host name -> llm.http (TLS), no request;
-  expired     the official name from the trusted CA, expired yesterday -> llm.http (TLS), no request.
+  expired     the official name from the trusted CA, expired yesterday -> llm.http (TLS), no request;
+  proxy       DuckDB's http_proxy with a login: the proxy is asked for the official origin and tunnels -> extracted row;
+  proxy_no    the proxy refuses -> llm.http that names the proxy and not its password, no request;
+  no_ca       SSL_CERT_FILE is a file without a certificate -> the statement fails with llm.config, no request;
+  empty_ca    the same with an empty file: never the system's roots instead.
 
     uv run --script scripts/test_llm_tls.py [extension path]
 """
+import base64
 import datetime
 import ipaddress
 import json
@@ -35,6 +40,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -54,7 +60,8 @@ SHIM = r"""
 #include <sys/socket.h>
 
 /* Test-only resolver: ERPL_TLS_TEST_HOST -> 127.0.0.1:ERPL_TLS_TEST_PORT; numeric addresses as they are; every
-   other name fails. connect() to anything but loopback fails. Never part of the extension. */
+   other name fails. connect() to anything but loopback fails, and port 443 is ERPL_TLS_TEST_PORT, for a client that
+   looks up the name without the port. Never part of the extension. */
 int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res) {
 	static int (*real)(const char *, const char *, const struct addrinfo *, struct addrinfo **);
 	if (!real) real = dlsym(RTLD_NEXT, "getaddrinfo");
@@ -77,6 +84,12 @@ int connect(int fd, const struct sockaddr *addr, socklen_t len) {
 	if (addr && addr->sa_family == AF_INET) {
 		const struct sockaddr_in *in = (const struct sockaddr_in *)addr;
 		if ((ntohl(in->sin_addr.s_addr) >> 24) != 127) { errno = ECONNREFUSED; return -1; }
+		const char *port = getenv("ERPL_TLS_TEST_PORT");
+		if (port && ntohs(in->sin_port) == 443) {
+			struct sockaddr_in to = *in;
+			to.sin_port = htons((unsigned short)atoi(port));
+			return real(fd, (const struct sockaddr *)&to, sizeof to);
+		}
 	} else if (addr && addr->sa_family == AF_INET6) {
 		const struct sockaddr_in6 *in6 = (const struct sockaddr_in6 *)addr;
 		if (!IN6_IS_ADDR_LOOPBACK(&in6->sin6_addr)) { errno = ECONNREFUSED; return -1; }
@@ -155,7 +168,7 @@ def make_certs(d):
 
 # ---- the DuckDB side (a child process under LD_PRELOAD) ------------------------------------------------------------
 
-def child(ext, port):
+def child(ext, port, setup):
     """Runs one read through the official origin; prints one JSON line."""
     import duckdb
     infos = socket.getaddrinfo(HOST, 443, type=socket.SOCK_STREAM)
@@ -171,10 +184,15 @@ def child(ext, port):
     con = duckdb.connect(config={"allow_unsigned_extensions": "true"})
     con.execute(f"LOAD '{ext}'")
     con.execute(f"CREATE TEMPORARY SECRET gem (TYPE datazoo_ai, SERVICE 'gemini', API_KEY '{DUMMY_KEY}')")
+    for sql in setup:
+        con.execute(sql)
     scope = con.execute("SELECT scope[1] FROM duckdb_secrets() WHERE name = 'gem'").fetchone()[0]
-    row = con.execute("SELECT status, error.rule, error.message, number FROM read_invoice(?, llm := 'fallback', "
-                      "llm_model := 'erpl-edi-replay-valid', llm_timeout := 20, ignore_errors := true)",
-                      [STRIPPED]).fetchone()
+    try:
+        row = con.execute("SELECT status, error.rule, error.message, number FROM read_invoice(?, llm := 'fallback', "
+                          "llm_model := 'erpl-edi-replay-valid', llm_timeout := 20, ignore_errors := true)",
+                          [STRIPPED]).fetchone()
+    except duckdb.Error as e:
+        row = ["statement failed", None, str(e), None]
     print(json.dumps({"scope": scope, "row": row}))
     return 0
 
@@ -196,8 +214,58 @@ def replay_log(port):
         return json.load(r)["requests"]
 
 
+class Proxy:
+    """Takes CONNECT for the official origin with the right login and tunnels to the replay server, or refuses."""
+    LOGIN = "Basic " + base64.b64encode(b"clerk:proxy-pass-4711").decode()
+
+    def __init__(self, port, refuse):
+        self.port, self.refuse, self.asked = port, refuse, []
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def setup(self):
+        return [f"SET http_proxy = '127.0.0.1:{self.listener.getsockname()[1]}'", "SET http_proxy_username = 'clerk'",
+                "SET http_proxy_password = 'proxy-pass-4711'"]
+
+    def _accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(client,), daemon=True).start()
+
+    def _serve(self, client):
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = client.recv(4096)
+            if not chunk:
+                return
+            head += chunk
+        lines = head.decode().split("\r\n")
+        login = [x.split(":", 1)[1].strip() for x in lines if x.lower().startswith("proxy-authorization:")]
+        self.asked.append((lines[0], login))
+        if self.refuse or login != [self.LOGIN]:
+            client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            client.close()
+            return
+        server = socket.create_connection(("127.0.0.1", self.port))
+        client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+
+        def pump(a, b):
+            try:
+                while chunk := a.recv(65536):
+                    b.sendall(chunk)
+                b.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+        threading.Thread(target=pump, args=(server, client), daemon=True).start()
+        pump(client, server)
+
+
 def run_case(ext, case, files, shim, tmp):
-    cert, key = files[case]
+    cert, key = files[case if case in ("untrusted", "wrong_host", "expired") else "trusted"]
+    proxy = None
     server = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "scripts/llm_replay.py"), "--dir",
                                os.path.join(ROOT, "test/data/llm"), "--tls-cert", cert, "--tls-key", key],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -206,11 +274,14 @@ def run_case(ext, case, files, shim, tmp):
         if not line.startswith("LLM_REPLAY_PORT="):
             raise SystemExit(f"FAIL replay server did not start: {line!r}")
         port = int(line.split("=", 1)[1])
+        if case.startswith("proxy"):
+            proxy = Proxy(port, refuse=case == "proxy_no")
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
         env.update({"LD_PRELOAD": shim, "ERPL_TLS_TEST_HOST": HOST, "ERPL_TLS_TEST_PORT": str(port),
-                    "SSL_CERT_FILE": files["ca"], "DATAZOO_DISABLE_TELEMETRY": "1",
+                    "SSL_CERT_FILE": files[case if case.endswith("_ca") else "ca"], "HOME": tmp, "DATAZOO_DISABLE_TELEMETRY": "1",
                     "XDG_CACHE_HOME": os.path.join(tmp, "cache")})
-        p = subprocess.run([sys.executable, os.path.abspath(__file__), "--child", ext, str(port)], env=env,
+        p = subprocess.run([sys.executable, os.path.abspath(__file__), "--child", ext, str(port),
+                            json.dumps(proxy.setup() if proxy else [])], env=env,
                            capture_output=True, text=True, timeout=120)
         out = p.stdout.strip().splitlines()
         result = json.loads(out[-1]) if out else {"abort": f"no output; stderr: {p.stderr[-500:]}"}
@@ -218,12 +289,14 @@ def run_case(ext, case, files, shim, tmp):
     finally:
         server.terminate()
         server.wait(timeout=10)
-    return result, log
+        if proxy:
+            proxy.listener.close()
+    return result, log, proxy.asked if proxy else None
 
 
 def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "--child":
-        return child(sys.argv[2], int(sys.argv[3]))
+        return child(sys.argv[2], int(sys.argv[3]), json.loads(sys.argv[4]))
     ext = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
         ROOT, "build/release/extension/erpl_edi/erpl_edi.duckdb_extension")
     if not sys.platform.startswith("linux"):
@@ -236,22 +309,38 @@ def main():
     tmp = tempfile.mkdtemp(prefix="erpl-llm-tls-")
     try:
         files = make_certs(tmp)
+        files["no_ca"] = os.path.join(tmp, "no_ca.pem")
+        with open(files["no_ca"], "w") as f:
+            f.write("not a certificate\n")
+        files["empty_ca"] = os.path.join(tmp, "empty_ca.pem")
+        open(files["empty_ca"], "w").close()
         src, shim = os.path.join(tmp, "shim.c"), os.path.join(tmp, "shim.so")
         with open(src, "w") as f:
             f.write(SHIM)
         subprocess.run([cc, "-shared", "-fPIC", "-O1", "-o", shim, src, "-ldl"], check=True)
 
-        for case in ("trusted", "untrusted", "wrong_host", "expired"):
-            result, log = run_case(ext, case, files, shim, tmp)
+        for case in ("trusted", "untrusted", "wrong_host", "expired", "proxy", "proxy_no", "no_ca", "empty_ca"):
+            result, log, asked = run_case(ext, case, files, shim, tmp)
             if "abort" in result:
                 check(f"{case}: the resolver shim is active (nothing may leave the machine)", False, result["abort"])
                 continue
             status, rule, message, number = result["row"]
             check(f"{case}: the secret's endpoint is the official origin",
                   result["scope"] == f"https://{HOST}", result["scope"])
-            if case == "trusted":
-                check("trusted: extracted over TLS", (status, number) == ("extracted", "F20260023"), result["row"])
-                check("trusted: the server saw one request, with the dummy key in its header (no guard)",
+            if asked is not None:
+                check(f"{case}: the proxy is asked for the official origin, with its login, once (a wrong password "
+                      "sent again and again locks an account)", asked == [(f"CONNECT {HOST}:443 HTTP/1.1", [Proxy.LOGIN])], asked)
+            if case == "proxy_no":
+                check("proxy_no: error row llm.http naming the proxy, without its password", status == "error" and
+                      rule == "llm.http" and "the proxy (http_proxy)" in message and "proxy-pass" not in message, result["row"])
+                check("proxy_no: the server saw no request", log == [], log)
+            elif case.endswith("_ca"):
+                check(f"{case}: the statement fails with llm.config, which names SSL_CERT_FILE", status == "statement failed" and
+                      "[llm.config]" in message and "SSL_CERT_FILE" in message, result["row"])
+                check(f"{case}: the server saw no request", log == [], log)
+            elif case in ("trusted", "proxy"):
+                check(f"{case}: extracted over TLS", (status, number) == ("extracted", "F20260023"), result["row"])
+                check(f"{case}: the server saw one request, with the dummy key in its header (no guard)",
                       len(log) == 1 and log[0].get("outcome") == "fault:valid_answer#1" and "guard" not in log[0],
                       log)
             else:
