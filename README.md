@@ -362,7 +362,8 @@ docs in the same commit).
 
 `erpl_edi` sends pseudonymous telemetry once, when it loads: the extension version, the platform, the DuckDB version
 and a hashed machine id. It never sends SQL, paths, file contents or error texts. Turn it off with `DO_NOT_TRACK=1` or
-`DATAZOO_DISABLE_TELEMETRY=1` in the environment before DuckDB starts. Details: [TELEMETRY.md](TELEMETRY.md).
+`DATAZOO_DISABLE_TELEMETRY=1` in the environment before DuckDB starts; a database opened with
+`enable_external_access = false` sends none either. Details: [TELEMETRY.md](TELEMETRY.md).
 
 ## License
 

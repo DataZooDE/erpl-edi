@@ -11,7 +11,7 @@
 
 #include <cstdlib>
 
-#include "telemetry.hpp"
+#include "telemetry_duckdb.hpp"
 
 #ifndef EXT_VERSION_ERPL_EDI
 #define ERPL_EDI_VERSION_STRING "dev"
@@ -72,6 +72,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	RegisterConfiguration(loader.GetDatabaseInstance());
 
+	// Before any event: none is sent while enable_external_access is false.
+	FollowExternalAccess(loader.GetDatabaseInstance());
 	auto &telemetry = PostHogTelemetry::Instance();
 	telemetry.SetAPIKey(ERPL_TELEMETRY_KEY);
 	telemetry.SetProduct("erpl_edi", ERPL_EDI_VERSION_STRING, "oss");
