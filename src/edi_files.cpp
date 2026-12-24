@@ -149,10 +149,12 @@ vector<string> ResolvePaths(ClientContext &context, const Value &arg, const stri
 			vector<OpenFileInfo> matches;
 			try {
 				matches = fs.Glob(e);
-			} catch (InterruptException &) {
-				throw;
 			} catch (std::exception &ex) {
+				// not by its type: on macOS an error that DuckDB throws has another one than the extension's
 				ErrorData error(ex);
+				if (error.Type() == ExceptionType::INTERRUPT) {
+					throw;
+				}
 				throw BinderException("%s: cannot list the files matching '%s': %s [read.glob]", caller, e,
 				                      error.RawMessage());
 			}
