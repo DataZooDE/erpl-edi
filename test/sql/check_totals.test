@@ -205,6 +205,15 @@ WHERE len(check_totals(i)) > 0;
 ----
 0
 
+# an amount the reader rounded (19.00001) was read. When it is gone from the row, somebody removed it: 100.00 is not 119.00
+query TT
+SELECT w.rule, w.message
+FROM unnest(check_totals({lines: [{id: '1', net_amount: 100}], totals: {tax: NULL, tax_inclusive: 119, payable: 119},
+                          warnings: [{rule: 'map.value', location: 'totals.tax',
+                                      message: '''19.00001'' has more than 4 decimal places; totals.tax is rounded to 19.0000'}]})) AS u(w);
+----
+map.totals	the line total 100.00 with allowances, charges and tax gives 100.00, the invoice states 119.00 as total with tax; both are kept as written
+
 # warnings in the words of somebody else: still not a tax of 0
 query T
 SELECT [w.rule FOR w IN check_totals({lines: [{id: '1', net_amount: 100}], totals: {tax: NULL, tax_inclusive: 119, payable: 119},
