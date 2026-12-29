@@ -232,8 +232,8 @@ FROM sh_lines WHERE number = 'SHP-2601' ORDER BY l.id::INTEGER;
 5	2.000000	EA	PO-4711	3	[340123450000000017]
 
 # item 1: CLD / REF*LT*LOT-A, CLD / REF*LT*LOT-B, DTM*036*20270101: one instance per lot, each with the item's date
-# item 2: its own REF*LT*LOT-OWN before CLD / REF*LT*CASE-1
-# item 3: LIN**VP*A-300*LT*LIN-LOT, CLD / REF*LT*CASE-2
+# item 2: its own REF*LT*LOT-OWN before CLD / REF*LT*CASE-1: two lots of the item
+# item 3: LIN**VP*A-300*LT*LIN-LOT, CLD / REF*LT*CASE-2: two lots of the item
 # item 4: one CLD / REF*LT*LOT-C
 # item 5: a CLD without REF*LT, DTM*036*20270301
 query II
@@ -241,8 +241,8 @@ SELECT l.id, [(x.lot, x.serial, x.expiry_date, x.best_before_date) FOR x IN l.in
 FROM sh_lines WHERE number = 'SHP-2601' ORDER BY l.id::INTEGER;
 ----
 1	[(LOT-A, NULL, 2027-01-01, NULL), (LOT-B, NULL, 2027-01-01, NULL)]
-2	[(LOT-OWN, NULL, NULL, NULL)]
-3	[(LIN-LOT, NULL, NULL, NULL)]
+2	[(LOT-OWN, NULL, NULL, NULL), (CASE-1, NULL, NULL, NULL)]
+3	[(LIN-LOT, NULL, NULL, NULL), (CASE-2, NULL, NULL, NULL)]
 4	[(LOT-C, NULL, NULL, NULL)]
 5	[(NULL, NULL, 2027-03-01, NULL)]
 
@@ -315,7 +315,7 @@ FROM ins WHERE number = 'DN-2702';
 # Item 3: REF*LT*L4, CLD / REF*LT*L4, DTM*036*20270101. Item 4: LIN..LT*L5 and REF*LT*L6
 query II
 SELECT l.id, [(x.lot, x.expiry_date) FOR x IN l.instances]
-FROM (SELECT unnest(lines) AS l FROM read_despatch_advice('test/data/edi_edge/856_instances.x12'))
+FROM (SELECT unnest(lines) AS l FROM read_despatch_advice('test/data/edi_edge/856_instances.x12') WHERE number = 'SHP-2701')
 ORDER BY l.id::INTEGER;
 ----
 1	[(L1, NULL), (L2, NULL)]
@@ -328,3 +328,56 @@ SELECT count(*) FROM read_despatch_advice('test/data/edi_edge/856_instances.x12'
 WHERE w.rule LIKE 'edi.%' OR w.message LIKE 'REF%';
 ----
 0
+
+# --- lots, serials and dates that have to be told apart (DN-2703, SHP-2702) -----------------------------------------------------
+
+# line 1: GIN+BX+CH-11, DTM+36:20270111, GIN+BX+CH-12, DTM+36:20280112: each lot has its date
+# line 2: GIN+BN+SN-21, GIN+BX+CH-21, GIN+BN+SN-22, GIN+BX+CH-22: serial before lot, two pairs
+# line 3: GIN+BX+CH-31+CH-32, GIN+BN+SN-31+SN-32: no telling which serial is of which lot
+# line 4: GIN+BX+CH-41; PCI / DTM+36:20270104 / GIN+BX+CH-42: two lots, the date is the second's
+# line 5: PCI / GIN+BX+CH-51 twice; PCI / DTM+36:20270505: one lot, so the date is its
+# line 6: GIN+BN+SN-61+SN-62; PCI / GIN+BX+CH-61 twice: both serials are of that lot
+# line 7: DTM+36:20270707 on the line; PCI / GIN+BX+CH-71; PCI / DTM+36:20280707: the line's date stands
+# line 8: GIN+BN+SN-81:SN-85 is a range, only its start is read
+query II
+SELECT l.id, [(x.lot, x.serial, x.expiry_date) FOR x IN l.instances]
+FROM ins_lines WHERE number = 'DN-2703' ORDER BY l.id::INTEGER;
+----
+1	[(CH-11, NULL, 2027-01-11), (CH-12, NULL, 2028-01-12)]
+2	[(CH-21, SN-21, NULL), (CH-22, SN-22, NULL)]
+3	[(CH-31, NULL, NULL), (CH-32, NULL, NULL), (NULL, SN-31, NULL), (NULL, SN-32, NULL)]
+4	[(CH-41, NULL, NULL), (CH-42, NULL, 2027-01-04)]
+5	[(CH-51, NULL, 2027-05-05)]
+6	[(CH-61, SN-61, NULL), (CH-61, SN-62, NULL)]
+7	[(CH-71, NULL, 2027-07-07)]
+8	[(NULL, SN-81, NULL)]
+
+# only the date of line 7's last label is not in a row; every GIN is
+query I
+SELECT [split_part(w.message, ' has', 1) FOR w IN warnings IF w.rule = 'map.not_carried' AND (w.message LIKE 'DTM+36%' OR w.message LIKE 'GIN%')]
+FROM ins WHERE number = 'DN-2703';
+----
+['DTM+36']
+
+query I
+SELECT count(*) FROM ins, unnest(warnings) AS u(w)
+WHERE number = 'DN-2703' AND w.rule = 'map.value' AND w.message LIKE '%start of the range%';
+----
+1
+
+# item 1: two CLD loops, each REF*LT with its DTM*036
+# item 2: REF*LT*L21, then CLD / REF*LT*L22. Item 3: two lots, then two dates: whose is whose is not said
+query II
+SELECT l.id, [(x.lot, x.expiry_date) FOR x IN l.instances]
+FROM (SELECT unnest(lines) AS l FROM read_despatch_advice('test/data/edi_edge/856_instances.x12') WHERE number = 'SHP-2702')
+ORDER BY l.id::INTEGER;
+----
+1	[(L11, 2027-01-11), (L12, 2028-01-12)]
+2	[(L21, NULL), (L22, NULL)]
+3	[(L31, NULL), (L32, NULL)]
+
+query I
+SELECT [split_part(w.message, ' has', 1) FOR w IN warnings IF w.rule = 'map.not_carried' AND (w.message LIKE 'DTM%' OR w.message LIKE 'REF%')]
+FROM read_despatch_advice('test/data/edi_edge/856_instances.x12') WHERE number = 'SHP-2702';
+----
+['DTM+036 (2×)']
