@@ -582,3 +582,17 @@ TEST_CASE("ORDERS hostile: many CUX out of place and many UNS stay linear", "[or
 	REQUIRE(r.docs.size() == 1);
 	CHECK(r.docs[0].currency == "EUR");
 }
+
+TEST_CASE("ORDERS: a reference of a header SCC or RCS loop has the date that follows it", "[order][edifact]") {
+	const std::string s = "UNB+UNOC:3+S:14+B:14+260101:0000+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO-1+9'DTM+137:20260101:102'"
+	                      "SCC+1'RFF+AAN:S-7'DTM+171:20251203:102'RCS+15'RFF+ACE:REG-1'DTM+171:20251201:102'"
+	                      "RFF+AIV:A-9'DTM+171:20251202:102'LIN+1++A:EN'UNS+S'UNT+14+1'UNZ+1+1'";
+	auto r = MapType<Order>(s, false, "ORDERS", MapEdifactOrders);
+	REQUIRE(r.docs.size() == 1);
+	auto &refs = r.docs[0].document_references;
+	REQUIRE(refs.size() == 3);
+	CHECK(refs[0].date == "2025-12-03");
+	CHECK(refs[1].date == "2025-12-01");
+	CHECK(refs[2].date == "2025-12-02");
+	CHECK(Find(r.warnings[0], "map.not_carried", "DTM+171") == nullptr);
+}

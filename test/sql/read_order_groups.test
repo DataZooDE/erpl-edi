@@ -298,3 +298,19 @@ SELECT number, totals.payable FROM adv WHERE number > 'PO-8601' ORDER BY number;
 PO-8602	100.0000
 PO-8603	NULL
 PO-8604	NULL
+
+# --- references of a schedule and a requirement (orders_rcs_reference.edi) ----------------------------------------------------
+
+# SCC+1 / RFF+AAN:SCHED-7 / DTM+171:20251203. RCS+15 / RFF+ACE:REG-1 / DTM+171:20251201 / RFF+CT:C-77 / RFF+AIV:AUTH-9 /
+# DTM+171:20251202: each reference has the date that follows it
+query II
+SELECT contract_reference, [(r.type_code, r.id, r.date) FOR r IN document_references]
+FROM read_order('test/data/edi_edge/orders_rcs_reference.edi');
+----
+C-77	[(AAN, SCHED-7, 2025-12-03), (ACE, REG-1, 2025-12-01), (AIV, AUTH-9, 2025-12-02)]
+
+query I
+SELECT count(*) FROM read_order('test/data/edi_edge/orders_rcs_reference.edi'), unnest(warnings) AS u(w)
+WHERE w.rule LIKE 'edi.%' OR w.message LIKE 'DTM%' OR w.message LIKE 'RFF%';
+----
+0

@@ -1208,11 +1208,19 @@ TEST_CASE("Instance rule, step 1: the units of a place", "[despatch][instances]"
 	        {"L1 L2 S1 S2", "(L1)(L2)(S1)(S2)", ""},
 	        {"S1 S2 L1 L2", "(S1)(S2)(L1)(L2)", ""},
 	        {"L1+L2 S1+S2", "(L1)(L2)(S1)(S2)", ""},
-	        {"L1 D1 L2 S1 S2", "(L1,D1)(L2,D1)(S1,D1)(S2,D1)", ""},
+	        {"L1 D1 L2 S1 S2", "(L1,D1)(L2)(S1)(S2)", ""},
 	        {"S1+S2 L1", "(L1,S1)(L1,S2)", ""},
 	        {"L1 L1 S1 L1", "(L1,S1)", ""},
 	        {"L1 S1 S1 S2", "(L1,S1)(L1,S2)", ""},
-	        {"L1 L2 S1", "(L1)(L2,S1)", ""},
+	        {"L1 L2 S1", "(L1)(L2)(S1)", ""},
+	        {"S1 L1 L2", "(S1)(L1)(L2)", ""},
+	        {"L1+L2 S1", "(L1)(L2)(S1)", ""},
+	        {"S1 L1+L2", "(S1)(L1)(L2)", ""},
+	        {"S1 S2 L1 S3 S4 L2", "(L1,S1)(L1,S2)(L2,S3)(L2,S4)", ""},
+	        {"| S1 S2 L1 | S3 S4 L2", "(L1,S1)(L1,S2)(L2,S3)(L2,S4)", ""},
+	        {"| S1+S2 L1 | S3+S4 L2", "(L1,S1)(L1,S2)(L2,S3)(L2,S4)", ""},
+	        {"| S1 S2 L1 S3 S4 L2", "(L1,S1)(L1,S2)(L2,S3)(L2,S4)", ""},
+	        {"S1 L1 S2", "(L1,S1)(L1,S2)", ""},
 	    },
 	    false);
 }
@@ -1229,7 +1237,12 @@ TEST_CASE("Instance rule, step 2: the dates of a place with units", "[despatch][
 	        {"L1 D1 D2", "(L1)", "DTM+36 (2×)"},
 	        {"L1 D1 D1 L2 D2", "(L1,D1)(L2,D2)", ""},
 	        {"L1 D1 L2 D1 L3 D2", "(L1,D1)(L2,D1)(L3,D2)", ""},
-	        {"L1 B1 L2 D1", "(L1,D1,B1)(L2,D1,B1)", ""},
+	        {"L1 B1 L2 D1", "(L1,D1,B1)(L2,D1)", ""},
+	        {"L1 D1 L2", "(L1,D1)(L2)", ""},
+	        {"D1 L1 L2", "(L1,D1)(L2,D1)", ""},
+	        {"D1 L1 L2 D1", "(L1,D1)(L2,D1)", ""},
+	        {"L1 D1 S1 S2", "(L1,S1,D1)(L1,S2,D1)", ""},
+	        {"L1 S1 D1 L2 S2", "(L1,S1,D1)(L2,S2)", ""},
 	        {"L1 D1 B1", "(L1,D1,B1)", ""},
 	    },
 	    false);
@@ -1269,13 +1282,19 @@ TEST_CASE("Instance rule, step 4: dates without units", "[despatch][instances]")
 	        {"D1", "(D1)", ""},
 	        {"D1 D2", "(D2)", "DTM+36"},
 	        {"| D1", "(D1)", ""},
+	        {"L1 S1 S2 | D1", "(L1,S1,D1)(L1,S2,D1)", ""},
+	        {"L1 S1+S2 | D1 | D1", "(L1,S1,D1)(L1,S2,D1)", ""},
+	        {"L1 S1 | L2 | D1", "(L1,S1)(L2)", "DTM+36"},
+	        {"S1 S2 | D1", "(S1)(S2)", "DTM+36"},
+	        {"L1 | D1 | D2", "(L1)", "DTM+36 (2×)"},
+	        {"| D1 | L1 | D2 | L2", "(L1)(L2)", "DTM+36 (2×)"},
 	        {"D1 | D2", "(D1)", "DTM+36"},
 	        {"| D1 | D2 B1", "(D2,B1)", "DTM+36"},
 	    },
 	    false);
 }
 
-TEST_CASE("Instance rule: an 856 item is one place", "[despatch][instances]") {
+TEST_CASE("Instance rule: an 856 item is the line, each CLD loop a place of its own", "[despatch][instances]") {
 	CheckCases(
 	    {
 	        {"C L1 D1 C L2 D2", "(L1,D1)(L2,D2)", ""},
@@ -1284,7 +1303,10 @@ TEST_CASE("Instance rule: an 856 item is one place", "[despatch][instances]") {
 	        {"LIN:L3 L3", "(L3)", ""},
 	        {"LIN:L5 L6", "(L5)(L6)", ""},
 	        {"L1 C L1 D1", "(L1,D1)", ""},
-	        {"C L1 C L2 D1", "(L1,D1)(L2,D1)", ""},
+	        {"C L1 C L2 D1", "(L1)(L2,D1)", ""},
+	        {"D1 C L1 C L2", "(L1,D1)(L2,D1)", ""},
+	        {"C L1 D1 C L2", "(L1,D1)(L2)", ""},
+	        {"L1 D1 C L2", "(L1,D1)(L2)", ""},
 	        {"D1", "(D1)", ""},
 	    },
 	    true);
@@ -1294,6 +1316,25 @@ TEST_CASE("Instance rule: only the start of a GIN range is read, and a warning s
 	auto r = MapBytes(Desadv({"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN", "GIN+BN+S1:S5+S9"}), false);
 	CHECK(Rows(r.advices[0].lines[0].instances) == "(S1)(S9)");
 	CHECK(Find(r.warnings[0], "map.value", "start of the range") != nullptr);
+}
+
+TEST_CASE("Instance rule: a GIN range of one number loses nothing", "[despatch][instances]") {
+	auto r = MapBytes(Desadv({"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN", "GIN+BN+S1:S1"}), false);
+	CHECK(Rows(r.advices[0].lines[0].instances) == "(S1)");
+	CHECK(Find(r.warnings[0], "map.value", "start of the range") == nullptr);
+}
+
+TEST_CASE("Instance rule: the line's own segments after a label count in file order", "[despatch][instances]") {
+	// IMD closes the PCI, so the GIN and DTM after it are the line's own, and later in the file than the label's
+	auto later = MapBytes(Desadv({"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN", "PCI+33E", "DTM+36:20270101:102",
+	                              "GIN+BX+L1", "IMD+F++:::Product", "GIN+BX+L1", "DTM+36:20280101:102"}),
+	                      false);
+	CHECK(Rows(later.advices[0].lines[0].instances) == "(L1,D2)");
+	CHECK(Lost(later.warnings[0]) == "DTM+36");
+	auto order = MapBytes(Desadv({"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN", "PCI+33E", "GIN+BX+L1",
+	                              "IMD+F++:::Product", "GIN+BX+L2"}),
+	                      false);
+	CHECK(Rows(order.advices[0].lines[0].instances) == "(L1)(L2)");
 }
 
 TEST_CASE("Instance rule: a lot longer than 100 characters is kept and not copied", "[despatch][instances]") {
