@@ -59,7 +59,7 @@ query I
 SELECT string_agg(split_part(w.message, ' has no place', 1), ', ' ORDER BY w.message)
 FROM sched, unnest(warnings) AS u(w) WHERE number = 'FC-2026-10' AND w.rule = 'map.not_carried';
 ----
-PID (2×), SDP, SLN (2×)
+PID+F (2×), SDP, SLN (2×)
 
 # out of order, item 1 of FC-2026-11: SLN / PID Sub pin, then UIT and the article's own PID Lever arm; NTE before the
 # FSTs, which the directory has only in the header. The item keeps its name and both FST
@@ -82,4 +82,4 @@ query I
 SELECT string_agg(split_part(w.message, ' has no place', 1), ', ' ORDER BY w.message)
 FROM sched, unnest(warnings) AS u(w) WHERE number = 'FC-2026-11' AND w.rule = 'map.not_carried';
 ----
-NTE, PID, SLN
+NTE, PID+F, SLN

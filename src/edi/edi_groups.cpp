@@ -162,43 +162,4 @@ PointerTree BuildPointerTree(const std::vector<const EdiGroup *> &groups,
 	return tree;
 }
 
-// ---- tables -------------------------------------------------------------------------------------------------------
-// INVOIC, ORDERS, DESADV, 850, 855 and 856 have one table for the mapper and the `segments` column, in
-// edi_scope_tables.cpp. The tables here hold only the groups their mapper reads.
-
-// X12 810: the heading (BIG ... ITD, DTM), the detail loop IT1 with its PID and SAC loops, and the summary from TDS.
-// SAC and TXI after TDS belong to the summary: TDS closes the IT1 loop because the root lists it.
-const EdiGroupSpec &X12InvoiceGroups() {
-	static const EdiGroupSpec spec = [] {
-		EdiGroupSpec n1 {"N1", "N1", {"N2", "N3", "N4", "REF", "PER", "DMG"}, {}};
-		EdiGroupSpec it1 {"IT1", "IT1",
-		                  {"CRC", "QTY", "CUR", "IT3", "TXI", "CTP", "PAM", "MEA", "PWK", "PKG", "PO4", "ITD", "REF",
-		                   "YNQ", "PER", "IT8", "DTM", "CAD", "L7", "SR"},
-		                  {{"PID", "PID", {"MEA"}, {}},
-		                   {"SAC", "SAC", {"TXI"}, {}},
-		                   {"SLN", "SLN", {"DTM", "REF", "PID", "SAC", "TC2", "TXI"}, {}},
-		                   n1}};
-		EdiGroupSpec root {"810", "",
-		                   {"BIG", "NTE", "CUR", "REF", "YNQ", "PER", "ITD", "DTM", "FOB", "PID", "MEA", "PWK", "PKG",
-		                    "L7", "BAL", "INC", "PAM", "TDS", "TXI", "CAD", "AMT", "SAC", "ISS", "CTT"},
-		                   {n1, {"LM", "LM", {"LQ"}, {}}, {"N9", "N9", {"MSG"}, {}}, it1}};
-		return root;
-	}();
-	return spec;
-}
-
-// X12 830: BFR and the header N1 loops at the root, then one LIN loop per item with its N1, FST (with SDQ) and SHP
-// children. UIT, PID, PO4, ATH and SDP belong to the LIN. CTT closes the last loop because the root lists it.
-const EdiGroupSpec &X12ScheduleGroups() {
-	static const EdiGroupSpec spec = [] {
-		EdiGroupSpec n1 {"N1", "N1", {"N2", "N3", "N4", "REF", "PER", "FOB", "DMG"}, {}};
-		EdiGroupSpec lin {"LIN", "LIN",
-		                  {"UIT", "PID", "PO4", "ATH", "SDP", "TD5", "REF", "PRS", "PER", "MEA", "CUR", "QTY", "DTM", "LDT"},
-		                  {n1, {"FST", "FST", {"SDQ", "DTM", "JIT", "QTY"}, {}}, {"SHP", "SHP", {"REF", "DTM"}, {}}}};
-		EdiGroupSpec root {"830", "", {"BFR", "DTM", "REF", "NTE", "PER", "CTT"}, {n1, lin}};
-		return root;
-	}();
-	return spec;
-}
-
 } // namespace edi

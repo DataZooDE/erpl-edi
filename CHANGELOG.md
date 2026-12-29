@@ -25,6 +25,11 @@ the version you have.
   keeps its SSCC when a `HAN` segment precedes it, a container's weight is no longer the shipment's gross weight, and a
   line or item with several lots has all of them in `instances`. In an 856 the date of the vessel (`V1`) no longer
   replaces the despatch or delivery date. If you store despatch advices of such files, read them again.
+- **`read_invoice` and `read_delivery_schedule` keep the values of an 810 and 830 where they belong.** An 810 line with a
+  `FOB`, `NTE`, `INC` or `V1` segment keeps its name, tax and allowances; before, these were lost or became the invoice's.
+  An `NTE` of a line is now a note of the line, and the header's `DTM*011` wins over the vessel's. An 830 item no longer
+  takes the name of its sub-item and keeps its forecasts after an `NTE`. If you store invoices or schedules of such files,
+  read them again.
 - **`check_totals(invoice)`** says whether the totals of an invoice row add up, also of one you built in SQL.
 - **`read_invoice` puts the values of an EDIFACT INVOIC where they belong.** The order number of a package (`PAC`, `PCI`) is
   no longer read as `purchase_order_reference`. A line keeps what is its own: its order after `MOA` without a `PRI`, and its

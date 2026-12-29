@@ -175,6 +175,9 @@ the schedule as written:
   or BB, KB, PD, with the code in `date_kind_code`), `commitment` `firm`, `planning`, `immediate` or
   `other` (FST02 C, D, A, Z, with the code in `commitment_code`).
 
+An item keeps its own name and forecasts: the `PID` of a sub-item (`SLN`) is not its name, and an `NTE` in the item
+does not end it.
+
 Monthly or flexible quantities are never spread over weeks, and cumulative quantities are never
 differenced. Weeks are a recipe: the ISO week of the period's middle, for discrete periods of at most seven
 days that are neither `month` nor `flexible`, grouped by unit. The middle, because VICS forecasts use

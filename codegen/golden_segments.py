@@ -484,7 +484,7 @@ def additions(tables):
     at(desadv, "CPS/LIN")[1]["NAD"] = g("LOC FII", RFF=g("DTM"), DOC=g("DTM"), CTA=g("COM"))
     desadv[1]["LIN"] = copy.deepcopy(at(desadv, "CPS/LIN"))  # a line without a CPS
 
-    add(tables[("x12", "810")], "IT1", "IT8")
+    add(tables[("x12", "810")], "IT1", "IT8 NTE")
     add(tables[("x12", "850")], "", "NTE")
     add(tables[("x12", "850")], "PO1", "NTE")
     add(tables[("x12", "855")], "", "NTE AMT TC2")
@@ -516,7 +516,9 @@ for _table in TABLES.values():
 # group ends, and they are not placed.
 BEFORE_LINES = {id(TABLES[("edifact", "INVOIC")]): {"AJT", "INP", "EQD", "GIR"},
                 id(TABLES[("edifact", "ORDERS")]): {"CUX", "APR", "RFF"},
-                id(TABLES[("edifact", "DESADV")]): {"EQD", "MOA"}}
+                id(TABLES[("edifact", "DESADV")]): {"EQD", "MOA"},
+                id(TABLES[("x12", "810")]): {"FOB", "BAL", "INC", "N9"},
+                id(TABLES[("x12", "830")]): {"XPO", "CSH", "NTE"}}
 LINE_TRIGGERS = {"LIN", "IT1", "PO1"}
 DETAIL_TRIGGERS = {"HL", "CPS"}
 SUMMARY_TAGS = {"UNS", "TDS", "CTT", "CNT"}

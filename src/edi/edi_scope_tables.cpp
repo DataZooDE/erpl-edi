@@ -1,7 +1,6 @@
 // The group tables of the `segments` column (ADR 0012): where a segment stands. They are complete, written from the
 // published directories, because a group that a table leaves out makes its segments look like the header's or the
-// line's own, and edi_value would return them. The mappers of INVOIC, ORDERS, DESADV, 850, 855 and 856 read their
-// tables from here too; the tables of the other mappers (edi_groups.cpp) hold only what they read and are not used here.
+// line's own, and edi_value would return them. The mappers read their tables from here too (ADR 0012).
 //
 // One table per message type serves every version of it. A line marked "added" is not in the named directory: files of
 // other versions or older habits have it. A tag that opens a group at a level is listed as that group, not also as a
@@ -185,10 +184,11 @@ const EdiGroupSpec &Invoice810() {
 		auto charge = G("SAC", "TXI");
 		auto line = G("IT1",
 		              // added: IT8
-		              "CRC QTY CUR IT3 TXI CTP PAM MEA PWK PKG PO4 ITD REF YNQ PER SDQ DTM CAD L7 SR IT8",
+		              // added: NTE
+		              "CRC QTY CUR IT3 TXI CTP PAM MEA PWK PKG PO4 ITD REF YNQ PER SDQ DTM CAD L7 SR IT8 NTE",
 		              {G("PID", "MEA"), charge, G("SLN", "DTM REF PID SAC TC2 TXI"), party, codes, vessel, trade});
 		return Root("810", "BIG NTE CUR REF YNQ PER ITD DTM FOB PID MEA PWK PKG L7 BAL INC PAM TDS TXI CAD AMT CTT",
-		            {party, codes, G("N9", "MSG"), vessel, trade, line, charge, G("ISS", "PID")});
+		            {party, codes, G("N9", "MSG"), vessel, trade, line, charge, G("ISS", "PID")}, "FOB BAL INC N9");
 	}();
 	return spec;
 }
@@ -279,7 +279,7 @@ const EdiGroupSpec &Schedule830() {
 		return Root("830",
 		            // added: NTE
 		            "BFR XPO CUR REF PER TAX FOB CTP SAC CSH ITD DTM PID MEA PWK PKG TD1 TD5 TD3 TD4 MAN NTE CTT",
-		            {party, codes, line});
+		            {party, codes, line}, "XPO CSH NTE");
 	}();
 	return spec;
 }
@@ -294,6 +294,12 @@ const EdiGroupSpec &OrdersGroups() {
 }
 const EdiGroupSpec &DesadvGroups() {
 	return Desadv();
+}
+const EdiGroupSpec &X12InvoiceGroups() {
+	return Invoice810();
+}
+const EdiGroupSpec &X12ScheduleGroups() {
+	return Schedule830();
 }
 const EdiGroupSpec &X12ShipNoticeGroups() {
 	return ShipNotice856();
@@ -313,9 +319,9 @@ const EdiGroupSpec *SegmentGroups(const std::string &type, EdiSyntax syntax) {
 	};
 	static const Table tables[] = {
 	    {EdiSyntax::Edifact, "INVOIC", InvoicGroups}, {EdiSyntax::Edifact, "ORDERS", OrdersGroups},
-	    {EdiSyntax::Edifact, "DESADV", DesadvGroups}, {EdiSyntax::X12, "810", Invoice810},
+	    {EdiSyntax::Edifact, "DESADV", DesadvGroups}, {EdiSyntax::X12, "810", X12InvoiceGroups},
 	    {EdiSyntax::X12, "856", X12ShipNoticeGroups}, {EdiSyntax::X12, "850", X12PurchaseOrderGroups},
-	    {EdiSyntax::X12, "855", X12OrderAckGroups},   {EdiSyntax::X12, "830", Schedule830},
+	    {EdiSyntax::X12, "855", X12OrderAckGroups},   {EdiSyntax::X12, "830", X12ScheduleGroups},
 	};
 	for (auto &t : tables) {
 		if (t.syntax == syntax && type == t.type) {

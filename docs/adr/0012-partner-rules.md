@@ -97,8 +97,8 @@ read about 117,000 variants of the seven INVOIC samples, each with one to three 
 segment never loses a value now. What an inserted one still changes follows the directory: a reference after `TDT` is the
 transport's, and a header segment such as `EQD` between a `NAD` and its `RFF` ends the party.
 
-The mappers of ORDERS, DESADV, 850, 855 and 856 followed (see the next sections). Those of 810 and 830 still have
-tables of their own with the same kind of gap.
+The mappers of ORDERS, DESADV, 810, 850, 855, 856 and 830 followed (see the next sections). No mapper has a table of
+its own any more.
 
 ### ORDERS, 850 and 855 (2026-12-29)
 Their mappers read the tables of the column too. In the small tables, a segment such as `PER`, `CUR`, `FOB` or `AMT` on a
@@ -119,10 +119,21 @@ only the last was kept. The rules:
   (`CLD`). Equipment (`EQD`) gives nothing, not even a note.
 - **A DESADV line's quantity** is its own `QTY`. Without one it is that of its `SGP` groups, else of its `PCI` groups,
   the first of each: added up when all are numbers in one unit, else the first. Never that of `DGS`. A sender who puts
-  the line's total after the last `SGP` group without anything between them gets the sum of the groups, because by the
-  directory that `QTY` is the last group's.
+  the line's total after the last `SGP` group without anything between them does not get that total: by the directory
+  that `QTY` is the last group's, so only the first of each group is added up and the total is reported as not carried.
 - **One instance per lot.** A line or item that names a lot (or a serial) itself has that one instance. Else a DESADV line
   has one per `PCI` group and an 856 item one per `REF*LT` of its `CLD` loops; a date of the line or item goes with each.
+
+### 810 and 830 (2026-12-29)
+Their mappers read the tables of the column too. In the small tables, a `FOB`, `NTE`, `INC`, `LM` or `V1` segment on an
+810 line closed the line: it lost its name, tax and allowances, and they could become the invoice's. An 830 item could
+take the name of its sub-item (`SLN`), and lost its forecasts after an `NTE`. The rules:
+- **The header's own `DTM*011` wins** over that of a vessel (`V1`). A `CUR` on a line says the currency only where the
+  header has none.
+- **A line keeps what follows a segment of the header** (`FOB`, `BAL`, `INC`, `N9`; in an 830 `XPO`, `CSH`, `NTE`). The
+  `NTE` of an 810 line is a note of the line. A `TXI` under a `SAC` of the summary is still the invoice's tax.
+- **An `FST` after an `SDP`** stands in the `SDP` loop by the directory. It is still a forecast of the item, with the
+  `SDQ` that follow it.
 
 ### Not done
 - **Partner profiles in the parser, a rules DSL, a rules table that erpl_edi interprets.** Each is a second language for

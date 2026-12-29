@@ -7,6 +7,9 @@
 #include "edi_groups.hpp"
 #include "edi_map_common.hpp"
 
+#include <algorithm>
+#include <set>
+
 namespace edi {
 
 namespace {
@@ -17,6 +20,48 @@ std::string PeriodType(std::string_view code) {
 
 std::string Commitment(std::string_view code) {
 	return code == "C" ? "firm" : code == "D" ? "planning" : code == "A" ? "immediate" : "other";
+}
+
+//! An FST or SHP of an item and the segments that complete it: the SDQ of a forecast, the REF of a receipt.
+struct Run {
+	size_t at;
+	std::vector<size_t> with;
+};
+
+void Collect(const EdiGroup &group, std::vector<size_t> &out) {
+	out.insert(out.end(), group.segments.begin(), group.segments.end());
+	for (auto &child : group.children) {
+		Collect(child, out);
+	}
+}
+
+//! The `trigger` segments of an item, each with the `with` segments that follow it. They are read in message order, not
+//! by group: the SDP loop holds FST too, so an FST after an SDP is a member of that loop, and a sender's segment at the
+//! wrong place (a SAC or FOB between FST and SDQ) must not take the split away. Only a segment that starts another part
+//! of the item ends a run.
+std::vector<Run> Runs(const EdiGroup &lin, const EdiMessage &m, std::string_view trigger, std::string_view with,
+                      std::string_view also_ends) {
+	static const std::set<std::string_view> ENDS {"UIT", "PID", "PO4", "ATH", "SDP", "TD5", "PRS",
+	                                              "PER", "MEA", "CUR", "LDT", "N1",  "FST", "SHP"};
+	std::vector<size_t> segments;
+	Collect(lin, segments);
+	std::sort(segments.begin(), segments.end());
+	std::vector<Run> out;
+	bool open = false;
+	for (auto i : segments) {
+		auto tag = m.Seg(i).tag();
+		if (tag == trigger) {
+			out.push_back({i, {}});
+			open = true;
+		} else if (tag == with) {
+			if (open) {
+				out.back().with.push_back(i);
+			}
+		} else if (tag == also_ends || ENDS.count(tag)) {
+			open = false;
+		}
+	}
+	return out;
 }
 
 } // namespace
@@ -103,8 +148,8 @@ DeliverySchedule MapX12Schedule830(const EdiInterchange &ic, const EdiMessage &m
 				d.other_parties.push_back({std::string(role), std::move(p)});
 			}
 		}
-		for (auto *fst : lin->Children("FST")) {
-			auto at = fst->trigger();
+		for (auto &forecast : Runs(*lin, m, "FST", "SDQ", "REF")) {
+			auto at = forecast.at;
 			auto f = ctx.Use(at);
 			ScheduleLine base;
 			base.commitment = Commitment(f.Get(1));
@@ -116,7 +161,7 @@ DeliverySchedule MapX12Schedule830(const EdiInterchange &ic, const EdiMessage &m
 			base.date_kind = date_kind;
 			base.date_kind_code = date_kind_code;
 			auto total = ctx.Number(at, f.Get(0));
-			auto sdqs = fst->Segments(m, "SDQ");
+			auto &sdqs = forecast.with;
 			if (sdqs.empty()) {
 				base.source = "fst";
 				base.quantity = total;
@@ -160,8 +205,8 @@ DeliverySchedule MapX12Schedule830(const EdiInterchange &ic, const EdiMessage &m
 				         "map.totals");
 			}
 		}
-		for (auto *shp : lin->Children("SHP")) {
-			auto at = shp->trigger();
+		for (auto &shipped : Runs(*lin, m, "SHP", "REF", "QTY")) {
+			auto at = shipped.at;
 			auto h = ctx.Use(at);
 			auto qty = ctx.Number(at, h.Get(1));
 			auto date = X12Date(h.Get(3));
@@ -174,7 +219,7 @@ DeliverySchedule MapX12Schedule830(const EdiInterchange &ic, const EdiMessage &m
 				r.unit = item.unit;
 				r.unit_source = unit_source;
 				r.date = date;
-				for (auto t : shp->Segments(m, "REF")) {
+				for (auto t : shipped.with) {
 					r.reference = std::string(ctx.Use(t).Get(1));
 				}
 				item.last_receipts.push_back(std::move(r));

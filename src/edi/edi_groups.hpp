@@ -77,7 +77,7 @@ PointerTree BuildPointerTree(const std::vector<const EdiGroup *> &groups,
                              const std::function<std::string(const EdiGroup &)> &parent_of,
                              const PointerLimits &limits = PointerLimits());
 
-//! The tables. Those of INVOIC, ORDERS, DESADV, 850, 855 and 856 are the complete ones of the `segments` column (edi_scope_tables.cpp).
+//! The tables are complete and are those of the `segments` column (edi_scope_tables.cpp).
 //! EDIFACT INVOIC (D93A..D20B, EANCOM) and X12 810 (003010..008010).
 const EdiGroupSpec &InvoicGroups();
 const EdiGroupSpec &X12InvoiceGroups();

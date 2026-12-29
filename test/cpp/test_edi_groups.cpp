@@ -260,8 +260,30 @@ TEST_CASE("X12 810: TDS closes the IT1 loop, SAC after TDS is the summary's", "[
 	REQUIRE(lines.size() == 2);
 	CHECK(lines[0]->Children("PID").size() == 1);
 	CHECK(lines[0]->Children("SAC").size() == 1);
-	CHECK(tree.Segments(m, "SAC").size() == 1);
+	CHECK(tree.Children("SAC").size() == 1);
 	CHECK(tree.Segments(m, "TDS").size() == 1);
+}
+
+TEST_CASE("X12 810: a segment of the header inside a line does not end it", "[edi_groups]") {
+	auto m = Tags({"ST", "BIG", "IT1", "FOB", "NTE", "INC", "N9", "PID", "TDS", "SE"});
+	auto tree = BuildGroups(m, X12InvoiceGroups());
+	auto lines = tree.Children("IT1");
+	REQUIRE(lines.size() == 1);
+	CHECK(lines[0]->Children("PID").size() == 1);
+	CHECK(lines[0]->Segments(m, "NTE").size() == 1);
+	CHECK(tree.Children("N9").empty());
+	CHECK(tree.Segments(m, "TDS").size() == 1);
+}
+
+TEST_CASE("X12 830: an FST after an SDP is in its loop, and NTE does not end the item", "[edi_groups]") {
+	auto m = Tags({"ST", "BFR", "LIN", "SDP", "FST", "SDQ", "LIN", "NTE", "FST", "CTT", "SE"});
+	auto tree = BuildGroups(m, X12ScheduleGroups());
+	auto lines = tree.Children("LIN");
+	REQUIRE(lines.size() == 2);
+	REQUIRE(lines[0]->Children("SDP").size() == 1);
+	CHECK(lines[0]->Children("SDP")[0]->Segments(m, "FST").size() == 1);
+	CHECK(lines[1]->Children("FST").size() == 1);
+	CHECK(tree.Segments(m, "CTT").size() == 1);
 }
 
 TEST_CASE("Elements: nesting with gaps, and linear time on a maximal segment", "[edi_groups]") {
