@@ -512,3 +512,11 @@ simple810.edi	0	32
 simple810.edi	1	22
 01.01a-INVOICE_ubl.xml	0	NULL
 invoic_d97b.edi	0	24
+
+# a row with segments can still be checked and written: the writers ignore the column, as they ignore `raw`
+query I
+SELECT (SELECT check_invoice(r, 'edifact') FROM read_invoice('test/data/committed/staedi/invoic_d97b.edi') r)
+     = (SELECT check_invoice(r, 'edifact')
+        FROM read_invoice('test/data/committed/staedi/invoic_d97b.edi', include_segments := true) r);
+----
+true
