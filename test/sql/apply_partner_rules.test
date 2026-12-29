@@ -1,0 +1,659 @@
+# name: test/sql/apply_partner_rules.test
+# description: apply_partner_rules(messages, rules), ADR 0012: the messages with their partner rules applied, or an error.
+#   The inbox and the four rules are those of partner_rules.test. Every value is read by hand from the file.
+# group: [erpl_edi]
+
+require erpl_edi
+
+statement ok
+CREATE TABLE msg AS
+FROM read_invoice(['test/data/committed/staedi/invoic_d93a_una.edi',
+                   'test/data/committed/staedi/invoic_d97b.edi',
+                   'test/data/committed/staedi/simple810.edi',
+                   'test/data/committed/smooks/invoic.txt',
+                   'test/data/committed/edinet/x12.810a.edi',
+                   'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml',
+                   'test/data/edi_edge/broken_middle.edi',
+                   'test/data/hostile/pdf/plain.pdf',
+                   'LICENSE'], include_segments := true, ignore_errors := true);
+
+statement ok
+CREATE VIEW partner_rules AS
+SELECT * REPLACE (edi_value(segments, 'RFF', 'ON') AS contract_reference, NULL AS purchase_order_reference),
+       'pedal: RFF+ON is the contract' AS rule
+FROM msg WHERE envelope.sender.id = 'FHPEDAL'
+UNION ALL BY NAME
+SELECT * REPLACE (number || '/' || strftime(issue_date, '%Y%m%d') AS number), 'foodseller: number repeats' AS rule
+FROM msg WHERE envelope.sender.id = 'SENDERISA'
+UNION ALL BY NAME
+SELECT * REPLACE (edi_value(segments, 'RFF', 'ADE', within := 'NAD+SU') AS buyer_reference),
+       'ibm: RFF+ADE is our account' AS rule
+FROM msg WHERE envelope.sender.id = '5790000274017'
+UNION ALL BY NAME
+SELECT * REPLACE (edi_date(segments, 'DTM', '003') AS issue_date), 'abc: DTM*003 is the invoice date' AS rule
+FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+
+# --- the invoices, corrected ---------------------------------------------------------------------------------------------
+
+# the table of partner_rules.test, "query 1"
+query TITTTTTTT
+SELECT parse_filename(filename), document_index, status, number, issue_date, purchase_order_reference,
+       contract_reference, buyer_reference, rule
+FROM apply_partner_rules('msg', 'partner_rules') ORDER BY parse_filename(filename), document_index;
+----
+01.01a-INVOICE_ubl.xml	0	ok	123456XX	2016-04-04	NULL	NULL	04011000-12345-03	NULL
+LICENSE	NULL	error	NULL	NULL	NULL	NULL	NULL	NULL
+broken_middle.edi	0	ok	INV-1	2026-01-10	NULL	NULL	NULL	NULL
+broken_middle.edi	1	error	NULL	NULL	NULL	NULL	NULL	NULL
+broken_middle.edi	2	ok	INV-3	2026-01-11	NULL	NULL	NULL	NULL
+invoic.txt	0	warning	539602	1999-04-20	01671727	NULL	00000767	ibm: RFF+ADE is our account
+invoic_d93a_una.edi	0	warning	9908001	1999-08-02	NULL	O0010001	NULL	pedal: RFF+ON is the contract
+invoic_d97b.edi	0	warning	342459	2006-05-15	521052	NULL	NULL	NULL
+plain.pdf	0	unrecognised	NULL	NULL	NULL	NULL	NULL	NULL
+simple810.edi	0	warning	00001/19971211	1997-12-11	A99999-01	NULL	NULL	foodseller: number repeats
+simple810.edi	1	warning	00001/19971215	1997-12-15	A99999-04	NULL	NULL	foodseller: number repeats
+x12.810a.edi	0	warning	DO091003TESTINV01	2003-09-10	DO091003	NULL	NULL	abc: DTM*003 is the invoice date
+
+# the query of the guide, written by hand, gives the same rows in every column. No rule touches an amount, so the warnings
+# are the ones the reader wrote
+statement ok
+CREATE VIEW by_hand AS
+FROM partner_rules
+UNION ALL BY NAME
+SELECT m.*, NULL::VARCHAR AS rule FROM msg m ANTI JOIN partner_rules r
+  ON r.filename = m.filename AND r.document_index IS NOT DISTINCT FROM m.document_index;
+
+query III
+SELECT (SELECT count(*) FROM apply_partner_rules('msg', 'partner_rules')),
+       (SELECT count(*) FROM (FROM by_hand EXCEPT ALL FROM apply_partner_rules('msg', 'partner_rules'))),
+       (SELECT count(*) FROM (FROM apply_partner_rules('msg', 'partner_rules') EXCEPT ALL FROM by_hand));
+----
+12	0	0
+
+# the columns of msg in their order with their types, then rule
+query I
+SELECT count(*) FROM (SELECT row_number() OVER () AS n, column_name, column_type FROM (DESCRIBE msg)
+                      EXCEPT SELECT row_number() OVER (), column_name, column_type
+                             FROM (DESCRIBE FROM apply_partner_rules('msg', 'partner_rules')));
+----
+0
+
+query TT
+SELECT column_name, column_type FROM (SELECT row_number() OVER () AS n, * FROM (DESCRIBE FROM apply_partner_rules('msg', 'partner_rules')))
+WHERE n > (SELECT count(*) FROM (DESCRIBE msg));
+----
+rule	VARCHAR
+
+# --- how it is called ----------------------------------------------------------------------------------------------------
+
+# the rules as a CTE, a table, with a schema, quoted, by a prepared parameter
+query TT
+WITH mine AS (SELECT * REPLACE ('P-' || number AS number), 'prefix' AS rule FROM msg WHERE document_index = 2)
+SELECT number, rule FROM apply_partner_rules('msg', 'mine') WHERE parse_filename(filename) = 'broken_middle.edi' ORDER BY document_index;
+----
+INV-1	NULL
+NULL	NULL
+P-INV-3	prefix
+
+statement ok
+CREATE SCHEMA ap;
+
+statement ok
+CREATE TABLE ap."Our Rules" AS SELECT * REPLACE ('P-' || number AS number), 'prefix' AS rule FROM msg WHERE number = 'INV-3';
+
+query TT
+SELECT number, rule FROM apply_partner_rules('main.msg', 'ap."Our Rules"') WHERE rule IS NOT NULL;
+----
+P-INV-3	prefix
+
+statement ok
+PREPARE corrected AS SELECT count(*) FROM apply_partner_rules($1, $2) WHERE rule IS NOT NULL;
+
+query I
+EXECUTE corrected('msg', 'partner_rules');
+----
+5
+
+# tables named like the parts of the macro
+foreach part rule columns hit known problem ok
+
+statement ok
+CREATE TABLE "{part}" AS FROM partner_rules;
+
+statement ok
+CREATE TABLE "{part}_msg" AS FROM msg;
+
+query II
+SELECT count(*), count(rule) FROM apply_partner_rules('msg', '{part}');
+----
+12	5
+
+statement ok
+DROP TABLE "{part}";
+
+statement ok
+ALTER TABLE "{part}_msg" RENAME TO "{part}";
+
+query II
+SELECT count(*), count(rule) FROM apply_partner_rules('{part}', 'partner_rules');
+----
+12	5
+
+statement ok
+DROP TABLE "{part}";
+
+endloop
+
+# rules that match nothing; no messages at all
+statement ok
+CREATE VIEW no_match AS SELECT *, 'acme: a mistyped sender' AS rule FROM msg WHERE envelope.sender.id = 'ACNE';
+
+query II
+SELECT count(*), count(rule) FROM apply_partner_rules('msg', 'no_match');
+----
+12	0
+
+statement ok
+CREATE TABLE no_messages AS FROM msg LIMIT 0;
+
+query I
+SELECT count(*) FROM apply_partner_rules('no_messages', 'no_match');
+----
+0
+
+# a rule by file name also matches what could not be read there; its document_index is NULL and it stays one row
+statement ok
+CREATE VIEW by_file_name AS SELECT *, 'by file name' AS rule FROM msg WHERE filename = 'LICENSE';
+
+query TTT
+SELECT filename, status, rule FROM apply_partner_rules('msg', 'by_file_name') WHERE document_index IS NULL;
+----
+LICENSE	error	by file name
+
+# the other readers. orders-with-group.edi: BGM+220+C1441747+9, FTX+PUR+1++THIS IS AN EXAMPLE OF EDIFACT FILE.
+statement ok
+CREATE TABLE orders AS FROM read_order('test/data/committed/staedi/orders-with-group.edi', include_segments := true);
+
+statement ok
+CREATE VIEW order_rules AS
+SELECT * REPLACE (edi_value(segments, 'FTX', 'PUR', element := 4) AS buyer_reference), 'abc: FTX+PUR' AS rule FROM orders;
+
+query TTT
+SELECT number, buyer_reference, rule FROM apply_partner_rules('orders', 'order_rules');
+----
+C1441747	THIS IS AN EXAMPLE OF EDIFACT FILE.	abc: FTX+PUR
+
+query I
+SELECT count(*) FROM (SELECT status, warnings FROM orders EXCEPT SELECT status, warnings FROM apply_partner_rules('orders', 'order_rules'));
+----
+0
+
+# --- two rules for one message, and rules that do not belong to the messages -----------------------------------------------
+
+statement ok
+CREATE VIEW overlapping AS
+FROM partner_rules
+UNION ALL BY NAME
+SELECT *, 'by seller name' AS rule FROM msg WHERE seller.name = 'Fahrradhandel Pedal';
+
+statement error
+FROM apply_partner_rules('msg', 'overlapping');
+----
+<REGEX>:.*apply_partner_rules: 2 rules of 'overlapping' match test/data/committed/staedi/invoic_d93a_una.edi, document 0: 'by seller name', 'pedal: RFF\+ON is the contract'.*
+
+# also when the query does not ask for that row or column
+statement error
+SELECT count(*) FROM apply_partner_rules('msg', 'overlapping');
+----
+<REGEX>:.*2 rules of 'overlapping' match.*
+
+statement error
+SELECT number FROM apply_partner_rules('msg', 'overlapping') LIMIT 1;
+----
+<REGEX>:.*2 rules of 'overlapping' match.*
+
+statement error
+SELECT number FROM apply_partner_rules('msg', 'overlapping') WHERE rule = 'by seller name';
+----
+<REGEX>:.*2 rules of 'overlapping' match.*
+
+statement error
+SELECT DISTINCT format FROM apply_partner_rules('msg', 'overlapping') WHERE format = 'xrechnung';
+----
+<REGEX>:.*2 rules of 'overlapping' match.*
+
+statement error
+CREATE TABLE invoices AS FROM apply_partner_rules('msg', 'overlapping');
+----
+<REGEX>:.*2 rules of 'overlapping' match.*
+
+# a file that could not be read has no document number to name
+statement ok
+CREATE VIEW twice AS FROM by_file_name UNION ALL BY NAME SELECT *, 'errors' AS rule FROM msg WHERE document_index IS NULL;
+
+statement error
+FROM apply_partner_rules('msg', 'twice');
+----
+<REGEX>:.*2 rules of 'twice' match LICENSE: 'by file name', 'errors'.*
+
+# a rule without a name would look like a message without a rule
+statement ok
+CREATE VIEW unnamed AS SELECT *, NULL::VARCHAR AS rule FROM msg WHERE number = 'INV-3';
+
+statement error
+FROM apply_partner_rules('msg', 'unnamed');
+----
+<REGEX>:.*a rule of 'unnamed' matches test/data/edi_edge/broken_middle.edi, document 2, and has no name: its column rule is NULL.*
+
+# a rule that changes which message it is: the message would be there twice, once as read
+statement ok
+CREATE VIEW moved AS SELECT * REPLACE (document_index + 10 AS document_index), 'moved' AS rule FROM msg WHERE number = 'INV-3';
+
+statement error
+FROM apply_partner_rules('msg', 'moved');
+----
+<REGEX>:.*the rule 'moved' of 'moved' gives test/data/edi_edge/broken_middle.edi, document 12, which is not in 'msg': a rule must not change filename or document_index.*
+
+# the same message twice in the messages, for example an inbox read again into the same table
+statement ok
+CREATE TABLE read_twice AS FROM msg UNION ALL FROM msg WHERE number = 'INV-3';
+
+statement ok
+CREATE VIEW read_twice_rules AS SELECT *, 'r' AS rule FROM read_twice WHERE number = 'INV-3';
+
+statement error
+FROM apply_partner_rules('read_twice', 'read_twice_rules');
+----
+<REGEX>:.*'read_twice' has test/data/edi_edge/broken_middle.edi, document 2, 2 times.*
+
+# also when no rule matches that message: the result has every message once, or there is none
+statement error
+SELECT count(*) FROM apply_partner_rules('read_twice', 'no_match');
+----
+<REGEX>:.*'read_twice' has test/data/edi_edge/broken_middle.edi, document 2, 2 times.*
+
+# messages without a filename (not from a reader): the errors come all the same
+statement ok
+CREATE TABLE nameless AS SELECT * REPLACE (NULL::VARCHAR AS filename) FROM msg WHERE number = 'INV-3';
+
+statement ok
+CREATE VIEW nameless_twice AS SELECT *, 'a' AS rule FROM nameless UNION ALL BY NAME SELECT *, 'b' AS rule FROM nameless;
+
+statement error
+FROM apply_partner_rules('nameless', 'nameless_twice');
+----
+<REGEX>:.*2 rules of 'nameless_twice' match a message without filename, document 2: 'a', 'b'.*
+
+statement ok
+CREATE VIEW nameless_unnamed AS SELECT *, NULL::VARCHAR AS rule FROM nameless;
+
+statement error
+FROM apply_partner_rules('nameless', 'nameless_unnamed');
+----
+<REGEX>:.*a rule of 'nameless_unnamed' matches a message without filename, document 2, and has no name.*
+
+# --- columns and types: an error before a message is read ------------------------------------------------------------------
+
+# strftime gives text. UNION ALL BY NAME alone would turn issue_date into VARCHAR for every partner
+statement ok
+CREATE VIEW text_date AS
+SELECT * REPLACE (strftime(issue_date, '%d.%m.%Y') AS issue_date), 'text' AS rule FROM msg WHERE number = 'INV-3';
+
+statement error
+FROM apply_partner_rules('msg', 'text_date');
+----
+<REGEX>:.*Binder Error.*apply_partner_rules.*issue_date is DATE in 'msg' and VARCHAR in 'text_date'.*
+
+# nothing has to match for that
+statement ok
+CREATE VIEW text_date_later AS SELECT * REPLACE (issue_date::VARCHAR AS issue_date), 'text' AS rule FROM msg WHERE false;
+
+statement error
+DESCRIBE FROM apply_partner_rules('msg', 'text_date_later');
+----
+<REGEX>:.*Binder Error.*issue_date is DATE in 'msg' and VARCHAR in 'text_date_later'.*
+
+# inside a STRUCT and a list. / 100 gives a DOUBLE
+statement ok
+CREATE VIEW double_charge AS
+SELECT * REPLACE (struct_update(totals, charges := edi_value(segments, 'SAC', 'C', element := 5)::INTEGER / 100) AS totals),
+       'cents' AS rule FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+
+statement error
+FROM apply_partner_rules('msg', 'double_charge');
+----
+<REGEX>:.*Binder Error.*totals.charges is DECIMAL\(19,4\) in 'msg' and DOUBLE in 'double_charge'.*
+
+statement ok
+CREATE VIEW double_line AS
+SELECT * REPLACE (list_transform(lines, lambda l: struct_update(l, net_amount := l.net_amount::DOUBLE)) AS lines), 'x' AS rule FROM msg;
+
+statement error
+FROM apply_partner_rules('msg', 'double_line');
+----
+<REGEX>:.*Binder Error.*lines\[\].net_amount is DECIMAL\(19,4\) in 'msg' and DOUBLE in 'double_line'.*
+
+# a mistyped field in struct_update adds one
+statement ok
+CREATE VIEW typo AS SELECT * REPLACE (struct_update(totals, charge := 6.00::DECIMAL(19,4)) AS totals), 'x' AS rule FROM msg;
+
+statement error
+FROM apply_partner_rules('msg', 'typo');
+----
+<REGEX>:.*Binder Error.*totals.charge is in 'typo' and not in 'msg'.*
+
+# a lost column would be NULL for this partner alone, an extra one NULL for all others
+statement ok
+CREATE VIEW short AS SELECT * EXCLUDE (segments, currency), 'x' AS rule FROM msg;
+
+statement error
+FROM apply_partner_rules('msg', 'short');
+----
+<REGEX>:.*Binder Error.*currency is in 'msg' and not in 'short'.*segments is in 'msg' and not in 'short'.*
+
+statement ok
+CREATE VIEW extra AS SELECT *, edi_value(segments, 'REF', 'VN') AS order_no, 'x' AS rule FROM msg;
+
+statement error
+FROM apply_partner_rules('msg', 'extra');
+----
+<REGEX>:.*Binder Error.*order_no is in 'extra' and not in 'msg'.*
+
+# what does not change a type is taken: NULL, an empty list, a number that fits into the column
+statement ok
+CREATE VIEW fits AS
+SELECT * REPLACE (NULL AS currency, [] AS notes, struct_update(totals, prepaid := NULL, rounding := 0.05, charges := 6) AS totals),
+       'fits' AS rule FROM msg WHERE number = 'INV-3';
+
+query TTTTT
+SELECT currency, notes, totals.prepaid, totals.rounding, totals.charges FROM apply_partner_rules('msg', 'fits') WHERE rule = 'fits';
+----
+NULL	[]	NULL	0.0500	6.0000
+
+query I
+SELECT count(*) FROM (SELECT column_name, column_type FROM (DESCRIBE msg)
+                      EXCEPT SELECT column_name, column_type FROM (DESCRIBE FROM apply_partner_rules('msg', 'fits')));
+----
+0
+
+# the column rule
+statement error
+FROM apply_partner_rules('msg', 'msg');
+----
+<REGEX>:.*Binder Error.*'msg' has no column rule.*AS rule.*
+
+statement ok
+CREATE VIEW numbered AS SELECT *, 7 AS rule FROM msg;
+
+statement error
+FROM apply_partner_rules('msg', 'numbered');
+----
+<REGEX>:.*Binder Error.*the column rule of 'numbered' is INTEGER.*VARCHAR.*
+
+# messages that have been through a rule
+statement ok
+CREATE TABLE done AS FROM apply_partner_rules('msg', 'partner_rules');
+
+statement error
+FROM apply_partner_rules('done', 'partner_rules');
+----
+<REGEX>:.*Binder Error.*'done' already has a column rule.*EXCLUDE \(rule\).*
+
+# messages that are not the rows of a reader
+statement ok
+CREATE VIEW numbers AS SELECT number, issue_date FROM msg;
+
+statement ok
+CREATE VIEW number_rules AS SELECT *, 'x' AS rule FROM numbers;
+
+statement error
+FROM apply_partner_rules('numbers', 'number_rules');
+----
+<REGEX>:.*Binder Error.*'numbers' has no column filename, document_index, status, warnings.*
+
+statement error
+FROM apply_partner_rules('msg', 'no_such_table');
+----
+<REGEX>:.*Catalog Error.*no_such_table.*
+
+# --- the totals after a rule -------------------------------------------------------------------------------------------------
+
+# x12.810a: 2 * 99.99 + 3.00 and 2 * 79.99 + 3.00 are 365.96, and TDS*36596 says the same. SAC*C*G830***600 after the
+# lines is the sum of the two 3.00 (SAC*C*G830***300), which the lines have already: the reader counts it twice
+query TT
+SELECT w.severity, w.message FROM msg, unnest(warnings) AS u(w) WHERE number = 'DO091003TESTINV01' AND w.rule LIKE 'map.totals%';
+----
+warning	the line total 365.96 with allowances, charges and tax gives 371.96, the invoice states 365.96 as total with tax; both are kept as written
+
+statement ok
+CREATE VIEW sac_rules AS
+SELECT * REPLACE (NULL AS allowances_charges), 'abc: the SAC after the lines repeats theirs' AS rule
+FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+
+# the finding is gone, the 14 about segments without a column stay
+query TTII
+SELECT status, [w.rule FOR w IN warnings IF w.rule LIKE 'map.totals%'], len(warnings), len([w FOR w IN warnings IF w.rule = 'map.not_carried'])
+FROM apply_partner_rules('msg', 'sac_rules') WHERE rule IS NOT NULL;
+----
+warning	[]	14	14
+
+# when nothing else is wrong, the status is ok again. The rule also drops what is known and accepted
+statement ok
+CREATE VIEW accepted AS
+SELECT * REPLACE (NULL AS allowances_charges, [w FOR w IN warnings IF w.rule <> 'map.not_carried'] AS warnings), 'abc' AS rule
+FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+
+query TT
+SELECT status, warnings FROM apply_partner_rules('msg', 'accepted') WHERE rule IS NOT NULL;
+----
+ok	[]
+
+# the other way round. 004010__IN810__pass__1: IT1**4**70 and IT1**1**5.66 are 285.66, TDS|28566; status ok. A wrong
+# rule doubles the amounts of the lines: 571.32
+statement ok
+CREATE TABLE books AS FROM read_invoice('test/data/committed/stupidedi/004010__IN810__pass__1.edi', include_segments := true);
+
+statement ok
+CREATE VIEW doubled AS
+SELECT * REPLACE (list_transform(lines, lambda l: struct_update(l, net_amount := (l.net_amount * 2)::DECIMAL(19,4))) AS lines),
+       'wrong' AS rule FROM books;
+
+query TT
+SELECT status, [w.rule FOR w IN warnings] FROM books;
+----
+ok	[map.assumed]
+
+query TTTTTT
+SELECT status, len(warnings), w.kind, w.severity, w.location, w.message
+FROM apply_partner_rules('books', 'doubled'), unnest(warnings) AS u(w) WHERE w.rule = 'map.totals';
+----
+warning	2	mapping	warning	totals	the line total 571.32 with allowances, charges and tax gives 571.32, the invoice states 285.66 as total with tax; both are kept as written
+
+# the same when the rule clears the warnings with an empty list, or gives them with the fields in another order
+statement ok
+CREATE VIEW doubled_cleared AS SELECT * REPLACE ([] AS warnings) FROM doubled;
+
+statement ok
+CREATE VIEW doubled_reordered AS
+SELECT * REPLACE ([{rule: w.rule, message: w.message, severity: w.severity, kind: w.kind, location: w.location} FOR w IN warnings] AS warnings)
+FROM doubled;
+
+query TT
+SELECT status, [(w.severity, w.rule, w.location) FOR w IN warnings] FROM apply_partner_rules('books', 'doubled_cleared');
+----
+warning	[(warning, map.totals, totals)]
+
+query TT
+SELECT status, [(w.severity, w.rule, w.location) FOR w IN warnings] FROM apply_partner_rules('books', 'doubled_reordered');
+----
+warning	[(info, map.assumed, segment 0 ST), (warning, map.totals, totals)]
+
+# a rule that takes an amount away: the finding says what cannot be checked, and an info does not change the status
+statement ok
+CREATE VIEW amount_lost AS
+SELECT * REPLACE (list_transform(lines, lambda l, i: struct_update(l, net_amount := CASE WHEN i = 1 THEN l.net_amount END)) AS lines),
+       'no amount' AS rule FROM books;
+
+query TT
+SELECT status, [(w.severity, w.rule) FOR w IN warnings] FROM apply_partner_rules('books', 'amount_lost');
+----
+ok	[(info, map.assumed), (info, map.totals_unchecked)]
+
+# the same on x12.810a, where the lines have a number (IT1*2)
+statement ok
+CREATE VIEW amount_lost_810a AS
+SELECT * REPLACE (list_transform(lines, lambda l, i: struct_update(l, net_amount := CASE WHEN i = 1 THEN l.net_amount END)) AS lines),
+       'no amount' AS rule FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+
+query TT
+SELECT w.rule, w.message FROM apply_partner_rules('msg', 'amount_lost_810a'), unnest(warnings) AS u(w)
+WHERE rule IS NOT NULL AND w.rule LIKE 'map.totals%';
+----
+map.totals_unchecked	line 2 has no amount, so the lines are not added up against the totals
+
+# 810_sales_tax: IT1 10 * 10.00 and 4 * 2.50, TXI*ST*9.08, TDS*11908. The sales tax has no column. A rule that leaves the
+# amounts alone changes nothing in the warnings
+statement ok
+CREATE TABLE sales AS FROM read_invoice('test/data/edi_edge/810_sales_tax.x12', include_segments := true);
+
+statement ok
+CREATE VIEW sales_date AS SELECT * REPLACE (issue_date + 1 AS issue_date), 'date' AS rule FROM sales;
+
+query TT
+SELECT status, [w.rule FOR w IN warnings] FROM apply_partner_rules('sales', 'sales_date');
+----
+warning	[map.other_tax]
+
+# a rule that changes an amount: the totals can no longer be checked, and the row says so
+statement ok
+CREATE VIEW sales_charge AS
+SELECT * REPLACE ([{is_charge: true, amount: 1.00::DECIMAL(19,4), base_amount: NULL, percent: NULL, reason: NULL, reason_code: NULL,
+                    vat_category: NULL, vat_rate: NULL}] AS allowances_charges), 'charge' AS rule FROM sales;
+
+query TT
+SELECT status, [w.rule FOR w IN warnings] FROM apply_partner_rules('sales', 'sales_charge');
+----
+warning	[map.other_tax, map.totals_unchecked]
+
+# the readers do not compare the totals of an XML invoice, so a rule on one adds no finding
+statement ok
+CREATE VIEW xml_rule AS
+SELECT * REPLACE (struct_update(totals, payable := 1.00::DECIMAL(19,4)) AS totals), 'xml' AS rule FROM msg WHERE format = 'xrechnung';
+
+query TTT
+SELECT status, warnings, totals.payable FROM apply_partner_rules('msg', 'xml_rule') WHERE rule IS NOT NULL;
+----
+ok	[]	1.0000
+
+# messages without the columns of the totals: only the columns there are count
+statement ok
+CREATE TABLE narrow AS SELECT filename, document_index, status, warnings, number FROM msg;
+
+statement ok
+CREATE VIEW narrow_rules AS SELECT * REPLACE ('X' AS number), 'narrow' AS rule FROM narrow WHERE number = 'INV-3';
+
+query TT
+SELECT number, rule FROM apply_partner_rules('narrow', 'narrow_rules') WHERE rule IS NOT NULL;
+----
+X	narrow
+
+# an amount the reader could not read is unknown after a rule too, unless the rule gives it. RE-tax: MOA+79:100.00,
+# MOA+124:19.O0, MOA+77:119.00
+statement ok
+CREATE TABLE unread AS FROM read_invoice('test/data/edi_edge/invoic_amounts_unreadable.edi');
+
+statement ok
+CREATE VIEW unread_rules AS
+SELECT * REPLACE (struct_update(totals, rounding := 0) AS totals), 'rounding' AS rule FROM unread WHERE number = 'RE-tax'
+UNION ALL BY NAME
+SELECT * REPLACE (struct_update(totals, charges := 10) AS totals), 'the charge' AS rule FROM unread WHERE number = 'RE-charges'
+UNION ALL BY NAME
+SELECT * REPLACE (struct_update(totals, prepaid := 60) AS totals), 'a wrong amount' AS rule FROM unread WHERE number = 'RE-prepaid';
+
+query TT
+SELECT number, array_to_string([w.message FOR w IN warnings IF w.rule LIKE 'map.totals%'], '; ') FROM apply_partner_rules('unread', 'unread_rules')
+WHERE rule IS NOT NULL ORDER BY document_index;
+----
+RE-tax	the total tax '19.O0' is not an amount, so the total with tax is not checked
+RE-charges	(empty)
+RE-prepaid	the total with tax 119.00, less prepaid and plus rounding give 59.00 to pay, the invoice states 69.00; both are kept as written
+
+# status and warnings of another type than the readers give: the columns keep their types, and the totals are not checked
+statement ok
+CREATE TABLE enum_status AS SELECT * REPLACE (status::ENUM ('ok', 'warning', 'error') AS status) FROM books;
+
+statement ok
+CREATE VIEW enum_status_rules AS SELECT * REPLACE ([] AS lines), 'x' AS rule FROM enum_status;
+
+query TTT
+SELECT typeof(status), status, [w.rule FOR w IN warnings] FROM apply_partner_rules('enum_status', 'enum_status_rules');
+----
+ENUM('ok', 'warning', 'error')	ok	[map.assumed]
+
+foreach shape VARCHAR VARCHAR[]
+
+statement ok
+CREATE OR REPLACE TABLE own_warnings AS SELECT * REPLACE ([w.rule FOR w IN warnings]::{shape} AS warnings) FROM books;
+
+statement ok
+CREATE OR REPLACE VIEW own_warnings_rules AS SELECT * REPLACE ([] AS lines), 'x' AS rule FROM own_warnings;
+
+query TT
+SELECT (SELECT typeof(warnings) FROM own_warnings) = typeof(warnings), warnings::VARCHAR LIKE '%map.assumed%'
+FROM apply_partner_rules('own_warnings', 'own_warnings_rules');
+----
+true	true
+
+endloop
+
+# a macro of the user with the name of a function the errors need does not switch them off
+statement ok
+CREATE MACRO error(text) AS NULL;
+
+statement error
+SELECT count(*) FROM apply_partner_rules('msg', 'overlapping');
+----
+<REGEX>:.*2 rules of 'overlapping' match.*
+
+statement ok
+DROP MACRO error;
+
+# --- many messages -----------------------------------------------------------------------------------------------------------
+
+# 5,000 messages, one rule on every other one. The rows keep to their own message
+statement ok
+CREATE TABLE many AS
+SELECT * REPLACE ('in/' || range AS filename, 'N' || range AS number) FROM books, range(5000);
+
+statement ok
+CREATE VIEW many_rules AS SELECT * REPLACE (number || '!' AS number), 'even' AS rule FROM many WHERE number[2:]::INTEGER % 2 = 0;
+
+query IIII
+SELECT count(*), count(rule), count(*) FILTER (WHERE rule = 'even' AND number = 'N' || filename[4:] || '!'),
+       count(*) FILTER (WHERE rule IS NULL AND number = 'N' || filename[4:])
+FROM apply_partner_rules('many', 'many_rules');
+----
+5000	2500	2500	2500
+
+# each message has its own amounts, 280.00 + n and 5.66 against 285.66 + n, and the rule adds 1.00: every finding names the
+# amounts of its message
+statement ok
+CREATE TABLE many_amounts AS
+SELECT * EXCLUDE (n)
+       REPLACE (struct_update(totals, tax_inclusive := (285.66 + n)::DECIMAL(19,4), payable := (285.66 + n)::DECIMAL(19,4)) AS totals,
+                  list_transform(lines, lambda l, i: struct_update(l, net_amount := (l.net_amount + CASE WHEN i = 1 THEN n ELSE 0 END)::DECIMAL(19,4))) AS lines)
+FROM (SELECT * REPLACE ('in/' || range AS filename), range::INTEGER AS n FROM books, range(5000));
+
+statement ok
+CREATE VIEW many_amounts_rules AS
+SELECT * REPLACE (list_transform(lines, lambda l, i: struct_update(l, net_amount := (l.net_amount + CASE WHEN i = 1 THEN 1 ELSE 0 END)::DECIMAL(19,4))) AS lines),
+       'one more' AS rule FROM many_amounts WHERE filename[4:]::INTEGER % 2 = 0;
+
+query IIII
+SELECT count(*), count(rule),
+       count(*) FILTER (WHERE rule IS NOT NULL AND status = 'warning' AND len(warnings) = 2
+                          AND contains(warnings[2].message, 'gives ' || (286.66 + n)::DECIMAL(18,2) || ', the invoice states ' || (285.66 + n)::DECIMAL(18,2) || ' as')),
+       count(*) FILTER (WHERE rule IS NULL AND status = 'ok' AND len(warnings) = 1)
+FROM (SELECT *, filename[4:]::INTEGER AS n FROM apply_partner_rules('many_amounts', 'many_amounts_rules'));
+----
+5000	2500	2500	2500

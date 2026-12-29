@@ -76,7 +76,7 @@ SELECT (SELECT count(*) FROM t_index WHERE result <> 'frozen'), (SELECT count(*)
 # 1. tables of junk rows named like every CTE, not passed to any macro
 # ================================================================================================================
 
-foreach n ac acc big c chk cls ct ctl d d0 dat df dfb dl dm docs drk dw eff enc errs f f0 f1 f2 f2r_inst f3 f4 f5 f6 fix fixed fvals fvm fw fwd_fields fwd_inst fwd_rej grp h h1 h2 hl i i0 i1 i2 inst inv k18 kv li lines lns lns0 lo m0 m1 m1n m2 m3 mn mp msg nc nc0 nc1 notes num ok ol om oml own parties pf pir pl pm pn pp pr prc prob pt pt0 pt1 r r0 rec rec0 rec1 rec2 rf rk rm rows seg st terms tot tx txr u vats vb vb0 vc w whole
+foreach n ac acc big c chk cls columns ct ctl d d0 dat df dfb dl dm docs drk dw eff enc errs f f0 f1 f2 f2r_inst f3 f4 f5 f6 fix fixed fvals fvm fw fwd_fields fwd_inst fwd_rej grp h h1 h2 hit hl i i0 i1 i2 inst inv k18 known kv li lines lns lns0 lo m0 m1 m1n m2 m3 mn mp msg nc nc0 nc1 notes num ok ol om oml own pair parties pf pir pl pm pn pp pr prc prob problem pt pt0 pt1 r r0 rec rec0 rec1 rec2 rf rk rm rows rule seg st terms tot tx txr u vats vb vb0 vc w whole
 
 statement ok
 CREATE TABLE "{n}" AS SELECT 'junk' AS kind, 'junk' AS source, 'junk' AS target, 0 AS document_key, 'E1EDK01' AS segnam, 'BELNR' AS field_name, 'junk' AS value, 0 AS nr;
@@ -113,7 +113,7 @@ SELECT DISTINCT value FROM invoic02_to_invoice_fields('t_recs', 't_dict', mappin
 ----
 0012345678
 
-foreach n ac acc big c chk cls ct ctl d d0 dat df dfb dl dm docs drk dw eff enc errs f f0 f1 f2 f2r_inst f3 f4 f5 f6 fix fixed fvals fvm fw fwd_fields fwd_inst fwd_rej grp h h1 h2 hl i i0 i1 i2 inst inv k18 kv li lines lns lns0 lo m0 m1 m1n m2 m3 mn mp msg nc nc0 nc1 notes num ok ol om oml own parties pf pir pl pm pn pp pr prc prob pt pt0 pt1 r r0 rec rec0 rec1 rec2 rf rk rm rows seg st terms tot tx txr u vats vb vb0 vc w whole
+foreach n ac acc big c chk cls columns ct ctl d d0 dat df dfb dl dm docs drk dw eff enc errs f f0 f1 f2 f2r_inst f3 f4 f5 f6 fix fixed fvals fvm fw fwd_fields fwd_inst fwd_rej grp h h1 h2 hit hl i i0 i1 i2 inst inv k18 known kv li lines lns lns0 lo m0 m1 m1n m2 m3 mn mp msg nc nc0 nc1 notes num ok ol om oml own pair parties pf pir pl pm pn pp pr prc prob problem pt pt0 pt1 r r0 rec rec0 rec1 rec2 rf rk rm rows rule seg st terms tot tx txr u vats vb vb0 vc w whole
 
 statement ok
 DROP TABLE "{n}";

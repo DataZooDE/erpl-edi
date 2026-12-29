@@ -7,7 +7,7 @@
 --
 -- Run it from a checkout of the repository:
 --   duckdb -unsigned -cmd "LOAD erpl_edi" < examples/16_partner_rules.sql
--- checks: 9
+-- checks: 11
 -- Expected values are read by hand from the files (staedi, smooks, edinet, KoSIT 01.01a); the segment is quoted.
 
 -- Step 1. The messages, with their segments, in a table: a view would read the files again for every rule.
@@ -60,23 +60,16 @@ SELECT * REPLACE (coalesce(edi_date(segments, 'DTM', '003'), issue_date) AS issu
        'abc: DTM*003 is the invoice date' AS rule
 FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
 
--- Step 4. Rules and untouched messages together. IS NOT DISTINCT FROM, not USING: an unreadable file has no
--- document_index, and USING would keep it twice if a rule matched it.
-CREATE VIEW invoices AS
-FROM partner_rules
-UNION ALL BY NAME
-SELECT m.*, NULL::VARCHAR AS rule FROM msg m ANTI JOIN partner_rules r
-  ON r.filename = m.filename AND r.document_index IS NOT DISTINCT FROM m.document_index;
+-- Step 4. Apply them: every message once, corrected where a rule matches, with the name of the rule. It stops when two rules
+-- match one message, or when a rule changes the type of a column.
+CREATE TABLE invoices AS FROM apply_partner_rules('msg', 'partner_rules');
 
 SELECT filename.split('/')[-1] AS file, document_index, status, number, issue_date, purchase_order_reference,
        contract_reference, buyer_reference, rule
 FROM invoices ORDER BY file, document_index;
 
--- Step 5. Check the rules: a message hit twice, a rule that matched nothing (here a mistyped sender), and a value a
--- rule turned into NULL. The first and third query return no row; the second names the rule.
-SELECT filename, document_index, list(rule) AS rules
-FROM partner_rules GROUP BY filename, document_index HAVING count(*) > 1;
-
+-- Step 5. Check what is no error: a rule that matched nothing (here a mistyped sender), and a value a rule turned into
+-- NULL. The first query names the rule, the second returns no row.
 SELECT name AS unused_rule
 FROM (VALUES ('pedal: RFF+ON is the contract'), ('foodseller: number repeats'), ('ibm: RFF+ADE is our account'),
              ('abc: DTM*003 is the invoice date'), ('acme: sender ACNE')) r(name)
@@ -108,6 +101,17 @@ FROM msg m JOIN (SELECT sender, map(list(theirs), list(ours)) AS codes FROM unit
      ON u.sender = m.envelope.sender.id;
 
 SELECT number, [l.unit FOR l IN lines] AS units FROM with_our_units ORDER BY number;
+
+-- Step 7. A rule that changes amounts. In x12.810a the SAC after the lines is the sum of the charges the lines have
+-- already, so the reader finds that the totals do not add up. Without it they do; the finding is gone after the rule.
+CREATE VIEW sac_rule AS
+SELECT * REPLACE (NULL AS allowances_charges), 'abc: the SAC after the lines repeats theirs' AS rule
+FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+
+CREATE TABLE after_sac_rule AS FROM apply_partner_rules('msg', 'sac_rule');
+
+SELECT rule, [w.message FOR w IN warnings IF w.rule = 'map.totals'] AS findings
+FROM after_sac_rule WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
 
 -- checks (run by scripts/run_examples.sh)
 .mode list
@@ -163,3 +167,14 @@ SELECT CASE WHEN (SELECT len([p FOR p IN check_invoice(m, 'edifact') IF p.rule =
                  AND (SELECT len([p FOR p IN check_invoice(r, 'edifact') IF p.rule = 'write.code']) FROM with_our_units r
                       WHERE number = '9908001') = 0
             THEN 'PASS units PCE mapped to H87' ELSE error('FAIL units') END;
+
+-- x12.810a: 2 * 99.99 + 3.00 and 2 * 79.99 + 3.00 are 365.96 = TDS*36596; SAC*C*G830***600 would make it 371.96
+SELECT CASE WHEN (SELECT len([w FOR w IN warnings IF w.rule = 'map.totals']) FROM msg WHERE number = 'DO091003TESTINV01') = 1
+                 AND (SELECT len([w FOR w IN warnings IF w.rule = 'map.totals']) FROM after_sac_rule
+                      WHERE number = 'DO091003TESTINV01') = 0
+            THEN 'PASS the totals are checked again after a rule' ELSE error('FAIL map.totals') END;
+
+SELECT CASE WHEN len(check_totals(m)) = 1 AND len(check_totals(i)) = 0
+            THEN 'PASS check_totals before and after the rule' ELSE error('FAIL check_totals') END
+FROM msg m, (SELECT * EXCLUDE (rule) FROM after_sac_rule) i
+WHERE m.number = 'DO091003TESTINV01' AND i.number = 'DO091003TESTINV01';

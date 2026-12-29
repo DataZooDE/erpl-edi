@@ -11,7 +11,10 @@ the version you have.
   and the groups it stands `within`. Without the option the columns are as before.
 - **Partner rules in plain SQL:** `edi_value`, `edi_values` and `edi_date` read one value or date of a message from
   `segments`, so a `SELECT … * REPLACE` can say what a partner means ([guide 06](docs/guides/06-edi.md#partner-rules),
-  example 16).
+  example 16). `apply_partner_rules('msg', 'partner_rules')` returns every message once, corrected where a rule matches. It
+  stops when two rules match one message or a rule changes the type of a column, and checks the totals again where a rule
+  changed amounts.
+- **`check_totals(invoice)`** says whether the totals of an invoice row add up, also of one you built in SQL.
 - **`read_invoice` puts the values of an EDIFACT INVOIC where they belong.** The order number of a package (`PAC`, `PCI`) is
   no longer read as `purchase_order_reference`. A line keeps what is its own: its order after `MOA` without a `PRI`, and its
   amount, tax, allowances and delivery address when it has a `DGS`, `GIS` or `PGI`; before, these were lost or became the

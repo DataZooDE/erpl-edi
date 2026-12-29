@@ -11,6 +11,7 @@ void RegisterEdiFunctions(ExtensionLoader &loader) {
 	RegisterEdiValueFunctions(loader);
 	RegisterIdocFunctions(loader);
 	RegisterWriteFunctions(loader);
+	RegisterPartnerRuleFunctions(loader);
 	RegisterXadesFunctions(loader);
 	RegisterLlmSecrets(loader);
 }

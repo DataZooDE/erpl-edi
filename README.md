@@ -207,7 +207,8 @@ is read from the same row.
 
 When a partner means something else by a segment, write a **partner rule**: a `SELECT` with `* REPLACE` that reads the
 value with `edi_value`, `edi_values` or `edi_date` ([guide 06, partner rules](docs/guides/06-edi.md#partner-rules),
-[example 16](examples/16_partner_rules.sql)):
+[example 16](examples/16_partner_rules.sql)). `apply_partner_rules('msg', 'partner_rules')` puts the corrected rows in
+the place of the ones read, and stops when two rules match one message or a rule changes the type of a column:
 
 ```sql
 SELECT number, issue_date, edi_date(segments, 'DTM', '003') AS invoice_date_per_partner

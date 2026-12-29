@@ -1,0 +1,229 @@
+# name: test/sql/check_totals.test
+# description: check_totals(invoice), ADR 0012: the totals check of read_invoice, on any invoice row
+# group: [erpl_edi]
+
+# Expected values are calculated by hand; what a real file says is quoted next to it.
+
+require erpl_edi
+
+# --- invoices built in SQL ----------------------------------------------------------------------------------------------
+
+# 100.00 + 50.50 = 150.50; + 28.60 = 179.10; nothing paid ahead
+statement ok
+CREATE TABLE bill AS
+SELECT 'right' AS number, [{id: '1', net_amount: 100.00::DECIMAL(19,4)}, {id: '2', net_amount: 50.50}] AS lines,
+       {line_net: 150.50::DECIMAL(19,4), tax: 28.60::DECIMAL(19,4), tax_inclusive: 179.10::DECIMAL(19,4),
+        prepaid: NULL::DECIMAL(19,4), payable: 179.10::DECIMAL(19,4)} AS totals;
+
+query TT
+SELECT number, check_totals(b) FROM bill b;
+----
+right	[]
+
+# the same shape as warnings
+query T
+SELECT typeof(check_totals(b)) = (SELECT column_type FROM (DESCRIBE FROM read_invoice('test/data/edi_edge/ctt_wrong.edi'))
+                                  WHERE column_name = 'warnings') FROM bill b;
+----
+true
+
+# each of the three relationships on its own
+query TTTTT
+SELECT w.kind, w.severity, w.rule, w.location, w.message
+FROM (SELECT * REPLACE (struct_update(totals, line_net := 150.00::DECIMAL(19,4), tax_inclusive := 178.60::DECIMAL(19,4),
+                                      payable := 178.60::DECIMAL(19,4)) AS totals) FROM bill) b,
+     unnest(check_totals(b)) AS u(w);
+----
+mapping	warning	map.totals	totals	the lines add up to 150.50, the invoice states a line total of 150.00; both are kept as written
+
+query TT
+SELECT w.rule, w.message
+FROM (SELECT * REPLACE (struct_update(totals, tax := 28.00::DECIMAL(19,4)) AS totals) FROM bill) b,
+     unnest(check_totals(b)) AS u(w);
+----
+map.totals	the line total 150.50 with allowances, charges and tax gives 178.50, the invoice states 179.10 as total with tax; both are kept as written
+
+query TT
+SELECT w.rule, w.message
+FROM (SELECT * REPLACE (struct_update(totals, prepaid := 79.10::DECIMAL(19,4)) AS totals) FROM bill) b,
+     unnest(check_totals(b)) AS u(w);
+----
+map.totals	the total with tax 179.10, less prepaid and plus rounding give 100.00 to pay, the invoice states 179.10; both are kept as written
+
+# a charge of the document is part of the total with tax: 150.50 + 10.00 + 28.60 = 189.10
+query I
+SELECT len(check_totals(b)) FROM (
+  SELECT * REPLACE (struct_update(totals, tax_inclusive := 189.10::DECIMAL(19,4), payable := 189.10::DECIMAL(19,4)) AS totals),
+         [{is_charge: true, amount: 10.00::DECIMAL(19,4)}] AS allowances_charges FROM bill) b;
+----
+0
+
+# without totals.tax the VAT breakdown is added up: 19.00 + 9.60 = 28.60
+query I
+SELECT len(check_totals(b)) FROM (
+  SELECT * REPLACE (struct_update(totals, tax := NULL::DECIMAL(19,4)) AS totals),
+         [{tax: 19.00::DECIMAL(19,4)}, {tax: 9.60::DECIMAL(19,4)}] AS vat_breakdown FROM bill) b;
+----
+0
+
+# what cannot be checked says why
+query TTT
+SELECT w.severity, w.rule, w.message
+FROM (SELECT * REPLACE ([{id: '1', net_amount: 100.00::DECIMAL(19,4)}, {id: '2', net_amount: NULL}] AS lines) FROM bill) b,
+     unnest(check_totals(b)) AS u(w);
+----
+info	map.totals_unchecked	line 2 has no amount, so the lines are not added up against the totals
+
+# an amount that does not say whether it is a charge: 100 - 10 = 90 would be right for an allowance, and nobody knows
+foreach flag NULL 'typo'
+
+query TT
+SELECT w.rule, w.message
+FROM unnest(check_totals({lines: [{id: '1', net_amount: 100}], allowances_charges: [{is_charge: {flag}, amount: 10}],
+                          totals: {tax_inclusive: 90, payable: 90}})) AS u(w);
+----
+map.totals_unchecked	a document allowance or charge does not say which it is, so the total with tax is not checked
+
+endloop
+
+# DOUBLE amounts: 0.1 + 0.2 is 0.30000000000000004 in binary, and no difference here
+query T
+SELECT check_totals({lines: [{id: '1', net_amount: 0.1::DOUBLE}, {id: '2', net_amount: 0.2::DOUBLE}],
+                     totals: {line_net: 0.1::DOUBLE + 0.2::DOUBLE, tax_inclusive: 0.3::DOUBLE}});
+----
+[]
+
+# 0.1 + 0.2 - 0.3 is 5.551115123125783e-17, which is nothing to pay
+query T
+SELECT check_totals({totals: {tax_inclusive: 10.0::DOUBLE, prepaid: 10.0::DOUBLE, payable: 0.1::DOUBLE + 0.2::DOUBLE - 0.3::DOUBLE}});
+----
+[]
+
+# --- NULL, empty, wrong input ----------------------------------------------------------------------------------------------
+
+query II
+SELECT check_totals(NULL) IS NULL, check_totals(CASE WHEN false THEN b END) IS NULL FROM bill b;
+----
+true	true
+
+query T
+SELECT check_totals({number: 'no totals and no lines'});
+----
+[]
+
+# a file that could not be read has no invoice to check
+query IT
+SELECT i.number IS NULL, check_totals(i) FROM read_invoice('test/data/edi_edge/broken_middle.edi', ignore_errors := true) i
+WHERE i.status = 'error';
+----
+true	[]
+
+statement error
+SELECT check_totals({totls: {payable: 1}});
+----
+<REGEX>:.*Binder Error.*check_totals.*'totls' is not a field of the invoice model.*
+
+statement error
+SELECT check_totals(b) FROM (SELECT *, 'x' AS rule FROM bill) b;
+----
+<REGEX>:.*Binder Error.*check_totals.*'rule' is not a field of the invoice model.*EXCLUDE \(rule\).*
+
+statement error
+SELECT check_totals('text');
+----
+<REGEX>:.*Binder Error.*check_totals.*the invoice is a row or a STRUCT, got VARCHAR.*
+
+# --- real files ------------------------------------------------------------------------------------------------------------
+
+# every EDIFACT and X12 invoice of the samples: what read_invoice said about the totals, no more and no less. A message with a
+# tax other than VAT is left out: the reader knows the tax, the columns do not (below)
+query III
+WITH read AS (
+  SELECT i, [(w.severity, w.rule, w.message) FOR w IN i.warnings IF w.rule IN ('map.totals', 'map.totals_unchecked')] AS said,
+         [(w.severity, w.rule, w.message) FOR w IN check_totals(i)] AS found
+  FROM read_invoice(['test/data/committed/**/*.edi', 'test/data/committed/smooks/*', 'test/data/edi_edge/*.edi',
+                     'test/data/committed/**/*.x12', 'test/data/edi_edge/*.x12', 'test/data/edi_edge/groups/*'], ignore_errors := true) i
+  WHERE i.number IS NOT NULL AND len([w FOR w IN i.warnings IF w.rule = 'map.other_tax']) = 0)
+SELECT count(*) > 20, count(*) FILTER (WHERE len(said) > 0) >= 5, count(*) FILTER (WHERE coalesce(said, []) <> found) FROM read;
+----
+true	true	0
+
+# x12.810a: 2 * 99.99 + 3.00 and 2 * 79.99 + 3.00 are 365.96; SAC*C*G830***600 after the lines; TDS*36596
+query T
+SELECT w.message FROM read_invoice('test/data/committed/edinet/x12.810a.edi') i, unnest(check_totals(i)) AS u(w);
+----
+the line total 365.96 with allowances, charges and tax gives 371.96, the invoice states 365.96 as total with tax; both are kept as written
+
+# IT1 10 * 10.00 and 4 * 2.50, TXI*ST*9.08, TDS*11908. The reader knows the sales tax and is silent. The columns do not have it:
+# check_totals must not call the invoice wrong, it says that it cannot check
+query TTT
+SELECT [w.rule FOR w IN i.warnings IF w.rule LIKE 'map.totals%'], [w.rule FOR w IN check_totals(i)],
+       check_totals(i)[1].message
+FROM read_invoice('test/data/edi_edge/810_sales_tax.x12') i;
+----
+[]	[map.totals_unchecked]	the totals include a tax other than VAT, which has no field, so the total with tax is not checked
+
+# IT1 10 * 10.00, TXI*VA*1O.00 on the line (a letter O), TDS*11000: nobody knows the tax, so 100.00 against 110.00 is no finding
+query TTT
+SELECT [w.rule FOR w IN i.warnings IF w.rule LIKE 'map.totals%'], [w.rule FOR w IN check_totals(i)], check_totals(i)[1].message
+FROM read_invoice('test/data/edi_edge/810_line_tax_unreadable.x12') i;
+----
+[map.totals_unchecked]	[map.totals_unchecked]	a TXI has no readable amount, so the total with tax is not checked
+
+# a tax that a rule has set is known, whatever the TXI said: 100.00 + 10.00 = 110.00, and 100.00 + 99.00 is not
+query TT
+SELECT stated, array_to_string([w.message FOR w IN check_totals(i)], '; ')
+FROM (SELECT t.stated, r.* REPLACE (struct_update(r.totals, tax := t.stated) AS totals)
+      FROM read_invoice('test/data/edi_edge/810_line_tax_unreadable.x12') r, (VALUES (10.00::DECIMAL(19,4)), (99.00)) t(stated)) x,
+     LATERAL (SELECT x.* EXCLUDE (stated)) i
+ORDER BY stated;
+----
+10.0000	(empty)
+99.0000	the line total 100.00 with allowances, charges and tax gives 199.00, the invoice states 110.00 as total with tax; both are kept as written
+
+# an amount the reader could not read (MOA+124:19.O0) is NULL in the row. It is not the same as no amount: 100.00 against
+# 119.00 is no finding. The row says so in its warnings (map.value)
+query TTT
+SELECT i.number, w.rule, w.message
+FROM read_invoice('test/data/edi_edge/invoic_amounts_unreadable.edi') i, unnest(check_totals(i)) AS u(w) ORDER BY i.document_index;
+----
+RE-tax	map.totals_unchecked	the total tax '19.O0' is not an amount, so the total with tax is not checked
+RE-charges	map.totals_unchecked	the charge total '1O.00' is not an amount, so the total with tax is not checked
+RE-allowances	map.totals_unchecked	the allowance total '1O.00' is not an amount, so the total with tax is not checked
+RE-prepaid	map.totals_unchecked	the prepaid amount '5O.00' is not an amount, so the amount due is not checked
+RE-line-net	map.totals_unchecked	the line total '1OO.00' is not an amount, so it is not checked
+RE-tax-inclusive	map.totals_unchecked	the total with tax '119.O0' is not an amount, so it and the amount due are not checked
+RE-payable	map.totals_unchecked	the amount due '119.O0' is not an amount, so the amount due is not checked
+RE-rounding	map.totals_unchecked	the rounding amount 'O.05' is not an amount, so the amount due is not checked
+RE-too-large	map.totals	the total with tax 119.00, less prepaid and plus rounding give 119.00 to pay, the invoice states 1234567890123456.00; both are kept as written
+
+# with the amount corrected there is nothing to say
+query I
+SELECT count(*) FROM (SELECT * REPLACE (struct_update(totals, tax := 19.00::DECIMAL(19,4)) AS totals)
+                      FROM read_invoice('test/data/edi_edge/invoic_amounts_unreadable.edi') WHERE number = 'RE-tax') i
+WHERE len(check_totals(i)) > 0;
+----
+0
+
+# an amount the reader rounded (19.00001) was read. When it is gone from the row, somebody removed it: 100.00 is not 119.00
+query TT
+SELECT w.rule, w.message
+FROM unnest(check_totals({lines: [{id: '1', net_amount: 100}], totals: {tax: NULL, tax_inclusive: 119, payable: 119},
+                          warnings: [{rule: 'map.value', location: 'totals.tax',
+                                      message: '''19.00001'' has more than 4 decimal places; totals.tax is rounded to 19.0000'}]})) AS u(w);
+----
+map.totals	the line total 100.00 with allowances, charges and tax gives 100.00, the invoice states 119.00 as total with tax; both are kept as written
+
+# warnings in the words of somebody else: still not a tax of 0
+query T
+SELECT [w.rule FOR w IN check_totals({lines: [{id: '1', net_amount: 100}], totals: {tax: NULL, tax_inclusive: 119, payable: 119},
+                                      warnings: [{rule: 'map.value', location: 'totals.tax', message: 'no number'}]})];
+----
+[map.totals_unchecked]
+
+# the KoSIT standard invoices are right: no finding
+query II
+SELECT count(*) > 20, count(*) FILTER (WHERE len(check_totals(i)) > 0)
+FROM read_invoice('test/data/committed/kosit/standard/*.xml') i;
+----
+true	0

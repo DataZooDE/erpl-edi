@@ -64,6 +64,11 @@ ORDER BY file;
 | `read.option` | an option is NULL, out of range or unknown (`format := 'xrechnungg'`) | the message lists the allowed values |
 | `read.json` | the `document`/`raw` columns need DuckDB's json extension, which could not be loaded | `INSTALL json; LOAD json;`, or leave those columns out |
 | `validate.schema` | `schema :=` names no known schema | the message lists the schema ids |
+| `rules.overlap` | `apply_partner_rules`: two rules match one message; the text names the message and the rules | narrow a `WHERE`, or make one rule of them |
+| `rules.columns` | a rule leaves a column out, adds one or gives it another type; the text lists them | cast the value to the type of its column; put your own columns into the messages first |
+| `rules.name` | the rules have no column `rule`, it is not VARCHAR, or it is NULL for a message | end each rule with `'partner: what is different' AS rule` |
+| `rules.message` | a rule returns a message that is not in the messages (one that is there is not noticed) | do not change `filename` or `document_index` |
+| `rules.messages` | the messages are not rows of a reader, have a column `rule` already, or have a message twice | pass the rows of `read_invoice` as they were read; read each file into the table once |
 
 The IDoc macros stop with a message, without a rule: `invoic02_to_invoice needs the erpl_idoc extension: INSTALL
 erpl_idoc FROM community; LOAD erpl_idoc;` when it is not loaded; `invoic02_to_invoice needs erpl_idoc >= v2026.12.18
