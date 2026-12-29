@@ -259,12 +259,12 @@ FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', i
 ----
 NULL	NULL
 
-# ORDRSP has no group table: RFF+ON:00001672' is there, but where it stands is not known
+# ORDRSP has no group table: RFF+ON:00001672', RFF+Z13, RFF+Z09 and RFF+Z06 are there, but where they stand is not known
 query TTT
 SELECT len([s FOR s IN segments IF s.tag = 'RFF']), edi_value(segments, 'RFF', 'ON'), edi_values(segments, 'RFF', 'ON')
 FROM read_order_response('test/data/committed/edinet/edifact.ORDRSP.edi', include_segments := true);
 ----
-3	NULL	NULL
+4	NULL	NULL
 
 # --- NULL arguments -------------------------------------------------------------------------------------------------
 
@@ -372,20 +372,26 @@ FROM (SELECT [seg('REF', [[['A']], [['both']]], ln := 7, grp := 'HL+1'), seg('RE
 ----
 header	line	group	both
 
-# no section anywhere (no group table), an empty list, only NULL entries, missing fields: NULL, not []
-query TTTTT
+# no section anywhere (no group table), an empty list, only NULL entries: NULL, not []
+query TTTT
 SELECT edi_values([seg('RFF', [[['ON', '1']]], sec := NULL)], 'RFF', 'ON'),
        edi_value([seg('RFF', [[['ON', '1']]], sec := NULL)], 'RFF', 'ON'),
-       edi_values([], 'RFF', 'ON'), edi_values([NULL], 'RFF', 'ON'),
-       edi_values([{'tag': 'RFF', 'elements': [[['ON', '1']]]}], 'RFF', 'ON');
+       edi_values([], 'RFF', 'ON'), edi_values([NULL], 'RFF', 'ON');
 ----
-NULL	NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL
 
-# missing fields that are not needed
+# a struct with NULL fields
 query T
-SELECT edi_value([{'tag': 'RFF', 'elements': [[['ON', '1']]], 'section': 'header'}], 'RFF', 'ON');
+SELECT edi_value([{'segment_index': NULL, 'tag': 'RFF', 'elements': [[['ON', '1']]], 'section': 'header', 'line': NULL,
+                   'within': NULL}], 'RFF', 'ON');
 ----
 1
+
+# a struct with other or missing fields is another type
+statement error
+SELECT edi_value([{'tag': 'RFF', 'elements': [[['ON', '1']]]}], 'RFF', 'ON');
+----
+Binder Error
 
 # a list of something else is a binder error
 statement error
@@ -394,7 +400,7 @@ SELECT edi_value([1, 2], 'RFF', 'ON');
 Binder Error
 
 statement error
-SELECT edi_value('RFF+ON:1', 'RFF', 'ON');
+SELECT edi_value(42, 'RFF', 'ON');
 ----
 Binder Error
 
@@ -405,12 +411,12 @@ Binder Error
 
 # --- many rows, filtered and in dictionary vectors -------------------------------------------------------------------
 
-# row i: RFF+ON:v<i> (not for every 5th), RFF+ON:w<i> on line i % 3; every 11th row has no list
+# row i: RFF+ON:v<i> (not for every 5th), RFF+ON:w<i> on line 1 + i % 3; every 11th row has no list
 statement ok
 CREATE TABLE many AS
 SELECT i, CASE WHEN i % 11 = 0 THEN NULL ELSE
             list_concat(CASE WHEN i % 5 = 0 THEN [] ELSE [seg('RFF', [[['ON', 'v' || i]]])] END,
-                        [seg('RFF', [[['ON', 'w' || i]]], sec := 'detail', ln := i % 3)]) END AS s
+                        [seg('RFF', [[['ON', 'w' || i]]], sec := 'detail', ln := 1 + i % 3)]) END AS s
 FROM range(20000) t(i);
 
 query II
@@ -422,8 +428,8 @@ FROM many;
 
 # the selection of a filter: 2857 rows with i % 7 = 3
 query II
-SELECT count(*), count(*) FILTER (WHERE edi_values(s, 'RFF', 'ON', line := i % 3) IS DISTINCT FROM
-                                       CASE WHEN i % 11 = 0 THEN NULL WHEN i % 3 = 0 THEN [] ELSE ['w' || i] END)
+SELECT count(*), count(*) FILTER (WHERE edi_values(s, 'RFF', 'ON', line := 1 + i % 2) IS DISTINCT FROM
+                                       CASE WHEN i % 11 = 0 THEN NULL WHEN i % 3 = i % 2 THEN ['w' || i] ELSE [] END)
 FROM many WHERE i % 7 = 3;
 ----
 2857	0
@@ -431,7 +437,7 @@ FROM many WHERE i % 7 = 3;
 # a join repeats rows (dictionary vectors), and constant arguments beside them
 query II
 SELECT count(*), count(*) FILTER (WHERE edi_value(s, tag, 'ON') IS DISTINCT FROM
-                                       CASE WHEN i % 11 = 0 OR i % 5 = 0 OR tag <> 'rff' THEN NULL ELSE 'v' || i END)
+                                       CASE WHEN i % 11 = 0 OR i % 5 = 0 OR tag IS DISTINCT FROM 'rff' THEN NULL ELSE 'v' || i END)
 FROM many JOIN (VALUES (1, 'rff'), (1, 'ref'), (2, 'rff'), (2, NULL)) v(k, tag) ON k = i % 4;
 ----
 20000	0
