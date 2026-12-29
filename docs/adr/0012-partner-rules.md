@@ -1,9 +1,8 @@
 # ADR 0012: Partner rules as plain SQL (EDIFACT, X12)
 
-Status: decisions 1–12 accepted, 2026-12-29 (the owner approved the plan), except two points that changed afterwards in
-review and that the owner confirms with the pull request: the column's own group tables (3; the plan used the mappers')
-and NULL for any NULL argument (7; in the plan NULL meant "not given"). `apply_partner_rules` (last section) is a
-proposal and is **not built**.
+Status: decisions 1–12 accepted, 2026-12-29. The owner approved the plan, and afterwards the two points that changed in
+review: the column's own group tables (3; the plan used the mappers') and NULL for any NULL argument (7; in the plan
+NULL meant "not given"). `apply_partner_rules` (last section) is a proposal and is **not built**.
 
 ## Context
 EDIFACT and X12 are frameworks: two partners use the same segment for different things. The mapper reads a segment the
