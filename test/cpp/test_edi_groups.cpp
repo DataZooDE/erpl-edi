@@ -94,7 +94,31 @@ TEST_CASE("The group trees of the seven message types: a loop's segments stay in
 	}
 }
 
-TEST_CASE("The mappers of ORDERS, 850 and 855 read the table of the segments column", "[edi_groups]") {
+TEST_CASE("DESADV: equipment out of place does not end a line or its CPS", "[edi_groups]") {
+	for (bool packed : {true, false}) {
+		INFO(packed);
+		auto m = Tags(packed ? std::vector<std::string> {"UNH", "BGM", "CPS", "LIN", "EQD", "QTY", "CPS", "UNT"}
+		                     : std::vector<std::string> {"UNH", "BGM", "LIN", "LIN", "EQD", "QTY", "LIN", "UNT"});
+		std::vector<size_t> unplaced;
+		auto tree = BuildGroups(m, DesadvGroups(), &unplaced);
+		CHECK(unplaced == std::vector<size_t> {4});
+		CHECK(tree.Children("EQD").empty());
+		CHECK(GroupOf(tree, 5) == (packed ? "CPS/LIN" : "LIN"));
+	}
+}
+
+TEST_CASE("DESADV: an amount inside a CPS does not end it", "[edi_groups]") {
+	auto m = Tags({"UNH", "BGM", "CPS", "PAC", "MOA", "PCI", "LIN", "MOA", "UNT"});
+	std::vector<size_t> unplaced;
+	auto tree = BuildGroups(m, DesadvGroups(), &unplaced);
+	CHECK(unplaced == std::vector<size_t> {4});
+	CHECK(GroupOf(tree, 5) == "CPS/PAC/PCI");
+	CHECK(GroupOf(tree, 7) == "CPS/LIN"); // the line has a MOA of its own
+}
+
+TEST_CASE("The mappers of ORDERS, DESADV, 850, 855 and 856 read the table of the segments column", "[edi_groups]") {
+	CHECK(&DesadvGroups() == SegmentGroups("DESADV", EdiSyntax::Edifact));
+	CHECK(&X12ShipNoticeGroups() == SegmentGroups("856", EdiSyntax::X12));
 	CHECK(&OrdersGroups() == SegmentGroups("ORDERS", EdiSyntax::Edifact));
 	CHECK(&X12PurchaseOrderGroups() == SegmentGroups("850", EdiSyntax::X12));
 	CHECK(&X12OrderAckGroups() == SegmentGroups("855", EdiSyntax::X12));

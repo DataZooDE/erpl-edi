@@ -1007,3 +1007,23 @@ TEST_CASE("Every EDI and UBL ASN keeps the sum of its quantities", "[despatch]")
 	CHECK(sum(c.advices[0]) == 150);
 	CHECK(sum(e.advices[0]) == 150);
 }
+
+TEST_CASE("856 hostile: many lots over many packs are not repeated on every line", "[despatch][x12][hostile]") {
+	// one item with 400 lots (CLD / REF*LT) above 300 packs of one piece: 120 000 instances if repeated
+	std::string s = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00501*000000001*0*P*>~"
+	                "GS*SH*S*R*20260101*0000*1*X*005010~ST*856*0001~BSN*00*N1*20260101*0000~HL*1**S~HL*2*1*I~SN1**300*EA~";
+	for (int i = 0; i < 400; i++) {
+		s += "CLD*1*1~REF*LT*LOT" + std::to_string(i) + "~";
+	}
+	for (int i = 0; i < 300; i++) {
+		s += "HL*" + std::to_string(i + 3) + "*2*P~SN1**1*EA~";
+	}
+	s += "SE*1406*0001~GE*1*1~IEA*1*000000001~";
+	auto r = MapBytes(s, true);
+	REQUIRE(r.advices.size() == 1);
+	REQUIRE(r.advices[0].lines.size() == 300);
+	for (auto &line : r.advices[0].lines) {
+		CHECK(line.instances.empty());
+	}
+	CHECK(Find(r.warnings[0], "map.value", "too many lots") != nullptr);
+}

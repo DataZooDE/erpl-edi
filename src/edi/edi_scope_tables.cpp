@@ -1,7 +1,7 @@
 // The group tables of the `segments` column (ADR 0012): where a segment stands. They are complete, written from the
 // published directories, because a group that a table leaves out makes its segments look like the header's or the
-// line's own, and edi_value would return them. The mappers of INVOIC, ORDERS, 850 and 855 read their tables from here
-// too; the tables of the other mappers (edi_groups.cpp) hold only what they read and are not used here.
+// line's own, and edi_value would return them. The mappers of INVOIC, ORDERS, DESADV, 850, 855 and 856 read their
+// tables from here too; the tables of the other mappers (edi_groups.cpp) hold only what they read and are not used here.
 //
 // One table per message type serves every version of it. A line marked "added" is not in the named directory: files of
 // other versions or older habits have it. A tag that opens a group at a level is listed as that group, not also as a
@@ -165,7 +165,8 @@ const EdiGroupSpec &Desadv() {
 		             G("TDT", "PCD DTM RFF", {G("LOC", "DTM")}), // added: DTM RFF
 		             G("EQD", "MEA SEL EQA", {G("HAN", "FTX")}),
 		             G("CPS", "FTX", {pac, line}),
-		             line}); // added: LIN without CPS
+		             line}, // added: LIN without CPS
+		            "EQD MOA");
 	}();
 	return spec;
 }
@@ -291,6 +292,12 @@ const EdiGroupSpec &InvoicGroups() {
 const EdiGroupSpec &OrdersGroups() {
 	return Orders();
 }
+const EdiGroupSpec &DesadvGroups() {
+	return Desadv();
+}
+const EdiGroupSpec &X12ShipNoticeGroups() {
+	return ShipNotice856();
+}
 const EdiGroupSpec &X12PurchaseOrderGroups() {
 	return Order850();
 }
@@ -306,8 +313,8 @@ const EdiGroupSpec *SegmentGroups(const std::string &type, EdiSyntax syntax) {
 	};
 	static const Table tables[] = {
 	    {EdiSyntax::Edifact, "INVOIC", InvoicGroups}, {EdiSyntax::Edifact, "ORDERS", OrdersGroups},
-	    {EdiSyntax::Edifact, "DESADV", Desadv}, {EdiSyntax::X12, "810", Invoice810},
-	    {EdiSyntax::X12, "856", ShipNotice856}, {EdiSyntax::X12, "850", X12PurchaseOrderGroups},
+	    {EdiSyntax::Edifact, "DESADV", DesadvGroups}, {EdiSyntax::X12, "810", Invoice810},
+	    {EdiSyntax::X12, "856", X12ShipNoticeGroups}, {EdiSyntax::X12, "850", X12PurchaseOrderGroups},
 	    {EdiSyntax::X12, "855", X12OrderAckGroups},   {EdiSyntax::X12, "830", Schedule830},
 	};
 	for (auto &t : tables) {

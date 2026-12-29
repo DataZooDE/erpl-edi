@@ -2,7 +2,7 @@
 
 // Where a segment stands in its message (ADR 0012): the section, the line and the groups around it. The placing rule is
 // the one the mappers use (BuildGroups, edi_groups.hpp). The group tables are complete (edi_scope_tables.cpp); the mappers of
-// INVOIC, ORDERS, 850 and 855 read the same ones, the others' hold only what they read.
+// INVOIC, ORDERS, DESADV, 850, 855 and 856 read the same ones, the others' hold only what they read.
 
 #include "edi_groups.hpp"
 #include "edi_segments.hpp"

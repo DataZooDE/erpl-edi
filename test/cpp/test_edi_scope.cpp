@@ -420,9 +420,10 @@ TEST_CASE("every mapped message type has a complete group table for the column",
 		INFO(t.name);
 		auto spec = SegmentGroups(t.name, t.syntax);
 		REQUIRE(spec);
-		// the mappers of INVOIC, ORDERS, 850 and 855 read the same table; the others' tables hold only what they read
+		// the mappers of INVOIC, ORDERS, DESADV, 850, 855 and 856 read the same table; the others' hold only what they read
 		std::string name = t.name;
-		CHECK((spec == &t.mapper()) == (name == "INVOIC" || name == "ORDERS" || name == "850" || name == "855"));
+		CHECK((spec == &t.mapper()) == (name == "INVOIC" || name == "ORDERS" || name == "DESADV" || name == "850" ||
+		                                name == "855" || name == "856"));
 		CHECK(seen.insert(spec).second);
 		CHECK(CheckTable(*spec) <= 4);
 	}

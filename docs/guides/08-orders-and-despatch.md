@@ -140,6 +140,10 @@ names them. In an X12 856 whose item has its own SN1 above packs with theirs, th
 must add up to the item's: otherwise the item's quantity is kept once, the split is unknown and `map.totals`
 names both numbers. An item without SN1 takes the sum of its packs' SN1.
 
+A DESADV line's quantity is its own `QTY+12`; without one it is added up from its packages (`SGP`, else `PCI`), when
+they are in one unit. The quantity of its dangerous goods (`DGS`) is not the line's. A line or item with several lots has
+one entry in `instances` for each. The weight of a container (`EQD`) is not the shipment's `gross_weight`.
+
 The ASN inbox, one row per line with its SSCCs:
 
 ```sql

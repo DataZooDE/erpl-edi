@@ -33,8 +33,8 @@ wrong value again.
    new tables are written from the published directories, one per message type for all versions: EDIFACT D.96A INVOIC,
    ORDERS and DESADV and D.01B INVOIC (<https://www.stylusstudio.com/edifact/>, <https://www.edifactory.de/edifact/>),
    X12 004010 810, 850, 855, 856 and 830 (<https://www.stedi.com/edi/x12-004010>), plus a few segments that real files of
-   other versions have. The mappers of INVOIC, ORDERS, 850 and 855 read the same tables (corrected afterwards, see
-   below); the others keep their own.
+   other versions have. The mappers of INVOIC, ORDERS, DESADV, 850, 855 and 856 read the same tables (corrected
+   afterwards, see below); the others keep their own.
    - `section`: `header`, `detail` or `summary`.
    - `line`: 1 for the first LIN / IT1 / PO1 group, and so on in file order; NULL outside. It is the index into `lines`
      (`items` for an 830); a DESADV with a LIN before the first CPS can differ. An X12 856 has no lines but HL loops: its
@@ -46,7 +46,8 @@ wrong value again.
      lines, so the label would change with every order, and `AMT*TT` there is the total of the order.
    - A segment that no open group knows has `within` `?`: it is in no path. The segments after it are placed as if it
      were not there. The same holds in an INVOIC for a segment that only the header has (`AJT`, `INP`, `EQD`, `GIR`) and
-     that stands in a line or after `UNS`, and in an ORDERS for `CUX`, `APR` and `RFF`.
+     that stands in a line or after `UNS`, in an ORDERS for `CUX`, `APR` and `RFF`, and in a DESADV for `EQD` in a line
+     or a `CPS` and `MOA` in a `CPS`.
 4. **Message types without a group table** (ORDRSP, DELFOR, X12 860 …) have their segments with `section`, `line` and
    `within` NULL, and the functions below return NULL for them. A guess would be worse.
 5. **`segments` is NULL** for XML, PDF and IDoc rows and for a message that could not be read, like `raw`.
@@ -96,8 +97,8 @@ read about 117,000 variants of the seven INVOIC samples, each with one to three 
 segment never loses a value now. What an inserted one still changes follows the directory: a reference after `TDT` is the
 transport's, and a header segment such as `EQD` between a `NAD` and its `RFF` ends the party.
 
-The mappers of ORDERS, 850 and 855 followed (see the next section). Those of DESADV, 810, 856 and 830 still have tables
-of their own with the same kind of gap.
+The mappers of ORDERS, DESADV, 850, 855 and 856 followed (see the next sections). Those of 810 and 830 still have
+tables of their own with the same kind of gap.
 
 ### ORDERS, 850 and 855 (2026-12-29)
 Their mappers read the tables of the column too. In the small tables, a segment such as `PER`, `CUR`, `FOB` or `AMT` on a
@@ -109,6 +110,19 @@ what the complete tables place in a loop:
 - **A line keeps its own.** An ORDERS line without a `DTM+2` runs from the first to the last date of its `SCC` loops. Only
   the `ACK` of the `PO1` itself answers an 855 line, not the one of an `SLN`; where neither `ACK` nor `SCH` promises a
   date, the `DTM` 067 or 068 of the line does. The `NTE` of a `PO1` is a note of the line.
+
+### DESADV and 856 (2026-12-29)
+Their mappers read the tables of the column too. In the small tables, the `QTY` of a `DGS` or `SGP` group counted as the
+line's, a container's `MEA` as the shipment's weight, a `HAN` closed its package before the `SSCC`, and of several lots
+only the last was kept. The rules:
+- **The header's own segment wins**, also in an 856 over the `DTM` of a vessel (`V1`) and the `REF` of a load detail
+  (`CLD`). Equipment (`EQD`) gives nothing, not even a note.
+- **A DESADV line's quantity** is its own `QTY`. Without one it is that of its `SGP` groups, else of its `PCI` groups,
+  the first of each: added up when all are numbers in one unit, else the first. Never that of `DGS`. A sender who puts
+  the line's total after the last `SGP` group without anything between them gets the sum of the groups, because by the
+  directory that `QTY` is the last group's.
+- **One instance per lot.** A line or item that names a lot (or a serial) itself has that one instance. Else a DESADV line
+  has one per `PCI` group and an 856 item one per `REF*LT` of its `CLD` loops; a date of the line or item goes with each.
 
 ### Not done
 - **Partner profiles in the parser, a rules DSL, a rules table that erpl_edi interprets.** Each is a second language for

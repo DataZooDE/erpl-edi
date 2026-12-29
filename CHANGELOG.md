@@ -20,6 +20,11 @@ the version you have.
   sub-line (`SLN`) no longer answers the line, and a value of a package or of equipment is no longer the order's. An ORDERS
   line with several schedules is requested from the first to the last date. A date of the header itself now wins over one of
   a transport or a schedule. If you store orders or order responses of such files, read them again.
+- **`read_despatch_advice` keeps the values of a DESADV and an 856 where they belong.** A DESADV line's quantity is no
+  longer that of its dangerous goods or of one package: it is the line's own, else the sum over its packages. A package
+  keeps its SSCC when a `HAN` segment precedes it, a container's weight is no longer the shipment's gross weight, and a
+  line or item with several lots has all of them in `instances`. In an 856 the date of the vessel (`V1`) no longer
+  replaces the despatch or delivery date. If you store despatch advices of such files, read them again.
 - **`check_totals(invoice)`** says whether the totals of an invoice row add up, also of one you built in SQL.
 - **`read_invoice` puts the values of an EDIFACT INVOIC where they belong.** The order number of a package (`PAC`, `PCI`) is
   no longer read as `purchase_order_reference`. A line keeps what is its own: its order after `MOA` without a `PRI`, and its

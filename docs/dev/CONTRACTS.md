@@ -81,7 +81,8 @@ the fetched XSDs (`make xsd_diff` checks it and compares every corpus file with 
   when the query selects the column, and counts it in the chunk's byte budget. `edi_value`, `edi_values` and `edi_date`
   (`src/register_edi_values.cpp`) read that column; any NULL argument gives NULL, so the default of an omitted argument
   is never NULL. The column has complete group tables (`src/edi/edi_scope_tables.cpp`). The mappers of
-  INVOIC, ORDERS, 850 and 855 read the same ones; the other mappers have smaller tables of their own (`edi_groups.cpp`).
+  INVOIC, ORDERS, DESADV, 850, 855 and 856 read the same ones; the others have smaller tables of their own
+  (`edi_groups.cpp`).
 - `apply_partner_rules` (`src/register_partner_rules.cpp`, ADR 0012) is a table macro plus two internal scalars:
   `__erpl_edi_rule_columns` compares the columns of messages and rules when it is bound, `__erpl_edi_rule_result` gives
   the new `status` and `warnings` of a row whose amounts changed. That one and `check_totals` run `edi::CheckTotals`, the

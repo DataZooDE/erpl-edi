@@ -19,8 +19,8 @@ struct EdiGroupSpec {
 	std::string trigger;              // the tag that opens the group; "" for the root
 	std::vector<std::string> members; // tags that may follow the trigger inside the group
 	std::vector<EdiGroupSpec> children;
-	//! Root only: tags that stand before the lines. In a line or a summary that does not know them (after LIN, PO1, IT1 or
-	//! UNS) they are out of place: unplaced, and what follows is still the line's or the summary's.
+	//! Root only: tags that stand before the lines. In a line or a summary that does not know them (after LIN, PO1, IT1,
+	//! CPS or UNS) they are out of place: unplaced, and what follows is still the line's or the summary's.
 	std::vector<std::string> before_lines {};
 };
 
@@ -77,7 +77,7 @@ PointerTree BuildPointerTree(const std::vector<const EdiGroup *> &groups,
                              const std::function<std::string(const EdiGroup &)> &parent_of,
                              const PointerLimits &limits = PointerLimits());
 
-//! The tables. Those of INVOIC, ORDERS, 850 and 855 are the complete ones of the `segments` column (edi_scope_tables.cpp).
+//! The tables. Those of INVOIC, ORDERS, DESADV, 850, 855 and 856 are the complete ones of the `segments` column (edi_scope_tables.cpp).
 //! EDIFACT INVOIC (D93A..D20B, EANCOM) and X12 810 (003010..008010).
 const EdiGroupSpec &InvoicGroups();
 const EdiGroupSpec &X12InvoiceGroups();
