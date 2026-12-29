@@ -11,7 +11,6 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
-#include "duckdb/planner/expression/bound_function_expression.hpp"
 
 #include <algorithm>
 #include <string_view>
@@ -24,32 +23,10 @@ namespace {
 constexpr idx_t FIRST_OPTION = 3;
 constexpr idx_t ARGUMENTS = 7;
 
-//! Which optional arguments the call gives. Decided once, at bind: a constant NULL is "not given", while a NULL that a
-//! column or an expression yields for a row finds nothing (it must not turn into a header value).
-struct EdiValueBindData : public FunctionData {
-	bool element = false, component = false, line = false, within = false;
-
-	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<EdiValueBindData>(*this);
-	}
-	bool Equals(const FunctionData &other) const override {
-		auto &o = other.Cast<EdiValueBindData>();
-		return element == o.element && component == o.component && line == o.line && within == o.within;
-	}
-};
-
-unique_ptr<FunctionData> EdiValueBind(BindScalarFunctionInput &input) {
-	auto result = make_uniq<EdiValueBindData>();
-	auto &args = input.GetArguments();
-	auto given = [&](idx_t i) {
-		return i < args.size() && !(args[i]->IsFoldable() && input.GetConstant(i).IsNull());
-	};
-	result->element = given(FIRST_OPTION);
-	result->component = given(FIRST_OPTION + 1);
-	result->line = given(FIRST_OPTION + 2);
-	result->within = given(FIRST_OPTION + 3);
-	return std::move(result);
-}
+//! The default of an omitted element, component or line: a number no call passes. It cannot be NULL, because DuckDB
+//! fills an omitted argument with the default, and a NULL from a parameter, a variable or an expression would then look
+//! the same as leaving the argument out. Any NULL argument gives NULL. The default of within is '', "in no group".
+constexpr int64_t OMITTED = NumericLimits<int64_t>::Minimum();
 
 // ---- reading the argument vectors -----------------------------------------------------------------------------------
 
@@ -72,9 +49,9 @@ list_entry_t ListAt(const UnifiedVectorFormat &format, idx_t i) {
 
 //! What one row asks for.
 struct Question {
-	std::string_view tag, qualifier, within;
-	bool has_line = false, has_within = false, has_element = false, has_component = false;
-	int64_t line = 0, element = 0, component = 0;
+	std::string_view tag, qualifier;
+	std::string_view within; // "": in no group
+	int64_t line = OMITTED, element = OMITTED, component = OMITTED;
 };
 
 //! The `segments` argument: LIST(STRUCT(segment_index, tag, elements VARCHAR[][][], section, line, within)).
@@ -124,11 +101,11 @@ struct Segments {
 			return false;
 		}
 		const bool on_line = Find(line, s, x);
-		if (on_line != q.has_line || (on_line && UnifiedVectorFormat::GetData<int64_t>(line)[x] != q.line)) {
+		if (on_line != (q.line != OMITTED) || (on_line && UnifiedVectorFormat::GetData<int64_t>(line)[x] != q.line)) {
 			return false;
 		}
 		const bool in_group = Find(within, s, x);
-		return in_group == q.has_within && (!in_group || Text(within, x) == q.within);
+		return in_group == !q.within.empty() && (!in_group || Text(within, x) == q.within);
 	}
 
 	//! Calls yield(value, format code, composite) for every non-empty value the question finds in a row, in file order,
@@ -150,8 +127,8 @@ struct Segments {
 			for (idx_t r = 0; r < first.length; r++) {
 				composite_first = composite_first || ListAt(components, first.offset + r).length > 1;
 			}
-			const int64_t element = q.has_element ? q.element : (composite_first ? 1 : 2);
-			const int64_t component = q.has_component ? q.component : (element == 1 ? 2 : 1);
+			const int64_t element = q.element != OMITTED ? q.element : (composite_first ? 1 : 2);
+			const int64_t component = q.component != OMITTED ? q.component : (element == 1 ? 2 : 1);
 			if (element < 1 || component < 1 || static_cast<idx_t>(element) > segment.length) {
 				continue;
 			}
@@ -184,8 +161,7 @@ struct Segments {
 //! Reads the arguments of a chunk and calls row(r, segments, list entry, question) for every row that can be asked, and
 //! null(r) for one whose answer is NULL.
 template <class ROW, class NONE>
-void ForEachQuestion(DataChunk &args, ExpressionState &state, ROW &&row, NONE &&null) {
-	auto &bind = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<EdiValueBindData>();
+void ForEachQuestion(DataChunk &args, ROW &&row, NONE &&null) {
 	RecursiveUnifiedVectorFormat data;
 	Vector::RecursiveToUnifiedFormat(args.data[0], data);
 	const Segments segments(data);
@@ -193,11 +169,14 @@ void ForEachQuestion(DataChunk &args, ExpressionState &state, ROW &&row, NONE &&
 	for (idx_t a = 1; a < ARGUMENTS; a++) {
 		args.data[a].ToUnifiedFormat(formats[a]);
 	}
-	const bool given[] = {bind.element, bind.component, bind.line, bind.within};
 
 	for (idx_t r = 0; r < args.size(); r++) {
-		idx_t list, tag, qualifier;
-		if (!Find(segments.list, r, list) || !Find(formats[1], r, tag) || !Find(formats[2], r, qualifier)) {
+		idx_t list, at[ARGUMENTS];
+		bool all = Find(segments.list, r, list);
+		for (idx_t a = 1; all && a < ARGUMENTS; a++) {
+			all = Find(formats[a], r, at[a]);
+		}
+		if (!all) {
 			null(r);
 			continue;
 		}
@@ -206,31 +185,16 @@ void ForEachQuestion(DataChunk &args, ExpressionState &state, ROW &&row, NONE &&
 			null(r);
 			continue;
 		}
-		idx_t option[4] = {0, 0, 0, 0};
-		for (idx_t o = 0; o < 4; o++) {
-			// a NULL element, component, line or within that the call gives matches nothing
-			if (given[o] && !Find(formats[FIRST_OPTION + o], r, option[o])) {
-				entry.length = 0;
-			}
-		}
+		auto number = [&](idx_t o) {
+			return UnifiedVectorFormat::GetData<int64_t>(formats[FIRST_OPTION + o])[at[FIRST_OPTION + o]];
+		};
 		Question q;
-		q.tag = Text(formats[1], tag);
-		q.qualifier = Text(formats[2], qualifier);
-		q.has_element = bind.element;
-		q.has_component = bind.component;
-		q.has_line = bind.line;
-		q.has_within = bind.within;
-		if (entry.length > 0) {
-			auto number = [&](idx_t o) {
-				return given[o] ? UnifiedVectorFormat::GetData<int64_t>(formats[FIRST_OPTION + o])[option[o]] : 0;
-			};
-			q.element = number(0);
-			q.component = number(1);
-			q.line = number(2);
-			if (bind.within) {
-				q.within = Text(formats[FIRST_OPTION + 3], option[3]);
-			}
-		}
+		q.tag = Text(formats[1], at[1]);
+		q.qualifier = Text(formats[2], at[2]);
+		q.element = number(0);
+		q.component = number(1);
+		q.line = number(2);
+		q.within = Text(formats[FIRST_OPTION + 3], at[FIRST_OPTION + 3]);
 		row(r, segments, entry, q);
 	}
 }
@@ -241,11 +205,11 @@ void Finish(DataChunk &args, Vector &result) {
 	}
 }
 
-void EdiValueFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+void EdiValueFunction(DataChunk &args, ExpressionState &, Vector &result) {
 	auto out = FlatVector::GetDataMutable<string_t>(result);
 	auto &validity = FlatVector::ValidityMutable(result);
 	ForEachQuestion(
-	    args, state,
+	    args,
 	    [&](idx_t r, const Segments &segments, const list_entry_t &entry, const Question &q) {
 		    bool found = false;
 		    segments.Match(entry, q, [&](std::string_view value, std::string_view, bool) {
@@ -259,13 +223,13 @@ void EdiValueFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	Finish(args, result);
 }
 
-void EdiValuesFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+void EdiValuesFunction(DataChunk &args, ExpressionState &, Vector &result) {
 	auto out = FlatVector::GetDataMutable<list_entry_t>(result);
 	auto &validity = FlatVector::ValidityMutable(result);
 	idx_t size = 0;
 	vector<std::string_view> found;
 	ForEachQuestion(
-	    args, state,
+	    args,
 	    [&](idx_t r, const Segments &segments, const list_entry_t &entry, const Question &q) {
 		    found.clear();
 		    segments.Match(entry, q, [&](std::string_view value, std::string_view, bool) {
@@ -289,11 +253,11 @@ void EdiValuesFunction(DataChunk &args, ExpressionState &state, Vector &result) 
 	Finish(args, result);
 }
 
-void EdiDateFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+void EdiDateFunction(DataChunk &args, ExpressionState &, Vector &result) {
 	auto out = FlatVector::GetDataMutable<date_t>(result);
 	auto &validity = FlatVector::ValidityMutable(result);
 	ForEachQuestion(
-	    args, state,
+	    args,
 	    [&](idx_t r, const Segments &segments, const list_entry_t &entry, const Question &q) {
 		    // the date of the first value; a later one that would be a date does not stand in for it
 		    std::string iso;
@@ -312,19 +276,16 @@ void EdiDateFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 }
 
 ScalarFunction Make(const char *name, const LogicalType &result, scalar_function_t function) {
-	ScalarFunction fun(
-	    Identifier(name),
-	    {FunctionParameter(Identifier("segments"), SegmentsType()),
-	     FunctionParameter(Identifier("tag"), LogicalType::VARCHAR),
-	     FunctionParameter(Identifier("qualifier"), LogicalType::VARCHAR),
-	     FunctionParameter(Identifier("element"), LogicalType::BIGINT, Value(LogicalType::BIGINT)),
-	     FunctionParameter(Identifier("component"), LogicalType::BIGINT, Value(LogicalType::BIGINT)),
-	     FunctionParameter(Identifier("line"), LogicalType::BIGINT, Value(LogicalType::BIGINT)),
-	     FunctionParameter(Identifier("within"), LogicalType::VARCHAR, Value(LogicalType::VARCHAR))},
-	    result, function, EdiValueBind);
-	// a NULL option means "not given", not a NULL answer
-	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
-	return fun;
+	auto omitted = Value::BIGINT(OMITTED);
+	return ScalarFunction(Identifier(name),
+	                      {FunctionParameter(Identifier("segments"), SegmentsType()),
+	                       FunctionParameter(Identifier("tag"), LogicalType::VARCHAR),
+	                       FunctionParameter(Identifier("qualifier"), LogicalType::VARCHAR),
+	                       FunctionParameter(Identifier("element"), LogicalType::BIGINT, omitted),
+	                       FunctionParameter(Identifier("component"), LogicalType::BIGINT, omitted),
+	                       FunctionParameter(Identifier("line"), LogicalType::BIGINT, omitted),
+	                       FunctionParameter(Identifier("within"), LogicalType::VARCHAR, Value(""))},
+	                      result, function);
 }
 
 } // namespace
@@ -334,13 +295,15 @@ void RegisterEdiValueFunctions(ExtensionLoader &loader) {
 	RegisterDocScalarFunction(
 	    loader, Make("edi_value", LogicalType::VARCHAR, EdiValueFunction),
 	    "The first value of an EDIFACT or X12 segment with this tag and qualifier, from the segments column "
-	    "(include_segments := true). Looks in the header and summary; line := n looks on line n, within := 'NAD+SU' in "
-	    "that group. element and component (from 1) pick another position. NULL if nothing is found.",
+	    "(include_segments := true). edi_value(segments, tag, qualifier [, element] [, component] [, line] [, within]). "
+	    "Without line and within it looks at the segments in no line and no group (header, summary, HL and CPS "
+	    "segments); line := n looks on line n, within := 'NAD+SU' in the groups with that label. element and component "
+	    "(from 1) pick another position. NULL if nothing is found or if an argument is NULL.",
 	    {"SELECT edi_value(segments, 'RFF', 'ON') FROM read_invoice('inbox/*.edi', include_segments := true)"}, names);
 	RegisterDocScalarFunction(
 	    loader, Make("edi_values", LogicalType::LIST(LogicalType::VARCHAR), EdiValuesFunction),
-	    "Like edi_value, but every value found, in file order; [] if there is none.",
-	    {"SELECT edi_values(segments, 'MOA', '124', within := 'TAX+7') FROM read_invoice('inbox/*.edi', "
+	    "Like edi_value, but every value found, in file order; [] if there is none, NULL if an argument is NULL.",
+	    {"SELECT edi_values(segments, 'RFF', 'VA', within := 'NAD+SU') FROM read_invoice('inbox/*.edi', "
 	     "include_segments := true)"},
 	    names);
 	RegisterDocScalarFunction(

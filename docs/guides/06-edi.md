@@ -319,8 +319,8 @@ a `DATE`. The qualifier is the first component of the segment's first element (`
   if there is none.
 - `edi_date` reads the EDIFACT formats 101, 102, 203, 204, 303 and 304 (the date part) and X12 dates of 8 or 6 digits
   (years 00 to 69 are 20xx). A range, another code, text or an impossible date is NULL.
-- NULL also comes out when `segments` is NULL (XML, PDF), when the tag or qualifier is NULL, and when `line` or
-  `within` is a NULL from a column or expression. The tag is compared without regard to case; the qualifier and
+- NULL also comes out when `segments` is NULL (XML, PDF) and when any argument is NULL, for example a `line` from a
+  column or a parameter. Leave an argument out to not give it; `within := ''` is the same as leaving it out. The tag is compared without regard to case; the qualifier and
   `within` exactly.
 
 ### Limits of rules

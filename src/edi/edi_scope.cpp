@@ -1,5 +1,7 @@
 #include "edi_scope.hpp"
 
+#include <algorithm>
+
 namespace edi {
 
 namespace {
@@ -28,18 +30,23 @@ struct Path {
 struct Walker {
 	const EdiMessage &message;
 	EdiScope &scope;
+	const std::vector<size_t> &unplaced; // ascending, as BuildGroups met them
 	uint32_t lines = 0;
+	Path unknown {"?"};
 
 	void Place(size_t segment, Path &path, uint32_t line, bool detail) {
 		auto &at = scope.segments[segment];
 		at.line = line;
 		at.section = detail ? SegmentSection::Detail : SegmentSection::Header; // summary: set afterwards
-		if (!path.text.empty()) {
-			if (path.index == kNoWithin) {
-				path.index = static_cast<uint32_t>(scope.within.size());
-				scope.within.push_back(path.text);
+		// a segment the table does not place belongs to no known group: its within is "?", so that nothing finds it
+		// that does not ask for it
+		auto &within = std::binary_search(unplaced.begin(), unplaced.end(), segment) ? unknown : path;
+		if (!within.text.empty()) {
+			if (within.index == kNoWithin) {
+				within.index = static_cast<uint32_t>(scope.within.size());
+				scope.within.push_back(within.text);
 			}
-			at.within = path.index;
+			at.within = within.index;
 		}
 	}
 
@@ -91,26 +98,6 @@ const char *SegmentSectionName(SegmentSection section) {
 	return "";
 }
 
-const EdiGroupSpec *SegmentGroups(const std::string &type, EdiSyntax syntax) {
-	struct Table {
-		EdiSyntax syntax;
-		const char *type;
-		const EdiGroupSpec &(*spec)();
-	};
-	static const Table tables[] = {
-	    {EdiSyntax::Edifact, "INVOIC", InvoicGroups},  {EdiSyntax::Edifact, "ORDERS", OrdersGroups},
-	    {EdiSyntax::Edifact, "DESADV", DesadvGroups},  {EdiSyntax::X12, "810", X12InvoiceGroups},
-	    {EdiSyntax::X12, "856", X12ShipNoticeGroups},  {EdiSyntax::X12, "850", X12PurchaseOrderGroups},
-	    {EdiSyntax::X12, "855", X12OrderAckGroups},    {EdiSyntax::X12, "830", X12ScheduleGroups},
-	};
-	for (auto &t : tables) {
-		if (t.syntax == syntax && type == t.type) {
-			return &t.spec();
-		}
-	}
-	return nullptr;
-}
-
 EdiScope BuildScope(const EdiMessage &message, EdiSyntax syntax) {
 	EdiScope scope;
 	size_t count = message.SegmentCount();
@@ -120,8 +107,9 @@ EdiScope BuildScope(const EdiMessage &message, EdiSyntax syntax) {
 		return scope;
 	}
 	scope.grouped = true;
-	auto tree = BuildGroups(message, *spec);
-	Walker walker {message, scope};
+	std::vector<size_t> unplaced;
+	auto tree = BuildGroups(message, *spec, &unplaced);
+	Walker walker {message, scope, unplaced};
 	Path root;
 	for (auto i : tree.segments) {
 		walker.Place(i, root, 0, false);
