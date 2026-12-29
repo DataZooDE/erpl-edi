@@ -326,6 +326,12 @@ std::vector<ParsedDocument> FromEdi(ByteView bytes, ParseContext &ctx, const Par
 				            " yet; its segments are in the raw column and in edi_segments()";
 				doc.warnings.push_back(std::move(w));
 			}
+			if (options.include_segments) {
+				auto kept = std::make_shared<EdiSegments>();
+				kept->scope = BuildScope(m, ic.syntax);
+				kept->message = std::move(m); // last: raw, the mapping and the structure check have read it
+				doc.segments = std::move(kept);
+			}
 			docs.push_back(std::move(doc));
 		}
 	}

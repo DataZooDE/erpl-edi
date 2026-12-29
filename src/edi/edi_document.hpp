@@ -7,6 +7,7 @@
 #include "edi_core.hpp"
 #include "edi_detect.hpp"
 #include "edi_model.hpp"
+#include "edi_scope.hpp"
 #include "edi_xml.hpp"
 
 #include <memory>
@@ -26,6 +27,8 @@ struct ParseOptions {
 	//! another class is not mapped and carries no mapping finding, only a map.not_yet note when its class has no
 	//! mapping at all, as released (ADR 0008, crew F6).
 	std::string wanted_class;
+	//! EDI: keep each message's segments and where they stand (ParsedDocument::segments).
+	bool include_segments = false;
 };
 
 struct ParsedDocument {
@@ -36,6 +39,8 @@ struct ParsedDocument {
 	//! moves into it when E2 writing lands.
 	std::shared_ptr<const ClassModel> model;
 	std::string raw_json;        // grouped raw view ("" if not requested or not available)
+	//! EDI with options.include_segments, for every message that could be read (ADR 0012); null otherwise.
+	std::shared_ptr<const EdiSegments> segments;
 	std::vector<Diagnostic> warnings;
 	std::shared_ptr<const XmlDocument> xml; // the business document's XML tree, when keep_xml
 	//! One message of an EDI file that cannot be read (ADR 0006, decision 6): detection and the position in the file
