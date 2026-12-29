@@ -274,3 +274,47 @@ FROM read_order('test/data/committed/staedi/orders-with-group.edi', include_segm
 WHERE list_contains([i.id FOR i IN seller.ids IF i.scheme = '0088'], '5013546107732');
 ----
 C1441747	THIS IS AN EXAMPLE OF EDIFACT FILE.
+
+# --- a partner leaves a segment out --------------------------------------------------------------------------------------
+
+# simple810 has no DTM segment at all (BIG*19971211*00001 and BIG*19971215*00001): a rule that only takes DTM*003 loses
+# the date it had; with coalesce the date stays as read
+query ITT
+SELECT document_index, edi_date(segments, 'DTM', '003'),
+       coalesce(edi_date(segments, 'DTM', '003'), issue_date)
+FROM msg WHERE envelope.sender.id = 'SENDERISA' ORDER BY ALL;
+----
+0	NULL	1997-12-11
+1	NULL	1997-12-15
+
+statement ok
+CREATE VIEW dated AS
+SELECT * REPLACE (coalesce(edi_date(segments, 'DTM', '003'), issue_date) AS issue_date)
+FROM msg WHERE envelope.sender.id = 'SENDERISA';
+
+query T
+SELECT issue_date FROM dated ORDER BY ALL;
+----
+1997-12-11
+1997-12-15
+
+# --- a rule that replaces an amount ------------------------------------------------------------------------------------
+
+# x12.810a: SAC*C*G830***600 , an amount with two implied decimals. Multiply, then cast to the model's DECIMAL(19,4):
+# a division by 100 would give a DOUBLE
+statement ok
+CREATE VIEW charged AS
+SELECT * REPLACE (struct_update(totals, charges :=
+                  (edi_value(segments, 'SAC', 'C', element := 5)::DECIMAL(18,2) * 0.01)::DECIMAL(19,4)) AS totals)
+FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+
+query TT
+SELECT totals.charges, typeof(totals.charges) FROM charged;
+----
+6.0000	DECIMAL(19,4)
+
+query I
+SELECT count(*) FROM (SELECT column_name, column_type FROM (DESCRIBE charged)
+                      EXCEPT SELECT column_name, column_type FROM (DESCRIBE msg));
+----
+0

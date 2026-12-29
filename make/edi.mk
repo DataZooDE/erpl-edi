@@ -65,6 +65,11 @@ endif
 invoic02_golden_check:
 	scripts/freeze_invoic02_golden.sh --check
 
+# ADR 0012: the oracle of the `segments` column still writes the committed CSVs and hand-written messages.
+.PHONY: golden_segments_check
+golden_segments_check:
+	python3 -I codegen/golden_segments.py --check
+
 .PHONY: sql_tests process_tests
 # The sqllogictests: offline, no ports.
 sql_tests:
@@ -182,6 +187,7 @@ gate:
 	$(MAKE) idoc_extension
 	ERPL_EDI_REQUIRE_FIXTURES=1 ERPL_EDI_REQUIRE_IDOC=1 $(MAKE) sql_tests
 	$(MAKE) invoic02_golden_check
+	$(MAKE) golden_segments_check
 	ERPL_EDI_REQUIRE_REMOTE=1 $(MAKE) process_tests
 	$(MAKE) fuzz
 	$(MAKE) xsd_diff

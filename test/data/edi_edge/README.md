@@ -1,5 +1,10 @@
 # Hand-written EDI edge cases
 
+`groups/` holds one file per message type (INVOIC, ORDERS, DESADV, 810, 850, 855, 856, 830) in which every segment group
+of the tables of the `segments` column occurs, in the header and on lines, with segments that no table has (`ZZZ`, `XQ`)
+and labels that occur twice. `codegen/golden_segments.py` writes these files (do not edit them by hand) and their
+positions, `test/data/golden/segments_groups.csv`.
+
 Written by hand for the error stories of ADR 0006; there is no public sample with these faults.
 Each file's purpose, with the segment counts checked by hand:
 

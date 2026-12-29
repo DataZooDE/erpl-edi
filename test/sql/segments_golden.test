@@ -1,7 +1,11 @@
 # name: test/sql/segments_golden.test
 # description: ADR 0012: the `segments` column against an independent oracle. Every segment of every committed EDIFACT and
-#   X12 message, with tag, elements, section, line and within, compared with test/data/golden/segments.csv, which
-#   codegen/golden_segments.py writes without erpl_edi.
+#   X12 message (test/data/golden/segments.csv) and of the hand-written messages with every group
+#   (test/data/golden/segments_groups.csv, test/data/edi_edge/groups), with tag, elements, section, line and within.
+#   codegen/golden_segments.py writes both without erpl_edi. Its group tables are written from the published directories:
+#   https://www.stylusstudio.com/edifact/D96A/INVOIC.htm, .../D96A/ORDERS.htm, .../D96A/DESADV.htm, .../D01B/INVOIC.htm,
+#   https://www.edifactory.de/edifact/directory/D96A/message/INVOIC, .../D96A/message/ORDERS, .../D01B/message/INVOIC and
+#   https://www.stedi.com/edi/x12-004010/810, /850, /855, /856, /830. The C++ tables were written separately.
 # group: [erpl_edi]
 
 require erpl_edi
@@ -60,3 +64,42 @@ query I
 SELECT count(DISTINCT (file, document_index)) > 0 FROM golden WHERE section IS NULL;
 ----
 true
+
+# the hand-written messages: every group of every table occurs in them
+
+statement ok
+CREATE TABLE golden_groups AS
+SELECT file, document_index::BIGINT AS document_index, segment_index::BIGINT AS segment_index, tag,
+       from_json(elements, '[[["VARCHAR"]]]') AS elements, section, line::BIGINT AS line, within
+FROM read_csv('test/data/golden/segments_groups.csv', header := true, all_varchar := true, nullstr := '', delim := ',',
+              quote := '"', escape := '"');
+
+statement ok
+SET VARIABLE group_files = (SELECT list(DISTINCT file ORDER BY file) FROM golden_groups);
+
+statement ok
+CREATE TABLE actual_groups AS
+SELECT filename AS file, document_index::BIGINT AS document_index, s.segment_index AS segment_index, s.tag AS tag,
+       s.elements AS elements, s.section AS section, s.line AS line, s.within AS within
+FROM (SELECT filename, document_index, unnest(segments) AS s
+      FROM read_document(getvariable('group_files'), include_segments := true, ignore_errors := true));
+
+# files, messages, segments, as codegen/golden_segments.py counts them
+query III
+SELECT count(DISTINCT file), count(DISTINCT (file, document_index)), count(*) FROM golden_groups;
+----
+8	11	1166
+
+query III
+SELECT count(DISTINCT file), count(DISTINCT (file, document_index)), count(*) FROM actual_groups;
+----
+8	11	1166
+
+query IIIIIIII
+SELECT * FROM golden_groups EXCEPT ALL SELECT * FROM actual_groups ORDER BY ALL;
+----
+
+query IIIIIIII
+SELECT * FROM actual_groups EXCEPT ALL SELECT * FROM golden_groups ORDER BY ALL;
+----
+

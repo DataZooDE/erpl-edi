@@ -11,7 +11,7 @@ test/data/committed/apiome/03-typical-desadv-d01b.edi,0,8,CPS,"[[[""1""]]]",deta
 test/data/committed/apiome/03-typical-desadv-d01b.edi,0,9,PAC,"[[[""3""]],[[""""]],[[""201""]]]",detail,,CPS+1
 test/data/committed/apiome/03-typical-desadv-d01b.edi,0,10,MEA,"[[[""PD""]],[[""AAB""]],[[""KGM"",""412.5""]]]",detail,,CPS+1/PAC+3
 test/data/committed/apiome/03-typical-desadv-d01b.edi,0,11,PCI,"[[[""33E""]]]",detail,,CPS+1/PAC+3
-test/data/committed/apiome/03-typical-desadv-d01b.edi,0,12,GIN,"[[[""BJ""]],[[""00312345678900001234""]]]",detail,,CPS+1/PAC+3
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,12,GIN,"[[[""BJ""]],[[""00312345678900001234""]]]",detail,,CPS+1/PAC+3/PCI+33E
 test/data/committed/apiome/03-typical-desadv-d01b.edi,0,13,LIN,"[[[""1""]],[[""""]],[[""WIDGET-001"",""BP""]]]",detail,1,CPS+1
 test/data/committed/apiome/03-typical-desadv-d01b.edi,0,14,QTY,"[[[""12"",""100""]]]",detail,1,CPS+1
 test/data/committed/apiome/03-typical-desadv-d01b.edi,0,15,RFF,"[[[""ON"",""PO-0001"",""1""]]]",detail,1,CPS+1
@@ -32,7 +32,7 @@ test/data/committed/apiome/desadv_pallet_carton.edi,0,8,CPS,"[[[""1""]]]",detail
 test/data/committed/apiome/desadv_pallet_carton.edi,0,9,PAC,"[[[""1""]],[[""""]],[[""201""]]]",detail,,CPS+1
 test/data/committed/apiome/desadv_pallet_carton.edi,0,10,MEA,"[[[""PD""]],[[""AAB""]],[[""KGM"",""230.5""]]]",detail,,CPS+1/PAC+1
 test/data/committed/apiome/desadv_pallet_carton.edi,0,11,PCI,"[[[""33E""]]]",detail,,CPS+1/PAC+1
-test/data/committed/apiome/desadv_pallet_carton.edi,0,12,GIN,"[[[""BJ""]],[[""340123456789012340""]]]",detail,,CPS+1/PAC+1
+test/data/committed/apiome/desadv_pallet_carton.edi,0,12,GIN,"[[[""BJ""]],[[""340123456789012340""]]]",detail,,CPS+1/PAC+1/PCI+33E
 test/data/committed/apiome/desadv_pallet_carton.edi,0,13,CPS,"[[[""2""]],[[""1""]]]",detail,,
 test/data/committed/apiome/desadv_pallet_carton.edi,0,14,PAC,"[[[""""]],[[""""]],[[""CT""]]]",detail,,CPS+2
 test/data/committed/apiome/desadv_pallet_carton.edi,0,15,LIN,"[[[""1""]],[[""""]],[[""WIDGET-001"",""BP""]]]",detail,1,CPS+2
@@ -593,7 +593,7 @@ test/data/committed/staedi/orders-with-group.edi,0,11,MEA,"[[[""PD""]],[[""ULY""
 test/data/committed/staedi/orders-with-group.edi,0,12,QTY,"[[[""21"",""288""]]]",detail,1,
 test/data/committed/staedi/orders-with-group.edi,0,13,QTY,"[[[""59"",""12""]]]",detail,1,
 test/data/committed/staedi/orders-with-group.edi,0,14,PRI,"[[[""AAA"",""12.80"",""CT"",""AAE""]]]",detail,1,
-test/data/committed/staedi/orders-with-group.edi,0,15,SCC,"[[[""7""]]]",detail,1,PRI+AAA
+test/data/committed/staedi/orders-with-group.edi,0,15,SCC,"[[[""7""]]]",detail,1,
 test/data/committed/staedi/orders-with-group.edi,0,16,UNS,"[[[""S""]]]",summary,,
 test/data/committed/staedi/orders-with-group.edi,0,17,UNT,"[[[""21""]],[[""1""]]]",summary,,
 test/data/committed/staedi/orders_718_range.edi,0,0,UNH,"[[[""1""]],[[""ORDERS"",""D"",""96B"",""UN"",""EAN008B""]]]",header,,
@@ -613,7 +613,7 @@ test/data/committed/staedi/orders_718_range.edi,0,13,QTY,"[[[""21"",""288""]]]",
 test/data/committed/staedi/orders_718_range.edi,0,14,QTY,"[[[""59"",""12""]]]",detail,1,
 test/data/committed/staedi/orders_718_range.edi,0,15,DTM,"[[[""2"",""20010511-20010512"",""718""]]]",detail,1,
 test/data/committed/staedi/orders_718_range.edi,0,16,PRI,"[[[""AAA"",""12.80"",""CT"",""AAE""]]]",detail,1,
-test/data/committed/staedi/orders_718_range.edi,0,17,SCC,"[[[""7""]]]",detail,1,PRI+AAA
+test/data/committed/staedi/orders_718_range.edi,0,17,SCC,"[[[""7""]]]",detail,1,
 test/data/committed/staedi/orders_718_range.edi,0,18,UNS,"[[[""S""]]]",summary,,
 test/data/committed/staedi/orders_718_range.edi,0,19,UNT,"[[[""23""]],[[""1""]]]",summary,,
 test/data/committed/staedi/simple810.edi,0,0,ST,"[[[""810""]],[[""000000001""]]]",header,,
@@ -983,19 +983,19 @@ test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,5,UIT,"[[[""PC"",""""
 test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,6,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""ENGINE CONTROL MODULE""]]]",detail,1,
 test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,7,N1,"[[[""SF""]],[[""NMMC/HITACHI AUTOMOTIVE PRODUCT""]],[[""92""]],[[""FH0001101""]]]",detail,1,
 test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,8,SDP,"[[[""Y""]],[[""Y""]]]",detail,1,
-test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,9,FST,"[[[""3""]],[[""C""]],[[""F""]],[[""20030401""]],[[""20030812""]],[[""""]],[[""""]],[[""CUR""]],[[""0259083903""]]]",detail,1,
-test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,10,FST,"[[[""4""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20030928""]],[[""""]],[[""""]],[[""PLN""]],[[""0259093901""]]]",detail,1,
-test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,11,FST,"[[[""3""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20031028""]],[[""""]],[[""""]],[[""PLN""]],[[""02590A3901""]]]",detail,1,
-test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,12,FST,"[[[""4""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20031128""]],[[""""]],[[""""]],[[""PLN""]],[[""02590B3901""]]]",detail,1,
-test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,13,FST,"[[[""3""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20031228""]],[[""""]],[[""""]],[[""PLN""]],[[""02590C3901""]]]",detail,1,
-test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,14,FST,"[[[""3""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20040128""]],[[""""]],[[""""]],[[""PLN""]],[[""0259013901""]]]",detail,1,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,9,FST,"[[[""3""]],[[""C""]],[[""F""]],[[""20030401""]],[[""20030812""]],[[""""]],[[""""]],[[""CUR""]],[[""0259083903""]]]",detail,1,SDP+Y
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,10,FST,"[[[""4""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20030928""]],[[""""]],[[""""]],[[""PLN""]],[[""0259093901""]]]",detail,1,SDP+Y
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,11,FST,"[[[""3""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20031028""]],[[""""]],[[""""]],[[""PLN""]],[[""02590A3901""]]]",detail,1,SDP+Y
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,12,FST,"[[[""4""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20031128""]],[[""""]],[[""""]],[[""PLN""]],[[""02590B3901""]]]",detail,1,SDP+Y
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,13,FST,"[[[""3""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20031228""]],[[""""]],[[""""]],[[""PLN""]],[[""02590C3901""]]]",detail,1,SDP+Y
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,14,FST,"[[[""3""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20040128""]],[[""""]],[[""""]],[[""PLN""]],[[""0259013901""]]]",detail,1,SDP+Y
 test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,15,SHP,"[[[""02""]],[[""24""]],[[""011""]],[[""20030821""]]]",detail,1,
 test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,16,LIN,"[[[""""]],[[""BP""]],[[""2371M5S111RE""]]]",detail,2,
 test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,17,UIT,"[[[""PC"","""","""",""LB"","""",""3.25""]],[[""432.65""]]]",detail,2,
 test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,18,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""ENGINE CONTROL MODULE""]]]",detail,2,
 test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,19,N1,"[[[""ST""]],[[""NISSAN SMYRNA""]],[[""92""]],[[""NMC18""]]]",detail,2,
 test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,20,SDP,"[[[""Y""]],[[""Y""]]]",detail,2,
-test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,21,FST,"[[[""3""]],[[""C""]],[[""F""]],[[""20030401""]],[[""20030812""]],[[""""]],[[""""]],[[""CUR""]],[[""0259083903""]]]",detail,2,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,21,FST,"[[[""3""]],[[""C""]],[[""F""]],[[""20030401""]],[[""20030812""]],[[""""]],[[""""]],[[""CUR""]],[[""0259083903""]]]",detail,2,SDP+Y
 test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,22,SHP,"[[[""02""]],[[""20""]],[[""011""]],[[""20030821""]]]",detail,2,
 test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,23,CTT,"[[[""2""]]]",summary,,
 test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,24,SE,"[[[""25""]],[[""000503141""]]]",summary,,

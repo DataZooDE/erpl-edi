@@ -266,36 +266,115 @@ FROM read_order_response('test/data/committed/edinet/edifact.ORDRSP.edi', includ
 ----
 4	NULL	NULL
 
+# --- what the default search must not return --------------------------------------------------------------------------
+
+# edi_edge/groups/invoic.edi, first message (BGM+380+GRP-INV-1+9'), header: TDT+20+VOYAGE1+30' TSR+17' LOC+7+DEHAM'
+# DTM+35:20260115:102' ... PAC+1++CT' MEA+PD+AAB+KGM:12' EQD+CN+CONT2' PCI+33E' RFF+ON:PKGORDER' DTM+171:20260104:102'
+# and, outside every group but the RFF's own, RFF+ON:ORDER-H1' and RFF+ON:ORDER-H2'
+statement ok
+CREATE TABLE groups AS FROM read_invoice('test/data/edi_edge/groups/invoic.edi', include_segments := true)
+WHERE number = 'GRP-INV-1';
+
+# DTM+35 (actual delivery) is the transport's, two groups down
+query TTTT
+SELECT edi_value(segments, 'DTM', '35'), edi_values(segments, 'DTM', '35'),
+       edi_value(segments, 'DTM', '35', within := 'TDT+20/LOC+7'),
+       edi_date(segments, 'DTM', '35', within := 'TDT+20/LOC+7')
+FROM groups;
+----
+NULL	[]	20260115	2026-01-15
+
+# the order number of a package is not the invoice's
+query TTT
+SELECT edi_value(segments, 'RFF', 'ON'), edi_values(segments, 'RFF', 'ON'),
+       edi_value(segments, 'RFF', 'ON', within := 'PAC+1/PCI+33E')
+FROM groups;
+----
+ORDER-H1	[ORDER-H1, ORDER-H2]	PKGORDER
+
+# --- the same label twice -------------------------------------------------------------------------------------------
+
+# NAD+DP+4000000000002::9' NAD+DP+4000000000003::9' RFF+ADE:DP-REF' : both parties are 'NAD+DP', searched together
+query TT
+SELECT edi_value(segments, 'RFF', 'ADE', within := 'NAD+DP'), edi_values(segments, 'RFF', 'ADE', within := 'NAD+DP')
+FROM groups;
+----
+DP-REF	[DP-REF]
+
 # --- NULL arguments -------------------------------------------------------------------------------------------------
 
-query TTTTTT
+# a NULL argument gives NULL, however it is written; first as a literal
+query TTTTTTT
 SELECT edi_value(NULL, 'RFF', 'ON'), edi_value(segments, NULL, 'ON'), edi_value(segments, 'RFF', NULL),
-       edi_values(NULL, 'RFF', 'ON'), edi_values(segments, NULL, 'ON'), edi_values(segments, 'RFF', NULL)
+       edi_value(segments, 'RFF', 'ON', line := NULL), edi_value(segments, 'RFF', 'ON', within := NULL),
+       edi_value(segments, 'RFF', 'ON', element := NULL), edi_value(segments, 'RFF', 'ON', component := NULL)
+FROM d93a;
+----
+NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+query TTTTTTT
+SELECT edi_values(NULL, 'RFF', 'ON'), edi_values(segments, NULL, 'ON'), edi_values(segments, 'RFF', NULL),
+       edi_values(segments, 'RFF', 'ON', line := NULL), edi_values(segments, 'RFF', 'ON', within := NULL),
+       edi_values(segments, 'RFF', 'ON', element := NULL), edi_values(segments, 'RFF', 'ON', component := NULL)
+FROM d93a;
+----
+NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+# DTM+3:19990802:102' is a date, so a NULL here is the argument's
+query TTTTTTT
+SELECT edi_date(NULL, 'DTM', '3'), edi_date(segments, NULL, '3'), edi_date(segments, 'DTM', NULL),
+       edi_date(segments, 'DTM', '3', line := NULL), edi_date(segments, 'DTM', '3', within := NULL),
+       edi_date(segments, 'DTM', '3', element := NULL), edi_date(segments, 'DTM', '3', component := NULL)
+FROM d93a;
+----
+NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+# a cast, a folded expression, a try_cast that fails
+query TTTTTT
+SELECT edi_value(segments, 'RFF', 'ON', line := NULL::BIGINT),
+       edi_value(segments, 'RFF', 'ON', element := nullif(1, 1)),
+       edi_value(segments, 'RFF', 'ON', component := try_cast('x' AS BIGINT)),
+       edi_value(segments, 'RFF', 'ON', within := nullif('a', 'a')),
+       edi_value(segments, nullif('a', 'a'), 'ON'), edi_value(segments, 'RFF', NULL::VARCHAR)
 FROM d93a;
 ----
 NULL	NULL	NULL	NULL	NULL	NULL
 
-# a constant NULL is "not given"
-query TTTT
-SELECT edi_value(segments, 'RFF', 'ON', line := NULL), edi_value(segments, 'RFF', 'ON', within := NULL),
-       edi_value(segments, 'RFF', 'ON', element := NULL), edi_value(segments, 'RFF', 'ON', component := NULL)
+query TT
+SELECT edi_values(segments, 'RFF', 'ON', line := nullif(1, 1)),
+       edi_date(segments, 'DTM', '3', within := NULL::VARCHAR)
 FROM d93a;
 ----
-O0010001	O0010001	O0010001	O0010001
+NULL	NULL
 
-# a NULL from a column is not: it finds nothing, never a header value
-query TTTT
+# getvariable of a variable that was never set
+query TTTTTTTT
+SELECT edi_value(segments, 'RFF', 'ON', line := getvariable('unset')),
+       edi_value(segments, 'RFF', 'ON', within := getvariable('unset')),
+       edi_value(segments, 'RFF', 'ON', element := getvariable('unset')),
+       edi_value(segments, 'RFF', 'ON', component := getvariable('unset')),
+       edi_value(segments, getvariable('unset'), 'ON'), edi_value(segments, 'RFF', getvariable('unset')),
+       edi_values(segments, 'RFF', 'ON', line := getvariable('unset')),
+       edi_date(segments, 'DTM', '3', line := getvariable('unset'))
+FROM d93a;
+----
+NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+# from a column: line, within, element, component, tag, qualifier
+query TTTTTT
 SELECT edi_value(segments, 'RFF', 'ON', line := n), edi_value(segments, 'RFF', 'ON', within := t),
-       edi_value(segments, 'RFF', 'ON', element := n), edi_value(segments, 'RFF', 'ON', component := n)
+       edi_value(segments, 'RFF', 'ON', element := n), edi_value(segments, 'RFF', 'ON', component := n),
+       edi_value(segments, t, 'ON'), edi_value(segments, 'RFF', t)
 FROM d93a, (VALUES (NULL::BIGINT, NULL::VARCHAR)) v(n, t);
 ----
-NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	NULL	NULL
 
-query TT
-SELECT edi_values(segments, 'RFF', 'ON', line := n), edi_values(segments, 'RFF', 'ON', within := t)
+query TTT
+SELECT edi_values(segments, 'RFF', 'ON', line := n), edi_values(segments, 'RFF', 'ON', within := t),
+       edi_date(segments, 'DTM', '3', element := n)
 FROM d93a, (VALUES (NULL::BIGINT, NULL::VARCHAR)) v(n, t);
 ----
-[]	[]
+NULL	NULL	NULL
 
 # line from a column, row by row
 query IT
@@ -308,22 +387,84 @@ FROM d93a, (VALUES (1), (2), (NULL), (3), (4)) v(n) ORDER BY n NULLS LAST;
 4	NULL
 NULL	NULL
 
+# a prepared statement: a NULL parameter finds nothing, an omitted argument is still omitted
+statement ok
+PREPARE by_line AS SELECT edi_value(segments, 'QTY', '47', line := $1) FROM d93a;
+
+query T
+EXECUTE by_line(3);
+----
+3
+
+query T
+EXECUTE by_line(NULL);
+----
+NULL
+
+statement ok
+PREPARE by_position AS
+SELECT edi_value(segments, 'RFF', 'ON', element := $1, component := $2, line := $3, within := $4),
+       edi_values(segments, 'RFF', 'ON', within := $4), edi_date(segments, 'DTM', '3', element := $1)
+FROM d93a;
+
+query TTT
+EXECUTE by_position(NULL, NULL, NULL, NULL);
+----
+NULL	NULL	NULL
+
+query TTT
+EXECUTE by_position(1, 2, NULL, '');
+----
+NULL	[O0010001]	NULL
+
+statement ok
+PREPARE omitted AS SELECT edi_value(segments, $1, $2), edi_values(segments, $1, $2) FROM d93a;
+
+query TT
+EXECUTE omitted('RFF', 'ON');
+----
+O0010001	[O0010001]
+
+query TT
+EXECUTE omitted(NULL, 'ON');
+----
+NULL	NULL
+
+query TT
+EXECUTE omitted('RFF', NULL);
+----
+NULL	NULL
+
+# within := '' is the same as leaving it out: in no group
+query TTTT
+SELECT edi_value(segments, 'RFF', 'ON', within := ''), edi_values(segments, 'RFF', 'ON', within := ''),
+       edi_value(segments, 'RFF', 'VA', within := ''), edi_date(segments, 'DTM', '3', within := '')
+FROM d93a;
+----
+O0010001	[O0010001]	NULL	1999-08-02
+
 # --- by position, and through a macro -------------------------------------------------------------------------------
 
 # element, component, line, within
-query TTT
-SELECT edi_value(s.segments, 'NAD', 'BY', NULL, 3), edi_value(a.segments, 'REF', 'FJ', NULL, NULL, 2),
-       edi_value(a.segments, 'REF', 'AP', NULL, NULL, NULL, 'N1+RI')
-FROM smooks s, abc a;
+query TT
+SELECT edi_value(s.segments, 'NAD', 'BY', 1, 3), edi_value(a.segments, 'REF', 'FJ', 2, 1, 2) FROM smooks s, abc a;
 ----
-9	2	00000-11111
+9	2
 
-# a macro's default NULL is a constant, so "not given"
+query T
+SELECT edi_value(a.segments, 'REF', 'AP', 2, 1, within := 'N1+RI') FROM abc a;
+----
+00000-11111
+
+# an argument the macro leaves out stays left out; one it passes on as NULL is a NULL
 statement ok
-CREATE MACRO our_reference(s, l := NULL) AS edi_value(s, 'REF', 'VN', line := l);
+CREATE MACRO our_reference(s) AS edi_value(s, 'REF', 'VN');
+
+statement ok
+CREATE MACRO reference_on(s, l := NULL) AS edi_value(s, 'REF', 'VN', line := l);
 
 query TT
-SELECT our_reference(segments), our_reference(segments, l := 1) FROM abc;
+SELECT our_reference(segments), reference_on(segments) FROM abc;
 ----
 DO091003	NULL
 
@@ -371,6 +512,15 @@ FROM (SELECT [seg('REF', [[['A']], [['both']]], ln := 7, grp := 'HL+1'), seg('RE
               seg('REF', [[['A']], [['line']]], ln := 7), seg('REF', [[['A']], [['header']]])] AS s);
 ----
 header	line	group	both
+
+# the same label twice: the value is missing in the first group and is found in the second
+query TT
+SELECT edi_value([seg('NAD', [[['DP']]]), seg('NAD', [[['DP']]]), seg('RFF', [[['ADE', 'second']]], grp := 'NAD+DP')],
+                 'RFF', 'ADE', within := 'NAD+DP'),
+       edi_values([seg('RFF', [[['ADE', 'first']]], grp := 'NAD+DP'), seg('RFF', [[['ADE', 'second']]], grp := 'NAD+DP')],
+                  'RFF', 'ADE', within := 'NAD+DP');
+----
+second	[first, second]
 
 # no section anywhere (no group table), an empty list, only NULL entries: NULL, not []
 query TTTT

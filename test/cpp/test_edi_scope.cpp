@@ -5,7 +5,10 @@
 #include "edi_map_common.hpp"
 #include "edi_scope.hpp"
 
+#include <algorithm>
+#include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 using namespace edi;
@@ -76,6 +79,36 @@ std::string Repeat(const std::string &unit, size_t n) {
 		out += unit;
 	}
 	return out;
+}
+
+//! One X12 transaction set; `body` is everything between ST and SE, each segment ended by ~.
+std::string X12(const std::string &type, const std::string &group, const std::string &body) {
+	return "ISA*00*          *00*          *ZZ*SENDER         *ZZ*RECEIVER       *260101*1200*U*00401*000000001*0*T*>~"
+	       "GS*" +
+	       group + "*S*R*20260101*1200*1*X*004010~ST*" + type + "*1~" + body + "SE*1*1~GE*1*1~IEA*1*000000001~";
+}
+
+//! LIN / IT1 / PO1 groups of a tree, at any depth.
+size_t LineGroups(const EdiGroup &group) {
+	size_t n = 0;
+	for (auto &child : group.children) {
+		auto &tag = child.spec->trigger;
+		n += (tag == "LIN" || tag == "IT1" || tag == "PO1") + LineGroups(child);
+	}
+	return n;
+}
+
+//! A loop's trigger is a loop there, never also a member or a second loop; depth is what bounds the recursion.
+size_t CheckTable(const EdiGroupSpec &spec) {
+	size_t depth = 0;
+	std::set<std::string> triggers;
+	for (auto &child : spec.children) {
+		INFO(spec.name << " > " << child.trigger);
+		CHECK(triggers.insert(child.trigger).second);
+		CHECK(std::find(spec.members.begin(), spec.members.end(), child.trigger) == spec.members.end());
+		depth = std::max(depth, 1 + CheckTable(child));
+	}
+	return depth;
 }
 
 } // namespace
@@ -205,7 +238,7 @@ TEST_CASE("DESADV: CPS groups and lines counted over the whole message", "[edi_s
 	CHECK(Row(s, 26) == "CNT 2|summary|-|-");              // CNT+2:3
 }
 
-TEST_CASE("ORDERS read by an invoice reader has segments; a segment without a place stays where it is", "[edi_scope]") {
+TEST_CASE("ORDERS read by an invoice reader has segments", "[edi_scope]") {
 	auto docs = Parse(Slurp("test/data/committed/staedi/orders-with-group.edi"), true, "invoice");
 	REQUIRE(docs.size() == 1);
 	CHECK_FALSE(docs[0].invoice);
@@ -214,7 +247,7 @@ TEST_CASE("ORDERS read by an invoice reader has segments; a segment without a pl
 	CHECK(Row(s, 4) == "NAD BY|header|-|-");
 	CHECK(Row(s, 6) == "LIN 1|detail|1|-");
 	CHECK(Row(s, 14) == "PRI AAA|detail|1|-");
-	CHECK(Row(s, 15) == "SCC 7|detail|1|PRI+AAA"); // SCC+7 is not in the table: it stays in the open PRI group
+	CHECK(Row(s, 15) == "SCC 7|detail|1|-"); // SCC+7 opens a group of the line, beside PRI+AAA
 	CHECK(Row(s, 16) == "UNS S|summary|-|-");
 }
 
@@ -246,16 +279,81 @@ TEST_CASE("no lines, no UNS, unplaced segments", "[edi_scope]") {
 	auto none = Parse(Edifact("INVOIC", "BGM+380+1'NAD+SU'RFF+VA:1'"));
 	CHECK(Rows(none.at(0)) == std::vector<std::string> {"UNH 1|header|-|-", "BGM 380|header|-|-", "NAD SU|header|-|-",
 	                                                    "RFF VA|header|-|NAD+SU", "UNT 1|summary|-|-"});
-	// UNS is missing: what follows the last line group is the summary (GIS is not a member of LIN)
-	auto uns = Parse(Edifact("INVOIC", "BGM+380+1'LIN+1'QTY+47:1'GIS+X'"));
+	// UNS is missing: what follows the last line group is the summary (PAI is no segment of a line). GIS is one: it
+	// opens a group of line 1
+	auto uns = Parse(Edifact("INVOIC", "BGM+380+1'LIN+1'QTY+47:1'GIS+1'PAI+::42'"));
 	CHECK(Rows(uns.at(0)) == std::vector<std::string> {"UNH 1|header|-|-", "BGM 380|header|-|-", "LIN 1|detail|1|-",
-	                                                   "QTY 47|detail|1|-", "GIS X|summary|-|-", "UNT 1|summary|-|-"});
-	// XYZ fits nowhere: it stays in the group that is open there
-	auto unplaced = Parse(Edifact("INVOIC", "BGM+380+1'XYZ+1'NAD+SU'XYZ+2'LIN+1'XYZ+3'"));
-	CHECK(Rows(unplaced.at(0)) ==
-	      std::vector<std::string> {"UNH 1|header|-|-", "BGM 380|header|-|-", "XYZ 1|header|-|-", "NAD SU|header|-|-",
-	                                "XYZ 2|header|-|NAD+SU", "LIN 1|detail|1|-", "XYZ 3|detail|1|-",
+	                                                   "QTY 47|detail|1|-", "GIS 1|detail|1|-", "PAI |summary|-|-",
+	                                                   "UNT 1|summary|-|-"});
+}
+
+TEST_CASE("a segment the table does not place has the within '?'", "[edi_scope]") {
+	// XYZ fits nowhere: it stays in the line it stands in, and the groups stay open, so RFF+VA is still NAD+SU's
+	auto docs = Parse(Edifact("INVOIC", "BGM+380+1'XYZ+1'NAD+SU'XYZ+2'RFF+VA:1'LIN+1'XYZ+3'"));
+	CHECK(Rows(docs.at(0)) ==
+	      std::vector<std::string> {"UNH 1|header|-|-", "BGM 380|header|-|-", "XYZ 1|header|-|?", "NAD SU|header|-|-",
+	                                "XYZ 2|header|-|?", "RFF VA|header|-|NAD+SU", "LIN 1|detail|1|-",
+	                                "XYZ 3|detail|1|?", "UNT 1|summary|-|-"});
+}
+
+TEST_CASE("INVOIC: DTM+35 belongs to TDT and its LOC, in the header and on a line", "[edi_scope]") {
+	auto docs = Parse(Edifact("INVOIC", "TDT+20+V1+30'LOC+7+DEHAM'DTM+35:20260115:102'"
+	                                    "LIN+1'TDT+20'LOC+7+DEBRE'DTM+35:20260116:102'UNS+S'"));
+	CHECK(Rows(docs.at(0)) ==
+	      std::vector<std::string> {"UNH 1|header|-|-", "TDT 20|header|-|-", "LOC 7|header|-|TDT+20",
+	                                "DTM 35|header|-|TDT+20/LOC+7", "LIN 1|detail|1|-", "TDT 20|detail|1|-",
+	                                "LOC 7|detail|1|TDT+20", "DTM 35|detail|1|TDT+20/LOC+7", "UNS S|summary|-|-",
 	                                "UNT 1|summary|-|-"});
+}
+
+TEST_CASE("INVOIC: the RFF of a package is inside PAC and PCI", "[edi_scope]") {
+	auto docs = Parse(Edifact("INVOIC", "PAC+1++CT'MEA+PD'PCI+33E'RFF+ON:PKG'DTM+171:20260104:102'GIN+BJ+1'UNS+S'"));
+	CHECK(Rows(docs.at(0)) == std::vector<std::string> {
+	                              "UNH 1|header|-|-", "PAC 1|header|-|-", "MEA PD|header|-|PAC+1",
+	                              "PCI 33E|header|-|PAC+1", "RFF ON|header|-|PAC+1/PCI+33E",
+	                              "DTM 171|header|-|PAC+1/PCI+33E", "GIN BJ|header|-|PAC+1/PCI+33E",
+	                              "UNS S|summary|-|-", "UNT 1|summary|-|-"});
+}
+
+TEST_CASE("INVOIC: a line's MOA does not take the RFF after it", "[edi_scope]") {
+	// no PRI between MOA+203 and RFF+ON; the MOA of a line has only CUX, so DTM+2 after it is the line's too
+	auto docs = Parse(Edifact("INVOIC", "LIN+1'MOA+203:100'CUX+2:EUR'RFF+ON:L1'DTM+171:20260106:102'MOA+66:1'"
+	                                    "DTM+2:20260107:102'"));
+	CHECK(Rows(docs.at(0)) == std::vector<std::string> {"UNH 1|header|-|-", "LIN 1|detail|1|-", "MOA 203|detail|1|-",
+	                                                    "CUX 2|detail|1|MOA+203", "RFF ON|detail|1|-",
+	                                                    "DTM 171|detail|1|RFF+ON", "MOA 66|detail|1|-",
+	                                                    "DTM 2|detail|1|-", "UNT 1|summary|-|-"});
+}
+
+TEST_CASE("ORDERS: the header's TAX has its MOA, a SCC its QTY and DTM", "[edi_scope]") {
+	auto docs = Parse(Edifact("ORDERS", "NAD+BY'RFF+VA:1'TAX+7+VAT'MOA+124:19'SCC+1'QTY+113:100'DTM+2:20260510:102'"
+	                                    "LIN+1'QTY+21:1'SCC+1'QTY+1:1'DTM+2:20260511:102'UNS+S'"));
+	CHECK(Rows(docs.at(0)) ==
+	      std::vector<std::string> {
+	          "UNH 1|header|-|-",           "NAD BY|header|-|-",        "RFF VA|header|-|NAD+BY",
+	          "TAX 7|header|-|-",           "MOA 124|header|-|TAX+7",   "SCC 1|header|-|-",
+	          "QTY 113|header|-|SCC+1",     "DTM 2|header|-|SCC+1/QTY+113",
+	          "LIN 1|detail|1|-",           "QTY 21|detail|1|-",        "SCC 1|detail|1|-",
+	          "QTY 1|detail|1|SCC+1",       "DTM 2|detail|1|SCC+1/QTY+1",
+	          "UNS S|summary|-|-",          "UNT 1|summary|-|-"});
+}
+
+TEST_CASE("X12 850: N9 has its MSG, a party of a subline its REF", "[edi_scope]") {
+	auto docs = Parse(X12("850", "PO", "BEG*00*NE*1~N9*L1*NOTES~MSG*header note~PO1*1*2~N9*L1*LINE~MSG*line note~"
+	                                   "SLN*1**I~N1*ST*Sub~REF*DP*9~CTT*1~"));
+	CHECK(Rows(docs.at(0)) ==
+	      std::vector<std::string> {"ST 850|header|-|-", "BEG 00|header|-|-", "N9 L1|header|-|-",
+	                                "MSG header note|header|-|N9+L1", "PO1 1|detail|1|-", "N9 L1|detail|1|-",
+	                                "MSG line note|detail|1|N9+L1", "SLN 1|detail|1|-", "N1 ST|detail|1|SLN+1",
+	                                "REF DP|detail|1|SLN+1/N1+ST", "CTT 1|summary|-|-", "SE 1|summary|-|-"});
+}
+
+TEST_CASE("X12 810: the REF of a subline is inside SLN", "[edi_scope]") {
+	auto docs = Parse(X12("810", "IN", "BIG*20260101*1~IT1*1~SLN*1**I~REF*LI*SUB~TDS*100~"));
+	CHECK(Rows(docs.at(0)) == std::vector<std::string> {"ST 810|header|-|-", "BIG 20260101|header|-|-",
+	                                                    "IT1 1|detail|1|-", "SLN 1|detail|1|-",
+	                                                    "REF LI|detail|1|SLN+1", "TDS 100|summary|-|-",
+	                                                    "SE 1|summary|-|-"});
 }
 
 TEST_CASE("a group's trigger without a qualifier gives the tag alone", "[edi_scope]") {
@@ -287,19 +385,74 @@ TEST_CASE("the cut counts characters and never splits one", "[edi_scope]") {
 	CHECK(euros.at(0).segments->scope.Within(2) == "NAD+" + Repeat("\xE2\x82\xAC", 35));
 }
 
-TEST_CASE("the group table is chosen by message type and syntax", "[edi_scope]") {
-	CHECK(SegmentGroups("INVOIC", EdiSyntax::Edifact) == &InvoicGroups());
-	CHECK(SegmentGroups("ORDERS", EdiSyntax::Edifact) == &OrdersGroups());
-	CHECK(SegmentGroups("DESADV", EdiSyntax::Edifact) == &DesadvGroups());
-	CHECK(SegmentGroups("810", EdiSyntax::X12) == &X12InvoiceGroups());
-	CHECK(SegmentGroups("856", EdiSyntax::X12) == &X12ShipNoticeGroups());
-	CHECK(SegmentGroups("850", EdiSyntax::X12) == &X12PurchaseOrderGroups());
-	CHECK(SegmentGroups("855", EdiSyntax::X12) == &X12OrderAckGroups());
-	CHECK(SegmentGroups("830", EdiSyntax::X12) == &X12ScheduleGroups());
+TEST_CASE("every mapped message type has its own group table for the column", "[edi_scope]") {
+	struct Type {
+		const char *name;
+		EdiSyntax syntax;
+		const EdiGroupSpec &(*mapper)();
+	};
+	const Type types[] = {
+	    {"INVOIC", EdiSyntax::Edifact, InvoicGroups}, {"ORDERS", EdiSyntax::Edifact, OrdersGroups},
+	    {"DESADV", EdiSyntax::Edifact, DesadvGroups}, {"810", EdiSyntax::X12, X12InvoiceGroups},
+	    {"856", EdiSyntax::X12, X12ShipNoticeGroups}, {"850", EdiSyntax::X12, X12PurchaseOrderGroups},
+	    {"855", EdiSyntax::X12, X12OrderAckGroups},   {"830", EdiSyntax::X12, X12ScheduleGroups},
+	};
+	std::set<const EdiGroupSpec *> seen;
+	for (auto &t : types) {
+		INFO(t.name);
+		auto spec = SegmentGroups(t.name, t.syntax);
+		REQUIRE(spec);
+		CHECK(spec != &t.mapper());
+		CHECK(seen.insert(spec).second);
+		CHECK(CheckTable(*spec) <= 4);
+	}
 	CHECK(SegmentGroups("ORDRSP", EdiSyntax::Edifact) == nullptr);
 	CHECK(SegmentGroups("860", EdiSyntax::X12) == nullptr);
 	CHECK(SegmentGroups("810", EdiSyntax::Edifact) == nullptr);
 	CHECK(SegmentGroups("INVOIC", EdiSyntax::X12) == nullptr);
+}
+
+TEST_CASE("every committed message has as many lines as the mapper's tree has", "[edi_scope]") {
+	// the mapper's tables did not change, so their LIN / IT1 / PO1 groups say what `line` counted before
+	auto mapper = [](const std::string &type, EdiSyntax syntax) -> const EdiGroupSpec * {
+		if (syntax == EdiSyntax::Edifact) {
+			return type == "INVOIC" ? &InvoicGroups() : type == "ORDERS" ? &OrdersGroups()
+			       : type == "DESADV" ? &DesadvGroups() : nullptr;
+		}
+		return type == "810" ? &X12InvoiceGroups() : type == "856" ? &X12ShipNoticeGroups()
+		       : type == "850" ? &X12PurchaseOrderGroups() : type == "855" ? &X12OrderAckGroups()
+		       : type == "830" ? &X12ScheduleGroups() : nullptr;
+	};
+	size_t checked = 0, with_lines = 0;
+	for (auto &entry : std::filesystem::recursive_directory_iterator("test/data/committed")) {
+		if (!entry.is_regular_file()) {
+			continue;
+		}
+		auto bytes = Slurp(entry.path().string());
+		if (bytes.rfind("UNA", 0) != 0 && bytes.rfind("UNB", 0) != 0 && bytes.rfind("UNH", 0) != 0 &&
+		    bytes.rfind("ISA", 0) != 0) {
+			continue;
+		}
+		for (auto &doc : Parse(bytes)) {
+			if (!doc.segments || !doc.segments->scope.grouped) {
+				continue;
+			}
+			auto &s = *doc.segments;
+			auto syntax = bytes.rfind("ISA", 0) == 0 ? EdiSyntax::X12 : EdiSyntax::Edifact;
+			auto spec = mapper(s.message.type, syntax);
+			INFO(entry.path().string() << " " << s.message.type);
+			REQUIRE(spec);
+			uint32_t lines = 0;
+			for (auto &at : s.scope.segments) {
+				lines = std::max(lines, at.line);
+			}
+			CHECK(lines == LineGroups(BuildGroups(s.message, *spec)));
+			checked++;
+			with_lines += lines > 0;
+		}
+	}
+	CHECK(checked >= 30);
+	CHECK(with_lines >= 20);
 }
 
 TEST_CASE("include_segments changes nothing else; off by default", "[edi_scope]") {
