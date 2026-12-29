@@ -1,0 +1,99 @@
+# name: test/sql/segments_hostile.test
+# description: ADR 0012: hostile and malformed EDI through the `segments` column. A violated limit is an error row with
+#   its rule, never a crash, and the column stays bounded. The files are written by scripts/gen_hostile_edi.py, which
+#   says what each holds.
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+statement ok
+CREATE TABLE got AS
+SELECT parse_filename(filename) AS file, document_index, status, error.rule AS rule, number, segments
+FROM read_invoice('test/data/hostile/edi/*.edi', include_segments := true, ignore_errors := true);
+
+# every message of every file is a row: the limit fails its message, the next one is read
+query TITTT
+SELECT file, document_index, rule, number, len(segments)::VARCHAR FROM got ORDER BY file, document_index;
+----
+cut_off.edi	0	edi.syntax.truncated	NULL	NULL
+empty_components.edi	0	NULL	H-1	503
+empty_elements.edi	0	NULL	H-1	503
+long_qualifier.edi	0	NULL	H-1	205
+long_qualifier_latin1.edi	0	NULL	H-1	5
+repetition_flood.edi	0	limit.edi_repetitions	NULL	NULL
+repetition_flood.edi	1	NULL	AFTER-1	4
+repetitions.edi	0	NULL	H-1	53
+too_many_components.edi	0	limit.edi_components	NULL	NULL
+too_many_components.edi	1	NULL	AFTER-1	4
+too_many_elements.edi	0	limit.edi_elements	NULL	NULL
+too_many_elements.edi	1	NULL	AFTER-1	4
+
+statement error
+FROM read_invoice('test/data/hostile/edi/too_many_components.edi', include_segments := true);
+----
+limit.edi_components
+
+# 500 segments of 99 elements, all empty but the last
+query III
+SELECT count(*), sum(len(s.elements))::BIGINT, count(*) FILTER (WHERE s.elements[99][1][1] <> 'x' OR s.elements[1][1][1] <> '')
+FROM (SELECT unnest(segments) AS s FROM got WHERE file = 'empty_elements.edi') WHERE s.tag = 'FTX';
+----
+500	49500	0
+
+# 500 segments of one element with 99 components
+query II
+SELECT count(*), sum(len(s.elements[1][1]))::BIGINT
+FROM (SELECT unnest(segments) AS s FROM got WHERE file = 'empty_components.edi') WHERE s.tag = 'FTX';
+----
+500	49500
+
+# 50 segments of one element with 999 repetitions
+query III
+SELECT count(*), sum(len(s.elements[1]))::BIGINT, count(*) FILTER (WHERE s.elements[1][999][1] <> 'x')
+FROM (SELECT unnest(segments) AS s FROM got WHERE file = 'repetitions.edi') WHERE s.tag = 'FTX';
+----
+50	49950	0
+
+# the qualifier of 500 characters is cut to 35 in `within`, on every segment below it; `elements` keeps it whole
+query TII
+SELECT s.within, count(*), length(s.within)
+FROM (SELECT unnest(segments) AS s FROM got WHERE file = 'long_qualifier.edi') WHERE s.within IS NOT NULL
+GROUP BY s.within ORDER BY 3;
+----
+NAD+QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ	1	39
+NAD+QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ/CTA+IC	200	46
+
+query I
+SELECT length(s.elements[1][1][1]) FROM (SELECT unnest(segments) AS s FROM got WHERE file = 'long_qualifier.edi')
+WHERE s.tag = 'NAD';
+----
+500
+
+# 35 characters, not 35 bytes: each is two bytes in UTF-8
+query TII
+SELECT s.within, length(s.within), strlen(s.within)
+FROM (SELECT unnest(segments) AS s FROM got WHERE file = 'long_qualifier_latin1.edi') WHERE s.tag = 'RFF';
+----
+NAD+ÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜÜ	39	74
+
+# a segment over 1 MiB (written here: too big to commit)
+statement ok
+COPY (SELECT 'UNB+UNOC:3+S+R+260101:1200+1''UNH+1+INVOIC:D:96A:UN''FTX+AAI+++' || repeat('a', 2 * 1024 * 1024)
+             || '''UNT+3+1''UNZ+1+1''' AS t)
+TO '{TEST_DIR}/long_segment.edi' (FORMAT csv, HEADER false, QUOTE '', DELIMITER '|');
+
+query TTT
+SELECT status, error.rule, segments IS NULL
+FROM read_document('{TEST_DIR}/long_segment.edi', include_segments := true, ignore_errors := true);
+----
+error	limit.edi_segment	true
+
+# a file over maximum_object_size fails as a whole
+query TTT
+SELECT status, error.rule, segments IS NULL
+FROM read_document('test/data/hostile/edi/empty_elements.edi', include_segments := true, ignore_errors := true,
+                   maximum_object_size := 1000);
+----
+error	limit.input_bytes	true
