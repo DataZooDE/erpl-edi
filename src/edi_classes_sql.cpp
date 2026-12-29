@@ -166,7 +166,8 @@ const vector<ClassSpec> &ClassSpecs() {
 	     "into the despatch advice model (preview: fields may still be renamed): one row per document with status "
 	     "(ok, warning, unmapped, not_a_despatch_advice, unrecognised, error) and typed columns (number, supplier, "
 	     "customer, shipment, packages with their SSCCs, lines with order reference, article, quantity and unit). "
-	     "Same arguments as read_document; include_raw := true adds the raw column, include_segments := true the segments column.",
+	     "Same arguments as read_document; include_raw := true adds the raw column, include_segments := true the "
+	     "segments column.",
 	     "SELECT number, l.package_id, l.ssccs, l.quantity FROM read_despatch_advice('asn/**', ignore_errors := true), "
 	     "unnest(lines) AS u(l)"},
 	    {edi::FindClass("order"), "read_order", "not_an_order", "read.not_an_order", OrderSqlType, ModelValue, OrderMinimum,
@@ -175,7 +176,8 @@ const vector<ClassSpec> &ClassSpecs() {
 	     "fields may still be renamed): one row per document with status (ok, warning, unmapped, not_an_order, "
 	     "unrecognised, error) and typed columns (number, issue_date, buyer, seller, delivery_party, totals, lines "
 	     "with article, quantity, unit and price). Order changes have their own reader, read_order_change. Same "
-	     "arguments as read_document; include_raw := true adds the raw column, include_segments := true the segments column.",
+	     "arguments as read_document; include_raw := true adds the raw column, include_segments := true the "
+	     "segments column.",
 	     "SELECT number, buyer.name, l.item.standard_id.id, l.quantity, l.unit FROM read_order('orders/**', "
 	     "ignore_errors := true), unnest(lines) AS u(l)"},
 	    {edi::FindClass("order_change"), "read_order_change", "not_an_order_change", "read.not_an_order_change",
@@ -184,7 +186,8 @@ const vector<ClassSpec> &ClassSpecs() {
 	     "order model plus the change fields (preview: fields may still be renamed): one row per document with "
 	     "status (ok, warning, unmapped, not_an_order_change, unrecognised, error), sequence_number, "
 	     "order_reference and lines with status_code and line_status (added, deleted, changed, unchanged). Same "
-	     "arguments as read_document; include_raw := true adds the raw column, include_segments := true the segments column.",
+	     "arguments as read_document; include_raw := true adds the raw column, include_segments := true the "
+	     "segments column.",
 	     "SELECT order_reference, sequence_number, l.id, l.line_status, l.quantity FROM "
 	     "read_order_change('orders/**', ignore_errors := true), unnest(lines) AS u(l)"},
 	    {edi::FindClass("order_response"), "read_order_response", "not_an_order_response", "read.not_an_order_response",
@@ -194,7 +197,8 @@ const vector<ClassSpec> &ClassSpecs() {
 	     "be renamed): one row per document with status (ok, warning, unmapped, not_an_order_response, "
 	     "unrecognised, error), response_code and response (accepted, rejected, conditionally_accepted), "
 	     "order_reference and lines with line_status, status_detail (the X12 ACK codes) and quantity. Same "
-	     "arguments as read_document; include_raw := true adds the raw column, include_segments := true the segments column.",
+	     "arguments as read_document; include_raw := true adds the raw column, include_segments := true the "
+	     "segments column.",
 	     "SELECT order_reference, response, l.order_line_id, l.line_status FROM read_order_response('inbox/**', "
 	     "ignore_errors := true), unnest(lines) AS u(l) WHERE l.line_status IS DISTINCT FROM 'accepted'"},
 	    {edi::FindClass("delivery_schedule"), "read_delivery_schedule", "not_a_delivery_schedule",
@@ -204,7 +208,8 @@ const vector<ClassSpec> &ClassSpecs() {
 	     "are not mapped yet) into the delivery schedule model (preview: fields may still be renamed): one row per "
 	     "document with status (ok, warning, unmapped, not_a_delivery_schedule, unrecognised, error), horizon, "
 	     "buyer and items with their schedule lines (period, period_type, commitment, quantity and unit as written; "
-	     "never spread over weeks). Same arguments as read_document; include_raw := true adds the raw column, include_segments := true the segments column.",
+	     "never spread over weeks). Same arguments as read_document; include_raw := true adds the raw column, "
+	     "include_segments := true the segments column.",
 	     "SELECT it.item.standard_id.id, sl.period.start_date, sl.quantity, sl.unit FROM "
 	     "read_delivery_schedule('forecast/**', ignore_errors := true), unnest(items) AS u(it), "
 	     "unnest(it.schedule) AS v(sl)"},

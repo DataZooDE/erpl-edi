@@ -33,6 +33,7 @@ shows it; `FORCE INSTALL erpl_edi FROM 'https://get.erpl.io'` updates it.
 | Any document, with what was detected, the canonical document and the raw tree as VARIANT | `read_document(files)` |
 | Bytes that are not files (BLOB columns, mail attachments) | `document_detect(content)`, `document_parse(content)`, `pdf_attachments(content)` |
 | EDIFACT or X12 segments as rows, for values the model has no column for | `edi_segments(files)` |
+| One value of a message next to its invoice; a partner who means something else by a segment | `include_segments := true` with `edi_value`, `edi_values`, `edi_date` |
 | Which field holds what (path, type, EN 16931 terms, description) | `erpl_edi_model()`; search it before guessing a field name: `WHERE description ILIKE '%delivery note%'` |
 
 `files` takes a path, a glob or a list of paths; local files, `s3://` and `https://` all work. The format
@@ -219,6 +220,39 @@ FROM (SELECT number, unnest(segments) AS s
       FROM read_invoice('test/data/committed/smooks/invoic.txt', include_segments := true))
 WHERE s.tag = 'RFF' AND s.elements[1][1][1] = 'VA';
 ```
+
+## A partner means something else by a segment
+
+The reader reads a segment the same way for everyone. Write the partner's meaning as a `SELECT`: `WHERE` says who,
+`* REPLACE` what they mean. Keep the messages in a table (not a view: it is read again per rule, and LLM reads are
+billed), then add the untouched ones:
+
+```sql
+CREATE TABLE msg AS
+FROM read_invoice(['test/data/committed/edinet/x12.810a.edi', 'test/data/committed/staedi/invoic_d97b.edi'],
+                  include_segments := true, ignore_errors := true);
+
+CREATE VIEW ruled AS
+SELECT * REPLACE (edi_date(segments, 'DTM', '003') AS issue_date), 'abc: DTM*003 is the invoice date' AS rule
+FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+
+FROM ruled UNION ALL BY NAME
+SELECT m.*, NULL::VARCHAR AS rule FROM msg m ANTI JOIN ruled r
+  ON r.filename = m.filename AND r.document_index IS NOT DISTINCT FROM m.document_index;
+```
+
+`edi_value(segments, tag, qualifier)` looks in the header and summary; `line := n` and `within := 'NAD+SU'` look
+elsewhere; `element :=` / `component :=` pick another position. Three traps:
+
+- **Position.** The same qualifier stands under several parties (`RFF+VA` under `NAD+BY` and `NAD+SU`). Find where it is
+  with a query over `unnest(segments)` grouped by sender, tag, qualifier and `within`, then name it.
+- **`USING`.** `ANTI JOIN … USING (filename, document_index)` doubles a file that could not be read (NULL
+  `document_index`) when a rule matches it. Use `IS NOT DISTINCT FROM` as above.
+- **Changed type.** `UNION ALL BY NAME` silently turns a column into text for every partner. Compare
+  `DESCRIBE` of the table and of the result.
+
+Also check that no message is hit by two rules. `warnings` describe the values as read, not as replaced. Before
+`COPY`, `SELECT * EXCLUDE (rule)`. Guide: `docs/guides/06-edi.md#partner-rules`.
 
 ## Reading the detection columns
 

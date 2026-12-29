@@ -9,6 +9,10 @@ the version you have.
 - **The segments of an EDIFACT or X12 message next to the invoice:** `include_segments := true` on `read_document`,
   `read_invoice` and the other class readers adds the column `segments`, one entry per segment with its `section`, `line`
   and the groups it stands `within`. Without the option the columns are as before.
+- **Partner rules in plain SQL:** `edi_value`, `edi_values` and `edi_date` read one value or date of a message from
+  `segments`, so a `SELECT … * REPLACE` can say what a partner means ([guide 06](docs/guides/06-edi.md#partner-rules),
+  example 16).
+
 **Breaking:** `SET enable_external_access = false` now also forbids LLM extraction: a query with `llm := 'fallback'` fails.
 Before, the PDF was sent all the same.
 

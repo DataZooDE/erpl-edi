@@ -50,9 +50,19 @@ std::string EdiDate(std::string_view value, std::string_view format) {
 	return v;
 }
 
+namespace {
+
+//! The calendar arithmetic knows a year 0; a document date does not.
+std::string CalendarDate(std::string_view digits) {
+	auto iso = tok::IsoDate(digits);
+	return iso.compare(0, 4, "0000") == 0 ? std::string() : iso;
+}
+
+} // namespace
+
 std::string EdiStrictDate(std::string_view value, std::string_view format, bool composite) {
 	if (!composite) {
-		return value.size() == 8 || value.size() == 6 ? tok::IsoDate(value) : std::string();
+		return value.size() == 8 || value.size() == 6 ? CalendarDate(value) : std::string();
 	}
 	struct Format {
 		const char *code;
@@ -68,7 +78,7 @@ std::string EdiStrictDate(std::string_view value, std::string_view format, bool 
 		if (value.size() < least || value.size() > f.digits + f.zone || !Digits(value.substr(0, f.digits))) {
 			break;
 		}
-		return tok::IsoDate(value.substr(0, f.date));
+		return CalendarDate(value.substr(0, f.date));
 	}
 	return std::string();
 }

@@ -55,6 +55,9 @@ GROUP BY ALL;
 - **A column that is not part of the invoice** (an ERP key, a file name) is an error at bind time that names it and
   offers `SELECT * EXCLUDE (…)`. A misspelt name gets the nearest field (`curency` → `currency`), and common words get
   their place (`zip` → `address.postcode`).
+- **Rows of a reader** can be written as they are: `filename`, `status`, `raw`, `segments`, `warnings` and the other
+  reader columns are ignored. A column you added, such as `rule` of a [partner rule](06-edi.md#partner-rules), is not:
+  `SELECT * EXCLUDE (rule)`.
 
 ## 2. What is computed, and what is checked
 

@@ -78,7 +78,8 @@ the fetched XSDs (`make xsd_diff` checks it and compares every corpus file with 
   `ImpliedDecimal`).
 - `ParseOptions::include_segments` (ADR 0012) keeps each readable message with the position of its segments
   (`ParsedDocument::segments`). The DuckDB layer writes the `segments` column from it straight into the vectors, only
-  when the query selects the column, and counts it in the chunk's byte budget.
+  when the query selects the column, and counts it in the chunk's byte budget. `edi_value`, `edi_values` and `edi_date`
+  (`src/register_edi_values.cpp`) read that column; an optional argument is "not given" only when it is a constant NULL.
 
 ## 4. Errors
 
