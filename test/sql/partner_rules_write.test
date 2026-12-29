@@ -1,0 +1,116 @@
+# name: test/sql/partner_rules_write.test
+# description: ADR 0012, decision 11: a corrected row of read_invoice(..., include_segments := true) is checked and
+#   written as it is. The writers ignore `segments`; a `rule` column is left out by the user.
+# group: [erpl_edi]
+
+require erpl_edi
+
+# d97b: staedi/invoic_d97b.edi, RFF+ON:521052' MOA+39:2137.58'
+statement ok
+CREATE TABLE plain AS FROM read_invoice(['test/data/committed/staedi/invoic_d97b.edi',
+    'test/data/committed/staedi/invoic_d93a_una.edi']);
+
+statement ok
+CREATE TABLE seg AS FROM read_invoice(['test/data/committed/staedi/invoic_d97b.edi',
+    'test/data/committed/staedi/invoic_d93a_una.edi'], include_segments := true);
+
+# the same problems with and without the column, for both EDI formats
+query III
+SELECT count(*), count(*) FILTER (WHERE check_invoice(p, 'edifact') IS DISTINCT FROM check_invoice(s, 'edifact')),
+       count(*) FILTER (WHERE check_invoice(p, 'x12') IS DISTINCT FROM check_invoice(s, 'x12'))
+FROM (SELECT p FROM plain p) a(p) JOIN (SELECT s FROM seg s) b(s) ON a.p.filename = b.s.filename;
+----
+2	0	0
+
+# x12: edinet/x12.810a.edi
+query II
+SELECT check_invoice(p, 'x12') = check_invoice(s, 'x12'), check_invoice(p, 'edifact') = check_invoice(s, 'edifact')
+FROM (SELECT p FROM read_invoice('test/data/committed/edinet/x12.810a.edi') p) a(p),
+     (SELECT s FROM read_invoice('test/data/committed/edinet/x12.810a.edi', include_segments := true) s) b(s);
+----
+true	true
+
+# --- write and read back --------------------------------------------------------------------------------------------
+
+statement ok
+CREATE VIEW d97b AS
+FROM read_invoice('test/data/committed/staedi/invoic_d97b.edi', include_segments := true);
+
+# the partner means the contract with RFF+ON
+statement ok
+COPY (SELECT * REPLACE (edi_value(segments, 'RFF', 'ON') AS contract_reference, NULL AS purchase_order_reference)
+      FROM d97b) TO '{TEST_DIR}/rules_edifact' (FORMAT edifact, sender '005435656', receiver '006415160');
+
+query TTT
+SELECT number, contract_reference, purchase_order_reference FROM read_invoice('{TEST_DIR}/rules_edifact/*.edi');
+----
+342459	521052	NULL
+
+# X12: the golden 810 of us_billing (BIG04 PO-7781) with the order number corrected
+statement ok
+COPY (SELECT * REPLACE ('PO-9999' AS purchase_order_reference), envelope.control_reference::INTEGER AS ctl
+      FROM read_invoice('test/data/edi_golden/us_billing_INV-2026-0042.x12', include_segments := true))
+TO '{TEST_DIR}/rules_x12' (FORMAT x12, sender 'ACMEPUMPS', sender_scheme 'ZZ', receiver '123456789',
+      receiver_scheme '01', control_column 'ctl');
+
+query TT
+SELECT number, purchase_order_reference FROM read_invoice('{TEST_DIR}/rules_x12/*.x12');
+----
+INV-2026-0042	PO-9999
+
+# --- the rule column ------------------------------------------------------------------------------------------------
+
+statement ok
+CREATE VIEW ruled AS SELECT *, 'd97b: our rule' AS rule FROM d97b;
+
+# an unknown column is how a mistyped invoice column is caught: it names the column and says how to leave it out
+statement error
+SELECT check_invoice(r, 'edifact') FROM ruled r;
+----
+<REGEX>:[\s\S]*'rule' is not a field of the invoice model[\s\S]*EXCLUDE \(rule\)[\s\S]*
+
+statement error
+COPY (FROM ruled) TO '{TEST_DIR}/ruled' (FORMAT edifact, sender '005435656', receiver '006415160');
+----
+<REGEX>:[\s\S]*'rule' is not a field of the invoice model[\s\S]*EXCLUDE \(rule\)[\s\S]*
+
+query I
+SELECT (SELECT check_invoice(r, 'edifact') FROM (SELECT * EXCLUDE (rule) FROM ruled) r)
+     = (SELECT check_invoice(p, 'edifact') FROM plain p WHERE number = '342459');
+----
+true
+
+statement ok
+COPY (SELECT * EXCLUDE (rule) FROM ruled) TO '{TEST_DIR}/unruled' (FORMAT edifact, sender '005435656',
+      receiver '006415160');
+
+query TT
+SELECT number, purchase_order_reference FROM read_invoice('{TEST_DIR}/unruled/*.edi');
+----
+342459	521052
+
+# --- a rule that breaks a total is found ----------------------------------------------------------------------------
+
+query I
+SELECT count(*) FROM (SELECT unnest(check_invoice(r, 'edifact')) AS p FROM d97b r) WHERE p.rule = 'write.total';
+----
+0
+
+statement ok
+CREATE VIEW broken AS
+SELECT * REPLACE (struct_update(totals, payable := 1.00) AS totals) FROM d97b;
+
+query I
+SELECT count(*) > 0 FROM (SELECT unnest(check_invoice(r, 'edifact')) AS p FROM broken r) WHERE p.rule = 'write.total';
+----
+true
+
+statement error
+COPY (FROM broken) TO '{TEST_DIR}/broken' (FORMAT edifact, sender '005435656', receiver '006415160');
+----
+<REGEX>:[\s\S]*payable[\s\S]*
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/broken/*');
+----
+0

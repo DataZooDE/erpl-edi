@@ -385,6 +385,12 @@ TEST_CASE("strict EDI dates", "[edi_scope][date]") {
 	CHECK(date("20260816ab00+01", "303") == "");
 	CHECK(date("", "102") == "");
 	CHECK(date("", "") == "");
+	// there is no year 0, though the calendar arithmetic would give one
+	CHECK(date("00000101", "102") == "");
+	CHECK(date("00000101", "") == "");
+	CHECK(date("000001010700", "203") == "");
+	CHECK(EdiStrictDate("00000101", "", false) == "");
+	CHECK(EdiStrictDate("000101", "", false) == "2000-01-01"); // six digits: the year is 2000
 	// an element that is not composite (X12): 8 or 6 digits, the code is not looked at
 	CHECK(EdiStrictDate("20030910", "", false) == "2003-09-10");
 	CHECK(EdiStrictDate("030910", "", false) == "2003-09-10");

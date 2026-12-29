@@ -1,0 +1,437 @@
+# name: test/sql/edi_value.test
+# description: ADR 0012: edi_value and edi_values read one value from the `segments` column. Every expected value is read
+#   by hand from the file; the segment is quoted next to it.
+# group: [erpl_edi]
+
+require erpl_edi
+
+# d93a: staedi/invoic_d93a_una.edi (EDIFACT D93A INVOIC, three lines)
+statement ok
+CREATE TABLE d93a AS FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := true);
+
+# smooks: smooks/invoic.txt (D03B, two lines, '*' repeats)
+statement ok
+CREATE TABLE smooks AS FROM read_invoice('test/data/committed/smooks/invoic.txt', include_segments := true);
+
+# d01b: edinet/edifact.Issue288.D01B.INVOIC.edi (totals per TAX group)
+statement ok
+CREATE TABLE d01b AS FROM read_invoice('test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi', include_segments := true);
+
+# abc: edinet/x12.810a.edi (X12 810)
+statement ok
+CREATE TABLE abc AS FROM read_invoice('test/data/committed/edinet/x12.810a.edi', include_segments := true);
+
+# two: staedi/simple810.edi (two X12 810 messages)
+statement ok
+CREATE TABLE two AS FROM read_invoice('test/data/committed/staedi/simple810.edi', include_segments := true);
+
+# --- the value of a qualifier ----------------------------------------------------------------------------------------
+
+# RFF+ON:O0010001' : element 1 is composite, the value is its component 2
+query T
+SELECT edi_value(segments, 'RFF', 'ON') FROM d93a;
+----
+O0010001
+
+# REF*VN*DO091003~ : element 1 is not composite, the value is element 2
+query T
+SELECT edi_value(segments, 'REF', 'VN') FROM abc;
+----
+DO091003
+
+# NAD+BY+5708601000836::9' and NAD+SU++IBM UK' : element 2 of the seller is empty
+query TTT
+SELECT edi_value(segments, 'NAD', 'BY'), edi_value(segments, 'NAD', 'SU'), edi_value(segments, 'NAD', 'SU', element := 3)
+FROM smooks;
+----
+5708601000836	NULL	IBM UK
+
+# component := 3 is the agency of NAD+BY+5708601000836::9' ; element := 1 alone is component 2, which BY does not have
+query TTT
+SELECT edi_value(segments, 'NAD', 'BY', component := 3), edi_value(segments, 'NAD', 'BY', element := 1),
+       edi_value(segments, 'NAD', 'BY', element := 1, component := 1)
+FROM smooks;
+----
+9	NULL	BY
+
+# N1*RI*XYZ Bank~ and N1*SO*Aaron Copeland~
+query TT
+SELECT edi_value(segments, 'N1', 'RI'), edi_value(segments, 'N1', 'SO') FROM abc;
+----
+XYZ Bank	Aaron Copeland
+
+# DTM+137:19990420:102' : component 3 is the format code
+query TT
+SELECT edi_value(segments, 'DTM', '137'), edi_value(segments, 'DTM', '137', component := 3) FROM smooks;
+----
+19990420	102
+
+# the tag in any case, the qualifier as written
+query TTT
+SELECT edi_value(segments, 'rff', 'ON'), edi_value(segments, 'Rff', 'ON'), edi_value(segments, 'RFF', 'on') FROM d93a;
+----
+O0010001	O0010001	NULL
+
+# a miss is NULL and []
+query TTTT
+SELECT edi_value(segments, 'RFF', 'CT'), edi_values(segments, 'RFF', 'CT'), edi_value(segments, 'XYZ', 'ON'),
+       edi_values(segments, 'RFF', 'O')
+FROM d93a;
+----
+NULL	[]	NULL	[]
+
+# out of range, zero and negative positions are no value
+query TTTTTT
+SELECT edi_value(segments, 'RFF', 'ON', element := 0), edi_value(segments, 'RFF', 'ON', element := 9),
+       edi_value(segments, 'RFF', 'ON', component := 0), edi_value(segments, 'RFF', 'ON', component := -1),
+       edi_value(segments, 'RFF', 'ON', element := -1), edi_values(segments, 'RFF', 'ON', component := 9)
+FROM d93a;
+----
+NULL	NULL	NULL	NULL	NULL	[]
+
+# MOA+128:901,78' stays text; NAD+SE++Fahrradhandel Pedal++...; TAX+7+VAT+++:::16+S' (the rate is element 5, component 4)
+query TTT
+SELECT edi_value(segments, 'MOA', '128'), edi_value(segments, 'NAD', 'SE', element := 3),
+       edi_value(segments, 'TAX', '7', element := 5, component := 4)
+FROM d93a;
+----
+901,78	Fahrradhandel Pedal	16
+
+# --- lines ----------------------------------------------------------------------------------------------------------
+
+# LIN+1++4711.001' QTY+47:1:PCE' MOA+66:750' ... LIN+2++4711.002' MOA+66:19,9' ... LIN+3++4711.003' QTY+47:3:PCE'
+query TTTT
+SELECT edi_value(segments, 'MOA', '66', line := 1), edi_value(segments, 'MOA', '66', line := 2),
+       edi_value(segments, 'QTY', '47', line := 3), edi_value(segments, 'LIN', '3', element := 3, line := 3)
+FROM d93a;
+----
+750	19,9	3	4711.003
+
+# an absent line, line 0 and -1 find nothing; a line segment is not in the header
+query TTTTT
+SELECT edi_value(segments, 'MOA', '66', line := 4), edi_value(segments, 'MOA', '66', line := 0),
+       edi_value(segments, 'MOA', '66', line := -1), edi_value(segments, 'MOA', '66'),
+       edi_values(segments, 'MOA', '66', line := 4)
+FROM d93a;
+----
+NULL	NULL	NULL	NULL	[]
+
+# a header segment is not on a line: RFF+ON:O0010001'
+query T
+SELECT edi_value(segments, 'RFF', 'ON', line := 1) FROM d93a;
+----
+NULL
+
+# RFF+CO:01671727' in the header, RFF+CO:01671727:1' on line 1
+query TTTT
+SELECT edi_value(segments, 'RFF', 'CO'), edi_value(segments, 'RFF', 'CO', line := 1),
+       edi_value(segments, 'RFF', 'CO', component := 3), edi_value(segments, 'RFF', 'CO', component := 3, line := 1)
+FROM smooks;
+----
+01671727	01671727	NULL	1
+
+# ALC+C' MOA+23:13.6:GBP' on line 1: the amount is in the group ALC+C of that line
+query TTTT
+SELECT edi_value(segments, 'MOA', '23', line := 1, within := 'ALC+C'), edi_value(segments, 'MOA', '23', line := 1),
+       edi_value(segments, 'MOA', '23', within := 'ALC+C'), edi_value(segments, 'MOA', '23', line := 2, within := 'ALC+C')
+FROM smooks;
+----
+13.6	NULL	NULL	NULL
+
+# REF*FJ*1~ on line 1 and REF*FJ*2~ on line 2
+query TTTT
+SELECT edi_value(segments, 'REF', 'FJ', line := 1), edi_value(segments, 'REF', 'FJ', line := 2),
+       edi_value(segments, 'REF', 'FJ', line := 3), edi_value(segments, 'REF', 'FJ')
+FROM abc;
+----
+1	2	NULL	NULL
+
+# IT1**13*CA*12.34**UA*002840033333~ is the second line of the first message, IT1**100*CA*... of the second; the
+# qualifier of IT1 is empty
+query IT
+SELECT document_index, edi_value(segments, 'IT1', '', line := 2) FROM two ORDER BY 1;
+----
+0	13
+1	100
+
+# --- groups ---------------------------------------------------------------------------------------------------------
+
+# the trap: the buyer's RFF+VA:UK37499919' comes first, the seller's RFF+VA:UK19430839' second. Neither is in the header
+query TT
+SELECT edi_value(segments, 'RFF', 'VA'), edi_values(segments, 'RFF', 'VA') FROM smooks;
+----
+NULL	[]
+
+query TTT
+SELECT edi_value(segments, 'RFF', 'VA', within := 'NAD+BY'), edi_value(segments, 'RFF', 'VA', within := 'NAD+SU'),
+       edi_value(segments, 'RFF', 'ADE', within := 'NAD+SU')
+FROM smooks;
+----
+UK37499919	UK19430839	00000767
+
+# within is compared exactly
+query TTT
+SELECT edi_value(segments, 'RFF', 'VA', within := 'nad+su'), edi_value(segments, 'RFF', 'VA', within := 'NAD'),
+       edi_value(segments, 'RFF', 'VA', within := '')
+FROM smooks;
+----
+NULL	NULL	NULL
+
+# N1*RI*XYZ Bank~ REF*AP*00000-11111~
+query TT
+SELECT edi_value(segments, 'REF', 'AP'), edi_value(segments, 'REF', 'AP', within := 'N1+RI') FROM abc;
+----
+NULL	00000-11111
+
+# DTM+4:19999715:102' follows RFF+ON: it is the date of that reference
+query TT
+SELECT edi_value(segments, 'DTM', '4'), edi_value(segments, 'DTM', '4', within := 'RFF+ON') FROM d93a;
+----
+NULL	19999715
+
+# the message total MOA+124:999.990000' against the MOA+124 of two TAX groups (222.220000 and 555.550000)
+query TTT
+SELECT edi_value(segments, 'MOA', '124'), edi_values(segments, 'MOA', '124'),
+       edi_values(segments, 'MOA', '124', within := 'TAX+7')
+FROM d01b;
+----
+999.990000	[999.990000]	[222.220000, 555.550000]
+
+query T
+SELECT edi_value(segments, 'MOA', '124', within := 'TAX+7') FROM d01b;
+----
+222.220000
+
+# the five TAX segments open their groups, so they are not within one: 7, 7, 7, 19, 19 in file order
+query T
+SELECT edi_values(segments, 'TAX', '7', element := 5, component := 4) FROM d01b;
+----
+[7, 7, 7, 19, 19]
+
+# MOA+124:72.36:GBP' and MOA+124:539.82:UK::9' under TAX
+query TT
+SELECT edi_values(segments, 'MOA', '124', within := 'TAX+7'),
+       edi_values(segments, 'MOA', '124', within := 'TAX+7', component := 3)
+FROM smooks;
+----
+[72.36, 539.82]	[GBP, UK]
+
+# --- repeats --------------------------------------------------------------------------------------------------------
+
+# ITD*52*3*10**10~ ITD*52*3*5**20~ ITD*52*3*0**30~ ITD*05*3*-5**40~ ITD*05*3*-10**50~
+query TTTT
+SELECT edi_values(segments, 'ITD', '52', element := 3), edi_value(segments, 'ITD', '52', element := 3),
+       edi_values(segments, 'ITD', '52'), edi_values(segments, 'ITD', '05', element := 3)
+FROM abc;
+----
+[10, 5, 0]	10	[3, 3, 3]	[-5, -10]
+
+# empty values are left out: element 4 of ITD*52*3*10**10~
+query TT
+SELECT edi_values(segments, 'ITD', '52', element := 4), edi_value(segments, 'ITD', '52', element := 4) FROM abc;
+----
+[]	NULL
+
+# CUX+3*1' : element 1 repeats, each repetition is its own qualifier
+query TTTT
+SELECT edi_values(segments, 'CUX', '3', element := 1, component := 1),
+       edi_values(segments, 'CUX', '1', element := 1, component := 1),
+       edi_values(segments, 'CUX', '3', component := 1), edi_values(segments, 'CUX', '3')
+FROM smooks;
+----
+[3]	[1]	[]	[]
+
+# CAD*****FREEFORM~ : the qualifier is empty, the text is element 5
+query ITTT
+SELECT document_index, edi_value(segments, 'CAD', '', element := 5), edi_value(segments, 'CAD', ''),
+       edi_value(segments, 'N1', 'RE', element := 4)
+FROM two ORDER BY 1;
+----
+0	FREEFORM	NULL	12345QQQQ
+1	FREEFORM	NULL	12345QQQQ
+
+# --- no segments, no table ------------------------------------------------------------------------------------------
+
+# an XML invoice has no segments
+query TT
+SELECT edi_value(segments, 'RFF', 'ON'), edi_values(segments, 'RFF', 'ON')
+FROM read_invoice('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', include_segments := true);
+----
+NULL	NULL
+
+# ORDRSP has no group table: RFF+ON:00001672' is there, but where it stands is not known
+query TTT
+SELECT len([s FOR s IN segments IF s.tag = 'RFF']), edi_value(segments, 'RFF', 'ON'), edi_values(segments, 'RFF', 'ON')
+FROM read_order_response('test/data/committed/edinet/edifact.ORDRSP.edi', include_segments := true);
+----
+3	NULL	NULL
+
+# --- NULL arguments -------------------------------------------------------------------------------------------------
+
+query TTTTTT
+SELECT edi_value(NULL, 'RFF', 'ON'), edi_value(segments, NULL, 'ON'), edi_value(segments, 'RFF', NULL),
+       edi_values(NULL, 'RFF', 'ON'), edi_values(segments, NULL, 'ON'), edi_values(segments, 'RFF', NULL)
+FROM d93a;
+----
+NULL	NULL	NULL	NULL	NULL	NULL
+
+# a constant NULL is "not given"
+query TTTT
+SELECT edi_value(segments, 'RFF', 'ON', line := NULL), edi_value(segments, 'RFF', 'ON', within := NULL),
+       edi_value(segments, 'RFF', 'ON', element := NULL), edi_value(segments, 'RFF', 'ON', component := NULL)
+FROM d93a;
+----
+O0010001	O0010001	O0010001	O0010001
+
+# a NULL from a column is not: it finds nothing, never a header value
+query TTTT
+SELECT edi_value(segments, 'RFF', 'ON', line := n), edi_value(segments, 'RFF', 'ON', within := t),
+       edi_value(segments, 'RFF', 'ON', element := n), edi_value(segments, 'RFF', 'ON', component := n)
+FROM d93a, (VALUES (NULL::BIGINT, NULL::VARCHAR)) v(n, t);
+----
+NULL	NULL	NULL	NULL
+
+query TT
+SELECT edi_values(segments, 'RFF', 'ON', line := n), edi_values(segments, 'RFF', 'ON', within := t)
+FROM d93a, (VALUES (NULL::BIGINT, NULL::VARCHAR)) v(n, t);
+----
+[]	[]
+
+# line from a column, row by row
+query IT
+SELECT n, edi_value(segments, 'QTY', '47', line := n)
+FROM d93a, (VALUES (1), (2), (NULL), (3), (4)) v(n) ORDER BY n NULLS LAST;
+----
+1	1
+2	1
+3	3
+4	NULL
+NULL	NULL
+
+# --- by position, and through a macro -------------------------------------------------------------------------------
+
+# element, component, line, within
+query TTT
+SELECT edi_value(s.segments, 'NAD', 'BY', NULL, 3), edi_value(a.segments, 'REF', 'FJ', NULL, NULL, 2),
+       edi_value(a.segments, 'REF', 'AP', NULL, NULL, NULL, 'N1+RI')
+FROM smooks s, abc a;
+----
+9	2	00000-11111
+
+# a macro's default NULL is a constant, so "not given"
+statement ok
+CREATE MACRO our_reference(s, l := NULL) AS edi_value(s, 'REF', 'VN', line := l);
+
+query TT
+SELECT our_reference(segments), our_reference(segments, l := 1) FROM abc;
+----
+DO091003	NULL
+
+# --- hand-built lists ------------------------------------------------------------------------------------------------
+
+statement ok
+CREATE MACRO seg(tag, elements, sec := 'header', ln := NULL, grp := NULL) AS
+  {'segment_index': 0, 'tag': tag, 'elements': elements, 'section': sec, 'line': ln::BIGINT, 'within': grp::VARCHAR};
+
+# literal lists (constant folded)
+query TT
+SELECT edi_value([seg('RFF', [[['ON', '1']]])], 'RFF', 'ON'), edi_values([seg('REF', [[['VN']], [['a']]])], 'REF', 'VN');
+----
+1	[a]
+
+# NULL entries, NULL elements, empty lists, NULL strings
+query T
+SELECT edi_values([NULL, seg(NULL, [[['ON', 'no tag']]]), seg('RFF', NULL), seg('RFF', []), seg('RFF', [NULL]),
+                   seg('RFF', [[]]), seg('RFF', [[NULL]]), seg('RFF', [[[]]]), seg('RFF', [[[NULL, 'x']]]),
+                   seg('RFF', [[['ON', NULL]]]), seg('RFF', [[['ON']], NULL]), seg('RFF', [[['ON']], []]),
+                   seg('RFF', [[['ON']], [NULL]]), seg('RFF', [[['ON']], [[NULL]]]), seg('RFF', [[['ON', '']]]),
+                   seg('RFF', [[['ON', 'good']]])], 'RFF', 'ON');
+----
+[good]
+
+# every repetition of element 1 is its own pair
+query TTT
+SELECT edi_values(s, 'RFF', 'ON'), edi_values(s, 'RFF', 'VA'), edi_value(s, 'RFF', 'VA')
+FROM (SELECT [seg('RFF', [[['ON', '1'], ['ON', '2'], ['VA', '3']]])] AS s);
+----
+[1, 2]	[3]	3
+
+# a value in another element: the qualifier is repetition 1 of element 1, every repetition of the value counts
+query TT
+SELECT edi_values(s, 'REF', 'Q'), edi_values(s, 'REF', 'Z')
+FROM (SELECT [seg('REF', [[['Q'], ['Z']], [['a'], ['b']]])] AS s);
+----
+[a, b]	[]
+
+# line and within of hand-built segments
+query TTTT
+SELECT edi_value(s, 'REF', 'A'), edi_value(s, 'REF', 'A', line := 7), edi_value(s, 'REF', 'A', within := 'HL+1'),
+       edi_value(s, 'REF', 'A', line := 7, within := 'HL+1')
+FROM (SELECT [seg('REF', [[['A']], [['both']]], ln := 7, grp := 'HL+1'), seg('REF', [[['A']], [['group']]], grp := 'HL+1'),
+              seg('REF', [[['A']], [['line']]], ln := 7), seg('REF', [[['A']], [['header']]])] AS s);
+----
+header	line	group	both
+
+# no section anywhere (no group table), an empty list, only NULL entries, missing fields: NULL, not []
+query TTTTT
+SELECT edi_values([seg('RFF', [[['ON', '1']]], sec := NULL)], 'RFF', 'ON'),
+       edi_value([seg('RFF', [[['ON', '1']]], sec := NULL)], 'RFF', 'ON'),
+       edi_values([], 'RFF', 'ON'), edi_values([NULL], 'RFF', 'ON'),
+       edi_values([{'tag': 'RFF', 'elements': [[['ON', '1']]]}], 'RFF', 'ON');
+----
+NULL	NULL	NULL	NULL	NULL
+
+# missing fields that are not needed
+query T
+SELECT edi_value([{'tag': 'RFF', 'elements': [[['ON', '1']]], 'section': 'header'}], 'RFF', 'ON');
+----
+1
+
+# a list of something else is a binder error
+statement error
+SELECT edi_value([1, 2], 'RFF', 'ON');
+----
+Binder Error
+
+statement error
+SELECT edi_value('RFF+ON:1', 'RFF', 'ON');
+----
+Binder Error
+
+statement error
+SELECT edi_values([{'name': 'x'}], 'RFF', 'ON');
+----
+Binder Error
+
+# --- many rows, filtered and in dictionary vectors -------------------------------------------------------------------
+
+# row i: RFF+ON:v<i> (not for every 5th), RFF+ON:w<i> on line i % 3; every 11th row has no list
+statement ok
+CREATE TABLE many AS
+SELECT i, CASE WHEN i % 11 = 0 THEN NULL ELSE
+            list_concat(CASE WHEN i % 5 = 0 THEN [] ELSE [seg('RFF', [[['ON', 'v' || i]]])] END,
+                        [seg('RFF', [[['ON', 'w' || i]]], sec := 'detail', ln := i % 3)]) END AS s
+FROM range(20000) t(i);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE edi_value(s, 'RFF', 'ON') IS DISTINCT FROM
+                                       CASE WHEN i % 11 = 0 OR i % 5 = 0 THEN NULL ELSE 'v' || i END)
+FROM many;
+----
+20000	0
+
+# the selection of a filter: 2857 rows with i % 7 = 3
+query II
+SELECT count(*), count(*) FILTER (WHERE edi_values(s, 'RFF', 'ON', line := i % 3) IS DISTINCT FROM
+                                       CASE WHEN i % 11 = 0 THEN NULL WHEN i % 3 = 0 THEN [] ELSE ['w' || i] END)
+FROM many WHERE i % 7 = 3;
+----
+2857	0
+
+# a join repeats rows (dictionary vectors), and constant arguments beside them
+query II
+SELECT count(*), count(*) FILTER (WHERE edi_value(s, tag, 'ON') IS DISTINCT FROM
+                                       CASE WHEN i % 11 = 0 OR i % 5 = 0 OR tag <> 'rff' THEN NULL ELSE 'v' || i END)
+FROM many JOIN (VALUES (1, 'rff'), (1, 'ref'), (2, 'rff'), (2, NULL)) v(k, tag) ON k = i % 4;
+----
+20000	0
