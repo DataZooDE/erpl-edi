@@ -250,6 +250,10 @@ enum class TotalsSigns { AsWritten, Magnitudes };
 void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &report,
                  TotalsOutcome *outcome = nullptr, TotalsSigns signs = TotalsSigns::AsWritten);
 
+//! Whether CheckTotals reads the same from both invoices. Amounts are compared as numbers (100 = 100.00), text that is
+//! not an amount as text; empty is not zero.
+bool SameTotals(const Invoice &a, const Invoice &b);
+
 //! Where CheckVatRows sends a finding: the 0-based row, the message, the rule, the severity.
 using VatRowReport =
     std::function<void(size_t row, const std::string &message, const char *rule, Severity severity)>;

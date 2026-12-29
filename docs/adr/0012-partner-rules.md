@@ -2,7 +2,8 @@
 
 Status: decisions 1–12 accepted, 2026-12-29. The owner approved the plan, and afterwards the two points that changed in
 review: the column's own group tables (3; the plan used the mappers') and NULL for any NULL argument (7; in the plan
-NULL meant "not given"). `apply_partner_rules` (last section) is a proposal and is **not built**.
+NULL meant "not given"). `apply_partner_rules` and `check_totals` (decisions 13–17) were a proposal here and are built since
+2026-12-29, on the owner's request.
 
 ## Context
 EDIFACT and X12 are frameworks: two partners use the same segment for different things. The mapper reads a segment the
@@ -73,7 +74,7 @@ wrong value again.
     `within` is cut at 35 characters (the longest EDIFACT qualifier has 3, an HL id 12), so a long value that stands in a
     qualifier's place is not repeated on every segment of its group.
 
-What stays true after a rule: `warnings` and the totals checks describe the values **as read**, not as replaced.
+What stays true after a rule: `warnings` describe the values **as read**, not as replaced. The one exception is decision 16.
 
 ### Where the invoice columns differed (2026-12-29, corrected)
 Up to v2026.12.19 the INVOIC mapper had a smaller table of its own. A segment that this table did not know closed the
@@ -117,42 +118,44 @@ With DuckDB 2.0.1 and the released erpl_edi v2026.12.19, over real files.
 5. **`DESCRIBE FROM query_table(name)` works inside a table macro**, so a macro can compare names and types of columns.
 6. **`error()` in the macro's `WHERE` is not optimised away**: it also stops `SELECT count(*)`, a query of one other
    column, and `LIMIT 1`. It comes when the query runs, not when it is bound: `DESCRIBE` of the macro still shows
-   `issue_date VARCHAR`. With no messages at all there is no row to check, so there is no error.
+   `issue_date VARCHAR`. Decision 15 has the way to an error at bind time.
 
-## Proposal: `apply_partner_rules(messages, rules)` (not built)
-The guide's query is right only if the user keeps the anti join, looks for double matches and keeps the types. The
-function would do that:
+## `apply_partner_rules(messages, rules)` and `check_totals(invoice)`
+The query with `UNION ALL BY NAME` and an anti join is right only if the user writes the anti join correctly, looks for
+double matches and keeps the types. The function does that:
 
 ```text
 FROM apply_partner_rules('msg', 'partner_rules')     -- the columns of msg, plus rule
 ```
 
-| Behaviour | A macro can do it | Evidence |
-|---|---|---|
-| Messages without a rule pass through, each once | yes | probes 2, 4 |
-| Two rules match one message: error with the file, the document and both rule names | yes | probe 6 |
-| A rule changed a column's type, or lost a column: error with the column and both types | yes, when the query runs | probes 5, 6 |
-| The same error at bind time, before any file is read | no, needs C++ | probe 6 |
-| A subquery as argument | no, a name only | probe 4 |
-| The totals checks run again on the corrected values | no, needs C++ | below |
+13. **A table macro, registered from C++**, as the IDoc macros are (ADR 0011). Both arguments are names of a table, a view
+    or a CTE (probe 4). The names of its CTEs and aliases carry the `__erpl_edi_` prefix: a relation argument with the name
+    of a CTE would be captured (`test/sql/macro_name_capture.test`). A C++ table function would add only a subquery as
+    argument, and would have to take two relations by name and plan them itself.
+14. **Every message once**, or an error that names the message and the rules: two rules for one message, a rule without a
+    name, a rule that changes `filename` or `document_index`, a message that is twice in `messages`. The error is raised
+    in both halves of the `UNION ALL`, so a query of one column, `count(*)` or `LIMIT 1` has it too. A query whose result is
+    empty anyway (`LIMIT 0`, a rule name that no rule has) may not.
+15. **The columns are compared when the query is bound**, before a row is read. The proposal said that only a C++ table
+    function could do that. A scalar can: its bind function sees the types of its arguments, so
+    `__erpl_edi_rule_columns(row of messages, row of rules)` over no rows compares them, STRUCT fields and list elements
+    included. Accepted is what leaves the column's type as it is in the `UNION ALL`: the same type, NULL, an empty list, and
+    a number that fits (`0.05` in a `DECIMAL(19,4)`; a DOUBLE does not).
+16. **After a rule that changes amounts, the totals are checked again.** `CheckTotals` runs on the corrected row, its
+    findings replace the `map.totals` and `map.totals_unchecked` of the row, and `status` is `warning` or `ok` by the
+    warnings that are left.
+    - Only where a rule changed one of the amounts the check reads (`SameTotals`). The columns know less than the reader, so
+      a rule on the date must not change the findings.
+    - Only for EDIFACT and X12. The readers do not check the totals of an XML invoice; a rule must not add a finding that
+      the row would not have had. `check_totals` does it on request.
+    - All other warnings stay, `map.not_carried` of a segment that the rule now reads included: they describe the file.
+17. **`check_totals(invoice)`** is `CheckTotals` for any invoice row, with the findings in the shape of `warnings`.
+    `check_invoice` reports `write.total`, but as part of everything that stops a *write*.
+    - Taxes other than VAT (X12 `TXI*ST`) have no column. The row's `warnings` say that there was one (`map.other_tax`), or
+      that an X12 tax amount could not be read. Then the total with tax is `map.totals_unchecked`, never `map.totals`. An
+      invoice row without `warnings` cannot say so.
+    - Amounts are compared at the model's 4 decimals: `0.1 + 0.2` as DOUBLE is no difference to `0.3`.
+    - On every EDIFACT and X12 sample without another tax it says what `read_invoice` says (`test/sql/check_totals.test`).
 
-**The totals.** The one checker is `CheckTotals` (`src/edi/edi_map_common.cpp`). It takes an invoice and is not reachable
-from SQL. `check_invoice(row, 'edifact')` reports `write.total`, but as part of everything that stops a *write*, so it is
-no substitute. A scalar `check_totals(invoice)` would read the row as `check_invoice` does and return the findings as
-`warnings` have them. From reading the code (not tried): the checker also needs taxes other than VAT (X12 `TXI*ST`), and
-the columns do not carry them. For such an invoice the scalar must answer `map.totals_unchecked`, never `map.totals`.
-
-**Recommended shape**, if it is built: the scalar `check_totals` in C++, and the rest as a macro registered with the
-extension, as the IDoc macros are (ADR 0011).
-- The names of its CTEs must carry the `__erpl_edi_` prefix: a relation argument with the name of a CTE is captured
-  (`test/sql/macro_name_capture.test`).
-- Its `warnings` are those of the message with the `map.totals*` entries replaced by the new ones, only on rows that have
-  a `rule`. Rows without a rule are returned byte for byte.
-- `rules` needs the columns of `messages` plus `rule`. `rule` must not be NULL.
-- `messages` must be a table: a macro cannot tell a table from a view cheaply, so the guide says it (probe 3).
-
-A C++ table function would add only the error at bind time and subquery arguments. It would have to take two relations
-by name and re-plan them itself, which is a lot of code for that gain.
-
-**When to build it:** when a user runs rules in production and has been caught by one of the three traps. Until then the
-guide's query is the documented way, and `test/sql/partner_rules.test` keeps it right.
+`messages` must be a table: the macro reads it several times, and it cannot tell a table from a view cheaply (probe 3).
+For 20,000 messages with segments it took 2 to 3 seconds, the hand-written query 1.1.

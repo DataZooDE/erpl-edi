@@ -4,6 +4,7 @@
 // into messages, and owns the files of COPY.
 #include "erpl_edi_functions.hpp"
 #include "edi_files.hpp"
+#include "edi_invoice_row.hpp"
 #include "edi_types.hpp"
 
 #include "edi_complete.hpp"
@@ -1021,9 +1022,7 @@ unique_ptr<FunctionData> KsefToBind(BindScalarFunctionInput &input) {
 	result->caller = "to_ksef";
 	result->request = ParseRequest(result->caller, "ksef", "", ConstantBool(input, 8, result->caller, "allow_lossy"));
 	result->ksef = KsefOptionsAt(input, 1, result->caller, true);
-	vector<string> errors;
-	CheckShape(input.GetArguments()[0]->GetReturnType(), InvoiceType(), "", errors, {});
-	ThrowShape(result->caller, errors);
+	CheckInvoiceColumns(result->caller, input.GetArguments()[0]->GetReturnType());
 	return std::move(result);
 }
 
@@ -1120,9 +1119,7 @@ unique_ptr<FunctionData> ToBind(BindScalarFunctionInput &input) {
 	result->caller = "to_" + format;
 	result->request = ParseRequest(result->caller, format, ConstantString(input, 1, result->caller, "syntax"),
 	                               ConstantBool(input, 2, result->caller, "allow_lossy"));
-	vector<string> errors;
-	CheckShape(input.GetArguments()[0]->GetReturnType(), InvoiceType(), "", errors, {});
-	ThrowShape(result->caller, errors);
+	CheckInvoiceColumns(result->caller, input.GetArguments()[0]->GetReturnType());
 	return std::move(result);
 }
 
@@ -1138,9 +1135,7 @@ unique_ptr<FunctionData> PdfBind(BindScalarFunctionInput &input) {
 	result->pdf.accent = ConstantText(input, 4, caller, "accent");
 	result->pdf.footer = ConstantText(input, 5, caller, "footer");
 	FinishPdfOptions(input.GetClientContext(), result->pdf, ConstantText(input, 6, caller, "template"), caller);
-	vector<string> errors;
-	CheckShape(input.GetArguments()[0]->GetReturnType(), InvoiceType(), "", errors, {});
-	ThrowShape(caller, errors);
+	CheckInvoiceColumns(caller, input.GetArguments()[0]->GetReturnType());
 	return std::move(result);
 }
 
@@ -1192,9 +1187,7 @@ unique_ptr<FunctionData> CheckBind(BindScalarFunctionInput &input) {
 	                               ConstantBool(input, 3, result->caller, "allow_lossy"),
 	                               ConstantString(input, 4, result->caller, "profile"));
 	result->ksef = KsefOptionsAt(input, 5, result->caller, result->request.format == WriteFormat::Ksef);
-	vector<string> errors;
-	CheckShape(args[0]->GetReturnType(), InvoiceType(), "", errors, {});
-	ThrowShape(result->caller, errors);
+	CheckInvoiceColumns(result->caller, args[0]->GetReturnType());
 	return std::move(result);
 }
 
@@ -2061,7 +2054,60 @@ void RegisterFormat(ExtensionLoader &loader) {
 	loader.RegisterFunction(to);
 }
 
+//! An amount for the totals check. DOUBLE through DECIMAL, because its text can have an exponent (5.55e-17).
+string AmountText(const In &in) {
+	auto *v = in.Raw();
+	if (v && (v->type().id() == LogicalTypeId::DOUBLE || v->type().id() == LogicalTypeId::FLOAT)) {
+		auto exact = v->DefaultTryCastAs(LogicalType::DECIMAL(38, 4));
+		return exact ? exact->ToString() : in.Str();
+	}
+	auto text = in.Str();
+	edi::Decimal d;
+	return edi::Decimal::Parse(text, d) ? d.Round(4).ToString() : text;
+}
+
 } // namespace
+
+void CheckInvoiceColumns(const string &caller, const LogicalType &given) {
+	vector<string> errors;
+	CheckShape(given, InvoiceType(), "", errors, {});
+	ThrowShape(caller, errors);
+}
+
+edi::Invoice InvoiceAmounts(const Value &row) {
+	const In v(&row);
+	edi::Invoice inv;
+	auto t = v["totals"];
+	inv.totals.line_net = AmountText(t["line_net"]);
+	inv.totals.allowances = AmountText(t["allowances"]);
+	inv.totals.charges = AmountText(t["charges"]);
+	inv.totals.tax = AmountText(t["tax"]);
+	inv.totals.tax_inclusive = AmountText(t["tax_inclusive"]);
+	inv.totals.prepaid = AmountText(t["prepaid"]);
+	inv.totals.rounding = AmountText(t["rounding"]);
+	inv.totals.payable = AmountText(t["payable"]);
+	for (auto &l : v["lines"].List()) {
+		edi::InvoiceLine line;
+		line.id = l["id"].Str();
+		line.net_amount = AmountText(l["net_amount"]);
+		inv.lines.push_back(std::move(line));
+	}
+	for (auto &b : v["vat_breakdown"].List()) {
+		edi::VatBreakdown breakdown;
+		breakdown.tax = AmountText(b["tax"]);
+		inv.vat_breakdown.push_back(std::move(breakdown));
+	}
+	for (auto &a : v["allowances_charges"].List()) {
+		edi::AllowanceCharge ac;
+		if (auto *flag = a["is_charge"].Raw()) {
+			auto is_charge = flag->DefaultTryCastAs(LogicalType::BOOLEAN);
+			ac.is_charge = is_charge && is_charge->GetValue<bool>();
+		}
+		ac.amount = AmountText(a["amount"]);
+		inv.allowances_charges.push_back(std::move(ac));
+	}
+	return inv;
+}
 
 void RegisterWriteFunctions(ExtensionLoader &loader) {
 	RegisterFormat<WriteFormat::XRechnung>(loader);

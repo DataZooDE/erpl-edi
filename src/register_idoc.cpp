@@ -1304,42 +1304,12 @@ FROM __erpl_edi_chk AS chk, __erpl_edi_invoic02_fields_to_records(
 WHERE chk.__chk IS NULL
 )SQL";
 
-FunctionDescription MacroDoc(string description, string example, vector<string> params) {
-	FunctionDescription d;
-	d.description = std::move(description);
-	d.examples = {std::move(example)};
-	if (d.description.rfind("Internal", 0) != 0) {
-		d.categories = {"edi", "einvoice", "idoc"};
-	}
-	d.parameter_names = std::move(params);
-	return d;
-}
-
 } // namespace
 
 void RegisterIdocTableMacro(ExtensionLoader &loader, const char *name, std::initializer_list<const char *> params,
                             std::initializer_list<std::pair<const char *, const char *>> named, const char *sql,
                             const string &description, const string &example) {
-	DefaultTableMacro def {};
-	def.schema = DEFAULT_SCHEMA;
-	def.name = name;
-	idx_t i = 0;
-	vector<string> pnames;
-	for (auto p : params) {
-		def.parameters[i++] = p;
-		pnames.emplace_back(p);
-	}
-	def.parameters[i] = nullptr;
-	idx_t j = 0;
-	for (auto &n : named) {
-		def.named_parameters[j++] = {n.first, n.second};
-		pnames.emplace_back(n.first);
-	}
-	def.named_parameters[j] = {nullptr, nullptr};
-	def.macro = sql;
-	auto info = DefaultTableFunctionGenerator::CreateTableMacroInfo(def);
-	info->descriptions.push_back(MacroDoc(description, example, pnames));
-	loader.RegisterFunction(*info);
+	RegisterDocTableMacro(loader, name, params, named, sql, description, example, {"idoc"});
 }
 
 void RegisterIdocFunctions(ExtensionLoader &loader) {

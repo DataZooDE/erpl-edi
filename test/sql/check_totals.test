@@ -151,6 +151,13 @@ FROM read_invoice('test/data/edi_edge/810_sales_tax.x12') i;
 ----
 []	[map.totals_unchecked]	the totals include a tax other than VAT, which has no field, so the total with tax is not checked
 
+# IT1 10 * 10.00, TXI*VA*1O.00 on the line (a letter O), TDS*11000: nobody knows the tax, so 100.00 against 110.00 is no finding
+query TTT
+SELECT [w.rule FOR w IN i.warnings IF w.rule LIKE 'map.totals%'], [w.rule FOR w IN check_totals(i)], check_totals(i)[1].message
+FROM read_invoice('test/data/edi_edge/810_line_tax_unreadable.x12') i;
+----
+[map.totals_unchecked]	[map.totals_unchecked]	a TXI has no readable amount, so the total with tax is not checked
+
 # the KoSIT standard invoices are right: no finding
 query II
 SELECT count(*) > 20, count(*) FILTER (WHERE len(check_totals(i)) > 0)

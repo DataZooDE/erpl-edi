@@ -653,6 +653,27 @@ void CheckTotals(const Invoice &v, const TaxForCheck &tax, const TotalsReport &r
 	}
 }
 
+bool SameTotals(const Invoice &a, const Invoice &b) {
+	auto same = [](const std::string &x, const std::string &y) {
+		Decimal p, q;
+		return x == y || (ParseAmount(x, p) && ParseAmount(y, q) && p == q);
+	};
+	auto all = [](const auto &x, const auto &y, auto &&equal) {
+		return std::equal(x.begin(), x.end(), y.begin(), y.end(), equal);
+	};
+	auto &s = a.totals, &t = b.totals;
+	return same(s.line_net, t.line_net) && same(s.allowances, t.allowances) && same(s.charges, t.charges) &&
+	       same(s.tax, t.tax) && same(s.tax_inclusive, t.tax_inclusive) && same(s.prepaid, t.prepaid) &&
+	       same(s.rounding, t.rounding) && same(s.payable, t.payable) &&
+	       all(a.lines, b.lines,
+	           [&](const InvoiceLine &x, const InvoiceLine &y) { return same(x.net_amount, y.net_amount); }) &&
+	       all(a.vat_breakdown, b.vat_breakdown,
+	           [&](const VatBreakdown &x, const VatBreakdown &y) { return same(x.tax, y.tax); }) &&
+	       all(a.allowances_charges, b.allowances_charges, [&](const AllowanceCharge &x, const AllowanceCharge &y) {
+		       return x.is_charge == y.is_charge && same(x.amount, y.amount);
+	       });
+}
+
 void CheckVatRows(const Invoice &v, const VatRowReport &report, std::vector<Relation> *outcome) {
 	if (outcome) {
 		outcome->assign(v.vat_breakdown.size(), Relation::NotChecked);

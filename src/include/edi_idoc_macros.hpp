@@ -14,7 +14,8 @@
 
 namespace duckdb {
 
-//! A table macro with positional and named parameters (name, default SQL), documented in duckdb_functions().
+//! A table macro with positional and named parameters (name, default SQL), documented in duckdb_functions() with the
+//! categories edi, einvoice and idoc. RegisterDocTableMacro (edi_doc.hpp) with the category idoc.
 void RegisterIdocTableMacro(ExtensionLoader &loader, const char *name, std::initializer_list<const char *> params,
                             std::initializer_list<std::pair<const char *, const char *>> named, const char *sql,
                             const string &description, const string &example);

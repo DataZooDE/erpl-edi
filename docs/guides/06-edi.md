@@ -214,24 +214,27 @@ FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
 
 Keep the `coalesce`: when the partner leaves the segment out once, the rule must not write NULL over a good value.
 
-### 3. Rules and untouched messages together
+### 3. Apply the rules
 
 ```sql
-CREATE VIEW invoices AS
-FROM partner_rules
-UNION ALL BY NAME
-SELECT m.*, NULL::VARCHAR AS rule FROM msg m ANTI JOIN partner_rules r
-  ON r.filename = m.filename AND r.document_index IS NOT DISTINCT FROM m.document_index;
+CREATE TABLE invoices AS FROM apply_partner_rules('msg', 'partner_rules');
 
 SELECT filename, document_index, status, number, issue_date, purchase_order_reference, contract_reference,
        buyer_reference, rule
 FROM invoices ORDER BY filename, document_index;
 ```
 
-Every message of the inbox is there once, the XML invoice, the PDF and the broken message included. Write the `ON`
-condition as above, not `USING (filename, document_index)`: a file that could not be read at all has no
-`document_index`, `USING` never matches NULL, and a rule that matches such a file (by its name, say) would leave it in
-the result twice.
+`apply_partner_rules(messages, rules)` takes the names of two tables, views or CTEs. It returns every message once, the
+XML invoice, the PDF and the broken message included: the row of the rule where one matches, else the row as read, with
+`rule` NULL. The columns and their types are those of `msg`, plus `rule`. The query fails, and names the message or the
+column, when
+
+- two rules match one message (it would be in the result twice), or a rule has no name;
+- a rule changes the type of a column, leaves one out or adds one. This error comes before any row is read. NULL, `[]`
+  and a number that fits into the column are fine; cast anything else, for example `'2026-01-10'::DATE`;
+- a rule changes `filename` or `document_index`, or `msg` has a message twice.
+
+When a rule changes amounts, the [totals are checked again](#a-rule-that-changes-amounts).
 
 ### Find a rule: what does a sender use, and where
 
@@ -262,17 +265,21 @@ GROUP BY ALL ORDER BY ALL;
 
 ### Check the rules
 
-Do two rules match one message? Then it is in the result twice. This must be 0:
+`apply_partner_rules` stops at the first message that two rules match. This lists all of them, here with a second rule for
+the pedal sender:
 
 ```sql
-SELECT count(*) AS messages_with_two_rules
-FROM (SELECT filename, document_index FROM partner_rules GROUP BY ALL HAVING count(*) > 1);
+CREATE VIEW two_rules AS
+FROM partner_rules
+UNION ALL BY NAME
+SELECT *, 'pedal: by seller name' AS rule FROM msg WHERE seller.name = 'Fahrradhandel Pedal';
+
+SELECT filename, document_index, list(rule) AS rules
+FROM two_rules GROUP BY filename, document_index HAVING count(*) > 1;
 ```
 
-To see which, group by `filename, document_index` and select `list(rule)`.
-
-Is there a rule that matched nothing, for example because of a mistyped sender? Compare with your list of rules; here
-the last one looks for a sender `ACNE` that does not exist:
+Two things are not errors, so look for them yourself. Is there a rule that matched nothing, for example because of a
+mistyped sender? Compare with your list of rules; here the last one looks for a sender `ACNE` that does not exist:
 
 ```sql
 SELECT name FROM (VALUES ('pedal: RFF+ON is the contract'), ('foodseller: number repeats'),
@@ -293,14 +300,31 @@ WHERE (r.number IS NULL AND m.number IS NOT NULL)
    OR (r.contract_reference IS NULL AND m.contract_reference IS NOT NULL);
 ```
 
-Did a rule change the type of a column? `UNION ALL BY NAME` does not complain: a rule that puts text into `issue_date`
-turns the column into text for every partner. This must be 0:
+### A rule that changes amounts
+
+`warnings` of a message says whether its totals add up (`map.totals`). For a row whose amounts a rule changed,
+`apply_partner_rules` checks them again. The old finding goes, a new one can come, and `status` follows. In
+`x12.810a.edi` the `SAC` after the lines is the sum of the charges the lines have already, so the reader counts it twice:
+365.96 + 6.00 = 371.96, and the invoice says 365.96. A rule that leaves it out:
 
 ```sql
-SELECT count(*) AS changed_columns
-FROM (SELECT column_name, column_type FROM (DESCRIBE msg)
-      EXCEPT
-      SELECT column_name, column_type FROM (DESCRIBE invoices));
+CREATE VIEW sac_rule AS
+SELECT * REPLACE (NULL AS allowances_charges), 'abc: the SAC after the lines repeats theirs' AS rule
+FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+
+SELECT 'as read' AS what, [w.message FOR w IN warnings IF w.rule = 'map.totals'] AS findings
+FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY'
+UNION ALL
+SELECT rule, [w.message FOR w IN warnings IF w.rule = 'map.totals']
+FROM apply_partner_rules('msg', 'sac_rule') WHERE rule IS NOT NULL;
+```
+
+This holds for EDIFACT and X12 invoices, whose totals the reader checks. For any invoice row, also one you built in SQL,
+`check_totals(invoice)` gives the same findings as a list, `[]` if all is right:
+
+```sql
+SELECT number, check_totals(i) AS findings
+FROM (SELECT * EXCLUDE (rule) FROM invoices) i WHERE status IN ('ok', 'warning') ORDER BY number;
 ```
 
 ### Lines and lookup tables
@@ -364,9 +388,12 @@ a `DATE`. The qualifier is the first component of the segment's first element (`
 
 ### Limits of rules
 
-- `warnings` and the totals checks describe the values **as read**, not as replaced. `check_invoice(row, 'edifact')`
-  (or `'x12'`) on the corrected rows reports `write.total` when replaced amounts no longer add up. It lists everything
-  that stops writing the row, so filter for that rule.
+- `warnings` describe the values **as read**, except the findings about the totals after `apply_partner_rules`. An XML
+  invoice gets no such finding from the reader; use `check_totals` on its row.
+- The totals are not checked when they include a tax other than VAT (X12 `TXI*ST`): there is no column for it. The reader
+  knows it, `check_totals` and a rule do not. They say `map.totals_unchecked` instead of a wrong finding.
+- The names in `apply_partner_rules('msg', 'partner_rules')` are names, not queries. Give a query a name first with `WITH`
+  or `CREATE VIEW`. `msg` must be a table: a view is read again several times.
 - `edi_value` gives text. Turn a number into one yourself; the amounts of the model are `DECIMAL(19,4)`. With a
   decimal comma: `replace(x, ',', '.')::DECIMAL(19,4)`. Some X12 amounts have two implied decimals: in `SAC*C*G830***600`
   the 600 means 6.00, so write

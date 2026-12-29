@@ -33,7 +33,8 @@ shows it; `FORCE INSTALL erpl_edi FROM 'https://get.erpl.io'` updates it.
 | Any document, with what was detected, the canonical document and the raw tree as VARIANT | `read_document(files)` |
 | Bytes that are not files (BLOB columns, mail attachments) | `document_detect(content)`, `document_parse(content)`, `pdf_attachments(content)` |
 | EDIFACT or X12 segments as rows, for values the model has no column for | `edi_segments(files)` |
-| One value of a message next to its invoice; a partner who means something else by a segment | `include_segments := true` with `edi_value`, `edi_values`, `edi_date` |
+| One value of a message next to its invoice; a partner who means something else by a segment | `include_segments := true` with `edi_value`, `edi_values`, `edi_date`; `apply_partner_rules(messages, rules)` |
+| Whether the totals of an invoice row add up, for example after changing amounts | `check_totals(invoice)` |
 | Which field holds what (path, type, EN 16931 terms, description) | `erpl_edi_model()`; search it before guessing a field name: `WHERE description ILIKE '%delivery note%'` |
 
 `files` takes a path, a glob or a list of paths; local files, `s3://` and `https://` all work. The format
@@ -226,7 +227,8 @@ WHERE s.tag = 'RFF' AND s.elements[1][1][1] = 'VA';
 
 The reader reads a segment the same way for everyone. Write the partner's meaning as a `SELECT`: `WHERE` says who,
 `* REPLACE` what they mean. Keep the messages in a table (not a view: it is read again per rule, and LLM reads are
-billed), then add the untouched ones. Keep the `coalesce`: a segment left out once must not turn a good value into NULL.
+billed), then apply the rules: every message comes back once, plus the column `rule`. Keep the `coalesce`: a segment left
+out once must not turn a good value into NULL.
 
 ```sql
 CREATE TABLE msg AS
@@ -238,26 +240,24 @@ SELECT * REPLACE (coalesce(edi_date(segments, 'DTM', '003'), issue_date) AS issu
        'abc: DTM*003 is the invoice date' AS rule
 FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
 
-FROM ruled UNION ALL BY NAME
-SELECT m.*, NULL::VARCHAR AS rule FROM msg m ANTI JOIN ruled r
-  ON r.filename = m.filename AND r.document_index IS NOT DISTINCT FROM m.document_index;
+SELECT filename, document_index, number, issue_date, rule FROM apply_partner_rules('msg', 'ruled');
 ```
 
 `edi_value(segments, tag, qualifier)` looks at segments in no line and no group (header, summary); `line := n` and
 `within := 'NAD+SU'` look elsewhere (all groups with that label together); `element :=` / `component :=` pick another
 position. Segments without a qualifier (`TDS`, `BIG`, `CTT`) need a list filter:
 `[s.elements[1][1][1] FOR s IN segments IF s.tag = 'TDS'][1]`. To find candidates, list the `map.not_carried` warnings
-per sender first. Three traps:
+per sender first.
 
 - **Position.** The same qualifier stands under several parties (`RFF+VA` under `NAD+BY` and `NAD+SU`). Find where it is
   with a query over `unnest(segments)` grouped by sender, tag, qualifier and `within`, then name it.
-- **`USING`.** `ANTI JOIN … USING (filename, document_index)` doubles a file that could not be read (NULL
-  `document_index`) when a rule matches it. Use `IS NOT DISTINCT FROM` as above.
-- **Changed type.** `UNION ALL BY NAME` silently turns a column into text for every partner. Compare
-  `DESCRIBE` of the table and of the result.
+- **Errors of `apply_partner_rules`** mean a wrong rule; do not work around them with a join of your own. Two rules match one
+  message (`rules.overlap`): narrow a `WHERE`. Another type (`rules.columns`): cast the value to the type of its column.
+- **Not an error:** a rule that matches nothing, and a rule that turns a value into NULL. Check both.
+- **Totals.** After a rule that changes amounts, `warnings` and `status` of an EDIFACT or X12 invoice have the new result
+  of the totals check. All other `warnings` describe the values as read.
 
-Also check that no message is hit by two rules, and that no rule turned a value into NULL. `warnings` describe the values as read, not as replaced. Before
-`COPY`, `SELECT * EXCLUDE (rule)`. Guide: `docs/guides/06-edi.md#partner-rules`.
+Before `COPY` and `check_totals`, `SELECT * EXCLUDE (rule)`. Guide: `docs/guides/06-edi.md#partner-rules`.
 
 ## Reading the detection columns
 

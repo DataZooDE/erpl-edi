@@ -65,8 +65,8 @@ SELECT m.*, NULL::VARCHAR AS rule FROM msg m ANTI JOIN partner_rules r
 
 query III
 SELECT (SELECT count(*) FROM apply_partner_rules('msg', 'partner_rules')),
-       (SELECT count(*) FROM (FROM by_hand EXCEPT ALL BY NAME FROM apply_partner_rules('msg', 'partner_rules'))),
-       (SELECT count(*) FROM (FROM apply_partner_rules('msg', 'partner_rules') EXCEPT ALL BY NAME FROM by_hand));
+       (SELECT count(*) FROM (FROM by_hand EXCEPT ALL FROM apply_partner_rules('msg', 'partner_rules'))),
+       (SELECT count(*) FROM (FROM apply_partner_rules('msg', 'partner_rules') EXCEPT ALL FROM by_hand));
 ----
 12	0	0
 
@@ -115,22 +115,34 @@ EXECUTE corrected('msg', 'partner_rules');
 5
 
 # tables named like the parts of the macro
-statement ok
-CREATE TABLE rule AS FROM partner_rules;
+foreach part rule columns hit known problem ok
 
 statement ok
-CREATE TABLE ok AS FROM msg;
+CREATE TABLE "{part}" AS FROM partner_rules;
+
+statement ok
+CREATE TABLE "{part}_msg" AS FROM msg;
 
 query II
-SELECT count(*), count(rule) FROM apply_partner_rules('ok', 'rule');
+SELECT count(*), count(rule) FROM apply_partner_rules('msg', '{part}');
 ----
 12	5
 
 statement ok
-DROP TABLE rule;
+DROP TABLE "{part}";
 
 statement ok
-DROP TABLE ok;
+ALTER TABLE "{part}_msg" RENAME TO "{part}";
+
+query II
+SELECT count(*), count(rule) FROM apply_partner_rules('{part}', 'partner_rules');
+----
+12	5
+
+statement ok
+DROP TABLE "{part}";
+
+endloop
 
 # rules that match nothing; no messages at all
 statement ok
@@ -197,6 +209,11 @@ SELECT count(*) FROM apply_partner_rules('msg', 'overlapping');
 
 statement error
 SELECT number FROM apply_partner_rules('msg', 'overlapping') LIMIT 1;
+----
+<REGEX>:.*2 rules of 'overlapping' match.*
+
+statement error
+SELECT number FROM apply_partner_rules('msg', 'overlapping') WHERE rule = 'by seller name';
 ----
 <REGEX>:.*2 rules of 'overlapping' match.*
 
@@ -432,11 +449,22 @@ CREATE VIEW amount_lost AS
 SELECT * REPLACE (list_transform(lines, lambda l, i: struct_update(l, net_amount := CASE WHEN i = 1 THEN l.net_amount END)) AS lines),
        'no amount' AS rule FROM books;
 
-query TTTT
-SELECT status, w.severity, w.rule, w.message
-FROM apply_partner_rules('books', 'amount_lost'), unnest(warnings) AS u(w) WHERE w.rule LIKE 'map.totals%' ORDER BY ALL;
+query TT
+SELECT status, [(w.severity, w.rule) FOR w IN warnings] FROM apply_partner_rules('books', 'amount_lost');
 ----
-ok	info	map.totals_unchecked	line 2 has no amount, so the lines are not added up against the totals
+ok	[(info, map.assumed), (info, map.totals_unchecked)]
+
+# the same on x12.810a, where the lines have a number (IT1*2)
+statement ok
+CREATE VIEW amount_lost_810a AS
+SELECT * REPLACE (list_transform(lines, lambda l, i: struct_update(l, net_amount := CASE WHEN i = 1 THEN l.net_amount END)) AS lines),
+       'no amount' AS rule FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+
+query TT
+SELECT w.rule, w.message FROM apply_partner_rules('msg', 'amount_lost_810a'), unnest(warnings) AS u(w)
+WHERE rule IS NOT NULL AND w.rule LIKE 'map.totals%';
+----
+map.totals_unchecked	line 2 has no amount, so the lines are not added up against the totals
 
 # 810_sales_tax: IT1 10 * 10.00 and 4 * 2.50, TXI*ST*9.08, TDS*11908. The sales tax has no column. A rule that leaves the
 # amounts alone changes nothing in the warnings
