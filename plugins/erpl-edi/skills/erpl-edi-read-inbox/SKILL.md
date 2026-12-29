@@ -211,8 +211,9 @@ FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
 ## The segments of an EDI message
 
 For EDIFACT and X12, `include_segments := true` on any reader adds the column `segments` (NULL for XML and PDF): per
-segment `segment_index`, `tag`, `elements`, `section`, `line` (the `LIN` / `IT1` number, NULL outside) and `within`
-(the groups around it, such as `NAD+SU`). Always filter on `within` where a qualifier occurs more than once:
+segment `segment_index`, `tag`, `elements`, `section`, `line` (lines counted 1, 2, 3 in file order, not the number in
+`LIN` / `IT1`; NULL outside; an 856 has none) and `within` (the groups around it, such as `NAD+SU`; `?` for a segment
+the tables do not know). Always filter on `within` where a qualifier occurs more than once:
 
 ```sql
 SELECT number, s.within, s.elements[1][1][2] AS vat_id
@@ -225,7 +226,7 @@ WHERE s.tag = 'RFF' AND s.elements[1][1][1] = 'VA';
 
 The reader reads a segment the same way for everyone. Write the partner's meaning as a `SELECT`: `WHERE` says who,
 `* REPLACE` what they mean. Keep the messages in a table (not a view: it is read again per rule, and LLM reads are
-billed), then add the untouched ones:
+billed), then add the untouched ones. Keep the `coalesce`: a segment left out once must not turn a good value into NULL.
 
 ```sql
 CREATE TABLE msg AS
@@ -233,7 +234,8 @@ FROM read_invoice(['test/data/committed/edinet/x12.810a.edi', 'test/data/committ
                   include_segments := true, ignore_errors := true);
 
 CREATE VIEW ruled AS
-SELECT * REPLACE (edi_date(segments, 'DTM', '003') AS issue_date), 'abc: DTM*003 is the invoice date' AS rule
+SELECT * REPLACE (coalesce(edi_date(segments, 'DTM', '003'), issue_date) AS issue_date),
+       'abc: DTM*003 is the invoice date' AS rule
 FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
 
 FROM ruled UNION ALL BY NAME
@@ -241,8 +243,11 @@ SELECT m.*, NULL::VARCHAR AS rule FROM msg m ANTI JOIN ruled r
   ON r.filename = m.filename AND r.document_index IS NOT DISTINCT FROM m.document_index;
 ```
 
-`edi_value(segments, tag, qualifier)` looks in the header and summary; `line := n` and `within := 'NAD+SU'` look
-elsewhere; `element :=` / `component :=` pick another position. Three traps:
+`edi_value(segments, tag, qualifier)` looks at segments in no line and no group (header, summary); `line := n` and
+`within := 'NAD+SU'` look elsewhere (all groups with that label together); `element :=` / `component :=` pick another
+position. Segments without a qualifier (`TDS`, `BIG`, `CTT`) need a list filter:
+`[s.elements[1][1][1] FOR s IN segments IF s.tag = 'TDS'][1]`. To find candidates, list the `map.not_carried` warnings
+per sender first. Three traps:
 
 - **Position.** The same qualifier stands under several parties (`RFF+VA` under `NAD+BY` and `NAD+SU`). Find where it is
   with a query over `unnest(segments)` grouped by sender, tag, qualifier and `within`, then name it.
@@ -251,7 +256,7 @@ elsewhere; `element :=` / `component :=` pick another position. Three traps:
 - **Changed type.** `UNION ALL BY NAME` silently turns a column into text for every partner. Compare
   `DESCRIBE` of the table and of the result.
 
-Also check that no message is hit by two rules. `warnings` describe the values as read, not as replaced. Before
+Also check that no message is hit by two rules, and that no rule turned a value into NULL. `warnings` describe the values as read, not as replaced. Before
 `COPY`, `SELECT * EXCLUDE (rule)`. Guide: `docs/guides/06-edi.md#partner-rules`.
 
 ## Reading the detection columns

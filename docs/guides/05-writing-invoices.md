@@ -56,8 +56,9 @@ GROUP BY ALL;
   offers `SELECT * EXCLUDE (…)`. A misspelt name gets the nearest field (`curency` → `currency`), and common words get
   their place (`zip` → `address.postcode`).
 - **Rows of a reader** can be written as they are: `filename`, `status`, `raw`, `segments`, `warnings` and the other
-  reader columns are ignored. A column you added, such as `rule` of a [partner rule](06-edi.md#partner-rules), is not:
-  `SELECT * EXCLUDE (rule)`.
+  reader columns are ignored. Not ignored are a column you added, such as `rule` of a
+  [partner rule](06-edi.md#partner-rules), and `extraction` of `llm := 'fallback'`: `SELECT * EXCLUDE (rule)` or
+  `EXCLUDE (extraction)`.
 
 ## 2. What is computed, and what is checked
 

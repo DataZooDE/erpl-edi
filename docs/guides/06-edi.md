@@ -133,8 +133,11 @@ WHERE tag = 'ALI';
 `segment_index`, `tag` and `elements` as `edi_segments()` gives them, and where it stands:
 
 - `section`: `header`, `detail` or `summary`;
-- `line`: the number of the `LIN`, `IT1` or `PO1` loop it is in, which is the position in `lines`; NULL outside;
-- `within`: the other groups around it, such as `NAD+SU` or `NAD+SU/CTA+IC`; NULL if none.
+- `line`: the `LIN`, `IT1` or `PO1` loop it is in, counted 1, 2, 3 in file order (lines numbered 10 and 20 in the file
+  are 1 and 2); NULL outside. It is the index into `lines` (`items` for an 830). A `DESADV` whose `LIN` stands before
+  the first `CPS` can differ. An 856 has no `line`: use `within := 'HL+<id>'`;
+- `within`: the other groups around it, such as `NAD+SU` or `NAD+SU/CTA+IC`; NULL if none, `?` for a segment that the
+  group tables do not know.
 
 The position matters. In this file the first `RFF+VA` of the message is the VAT id of the buyer, and the seller's is
 the second one; `within` tells them apart:
@@ -155,7 +158,8 @@ To read one value from it, use `edi_value` ([partner rules](#partner-rules)).
 
 EDIFACT and X12 are frameworks: two partners can use the same segment for different things, and the reader reads it the
 same way for everyone. In the real file `edinet/x12.810a.edi`, `BIG` says the invoice date is 2003-03-10. This sender
-means `DTM*003` (invoice date), which says 2003-09-10. The column has the first one, and there is no warning:
+means `DTM*003` (invoice date), which says 2003-09-10. The column has the first one. The reader notes that `DTM+003`
+was not used (`map.not_carried`), but nothing says that `issue_date` is wrong:
 
 ```sql
 SELECT number, issue_date, edi_date(segments, 'DTM', '003') AS dtm_003
@@ -185,20 +189,24 @@ Use a table, not a view. A view reads the files again for every rule, and with `
 
 ```sql
 CREATE VIEW partner_rules AS
-SELECT * REPLACE (edi_value(segments, 'RFF', 'ON') AS contract_reference, NULL AS purchase_order_reference),
+SELECT * REPLACE (coalesce(edi_value(segments, 'RFF', 'ON'), contract_reference) AS contract_reference,
+                  NULL AS purchase_order_reference),
        'pedal: RFF+ON is the contract' AS rule
 FROM msg WHERE envelope.sender.id = 'FHPEDAL'
 UNION ALL BY NAME
 SELECT * REPLACE (number || '/' || strftime(issue_date, '%Y%m%d') AS number), 'foodseller: number repeats' AS rule
 FROM msg WHERE envelope.sender.id = 'SENDERISA'
 UNION ALL BY NAME
-SELECT * REPLACE (edi_value(segments, 'RFF', 'ADE', within := 'NAD+SU') AS buyer_reference),
+SELECT * REPLACE (coalesce(edi_value(segments, 'RFF', 'ADE', within := 'NAD+SU'), buyer_reference) AS buyer_reference),
        'ibm: RFF+ADE is our account' AS rule
 FROM msg WHERE envelope.sender.id = '5790000274017'
 UNION ALL BY NAME
-SELECT * REPLACE (edi_date(segments, 'DTM', '003') AS issue_date), 'abc: DTM*003 is the invoice date' AS rule
+SELECT * REPLACE (coalesce(edi_date(segments, 'DTM', '003'), issue_date) AS issue_date),
+       'abc: DTM*003 is the invoice date' AS rule
 FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
 ```
+
+Keep the `coalesce`: when the partner leaves the segment out once, the rule must not write NULL over a good value.
 
 ### 3. Rules and untouched messages together
 
@@ -221,7 +229,17 @@ the result twice.
 
 ### Find a rule: what does a sender use, and where
 
-List the qualifiers each sender writes, with the group they stand in:
+First list what the reader did not use, per sender. `ABCMUSICSUPPLY` shows `DTM+003`:
+
+```sql
+SELECT envelope.sender.id AS sender, w.message, count(*) AS n
+FROM msg, unnest(warnings) AS u(w)
+WHERE w.rule = 'map.not_carried'
+GROUP BY ALL ORDER BY ALL;
+```
+
+A value that is used but means something else, such as the `RFF+ON` of the pedal sender, gets no warning. So also list
+the qualifiers each sender writes, with the group they stand in:
 
 ```sql
 SELECT envelope.sender.id AS sender, s.tag || '+' || s.elements[1][1][1] AS pair, s.within,
@@ -256,6 +274,18 @@ SELECT name FROM (VALUES ('pedal: RFF+ON is the contract'), ('foodseller: number
 WHERE name NOT IN (SELECT rule FROM partner_rules);
 ```
 
+Did a rule turn a value into NULL? This must be 0:
+
+```sql
+SELECT count(*) AS lost_values
+FROM partner_rules r JOIN msg m
+  ON m.filename = r.filename AND m.document_index IS NOT DISTINCT FROM r.document_index
+WHERE (r.number IS NULL AND m.number IS NOT NULL)
+   OR (r.issue_date IS NULL AND m.issue_date IS NOT NULL)
+   OR (r.buyer_reference IS NULL AND m.buyer_reference IS NOT NULL)
+   OR (r.contract_reference IS NULL AND m.contract_reference IS NOT NULL);
+```
+
 Did a rule change the type of a column? `UNION ALL BY NAME` does not complain: a rule that puts text into `issue_date`
 turns the column into text for every partner. This must be 0:
 
@@ -272,7 +302,8 @@ FROM (SELECT column_name, column_type FROM (DESCRIBE msg)
 
 ```sql
 SELECT number, [l.purchase_order_line_reference FOR l IN list_transform(lines, lambda l, i:
-           struct_update(l, purchase_order_line_reference := edi_value(segments, 'REF', 'FJ', line := i)))] AS po_lines
+           struct_update(l, purchase_order_line_reference :=
+               coalesce(edi_value(segments, 'REF', 'FJ', line := i), l.purchase_order_line_reference)))] AS po_lines
 FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
 ```
 
@@ -313,8 +344,9 @@ a `DATE`. The qualifier is the first component of the segment's first element (`
 | `RFF+VA` under `NAD+SU` | `edi_value(segments, 'RFF', 'VA', within := 'NAD+SU')` | from that group |
 | `DTM+4:19999715:102` after `RFF+ON` | `edi_value(segments, 'DTM', '4', within := 'RFF+ON')` | the date of that reference, as text |
 
-- Without `line` and `within` only segments outside every line and group are searched (header and summary). A value
-  that stands elsewhere is not returned; you get NULL, never a value from another party.
+- Without `line` and `within` only segments in no line and no group are searched: the header, the summary, and the `HL`
+  and `CPS` segments themselves. A value in a group is not returned; you get NULL.
+- `within` is a label, not one group: two `NAD+DP` or two `RFF+ON` groups are searched together, in file order.
 - A segment that repeats: `edi_value` gives the first one that is not empty, `edi_values` all of them in file order, `[]`
   if there is none.
 - `edi_date` reads the EDIFACT formats 101, 102, 203, 204, 303 and 304 (the date part) and X12 dates of 8 or 6 digits
@@ -328,12 +360,16 @@ a `DATE`. The qualifier is the first component of the segment's first element (`
 - `warnings` and the totals checks describe the values **as read**, not as replaced. `check_invoice(row, 'edifact')`
   (or `'x12'`) on the corrected rows reports `write.total` when replaced amounts no longer add up. It lists everything
   that stops writing the row, so filter for that rule.
-- `edi_value` gives text. Turn a number into one yourself: `replace(x, ',', '.')::DECIMAL(18,2)` for a decimal comma.
-  X12 amounts such as `TDS01` have two implied decimals: `x::DECIMAL(18,2) / 100`.
+- `edi_value` gives text. Turn a number into one yourself; the amounts of the model are `DECIMAL(19,4)`. With a
+  decimal comma: `replace(x, ',', '.')::DECIMAL(19,4)`. Some X12 amounts have two implied decimals: in `SAC*C*G830***600`
+  the 600 means 6.00, so write
+  `(edi_value(segments, 'SAC', 'C', element := 5)::DECIMAL(18,2) * 0.01)::DECIMAL(19,4)` (`/ 100` gives a `DOUBLE`).
+- Segments without a qualifier (`TDS`, `BIG`, `CTT`, `IT1`, `N3` …) cannot be read with `edi_value`. Filter the list:
+  `[s.elements[1][1][1] FOR s IN segments IF s.tag = 'TDS'][1]`. An empty first element is the qualifier `''`.
 - Positions are known only for the message types the readers map. In ORDRSP, DELFOR, X12 860 and others the functions
   give NULL.
-- A segment the group tables do not know (for example `SCC` on an order line) takes the `within` of the group that is
-  open at that point. The query per sender above shows where it landed.
+- A segment the group tables do not know has the `within` `?` (`within := '?'` finds it). The segments after it are
+  placed as if it were not there.
 - `check_invoice` and `COPY` ignore `segments`, but not your column `rule`: pass `SELECT * EXCLUDE (rule)`.
 
 ## When a partner's file is not quite right
