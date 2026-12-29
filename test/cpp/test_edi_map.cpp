@@ -3,6 +3,7 @@
 #include "catch.hpp"
 #include "edi_groups.hpp"
 #include "edi_map.hpp"
+#include "edi_map_common.hpp"
 #include "edi_document.hpp"
 #include "edi_validate.hpp"
 #include "edi_structure.hpp"
@@ -638,4 +639,75 @@ TEST_CASE("N6: an empty TXI02 says why the tax total is empty", "[edi_map]") {
 	auto r = MapText(X12({"BIG*20260110*INV1", "IT1*1*1*EA*100", "TDS*11900", "TXI*VA**19"}), true);
 	CHECK(r.invoices[0].totals.tax.empty());
 	CHECK(Find(r.warnings[0], "map.value", "TXI02") != nullptr);
+}
+
+TEST_CASE("SameTotals: what CheckTotals reads, compared as amounts", "[edi_map][totals]") {
+	Invoice a;
+	a.number = "1";
+	a.totals.line_net = "150.50";
+	a.totals.tax = "28.60";
+	a.totals.payable = "179.10";
+	a.lines.resize(2);
+	a.lines[0].id = "1";
+	a.lines[0].net_amount = "100.00";
+	a.lines[1].id = "2";
+	a.lines[1].net_amount = "50.50";
+	a.vat_breakdown.resize(1);
+	a.vat_breakdown[0].tax = "28.60";
+	a.allowances_charges.resize(1);
+	a.allowances_charges[0].is_charge = true;
+	a.allowances_charges[0].amount = "0";
+	Invoice b = a;
+
+	SECTION("the same") {
+		CHECK(SameTotals(a, b));
+	}
+	SECTION("another way to write an amount is no change") {
+		b.lines[0].net_amount = "100";
+		b.totals.payable = "179.1000";
+		CHECK(SameTotals(a, b));
+	}
+	SECTION("what the check does not read is no change") {
+		b.number = "2";
+		b.issue_date = "2026-01-10";
+		b.totals.tax_exclusive = "1";
+		b.lines[0].quantity = "7";
+		b.vat_breakdown[0].taxable = "1";
+		b.allowances_charges[0].reason = "freight";
+		CHECK(SameTotals(a, b));
+	}
+	SECTION("each amount the check reads") {
+		auto changed = [&](const char *what, void (*change)(Invoice &)) {
+			INFO(what);
+			b = a;
+			change(b);
+			CHECK_FALSE(SameTotals(a, b));
+			CHECK_FALSE(SameTotals(b, a));
+		};
+		changed("line_net", [](Invoice &v) { v.totals.line_net = "150.51"; });
+		changed("allowances", [](Invoice &v) { v.totals.allowances = "1"; });
+		changed("charges", [](Invoice &v) { v.totals.charges = "1"; });
+		changed("tax", [](Invoice &v) { v.totals.tax = "28.61"; });
+		changed("tax_inclusive", [](Invoice &v) { v.totals.tax_inclusive = "179.10"; });
+		changed("prepaid", [](Invoice &v) { v.totals.prepaid = "1"; });
+		changed("rounding", [](Invoice &v) { v.totals.rounding = "0.01"; });
+		changed("payable", [](Invoice &v) { v.totals.payable = ""; });
+		changed("a line's amount", [](Invoice &v) { v.lines[1].net_amount = "50.00"; });
+		changed("a line's amount is gone", [](Invoice &v) { v.lines[1].net_amount = ""; });
+		changed("a line is gone", [](Invoice &v) { v.lines.pop_back(); });
+		changed("the tax of a rate", [](Invoice &v) { v.vat_breakdown[0].tax = "28.61"; });
+		changed("a charge", [](Invoice &v) { v.allowances_charges[0].amount = "6.00"; });
+		changed("a charge becomes an allowance", [](Invoice &v) { v.allowances_charges[0].is_charge = false; });
+		changed("a charge is gone", [](Invoice &v) { v.allowances_charges.clear(); });
+	}
+	SECTION("empty is not zero") {
+		a.totals.prepaid = "0";
+		CHECK_FALSE(SameTotals(a, b));
+	}
+	SECTION("text that is not an amount") {
+		a.totals.tax = b.totals.tax = "n/a";
+		CHECK(SameTotals(a, b));
+		b.totals.tax = "none";
+		CHECK_FALSE(SameTotals(a, b));
+	}
 }
