@@ -127,20 +127,30 @@ only the last was kept. The rules:
   the first of each: added up when all are numbers in one unit, else the first. Never that of `DGS`. A sender who puts
   the line's total after the last `SGP` group without anything between them does not get that total: by the directory
   that `QTY` is the last group's, so only the first of each group is added up and the total is reported as not carried.
-- **One instance per lot and serial**, the same rule for a DESADV line and an 856 item. A *place* is the line or item
-  itself (`GIN`; `LIN` and `REF*LT`) or one label of it (a `PCI` group, a `CLD` loop).
-  - Within a place the identifiers are read in file order, up to five per `GIN`: a lot joins the current instance if
-    that has none, else it starts one; a serial joins if the current one has no serial, else it starts one with the same
-    lot. A place with exactly one lot gives it to all its instances.
-  - A label that agrees with the line's own identifiers or adds to them is merged with them, one instance per label,
-    what it lacks filled from the line's own. Equal instances are one. A label that names another lot or serial than
-    the line's own is not listed. Without own identifiers each identifier of a label is an instance.
-  - A label with only a date gives it to the only instance if that lacks it; with no instance at all it is one with the
-    date alone; next to several instances nobody can say whose date it is, so it is not listed. A date of the line
-    itself fills every instance that has none.
-  - What is not in the row stays in `map.not_carried`.
-- **An 856 message repeats at most 100,000 instances** over the lines of packs, for all items together: items, lots and
-  packs multiply. Past that the line of a pack has no `instances`, and one warning says so.
+- **Lots, serials and their dates** follow one rule: no lot and no serial is ever dropped,
+  a pair is made only where the message makes it clear, and what is not in the row is in `map.not_carried`. No lot wins
+  over another because of where it stands.
+  - **Places.** In a DESADV the line itself is one place and each `PCI` group is one. An 856 item is one place as a
+    whole: the `LT` of its `LIN`, its `REF*LT`, those of its `CLD` loops and its `DTM*036` (without one, that of its
+    `V1`), in the order of the segments. A `GIN` names up to five numbers; of a range (`from:to`) only the start is read,
+    with a `map.value` warning.
+  - **Units of a place.** The same value again in the unit at hand is a repeat. If a lot comes first, each new lot starts
+    a unit, and a serial joins the unit at hand if that has none, else it starts one with the same lot. If a serial comes
+    first, each new serial starts a unit, and a lot joins it if it has none, else it starts one of its own. Two or more
+    lots directly followed by two or more serials, or the other way round, give no pairs: each number is a unit.
+  - **Dates of a place with units,** expiry and best before apart. One value is the date of every unit. Of several, each
+    belongs to the units started since the date before it, or, if the first date stands before the first number, to the
+    units started until the next date. If then a date has no unit, none of them is assigned.
+  - **One line.** If all places name exactly one lot, every unit has it (not one of more than 100 characters: copying it
+    would multiply). A unit whose numbers are all in another one (`L1` next to `L1`+`S1`, or equal ones) is no row of
+    its own, and its date goes to those that lack it. Of two equal units with different dates the later date stands.
+  - **Dates without units.** The line's own, when the line itself has no numbers, fill every unit that lacks one, if
+    they are one value. A label with only dates gives them to the only instance. A line without any number has one
+    instance with its dates.
+  - A segment with a value in the row is carried. Rows are in the order of their first segment.
+- **An 856 message repeats a limited number of instances** over the lines of packs, for all items together: 100,000,
+  where each copy counts 1 plus one for every 100 characters of it, because items, lots and packs multiply. Past that the
+  line of a pack has no `instances`, and one warning says so.
 
 ### 810 and 830 (2026-12-29)
 Their mappers read the tables of the column too. In the small tables, a `FOB`, `NTE`, `INC`, `LM` or `V1` segment on an

@@ -116,7 +116,7 @@ true
 
 # line 4: one PCI with GIN+BX+LOT-C
 # line 6: PCI+17 DTM+361:20261231 GIN+BN+SER-1, then PCI+17 DTM+361:20270131 GIN+BN+SER-2
-# line 7: its own GIN+BX+LOT-OWN and DTM+36:20270601 before PCI / GIN+BX+LOT-BOX: the line's own, as one instance
+# line 7: its own GIN+BX+LOT-OWN and DTM+36:20270601 before PCI / GIN+BX+LOT-BOX: two lots, the date is the own lot's
 # line 8: PCI+33E, HAN+EAT, GIN+BX+LOT-H
 query II
 SELECT l.id, [(x.lot, x.serial, x.expiry_date, x.best_before_date) FOR x IN l.instances]
@@ -124,7 +124,7 @@ FROM dn_lines WHERE number = 'DN-2602' AND l.id IN ('4', '6', '7', '8') ORDER BY
 ----
 4	[(LOT-C, NULL, NULL, NULL)]
 6	[(NULL, SER-1, NULL, 2026-12-31), (NULL, SER-2, NULL, 2027-01-31)]
-7	[(LOT-OWN, NULL, 2027-06-01, NULL)]
+7	[(LOT-OWN, NULL, 2027-06-01, NULL), (LOT-BOX, NULL, NULL, NULL)]
 8	[(LOT-H, NULL, NULL, NULL)]
 
 # --- segments out of the published order (DN-2603, DN-2604) ---------------------------------------------------------------
@@ -357,7 +357,7 @@ query I
 SELECT [split_part(w.message, ' has', 1) FOR w IN warnings IF w.rule = 'map.not_carried' AND (w.message LIKE 'DTM+36%' OR w.message LIKE 'GIN%')]
 FROM ins WHERE number = 'DN-2703';
 ----
-['DTM+36']
+[DTM+36]
 
 query I
 SELECT count(*) FROM ins, unnest(warnings) AS u(w)

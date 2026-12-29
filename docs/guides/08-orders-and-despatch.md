@@ -148,11 +148,13 @@ A DESADV line's quantity is its own `QTY+12`; without one it is added up from it
 they are in one unit. The quantity of its dangerous goods (`DGS`) is not the line's. The weight of a container (`EQD`)
 is not the shipment's `gross_weight`.
 
-`instances` has one entry for each lot and serial of a line or item, from the line itself (`GIN`; `LIN` and `REF*LT`) and
-from its labels (`PCI`, `CLD`). A lot and a serial that belong together are one entry: a single lot goes with every serial,
-and a label that repeats or completes what the line says is merged with it. A label that names another lot or serial than
-the line, or only a date while there are several entries, is not listed and is in `map.not_carried`. An 856 repeats at most
-100,000 entries over the lines of packs in one message; past that those lines have no `instances`, with a warning.
+`instances` has the lots, serials and their expiry and best before dates of a line, from the line itself (`GIN`; `LIN`
+and `REF*LT`) and from its labels (`PCI`, `CLD`). No lot or serial is left out. They are paired only where the message
+makes it clear: one lot goes with every serial, and lots and serials named in turn belong together; two lots followed by
+two serials are four entries. A date goes to a lot the same way, and where it is not clear whose it is, it is not listed
+and is in `map.not_carried`. Of a serial range (`from:to`) only the start is read, with a warning. An 856 repeats a
+limited number of entries over the lines of packs in one message (100,000, fewer when they are long); past that those
+lines have no `instances`, with a warning. [ADR 0012](../adr/0012-partner-rules.md) has the rule in full.
 
 The ASN inbox, one row per line with its SSCCs:
 

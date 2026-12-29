@@ -5,11 +5,10 @@
 #include "edi_decimal.hpp"
 
 #include "edi_groups.hpp"
+#include "edi_instances.hpp"
 #include "edi_map_common.hpp"
 
 #include <algorithm>
-#include <array>
-#include <set>
 #include <unordered_map>
 
 namespace edi {
@@ -237,238 +236,28 @@ std::vector<size_t> WithLoops(const EdiGroup &group, const EdiMessage &m, const 
 }
 
 
-// ---- lots, serials and their dates: one rule for DESADV and 856 -----------------------------------------------------
+// ---- lots, serials and their dates ----------------------------------------------------------------------------------
 
-//! No lot, serial or date is this long. A longer text stays where it is written: copying it to every other instance would
-//! cost their product.
-constexpr size_t kMaxSharedValue = 100;
-
-//! The lot, serial and dates of one instance, each with the segment it is from.
-struct Unit {
-	enum Field { LOT, SERIAL, EXPIRY, BEST_BEFORE, FIELDS };
-	std::string value[FIELDS];
-	size_t at[FIELDS] = {kNone, kNone, kNone, kNone};
-
-	void Set(Field f, std::string v, size_t segment) {
-		if (!v.empty()) {
-			value[f] = std::move(v);
-			at[f] = segment;
-		}
-	}
-	bool HasDate() const {
-		return !value[EXPIRY].empty() || !value[BEST_BEFORE].empty();
-	}
-	//! Takes what this one does not have from `other`. A segment is marked as read only if its value is kept.
-	void Fill(const Unit &other, EdiCtx &ctx) {
-		for (int f = 0; f < FIELDS; f++) {
-			if (other.value[f].empty() || other.value[f].size() > kMaxSharedValue) {
-				continue;
-			}
-			if (value[f].empty()) {
-				Set(Field(f), other.value[f], other.at[f]);
-			}
-			if (value[f] == other.value[f]) {
-				ctx.Use(other.at[f]);
-			}
-		}
-	}
-};
-
-//! What one place names: the line or item itself, or one of its labels (PCI, CLD).
-struct UnitPlace {
-	std::vector<Unit> ids; // the identifiers in file order, one per instance
-	Unit dates;
-	std::vector<size_t> repeats; // segments that name the current lot once more
-
-	//! A lot joins the current instance if that has none, else it starts a new one; a serial joins if the current one
-	//! has no serial, else it starts a new one with the same lot.
-	void AddId(Unit::Field f, std::string v, size_t segment) {
-		if (v.empty()) {
-			return;
-		}
-		if (f == Unit::LOT && !ids.empty() && ids.back().value[f] == v) {
-			repeats.push_back(segment);
-			return;
-		}
-		if (ids.empty() || !ids.back().value[f].empty()) {
-			Unit next;
-			if (f == Unit::SERIAL && !ids.empty() && ids.back().value[Unit::LOT].size() <= kMaxSharedValue) {
-				next.Set(Unit::LOT, ids.back().value[Unit::LOT], ids.back().at[Unit::LOT]);
-			}
-			ids.push_back(std::move(next));
-		}
-		ids.back().Set(f, std::move(v), segment);
-	}
-};
-
-//! If the identifiers of a place name exactly one lot, every instance of it has it; the place's dates go to each.
-void Complete(UnitPlace &place, EdiCtx &ctx) {
-	Unit lot;
-	bool several = false;
-	for (auto &u : place.ids) {
-		auto &v = u.value[Unit::LOT];
-		if (!v.empty()) {
-			several = several || (!lot.value[Unit::LOT].empty() && lot.value[Unit::LOT] != v);
-			lot.Set(Unit::LOT, v, u.at[Unit::LOT]);
-		}
-	}
-	for (auto &u : place.ids) {
-		if (!several) {
-			u.Fill(lot, ctx);
-		}
-		u.Fill(place.dates, ctx);
+//! A value for the instance rule (edi_instances.hpp). A date of more than 100 characters is none: the rule would copy it
+//! to many instances.
+void AddToken(InstancePlace &place, InstanceToken::Kind kind, std::string value, size_t segment) {
+	bool date = kind == InstanceToken::EXPIRY || kind == InstanceToken::BEST_BEFORE;
+	if (!value.empty() && !(date && value.size() > 100)) {
+		place.push_back({kind, std::move(value), segment});
 	}
 }
 
-//! The instances of the line's own identifiers together with those of its labels, in one pass over each (a hostile file
-//! has many of both). A label that agrees with the line's identifiers or adds to them is merged with them; one that
-//! names another lot or serial than the line's own is left out, and so reported as not carried.
-std::vector<Unit> MergeLabels(const std::vector<Unit> &own, const std::vector<UnitPlace> &labels, EdiCtx &ctx) {
-	std::unordered_map<std::string, size_t> serials;
-	std::unordered_map<std::string, std::vector<size_t>> lots;
-	for (size_t k = 0; k < own.size(); k++) {
-		if (!own[k].value[Unit::SERIAL].empty()) {
-			serials.emplace(own[k].value[Unit::SERIAL], k);
-		}
-		if (!own[k].value[Unit::LOT].empty()) {
-			lots[own[k].value[Unit::LOT]].push_back(k);
-		}
-	}
-	std::set<std::string> label_lots; // of the labels that name no serial
-	for (auto &label : labels) {
-		for (auto &l : label.ids) {
-			if (l.value[Unit::SERIAL].empty()) {
-				label_lots.insert(l.value[Unit::LOT]);
-			}
-		}
-	}
-
-	std::vector<std::vector<Unit>> merged(own.size()); // what stands for own[k]
-	std::vector<Unit> added;                           // the labels' instances that stand for no own one
-	std::set<std::string> taken;                       // lots whose own instances a label has filled
-	// the label's fields first, what it does not have from the line's own
-	auto with = [&](size_t k, Unit u) {
-		u.Fill(own[k], ctx);
-		merged[k].push_back(std::move(u));
-	};
-	// an instance beside the line's own ones, filled from `partner` where the label can only mean that one
-	auto add = [&](Unit u, size_t partner) {
-		if (partner != kNone) {
-			u.Fill(own[partner], ctx);
-		}
-		added.push_back(std::move(u));
-	};
-	for (auto &label : labels) {
-		for (auto &l : label.ids) {
-			auto &lot = l.value[Unit::LOT];
-			auto &serial = l.value[Unit::SERIAL];
-			if (!lot.empty() && !lots.empty() && !lots.count(lot)) {
-				continue; // another lot than the line's own
-			}
-			if (!serial.empty()) {
-				auto same = serials.find(serial);
-				if (same != serials.end()) {
-					auto &mine = own[same->second].value[Unit::LOT];
-					if (lot.empty() || mine.empty() || lot == mine) {
-						with(same->second, l);
-					}
-				} else if (serials.empty()) { // the line names lots only: the label adds a serial to one
-					auto partner = !lot.empty()      ? lots[lot].front()
-					               : lots.size() == 1 ? lots.begin()->second.front()
-					                                  : kNone;
-					if (partner != kNone) {
-						with(partner, l);
-					} else {
-						add(l, kNone);
-					}
-				}
-			} else if (!lots.empty()) {
-				auto &group = lots[lot];
-				if (taken.insert(lot).second) {
-					for (auto k : group) {
-						with(k, l);
-					}
-				} else {
-					add(l, group.size() == 1 ? group[0] : kNone);
-				}
-			} else if (own.size() == 1 || label_lots.size() == 1) { // the line names serials only
-				if (taken.insert(lot).second) {
-					for (size_t k = 0; k < own.size(); k++) {
-						with(k, l);
-					}
-				} else {
-					add(l, own.size() == 1 ? 0 : kNone);
-				}
-			} else {
-				add(l, kNone);
-			}
-		}
-	}
-
-	std::vector<Unit> out;
-	for (size_t k = 0; k < own.size(); k++) {
-		if (merged[k].empty()) {
-			out.push_back(own[k]);
-		}
-		out.insert(out.end(), merged[k].begin(), merged[k].end());
-	}
-	out.insert(out.end(), added.begin(), added.end());
-	return out;
+void SortBySegment(InstancePlace &place) {
+	std::stable_sort(place.begin(), place.end(),
+	                 [](const InstanceToken &a, const InstanceToken &b) { return a.segment < b.segment; });
 }
 
-//! The instances of a line or item from what it says itself (`own`) and its labels. Equal instances are one.
-void ReadInstances(EdiCtx &ctx, UnitPlace own, std::vector<UnitPlace> labels, std::vector<ItemInstance> &out) {
-	Complete(own, ctx);
-	for (auto &label : labels) {
-		Complete(label, ctx);
-	}
-	auto use = [&](const std::vector<size_t> &segments) {
-		for (auto s : segments) {
-			ctx.Use(s);
-		}
-	};
-	use(own.repeats);
-	std::vector<Unit> units;
-	if (!own.ids.empty()) {
-		units = MergeLabels(own.ids, labels, ctx);
-	} else {
-		for (auto &label : labels) {
-			units.insert(units.end(), label.ids.begin(), label.ids.end());
-			use(label.repeats);
-		}
-	}
-	if (units.empty() && own.dates.HasDate()) {
-		units.push_back(own.dates);
-	}
-	// a label with only a date: of the only instance, or one of its own when there is none
-	for (auto &label : labels) {
-		if (!label.ids.empty() || !label.dates.HasDate()) {
-			continue;
-		}
-		if (units.empty()) {
-			units.push_back(label.dates);
-		} else if (units.size() == 1) {
-			units[0].Fill(label.dates, ctx);
-		}
-	}
-	std::set<std::array<std::string, Unit::FIELDS>> seen;
-	for (auto &u : units) {
-		u.Fill(own.dates, ctx); // a date of the line is that of every instance that has none
-		for (int f = 0; f < Unit::FIELDS; f++) {
-			if (!u.value[f].empty()) {
-				ctx.Use(u.at[f]);
-			}
-		}
-		std::array<std::string, Unit::FIELDS> key;
-		std::copy(u.value, u.value + Unit::FIELDS, key.begin());
-		if (seen.insert(key).second) {
-			ItemInstance item;
-			item.lot = u.value[Unit::LOT];
-			item.serial = u.value[Unit::SERIAL];
-			item.expiry_date = u.value[Unit::EXPIRY];
-			item.best_before_date = u.value[Unit::BEST_BEFORE];
-			out.push_back(std::move(item));
-		}
+void ReadInstances(EdiCtx &ctx, const InstancePlace &line, const std::vector<InstancePlace> &labels,
+                   std::vector<ItemInstance> &out) {
+	std::vector<size_t> used;
+	out = LineInstances(line, labels, used);
+	for (auto s : used) {
+		ctx.Use(s);
 	}
 }
 } // namespace
@@ -680,7 +469,7 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 	}
 
 	// pass 2: the item HLs
-	size_t repeatable = 100000; // instances that may be repeated over packs, for the whole message
+	size_t repeatable = 100000; // what may be repeated over packs, for the whole message (see below)
 	bool said_too_many = false;
 	for (size_t i = 0; i < n; i++) {
 		if (level[i] != "I") {
@@ -709,44 +498,39 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 			}
 		}
 		base.order_reference = !order_ref[i].empty() ? order_ref[i] : lin_order;
-		// the item's own lots are in LIN and REF*LT, its expiry in DTM 036 (else that of its V1); a lot of a load detail
-		// (CLD) is a label of it
-		UnitPlace own;
+		// the item's lots are in LIN, its REF*LT and those of its load details (CLD), its expiry in DTM 036 (else that of
+		// its vessel, V1): one place for the instance rule
+		InstancePlace place;
 		for (size_t e = 1; !lins.empty() && e < ctx.msg.Seg(lins[0]).ElementCount(); e += 2) {
 			if (ctx.msg.Seg(lins[0]).Get(e) == "LT") {
-				own.AddId(Unit::LOT, std::string(ctx.msg.Seg(lins[0]).Get(e + 1)), lins[0]);
+				AddToken(place, InstanceToken::LOT, std::string(ctx.msg.Seg(lins[0]).Get(e + 1)), lins[0]);
 			}
 		}
-		auto lots = [&](const std::vector<size_t> &refs, UnitPlace &into) {
-			for (auto t : refs) {
-				auto s = ctx.msg.Seg(t);
-				if (s.Get(0) == "LT") {
-					into.AddId(Unit::LOT, std::string(s.Get(1)), t);
-				}
+		for (auto t : WithLoops(g, m, "REF", {"CLD"})) {
+			auto s = ctx.msg.Seg(t);
+			if (s.Get(0) == "LT") {
+				AddToken(place, InstanceToken::LOT, std::string(s.Get(1)), t);
 			}
-		};
-		lots(g.Segments(m, "REF"), own);
+		}
+		bool dated = false;
 		auto expiry = [&](const std::vector<size_t> &dates) {
 			for (auto t : dates) {
 				auto s = ctx.msg.Seg(t);
 				if (s.Get(0) == "036") {
-					own.dates.Set(Unit::EXPIRY, X12Date(s.Get(1)), t);
+					auto date = X12Date(s.Get(1));
+					dated = dated || !date.empty();
+					AddToken(place, InstanceToken::EXPIRY, std::move(date), t);
 				}
 			}
 		};
-		expiry(g.Segments(m, "DTM"));
-		if (!own.dates.HasDate()) {
+		expiry(WithLoops(g, m, "DTM", {"CLD"}));
+		if (!dated) {
 			for (auto *v : g.Children("V1")) {
 				expiry(v->Segments(m, "DTM"));
 			}
 		}
-		std::vector<UnitPlace> loads;
-		for (auto *cld : g.Children("CLD")) {
-			UnitPlace load;
-			lots(cld->Segments(m, "REF"), load);
-			loads.push_back(std::move(load));
-		}
-		ReadInstances(ctx, std::move(own), std::move(loads), base.instances);
+		SortBySegment(place);
+		ReadInstances(ctx, place, {}, base.instances);
 		auto sn1 = g.Segments(m, "SN1");
 		auto read_sn1 = [&](size_t t, DespatchLine &l) {
 			auto s = ctx.Use(t);
@@ -819,15 +603,20 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 			}
 		}
 		if (split_known) {
-			// every pack's line repeats the item's lots: items x lots x packs would grow far beyond the file
+			// every pack's line repeats the item's instances: items x lots x packs would grow far beyond the file, so each
+			// copy is charged with its size
 			if (below.size() > 1 && !base.instances.empty()) {
-				if (base.instances.size() <= repeatable / below.size()) {
-					repeatable -= base.instances.size() * below.size();
+				size_t cost = 0;
+				for (auto &x : base.instances) {
+					cost += 1 + (x.lot.size() + x.serial.size() + x.expiry_date.size() + x.best_before_date.size()) / 100;
+				}
+				if (cost <= repeatable / below.size()) {
+					repeatable -= cost * below.size();
 				} else {
 					if (!said_too_many) {
 						ctx.Warn(qty_at,
-						         "the message has too many lots to repeat them on the line of every pack: instances is "
-						         "empty here and may be on later items",
+						         "the message has too many lots (or too long ones) to repeat them on the line of every "
+						         "pack: instances is empty here and may be on later items",
 						         "map.value");
 						said_too_many = true;
 					}
@@ -923,38 +712,45 @@ void ReadDesadvQuantity(const EdiGroup &lin, EdiCtx &ctx, const char *qualifier,
 }
 
 //! The identifiers (GIN+BN serials, GIN+BX lots) and dates one group of segments names.
-UnitPlace ReadDesadvPlace(const EdiCtx &ctx, const std::vector<size_t> &gins, const std::vector<size_t> &dates) {
-	UnitPlace out;
+InstancePlace ReadDesadvPlace(EdiCtx &ctx, const std::vector<size_t> &gins, const std::vector<size_t> &dates) {
+	InstancePlace out;
 	for (auto i : gins) {
 		auto s = ctx.msg.Seg(i);
 		auto q = s.Get(0);
 		if (q != "BX" && q != "BN") {
 			continue;
 		}
+		bool range = false;
 		for (size_t e = 1; e < s.ElementCount() && e <= 5; e++) {
-			out.AddId(q == "BX" ? Unit::LOT : Unit::SERIAL, std::string(s.Get(e, 0)), i);
+			AddToken(out, q == "BX" ? InstanceToken::LOT : InstanceToken::SERIAL, std::string(s.Get(e, 0)), i);
+			range = range || !s.Get(e, 1).empty();
+		}
+		if (range) {
+			ctx.Warn(i, "GIN+" + std::string(q) + " gives a range of numbers: only the start of the range is read",
+			         "map.value");
 		}
 	}
 	for (auto i : dates) {
 		auto s = ctx.msg.Seg(i);
 		if (s.Get(0, 0) == "36" || s.Get(0, 0) == "361") {
-			out.dates.Set(s.Get(0, 0) == "36" ? Unit::EXPIRY : Unit::BEST_BEFORE, EdiDate(s.Get(0, 1), s.Get(0, 2)), i);
+			AddToken(out, s.Get(0, 0) == "36" ? InstanceToken::EXPIRY : InstanceToken::BEST_BEFORE,
+			         EdiDate(s.Get(0, 1), s.Get(0, 2)), i);
 		}
 	}
+	SortBySegment(out);
 	return out;
 }
 
 //! The line's own GIN and DTM and those of each of its labels (PCI).
 void ReadDesadvInstances(const EdiGroup &lin, EdiCtx &ctx, std::vector<ItemInstance> &out) {
 	auto own = ReadDesadvPlace(ctx, lin.Segments(ctx.msg, "GIN"), WithLoops(lin, ctx.msg, "DTM", {"QVR"}));
-	std::vector<UnitPlace> labels;
+	std::vector<InstancePlace> labels;
 	for (auto *pci : lin.Children("PCI")) {
 		std::vector<size_t> gins;
 		InGroup(*pci, ctx.msg, "GIN", gins);
-		std::sort(gins.begin(), gins.end());
 		labels.push_back(ReadDesadvPlace(ctx, gins, pci->Segments(ctx.msg, "DTM")));
 	}
-	ReadInstances(ctx, std::move(own), std::move(labels), out);
+	ReadInstances(ctx, own, labels, out);
 }
 
 } // namespace
