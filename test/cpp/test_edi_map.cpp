@@ -698,6 +698,7 @@ TEST_CASE("SameTotals: what CheckTotals reads, compared as amounts", "[edi_map][
 		changed("the tax of a rate", [](Invoice &v) { v.vat_breakdown[0].tax = "28.61"; });
 		changed("a charge", [](Invoice &v) { v.allowances_charges[0].amount = "6.00"; });
 		changed("a charge becomes an allowance", [](Invoice &v) { v.allowances_charges[0].is_charge = false; });
+		changed("a charge no longer says what it is", [](Invoice &v) { v.allowances_charges[0].is_charge_unknown = true; });
 		changed("a charge is gone", [](Invoice &v) { v.allowances_charges.clear(); });
 	}
 	SECTION("empty is not zero") {

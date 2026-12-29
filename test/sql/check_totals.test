@@ -74,6 +74,18 @@ FROM (SELECT * REPLACE ([{id: '1', net_amount: 100.00::DECIMAL(19,4)}, {id: '2',
 ----
 info	map.totals_unchecked	line 2 has no amount, so the lines are not added up against the totals
 
+# an amount that does not say whether it is a charge: 100 - 10 = 90 would be right for an allowance, and nobody knows
+foreach flag NULL 'typo'
+
+query TT
+SELECT w.rule, w.message
+FROM unnest(check_totals({lines: [{id: '1', net_amount: 100}], allowances_charges: [{is_charge: {flag}, amount: 10}],
+                          totals: {tax_inclusive: 90, payable: 90}})) AS u(w);
+----
+map.totals_unchecked	a document allowance or charge does not say which it is, so the total with tax is not checked
+
+endloop
+
 # DOUBLE amounts: 0.1 + 0.2 is 0.30000000000000004 in binary, and no difference here
 query T
 SELECT check_totals({lines: [{id: '1', net_amount: 0.1::DOUBLE}, {id: '2', net_amount: 0.2::DOUBLE}],
@@ -130,7 +142,7 @@ WITH read AS (
   SELECT i, [(w.severity, w.rule, w.message) FOR w IN i.warnings IF w.rule IN ('map.totals', 'map.totals_unchecked')] AS said,
          [(w.severity, w.rule, w.message) FOR w IN check_totals(i)] AS found
   FROM read_invoice(['test/data/committed/**/*.edi', 'test/data/committed/smooks/*', 'test/data/edi_edge/*.edi',
-                     'test/data/edi_edge/groups/*'], ignore_errors := true) i
+                     'test/data/committed/**/*.x12', 'test/data/edi_edge/*.x12', 'test/data/edi_edge/groups/*'], ignore_errors := true) i
   WHERE i.number IS NOT NULL AND len([w FOR w IN i.warnings IF w.rule = 'map.other_tax']) = 0)
 SELECT count(*) > 20, count(*) FILTER (WHERE len(said) > 0) >= 5, count(*) FILTER (WHERE coalesce(said, []) <> found) FROM read;
 ----
@@ -157,6 +169,48 @@ SELECT [w.rule FOR w IN i.warnings IF w.rule LIKE 'map.totals%'], [w.rule FOR w 
 FROM read_invoice('test/data/edi_edge/810_line_tax_unreadable.x12') i;
 ----
 [map.totals_unchecked]	[map.totals_unchecked]	a TXI has no readable amount, so the total with tax is not checked
+
+# a tax that a rule has set is known, whatever the TXI said: 100.00 + 10.00 = 110.00, and 100.00 + 99.00 is not
+query TT
+SELECT stated, [w.message FOR w IN check_totals(i)]
+FROM (SELECT t.stated, r.* REPLACE (struct_update(r.totals, tax := t.stated) AS totals)
+      FROM read_invoice('test/data/edi_edge/810_line_tax_unreadable.x12') r, (VALUES (10.00::DECIMAL(19,4)), (99.00)) t(stated)) x,
+     LATERAL (SELECT x.* EXCLUDE (stated)) i
+ORDER BY stated;
+----
+10.0000	[]
+99.0000	[the line total 100.00 with allowances, charges and tax gives 199.00, the invoice states 110.00 as total with tax; both are kept as written]
+
+# an amount the reader could not read (MOA+124:19.O0) is NULL in the row. It is not the same as no amount: 100.00 against
+# 119.00 is no finding. The row says so in its warnings (map.value)
+query TTT
+SELECT i.number, w.rule, w.message
+FROM read_invoice('test/data/edi_edge/invoic_amounts_unreadable.edi') i, unnest(check_totals(i)) AS u(w) ORDER BY i.document_index;
+----
+RE-tax	map.totals_unchecked	the total tax '19.O0' is not an amount, so the total with tax is not checked
+RE-charges	map.totals_unchecked	the charge total '1O.00' is not an amount, so the total with tax is not checked
+RE-allowances	map.totals_unchecked	the allowance total '1O.00' is not an amount, so the total with tax is not checked
+RE-prepaid	map.totals_unchecked	the prepaid amount '5O.00' is not an amount, so the amount due is not checked
+RE-line-net	map.totals_unchecked	the line total '1OO.00' is not an amount, so it is not checked
+RE-tax-inclusive	map.totals_unchecked	the total with tax '119.O0' is not an amount, so it and the amount due are not checked
+RE-payable	map.totals_unchecked	the amount due '119.O0' is not an amount, so the amount due is not checked
+RE-rounding	map.totals_unchecked	the rounding amount 'O.05' is not an amount, so the amount due is not checked
+RE-too-large	map.totals	the total with tax 119.00, less prepaid and plus rounding give 119.00 to pay, the invoice states 1234567890123456.00; both are kept as written
+
+# with the amount corrected there is nothing to say
+query I
+SELECT count(*) FROM (SELECT * REPLACE (struct_update(totals, tax := 19.00::DECIMAL(19,4)) AS totals)
+                      FROM read_invoice('test/data/edi_edge/invoic_amounts_unreadable.edi') WHERE number = 'RE-tax') i
+WHERE len(check_totals(i)) > 0;
+----
+0
+
+# warnings in the words of somebody else: still not a tax of 0
+query T
+SELECT [w.rule FOR w IN check_totals({lines: [{id: '1', net_amount: 100}], totals: {tax: NULL, tax_inclusive: 119, payable: 119},
+                                      warnings: [{rule: 'map.value', location: 'totals.tax', message: 'no number'}]})];
+----
+[map.totals_unchecked]
 
 # the KoSIT standard invoices are right: no finding
 query II
