@@ -127,6 +127,29 @@ WHERE tag = 'ALI';
 
 `raw` holds the same, per message, as `{"envelope": [...], "segments": [{"tag": ..., "elements": ...}]}`.
 
+## The segments of a message next to the invoice
+
+`include_segments := true` on any reader adds the column `segments` to each row: every segment of that message with
+`segment_index`, `tag` and `elements` as `edi_segments()` gives them, and where it stands:
+
+- `section`: `header`, `detail` or `summary`;
+- `line`: the number of the `LIN`, `IT1` or `PO1` loop it is in, which is the position in `lines`; NULL outside;
+- `within`: the other groups around it, such as `NAD+SU` or `NAD+SU/CTA+IC`; NULL if none.
+
+The position matters. In this file the first `RFF+VA` of the message is the VAT id of the buyer, and the seller's is
+the second one; `within` tells them apart:
+
+```sql
+SELECT number, s.segment_index, s.within, s.elements[1][1][2] AS vat_id
+FROM (SELECT number, unnest(segments) AS s
+      FROM read_invoice('test/data/committed/smooks/invoic.txt', include_segments := true))
+WHERE s.tag = 'RFF' AND s.elements[1][1][1] = 'VA'
+ORDER BY s.segment_index;
+```
+
+The column is there only when asked for, is NULL for XML and PDF rows, and `check_invoice` and `COPY` ignore it.
+[Reference](../reference.md#the-segments-column).
+
 ## When a partner's file is not quite right
 
 The reader takes what partners send in practice and says what it did:

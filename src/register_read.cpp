@@ -15,6 +15,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "edi_invoice_value.hpp"
+#include "edi_segments_value.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -37,7 +38,7 @@ namespace {
 
 //! Kinds of output column; a class reader's fields are ClassField with their child index.
 enum class Col { Filename, DocumentIndex, Status, Format, Syntax, Container, Version, Profile, Class, SpecificationId,
-	             Document, Raw, Warnings, Error, ClassField, Extraction };
+	             Document, Raw, Segments, Warnings, Error, ClassField, Extraction };
 
 const char *const FORMATS[] = {"auto", "zugferd", "xrechnung", "peppol", "order-x", "ksef",
                                "cii",  "ubl",     "edifact",   "x12",    nullptr};
@@ -62,6 +63,7 @@ struct ReadBindData : public TableFunctionData {
 	bool ignore_errors = false;
 	idx_t maximum_object_size = DEFAULT_MAXIMUM_OBJECT_SIZE;
 	bool include_raw = false;
+	bool include_segments = false;
 	vector<std::pair<Col, idx_t>> columns;
 	LogicalType class_type;
 	LlmOptions llm; // ADR 0010: read_invoice and read_document only
@@ -71,7 +73,7 @@ struct ReadGlobalState : public GlobalTableFunctionState {
 	std::atomic<idx_t> next_file {0};
 	idx_t max_threads = 1;
 	vector<column_t> column_ids;
-	bool need_document = false, need_raw = false;
+	bool need_document = false, need_raw = false, need_segments = false;
 	//! read_document runs the class reader's value checks (map.value, map.missing) when status or warnings is
 	//! selected, so one file has one status in both functions.
 	bool need_value_checks = false;
@@ -90,6 +92,8 @@ struct ReadRow {
 	string status;
 	Value value; // a class reader: the class struct (NULL when the document is of another class)
 	string document_json, raw_json;
+	//! include_segments: the message and where its segments stand; null for anything but a readable EDI message.
+	std::shared_ptr<const edi::EdiSegments> segments;
 	vector<edi::Diagnostic> warnings;
 	edi::Diagnostic error;
 	bool extracted = false; // the invoice came from the LLM (status 'extracted')
@@ -136,6 +140,8 @@ unique_ptr<FunctionData> ReadBind(ClientContext &context, TableFunctionBindInput
 			bind->maximum_object_size = static_cast<idx_t>(v);
 		} else if (key == "include_raw") {
 			bind->include_raw = BooleanValue::Get(kv.second);
+		} else if (key == "include_segments") {
+			bind->include_segments = BooleanValue::Get(kv.second);
 		} else if (key == "allow_empty") {
 			allow_empty = BooleanValue::Get(kv.second);
 		} else if (IsLlmOption(key)) {
@@ -189,6 +195,9 @@ unique_ptr<FunctionData> ReadBind(ClientContext &context, TableFunctionBindInput
 	if (bind->include_raw) {
 		add("raw", Col::Raw, LogicalType::VARIANT());
 	}
+	if (bind->include_segments) {
+		add("segments", Col::Segments, SegmentsType());
+	}
 	add("warnings", Col::Warnings, LogicalType::LIST(DiagnosticType()));
 	add("error", Col::Error, DiagnosticType());
 	if (bind->llm.mode != "off") { // only then (ADR 0004: a new top-level column breaks stored tables)
@@ -220,6 +229,7 @@ unique_ptr<GlobalTableFunctionState> ReadInitGlobal(ClientContext &context, Tabl
 		if (id < bind.columns.size()) {
 			state->need_document |= bind.columns[id].first == Col::Document;
 			state->need_raw |= bind.columns[id].first == Col::Raw;
+			state->need_segments |= bind.columns[id].first == Col::Segments;
 			state->need_value_checks |= !bind.cls && (bind.columns[id].first == Col::Status ||
 			                                               bind.columns[id].first == Col::Warnings);
 		}
@@ -326,6 +336,7 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 		edi::ParseOptions options;
 		options.format = bind.format;
 		options.include_raw = global.need_raw;
+		options.include_segments = global.need_segments;
 		options.document_json = global.need_document;
 		options.wanted_class = bind.cls ? bind.cls->info->name : string();
 		auto docs = edi::ParseDocuments(edi::ByteView(bytes), ctx, options);
@@ -420,6 +431,7 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 			row.detection = std::move(doc.detection);
 			row.document_json = std::move(doc.document_json);
 			row.raw_json = std::move(doc.raw_json);
+			row.segments = std::move(doc.segments);
 			row.warnings = std::move(doc.warnings);
 			bool mapped = HasModel(doc);
 			// the spec of the document's own class: the reader's, or for read_document the one that reads it
@@ -447,8 +459,11 @@ idx_t ParseFile(ClientContext &context, const ReadBindData &bind, const ReadGlob
 				spec->check_minimum(*spec, doc, row.warnings);
 			}
 			row.status = Status(bind, row, mapped);
-			// What the row keeps until the chunk is emitted: the JSON texts and, roughly, the class Value.
+			// What the row keeps until the chunk is emitted: the JSON texts, the segments and, roughly, the class Value.
 			size += row.raw_json.size() + row.document_json.size();
+			if (row.segments) {
+				size += SegmentsBytes(*row.segments);
+			}
 			if (spec && own_class && mapped && (bind.cls || global.need_value_checks)) {
 				size += spec->row_bytes(doc);
 			}
@@ -548,6 +563,14 @@ void ReadFunction(ClientContext &context, TableFunctionInput &input, DataChunk &
 			VectorOperations::Cast(context, json, vec, count);
 			continue;
 		}
+		if (col.first == Col::Segments) {
+			vector<const edi::EdiSegments *> segments;
+			for (auto row : chunk) {
+				segments.push_back(row->segments.get());
+			}
+			WriteSegments(vec, segments);
+			continue;
+		}
 		for (idx_t r = 0; r < count; r++) {
 			auto &row = *chunk[r];
 			auto &d = row.detection;
@@ -627,6 +650,7 @@ TableFunctionSet ReadSet(const char *name, table_function_bind_t bind, const Cla
 			kwargs.Add(Identifier("allow_empty"), LogicalType::BOOLEAN);
 			kwargs.Add(Identifier("maximum_object_size"), LogicalType::BIGINT);
 			kwargs.Add(Identifier("include_raw"), LogicalType::BOOLEAN);
+			kwargs.Add(Identifier("include_segments"), LogicalType::BOOLEAN);
 			// LLM extraction (ADR 0010): typed on every reader, so the readers other than read_invoice and
 			// read_document refuse them with [read.option] in their bind instead of an unnamed parameter error.
 			kwargs.Add(Identifier("llm"), LogicalType::VARCHAR);
@@ -647,7 +671,8 @@ TableFunctionSet ReadSet(const char *name, table_function_bind_t bind, const Cla
 
 void RegisterReadFunctions(ExtensionLoader &loader) {
 	RegisterEdiTypes(loader);
-	vector<string> params = {"files", "format", "ignore_errors", "allow_empty", "maximum_object_size", "include_raw"};
+	vector<string> params = {"files",       "format",           "ignore_errors", "allow_empty",
+	                         "maximum_object_size", "include_raw", "include_segments"};
 	RegisterDocTableFunctionSet(
 	    loader, ReadSet("read_document", EDI_GUARD(ReadDocumentBind)),
 	    "Read business documents (ZUGFeRD/Factur-X PDF or XML, XRechnung CII/UBL, Peppol BIS UBL, and the "
@@ -655,6 +680,7 @@ void RegisterReadFunctions(ExtensionLoader &loader) {
 	    "through DuckDB's file system (local, s3://, https://, ...). One row per business document: status "
 	    "(ok, warning, unmapped, unrecognised, error), the detected format, syntax, container, version, profile "
 	    "and class, the canonical document as VARIANT, the raw source tree as VARIANT (a column unless include_raw := false), "
+	    "with include_segments := true the segments of an EDI message with their section, line and groups, "
 	    "warnings, and with ignore_errors := true an error row instead of a failed query. The format is detected "
 	    "from the content, never from the file name.",
 	    {"SELECT filename, status, format, profile, document.number::VARCHAR FROM read_document('inbox/**', "

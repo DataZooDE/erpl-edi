@@ -207,6 +207,19 @@ SELECT raw."ubl:Invoice"."cbc:CustomizationID"::VARCHAR AS customization
 FROM read_document('test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml');
 ```
 
+## The segments of an EDI message
+
+For EDIFACT and X12, `include_segments := true` on any reader adds the column `segments` (NULL for XML and PDF): per
+segment `segment_index`, `tag`, `elements`, `section`, `line` (the `LIN` / `IT1` number, NULL outside) and `within`
+(the groups around it, such as `NAD+SU`). Always filter on `within` where a qualifier occurs more than once:
+
+```sql
+SELECT number, s.within, s.elements[1][1][2] AS vat_id
+FROM (SELECT number, unnest(segments) AS s
+      FROM read_invoice('test/data/committed/smooks/invoic.txt', include_segments := true))
+WHERE s.tag = 'RFF' AND s.elements[1][1][1] = 'VA';
+```
+
 ## Reading the detection columns
 
 - **`format`**: `zugferd`, `xrechnung`, `peppol`, `cii`, `ubl`, `order-x`, `ksef`, `edifact`, `x12`, `unknown` (XML

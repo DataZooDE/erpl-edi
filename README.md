@@ -201,6 +201,10 @@ FROM edi_segments('test/data/committed/staedi/simple810.edi')
 LIMIT 6;
 ```
 
+Every reader also takes `include_segments := true`: the column `segments` puts the message's segments next to the
+invoice, each with its `section`, `line` and the groups `within` which it stands, so that a value the columns leave out
+is read from the same row.
+
 Guide: [EDIFACT and X12](docs/guides/06-edi.md).
 
 ### Orders, despatch advices and forecasts (preview)

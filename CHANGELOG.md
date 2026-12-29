@@ -6,6 +6,9 @@ the version you have.
 
 ## Unreleased
 
+- **The segments of an EDIFACT or X12 message next to the invoice:** `include_segments := true` on `read_document`,
+  `read_invoice` and the other class readers adds the column `segments`, one entry per segment with its `section`, `line`
+  and the groups it stands `within`. Without the option the columns are as before.
 **Breaking:** `SET enable_external_access = false` now also forbids LLM extraction: a query with `llm := 'fallback'` fails.
 Before, the PDF was sent all the same.
 

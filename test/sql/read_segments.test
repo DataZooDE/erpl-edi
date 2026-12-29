@@ -174,13 +174,13 @@ ORDER BY document_index;
 1	error	NULL	NULL
 2	ok	7	[UNH, BGM, DTM, CUX, UNS, MOA, UNT]
 
-# an ORDERS read by read_invoice is no invoice, but its segments are there (UNT+21)
+# an ORDERS read by read_invoice is no invoice, but its segments are there: 18 from UNH to UNT (the file's UNT says 21)
 
 query TIT
 SELECT status, len(segments), segments[-1].tag
 FROM read_invoice('test/data/committed/staedi/orders-with-group.edi', include_segments := true);
 ----
-not_an_invoice	21	UNT
+not_an_invoice	18	UNT
 
 # --- section, line and within, read by hand ----------------------------------------------------------------------------
 
@@ -274,7 +274,8 @@ FROM read_invoice('test/data/committed/edinet/x12.810a.edi', include_segments :=
 ----
 64	16	16	24
 
-# edinet Issue288 (UNT+22): no lines; from UNS on the summary; a TAX group holds the MOA after it
+# edinet Issue288 (UNT+22): no lines; from UNS on the summary; a TAX group holds the MOA after it (the qualifier of
+# TAX+7+VAT+++:::19+S is 7, tax; 19 is the rate)
 
 query ITTIT
 SELECT s.segment_index, s.tag, s.section, s.line, s.within
@@ -298,10 +299,10 @@ ORDER BY s.segment_index;
 14	MOA	summary	NULL	TAX+7
 15	MOA	summary	NULL	TAX+7
 16	TAX	summary	NULL	NULL
-17	MOA	summary	NULL	TAX+19
+17	MOA	summary	NULL	TAX+7
 18	TAX	summary	NULL	NULL
-19	MOA	summary	NULL	TAX+19
-20	MOA	summary	NULL	TAX+19
+19	MOA	summary	NULL	TAX+7
+20	MOA	summary	NULL	TAX+7
 21	UNT	summary	NULL	NULL
 
 # staedi D93A (UNT+28): DTM+4 is the date of RFF+ON; three lines of five segments
@@ -402,11 +403,12 @@ SELECT filename, document_index, lines, segments
 FROM read_invoice(getvariable('files'), include_segments := true)
 WHERE status <> 'not_an_invoice';
 
-# 14 invoices with 37 lines: staedi 3+2+2+2+2, simple810 7+2, the dual file 7+2, smooks 2+2, 810a 2, Issue288 0, IN810 2
+# 16 invoices with 39 lines: staedi 3+2+2+2+2, simple810 7+2, the dual file 7+2, smooks 2+2, 810a 2, Issue288 0, IN810 2,
+# mixed_syntax 1+1
 query II
 SELECT count(*), sum(coalesce(len(lines), 0)) FROM inv;
 ----
-14	37
+16	39
 
 # every line number 1..len(lines) is there, and no other
 query TI
@@ -420,7 +422,7 @@ query II
 SELECT count(*), count(*) FILTER (WHERE lines[s.line].id IS DISTINCT FROM nullif(s.elements[1][1][1], ''))
 FROM (SELECT lines, unnest([s FOR s IN segments IF s.tag IN ('LIN', 'IT1')]) AS s FROM inv);
 ----
-37	0
+39	0
 
 # --- despatch advices: HL (X12) and CPS (EDIFACT) are groups like the others -------------------------------------------
 
@@ -461,7 +463,7 @@ ORDER BY s.segment_index;
 19	CNT	summary	NULL	NULL
 20	UNT	summary	NULL	NULL
 
-# a message type without a group table (ORDRSP, UNT+17): the segments, without a position
+# a message type without a group table (ORDRSP): its 31 segments from UNH to UNT (the UNT says 17), without a position
 
 query IIIIT
 SELECT len(segments), len(list_filter(segments, lambda s: s.section IS NULL)),
@@ -469,7 +471,7 @@ SELECT len(segments), len(list_filter(segments, lambda s: s.section IS NULL)),
        segments[-1].tag
 FROM read_document('test/data/committed/edinet/edifact.ORDRSP.edi', include_segments := true);
 ----
-17	17	17	17	UNT
+31	31	31	31	UNT
 
 # --- projection, filters, many files -----------------------------------------------------------------------------------
 
@@ -506,12 +508,12 @@ FROM read_document([repeat('./', i::INT) || 'test/data/committed/staedi/simple81
 query TII
 SELECT parse_filename(filename), document_index, len(segments)
 FROM read_document(['test/data/committed/staedi/simple810.edi', 'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', 'test/data/committed/staedi/invoic_d97b.edi'],
-                   include_segments := true);
+                   include_segments := true) ORDER BY filename, document_index;
 ----
-simple810.edi	0	32
-simple810.edi	1	22
 01.01a-INVOICE_ubl.xml	0	NULL
 invoic_d97b.edi	0	24
+simple810.edi	0	32
+simple810.edi	1	22
 
 # a row with segments can still be checked and written: the writers ignore the column, as they ignore `raw`
 query I
