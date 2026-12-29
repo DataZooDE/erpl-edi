@@ -560,6 +560,16 @@ SELECT edi_values([{'name': 'x'}], 'RFF', 'ON');
 ----
 Binder Error
 
+# --- the summary of a real 850 -----------------------------------------------------------------------------------------
+
+# PO1*1*48*EA*3*PE~ … CTT*1~AMT*TT*144~: the total of the order (48 x 3) stands after CTT, which is no group
+query TTT
+SELECT edi_value(segments, 'AMT', 'TT'), edi_value(segments, 'AMT', 'TT', within := 'CTT+1'),
+       [s.section || ' ' || coalesce(s.within, '-') FOR s IN segments IF s.tag = 'AMT']
+FROM read_order('test/data/committed/stupidedi/004010__X357__basic-po.edi', include_segments := true);
+----
+144	NULL	[summary -]
+
 # --- many rows, filtered and in dictionary vectors -------------------------------------------------------------------
 
 # row i: RFF+ON:v<i> (not for every 5th), RFF+ON:w<i> on line 1 + i % 3; every 11th row has no list

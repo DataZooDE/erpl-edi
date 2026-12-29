@@ -41,6 +41,8 @@ wrong value again.
    - `within`: the groups around the segment, outermost first, each as tag and qualifier: `NAD+SU`, `NAD+SU/CTA+IC`.
      The line group and UNS are left out. Always written with `+`, in X12 too, as `warnings.location` does. The segment
      that opens a group belongs to the group's parent: `NAD+SU` itself has `within` NULL.
+     The 004010 850 and 855 also put the `AMT` after `CTT` in a `CTT` loop. It is left out too: `CTT01` is the number of
+     lines, so the label would change with every order, and `AMT*TT` there is the total of the order.
    - A segment that no open group knows has `within` `?`: it is in no path. The segments after it are placed as if it
      were not there.
 4. **Message types without a group table** (ORDRSP, DELFOR, X12 860 …) have their segments with `section`, `line` and

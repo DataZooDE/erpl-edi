@@ -365,7 +365,8 @@ a `DATE`. The qualifier is the first component of the segment's first element (`
   decimal comma: `replace(x, ',', '.')::DECIMAL(19,4)`. Some X12 amounts have two implied decimals: in `SAC*C*G830***600`
   the 600 means 6.00, so write
   `(edi_value(segments, 'SAC', 'C', element := 5)::DECIMAL(18,2) * 0.01)::DECIMAL(19,4)` (`/ 100` gives a `DOUBLE`).
-- Segments without a qualifier (`TDS`, `BIG`, `CTT`, `IT1`, `N3` …) cannot be read with `edi_value`. Filter the list:
+- `edi_value` needs the first value of the segment. In segments without a qualifier (`TDS`, `BIG`, `CTT`, `IT1`, `N3` …)
+  that is data you do not know beforehand. Filter the list instead:
   `[s.elements[1][1][1] FOR s IN segments IF s.tag = 'TDS'][1]`. An empty first element is the qualifier `''`.
 - Positions are known only for the message types the readers map. In ORDRSP, DELFOR, X12 860 and others the functions
   give NULL.
