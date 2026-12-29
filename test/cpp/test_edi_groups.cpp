@@ -53,6 +53,32 @@ TEST_CASE("RFF after NAD belongs to the party, RFF after the line groups to the 
 	CHECK(uns->Children("TAX")[0]->segments.size() == 2); // TAX, MOA
 }
 
+TEST_CASE("INVOIC: what stands under a package, a transport or a line stays there", "[edi_groups]") {
+	auto m = Tags({"UNH", "BGM", "TDT", "LOC", "DTM", "RFF", "PAC", "PCI", "RFF", "DTM", "LIN", "DGS", "MOA", "RFF",
+	               "PAC", "PCI", "RFF", "TAX", "NAD", "ALC", "MOA", "GIS", "MOA", "UNS", "UNT"});
+	std::vector<size_t> unplaced;
+	auto tree = BuildGroups(m, InvoicGroups(), &unplaced);
+	CHECK(unplaced.empty());
+	for (auto tag : {"RFF", "NAD", "TAX", "ALC", "MOA"}) {
+		INFO(tag);
+		CHECK(tree.Children(tag).empty()); // none is the header's
+	}
+	CHECK(tree.Segments(m, "DTM").empty());
+	REQUIRE(tree.Children("PAC").size() == 1);
+	REQUIRE(tree.Children("PAC")[0]->Children("PCI").size() == 1);
+	CHECK(tree.Children("PAC")[0]->Children("PCI")[0]->segments == std::vector<size_t> {7, 8, 9});
+	REQUIRE(tree.Children("LIN").size() == 1);
+	auto *lin = tree.Children("LIN")[0];
+	CHECK(lin->segments == std::vector<size_t> {10, 11}); // LIN, DGS
+	REQUIRE(lin->Children("RFF").size() == 1);
+	CHECK(lin->Children("RFF")[0]->trigger() == 13); // the one after MOA, not the one of the package
+	CHECK(lin->Children("MOA").size() == 1);
+	CHECK(lin->Children("TAX").size() == 1);
+	CHECK(lin->Children("NAD").size() == 1);
+	CHECK(lin->Children("ALC").size() == 1);
+	CHECK(lin->Children("GIS").size() == 1);
+}
+
 TEST_CASE("A member of the line after a child group returns to the line", "[edi_groups]") {
 	auto m = Tags({"UNH", "BGM", "LIN", "PRI", "QTY", "LIN", "UNS", "UNT"});
 	auto tree = BuildGroups(m, InvoicGroups());

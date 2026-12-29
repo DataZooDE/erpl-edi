@@ -1,0 +1,81 @@
+# name: test/sql/read_invoice_groups.test
+# description: INVOIC: a value of a package, a transport or a line is never the invoice's (ADR 0012)
+# group: [sql]
+
+# Expected values are read by hand from the files; the segments are quoted.
+
+require erpl_edi
+
+# --- a realistic invoice: two pallets of two orders, dangerous goods and an own delivery address on line 1 ----------------
+
+statement ok
+CREATE TABLE inv AS FROM read_invoice('test/data/edi_edge/invoic_line_groups.edi', include_segments := true);
+
+# RFF+ON:PO-7001 and RFF+ON:PO-7002 stand under PAC / PCI: they are the pallets' orders. The invoice names no order.
+# NAD+DP Zentrallager Sued is the header's; NAD+DP Baumarkt Kiel and ALC+A stand on line 1.
+query IIIII
+SELECT purchase_order_reference, delivery.party.name, other_parties, allowances_charges, len(notes) FROM inv;
+----
+NULL	Zentrallager Sued	NULL	NULL	1
+
+# line 1: DGS+ADR+3+1263, then MOA+203:460.00, RFF+ON:PO-7001:10 (no PRI before it), TAX 19, ALC+A with MOA+204:20.00
+# line 2: MOA+203:120.00, RFF+ON:PO-7002:3; RFF+ON:PO-OF-THE-CARTON stands under its PAC / PCI
+query IIIIII
+SELECT l.id, l.net_amount, l.purchase_order_reference, l.purchase_order_line_reference, l.vat.rate,
+       [a.amount FOR a IN l.allowances_charges]
+FROM inv, unnest(lines) AS u(l) ORDER BY l.id;
+----
+1	460.0000	PO-7001	10	19.0000	[20.0000]
+2	120.0000	PO-7002	3	19.0000	NULL
+
+# 460.00 + 120.00 = 580.00 (MOA+79), and nothing occurs twice: no map.totals, no map.totals_unchecked, no map.repeated
+query II
+SELECT DISTINCT totals.line_net, w.rule FROM inv, unnest(warnings) AS u(w);
+----
+580.0000	map.not_carried
+
+# what is not used is still reported: the RFF+ON of the two pallets and of the carton
+query I
+SELECT w.message FROM inv, unnest(warnings) AS u(w) WHERE w.message LIKE 'RFF+ON%';
+----
+RFF+ON (3×) has no place in the invoice columns; it is in raw and in edi_segments()
+
+# --- every published group of an INVOIC, on the header and on a line ------------------------------------------------------
+
+# header: RFF+ON:ORDER-H1 (then ORDER-H2), PAC / PCI / RFF+ON:PKGORDER, PAT / DTM+13:20260210, NAD+DP+4000000000002;
+# ALC+C with MOA+23:10, which the ALC+C after UNS repeats; ALC+A with MOA+204:2 is line 1's
+query IIIIII
+SELECT purchase_order_reference, due_date, [i.id FOR i IN delivery.party.ids], [a.amount FOR a IN allowances_charges],
+       [n.text FOR n IN notes], other_parties
+FROM read_invoice('test/data/edi_edge/groups/invoic.edi') WHERE number = 'GRP-INV-1';
+----
+ORDER-H1	2026-02-10	[4000000000002]	[10.0000]	[Thank you, under the reference, adjustment, instruction]	NULL
+
+# TDT / LOC+7 / DTM+35:20260115 is the day of delivery at the place of delivery; the header has no DTM+35 of its own. The
+# DTM+35:20260116 of line 1's transport is not the invoice's.
+query II
+SELECT delivery.date, [w.message FOR w IN warnings IF contains(w.message, 'delivery date')]
+FROM read_invoice('test/data/edi_edge/groups/invoic.edi') WHERE number = 'GRP-INV-1';
+----
+2026-01-15	[]
+
+# line 1: MOA+203:100, RFF+ON:LINEPO:7, TAX 19, ALC+A / MOA+204:2; the MOA+203:1 and RFF+ON:GIS-ORDER stand under GIS
+query IIIII
+SELECT l.id, l.net_amount, l.purchase_order_reference, l.purchase_order_line_reference, [a.amount FOR a IN l.allowances_charges]
+FROM read_invoice('test/data/edi_edge/groups/invoic.edi'), unnest(lines) AS u(l) WHERE number = 'GRP-INV-1' ORDER BY l.id;
+----
+1	100.0000	LINEPO	7	[2.0000]
+2	50.0000	NULL	NULL	NULL
+
+# --- the invoice columns and the segments column agree --------------------------------------------------------------------
+
+# every INVOIC of the samples: the order of the header and of each line is the one edi_value finds there
+query II
+SELECT count(*) > 15,
+       count(*) FILTER (WHERE purchase_order_reference IS DISTINCT FROM
+                              coalesce(edi_value(segments, 'RFF', 'ON'), edi_value(segments, 'RFF', 'CO')))
+FROM read_invoice(['test/data/committed/**/*.edi', 'test/data/committed/smooks/*', 'test/data/edi_edge/*.edi',
+                   'test/data/edi_edge/groups/*.edi'], include_segments := true, ignore_errors := true)
+WHERE syntax = 'edifact' AND segments IS NOT NULL;
+----
+true	0
