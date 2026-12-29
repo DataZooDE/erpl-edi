@@ -309,7 +309,7 @@ query I
 SELECT [split_part(w.message, ' has', 1) FOR w IN warnings IF w.message LIKE 'DTM+36%']
 FROM ins WHERE number = 'DN-2702';
 ----
-[DTM+36 (3×)]
+['DTM+36 (3×)']
 
 # SHP-2701 item 1: REF*LT*L1, REF*LT*L2. Item 2: LIN**VP*A-200*LT*L3 and REF*LT*L3, one lot.
 # Item 3: REF*LT*L4, CLD / REF*LT*L4, DTM*036*20270101. Item 4: LIN..LT*L5 and REF*LT*L6

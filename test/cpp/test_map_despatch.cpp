@@ -1079,3 +1079,16 @@ TEST_CASE("DESADV hostile: many dates of a line and many labels stay linear", "[
 	CHECK(instances.back().lot == "L19999");
 	CHECK(instances.back().expiry_date == "2027-01-01");
 }
+
+TEST_CASE("DESADV hostile: a very long lot is not copied to every serial", "[despatch][edifact][hostile]") {
+	std::vector<std::string> segments {"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN", "GIN+BX+" + std::string(10000, 'L')};
+	for (int i = 0; i < 2000; i++) {
+		segments.push_back("GIN+BN+S" + std::to_string(i));
+	}
+	auto r = MapBytes(Desadv(segments), false);
+	REQUIRE(r.advices.size() == 1);
+	auto &instances = r.advices[0].lines[0].instances;
+	REQUIRE(instances.size() == 2000);
+	CHECK(instances.front().lot.size() == 10000); // the serial that joined it
+	CHECK(instances.back().lot.empty());
+}

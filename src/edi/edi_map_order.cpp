@@ -130,30 +130,29 @@ void ReadOrdersLineDates(const EdiGroup &lin, EdiCtx &ctx, OrderLine &l) {
 void ReadOrdersLine(const EdiGroup &lin, EdiCtx &ctx, OrderLine &l) {
 	ReadEdifactItem(lin, ctx, l.item);
 	l.id = std::string(ctx.msg.Seg(lin.trigger()).Get(0));
-	const size_t none = static_cast<size_t>(-1);
-	size_t q21 = none, q1 = none;
-	// the line's own quantities before those of its schedule (SCC) and stages (STG)
-	auto quantities = lin.Segments(ctx.msg, "QTY");
-	for (auto loop : {"SCC", "STG"}) {
-		for (auto *g : lin.Children(loop)) {
-			for (auto *part : g->Children("QTY")) {
-				quantities.push_back(part->trigger());
+	// the line's own QTY 21, else its own QTY 1; else that of its schedule (SCC). A stage (STG) has no say.
+	auto coded = [&](const std::vector<size_t> &quantities) {
+		std::vector<size_t> found;
+		for (auto code : {"21", "1"}) {
+			for (auto i : quantities) {
+				if (ctx.msg.Seg(i).Get(0, 0) == code) {
+					found.push_back(i);
+				}
+			}
+			if (!found.empty()) {
+				break;
 			}
 		}
+		return found;
+	};
+	auto parts = coded(lin.Segments(ctx.msg, "QTY"));
+	if (!parts.empty()) {
+		parts.resize(1);
+	} else {
+		parts = coded(InLoops(lin, ctx.msg, {"SCC"}, "QTY"));
 	}
-	for (auto i : quantities) {
-		auto q = ctx.msg.Seg(i).Get(0, 0);
-		if (q == "21" && q21 == none) {
-			q21 = i;
-		} else if (q == "1" && q1 == none) {
-			q1 = i;
-		}
-	}
-	size_t qty = q21 != none ? q21 : q1;
-	if (qty != none) {
-		auto q = ctx.Use(qty);
-		l.quantity = ctx.Number(qty, q.Get(0, 1));
-		l.unit = std::string(q.Get(0, 2));
+	if (!parts.empty()) {
+		ReadQuantityParts(ctx, parts, l.quantity, &l.unit);
 		l.unit_source = l.unit;
 	}
 	const EdiGroup *aaa = nullptr, *aab = nullptr;
@@ -264,8 +263,10 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 	// a CUX that stands in a line or in the summary still names the order's currency; one after a MOA is the amount's
 	auto misplaced = unplaced;
 	for (auto *uns : tree.Children("UNS")) {
-		misplaced = Merged(std::move(misplaced), uns->Segments(m, "CUX"));
+		auto there = uns->Segments(m, "CUX");
+		misplaced.insert(misplaced.end(), there.begin(), there.end());
 	}
+	std::sort(misplaced.begin(), misplaced.end()); // once: sorting at every UNS would cost quadratic time
 	for (auto i : misplaced) {
 		if (m.Seg(i).tag() == "CUX" && i > 0 && m.Seg(i - 1).tag() != "MOA") {
 			read_currency(i);
@@ -454,8 +455,27 @@ Order MapX12Order850(const EdiInterchange &ic, const EdiMessage &m, std::vector<
 			Take(o.totals.payable, ctx.Number(i, s.Get(1)), ctx, i, "the transaction total");
 		}
 	}
+	// CTT is optional. Without it an order's total after the last line stands in that line's AMT loop: it is the order's
+	// when it is the only AMT*TT of all the lines
+	auto lines = tree.Children("PO1");
+	std::vector<size_t> line_totals;
+	for (auto *po1 : lines) {
+		for (auto *amt : po1->Children("AMT")) {
+			if (m.Seg(amt->trigger()).Get(0) == "TT") {
+				line_totals.push_back(amt->trigger());
+			}
+		}
+	}
+	bool ctt = false;
+	for (size_t i = 0; i < m.SegmentCount() && !ctt; i++) {
+		ctt = m.Seg(i).tag() == "CTT";
+	}
+	if (!ctt && o.totals.payable.empty() && line_totals.size() == 1 && line_totals[0] > lines.back()->trigger()) {
+		auto i = line_totals[0];
+		Take(o.totals.payable, ctx.Number(i, ctx.Use(i).Get(1)), ctx, i, "the transaction total");
+	}
 	std::unordered_set<std::string> warned; // one map.value per unknown unit and message
-	for (auto *po1 : tree.Children("PO1")) {
+	for (auto *po1 : lines) {
 		auto at = po1->trigger();
 		auto s = ctx.Use(at);
 		OrderLine l;

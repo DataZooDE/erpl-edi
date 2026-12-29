@@ -398,6 +398,33 @@ Item ItemOf(const XmlNode *item) {
 }
 } // namespace ubl
 
+void ReadQuantityParts(EdiCtx &ctx, const std::vector<size_t> &parts, std::string &value, std::string *unit) {
+	auto head = ctx.Use(parts[0]);
+	value = ctx.Number(parts[0], head.Get(0, 1));
+	if (unit) {
+		*unit = std::string(head.Get(0, 2));
+	}
+	// a longer text is no quantity; adding to it again and again would cost quadratic time
+	constexpr size_t kMaxDigits = 40;
+	Decimal sum;
+	for (auto i : parts) {
+		auto q = ctx.msg.Seg(i);
+		Decimal n;
+		auto text = q.Get(0, 1);
+		if (q.Get(0, 2) != head.Get(0, 2) || text.size() > kMaxDigits ||
+		    !Decimal::Parse(i == parts[0] ? value : ctx.Number(i, text), n)) {
+			return;
+		}
+		sum = sum + n;
+	}
+	if (parts.size() > 1) {
+		for (auto i : parts) {
+			ctx.Use(i);
+		}
+		value = sum.ToString();
+	}
+}
+
 void ReadEdifactItem(const EdiGroup &lin, EdiCtx &ctx, Item &item) {
 	auto s = ctx.Use(lin.trigger());
 	std::string number(s.Get(2, 0)), type(s.Get(2, 1));

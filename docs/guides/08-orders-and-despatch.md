@@ -95,6 +95,10 @@ header names none). An ORDERS line without its own `DTM+2` is requested from the
 normalised: AD, AK and AT give AP, AC gives CA, RD and RJ give RE; any other code gives NULL with
 `map.value`. `response_code_source` keeps the code as written.
 
+An ORDERS line's `quantity` is its own `QTY+21`, else its own `QTY+1`, else the sum over its schedules (`SCC`) when they
+are in one unit; a stage's (`STG`) quantity is not the line's. An 850 without `CTT` whose only `AMT*TT` stands in the last
+line has it as the order's total.
+
 Lines: `status_code` (UNCL1229) and `line_status` its word. An X12 855 line may have several ACK segments;
 all their codes are in `status_detail`, and the line's code is 7 (`rejected`) if any ACK rejects, else 2
 (`deleted`), else 3 (`changed`), else 5 (`accepted`). An unknown ACK01 gives NULL with `map.value`. A line
@@ -141,8 +145,14 @@ must add up to the item's: otherwise the item's quantity is kept once, the split
 names both numbers. An item without SN1 takes the sum of its packs' SN1.
 
 A DESADV line's quantity is its own `QTY+12`; without one it is added up from its packages (`SGP`, else `PCI`), when
-they are in one unit. The quantity of its dangerous goods (`DGS`) is not the line's. A line or item with several lots has
-one entry in `instances` for each. The weight of a container (`EQD`) is not the shipment's `gross_weight`.
+they are in one unit. The quantity of its dangerous goods (`DGS`) is not the line's. The weight of a container (`EQD`)
+is not the shipment's `gross_weight`.
+
+`instances` has one entry for each lot and serial of a line or item, from the line itself (`GIN`; `LIN` and `REF*LT`) and
+from its labels (`PCI`, `CLD`). A lot and a serial that belong together are one entry: a single lot goes with every serial,
+and a label that repeats or completes what the line says is merged with it. A label that names another lot or serial than
+the line, or only a date while there are several entries, is not listed and is in `map.not_carried`. An 856 repeats at most
+100,000 entries over the lines of packs in one message; past that those lines have no `instances`, with a warning.
 
 The ASN inbox, one row per line with its SSCCs:
 

@@ -498,7 +498,7 @@ Precedence and `map.repeated` as in ADR 0006 decision 8. Anything present but no
 | ordered / outstanding | OutstandingQuantity, OutstandingReason | QTY 21; QVR | SN105 |
 | order_reference, order_line_id | OrderLineReference/OrderReference/ID, LineID | RFF ON (1154, 1156) | PRF01 of the O ancestor; LIN01 |
 | item | Item ids, Name | LIN, PIA, IMD | LIN pairs, PID F |
-| instances | ItemInstance/LotIdentification, SerialID, ExpiryDate, BestBeforeDate | GIN BX (lot), BN (serial); DTM 36, 361; one per PCI without own | LIN LT, REF LT, else one per REF LT in CLD; DTM 036 |
+| instances | ItemInstance/LotIdentification, SerialID, ExpiryDate, BestBeforeDate | GIN BX (lot), BN (serial), also under PCI; DTM 36, 361; one per lot and serial (ADR 0012) | LIN LT, REF LT, also in CLD; DTM 036 |
 
 **DeliverySchedule (`read_delivery_schedule`, X12 830)**
 

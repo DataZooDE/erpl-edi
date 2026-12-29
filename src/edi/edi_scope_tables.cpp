@@ -220,7 +220,8 @@ const EdiGroupSpec &Order850() {
 		            {G("SAC", "CUR"), G("AMT", "REF DTM PCT", {G("FA1", "FA2")}), G("N9", "DTM MSG"), party, codes,
 		             G("SPI", "REF DTM MSG",
 		               {G("N1", "N2 N3 N4 REF G61 MSG DMG"), G("CB1", "REF DTM LDT MSG")}),
-		             G("ADV", "DTM MTX"), line});
+		             G("ADV", "DTM MTX"), line},
+		            "ADV");
 	}();
 	return spec;
 }
@@ -245,7 +246,8 @@ const EdiGroupSpec &OrderAck855() {
 		            "BAK CUR REF PER TAX FOB CTP PAM CSH ITD DIS INC DTM LDT LIN SI PID MEA PWK PKG TD1 TD5 TD3 TD4 "
 		            "MAN TXI CTB NTE AMT TC2 CTT",
 		            {charge, note, G("N1", "N2 N3 N4 NX2 REF PER SI FOB TD1 TD5 TD3 TD4 PKG MSG DMG"),
-		             G("ADV", "DTM MTX"), line});
+		             G("ADV", "DTM MTX"), line},
+		            "ADV");
 	}();
 	return spec;
 }

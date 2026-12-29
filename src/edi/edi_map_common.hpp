@@ -168,6 +168,10 @@ void ReadX12ItemPairs(const EdiSegmentRef &s, size_t first, Item &item, std::str
 void X12MappedUnit(EdiCtx &ctx, size_t at, const std::string &code, std::string &unit, std::string &source,
                    std::unordered_set<std::string> &warned);
 
+//! The quantity of a line that is given in `parts` (QTY segments, C186: value and unit): added up when all are numbers in
+//! one unit, else the first. Only the parts that are in `value` are used. `parts` must not be empty.
+void ReadQuantityParts(EdiCtx &ctx, const std::vector<size_t> &parts, std::string &value, std::string *unit);
+
 //! Parties by role code: the first party of each role a column wants fills it (Take, in order of preference), the
 //! others are other_parties (Rest).
 struct RoleParties {

@@ -28,13 +28,14 @@ wrong value again.
    `edi_segments()`, plus `section`, `line` and `within`. Envelope segments (UNB, ISA, GS …) are not in it; what they
    say is in `envelope`.
 3. **The column has its own, complete group tables** (`src/edi/edi_scope_tables.cpp`), placed by `BuildGroups`
-   (ADR 0006 decision 7). The mappers' tables (`edi_groups.cpp`) hold only the groups a mapper reads; with them a segment
+   (ADR 0006 decision 7). The mappers once had small tables of their own (`edi_groups.cpp`), with only the groups a mapper
+   reads; with them a segment
    of any other group looked like the header's or the line's own, and `edi_value` returned it: a silent wrong value. The
    new tables are written from the published directories, one per message type for all versions: EDIFACT D.96A INVOIC,
    ORDERS and DESADV and D.01B INVOIC (<https://www.stylusstudio.com/edifact/>, <https://www.edifactory.de/edifact/>),
    X12 004010 810, 850, 855, 856 and 830 (<https://www.stedi.com/edi/x12-004010>), plus a few segments that real files of
-   other versions have. The mappers of INVOIC, ORDERS, DESADV, 850, 855 and 856 read the same tables (corrected
-   afterwards, see below); the others keep their own.
+   other versions have. The mappers of INVOIC, ORDERS, DESADV, 810, 850, 855, 856 and 830 read the same tables
+   (corrected afterwards, see below); no mapper keeps its own.
    - `section`: `header`, `detail` or `summary`.
    - `line`: 1 for the first LIN / IT1 / PO1 group, and so on in file order; NULL outside. It is the index into `lines`
      (`items` for an 830); a DESADV with a LIN before the first CPS can differ. An X12 856 has no lines but HL loops: its
@@ -109,7 +110,12 @@ what the complete tables place in a loop:
   dangerous goods. A `CUX` or `CUR` on a line says the currency only where the header has none.
 - **A line keeps its own.** An ORDERS line without a `DTM+2` runs from the first to the last date of its `SCC` loops. Only
   the `ACK` of the `PO1` itself answers an 855 line, not the one of an `SLN`; where neither `ACK` nor `SCH` promises a
-  date, the `DTM` 067 or 068 of the line does. The `NTE` of a `PO1` is a note of the line.
+  date, the `DTM` 067 or 068 of the line does. The `NTE` of a `PO1` is a note of the line. An `ADV` of the header inside
+  a `PO1` does not end it.
+- **An ORDERS line's quantity** is its own `QTY` 21, else its own `QTY` 1. Without one it is the sum of the `QTY` 21
+  (else 1) of its `SCC` loops when all are numbers in one unit, else the first. Never a `QTY` of a stage (`STG`).
+- **An 850 without `CTT`** (it is optional): when the only `AMT*TT` of all `PO1` loops is in the last one, it is the
+  order's total, not the line's. With a `CTT`, what stands before it is the line's.
 
 ### DESADV and 856 (2026-12-29)
 Their mappers read the tables of the column too. In the small tables, the `QTY` of a `DGS` or `SGP` group counted as the
@@ -121,8 +127,20 @@ only the last was kept. The rules:
   the first of each: added up when all are numbers in one unit, else the first. Never that of `DGS`. A sender who puts
   the line's total after the last `SGP` group without anything between them does not get that total: by the directory
   that `QTY` is the last group's, so only the first of each group is added up and the total is reported as not carried.
-- **One instance per lot.** A line or item that names a lot (or a serial) itself has that one instance. Else a DESADV line
-  has one per `PCI` group and an 856 item one per `REF*LT` of its `CLD` loops; a date of the line or item goes with each.
+- **One instance per lot and serial**, the same rule for a DESADV line and an 856 item. A *place* is the line or item
+  itself (`GIN`; `LIN` and `REF*LT`) or one label of it (a `PCI` group, a `CLD` loop).
+  - Within a place the identifiers are read in file order, up to five per `GIN`: a lot joins the current instance if
+    that has none, else it starts one; a serial joins if the current one has no serial, else it starts one with the same
+    lot. A place with exactly one lot gives it to all its instances.
+  - A label that agrees with the line's own identifiers or adds to them is merged with them, one instance per label,
+    what it lacks filled from the line's own. Equal instances are one. A label that names another lot or serial than
+    the line's own is not listed. Without own identifiers each identifier of a label is an instance.
+  - A label with only a date gives it to the only instance if that lacks it; with no instance at all it is one with the
+    date alone; next to several instances nobody can say whose date it is, so it is not listed. A date of the line
+    itself fills every instance that has none.
+  - What is not in the row stays in `map.not_carried`.
+- **An 856 message repeats at most 100,000 instances** over the lines of packs, for all items together: items, lots and
+  packs multiply. Past that the line of a pack has no `instances`, and one warning says so.
 
 ### 810 and 830 (2026-12-29)
 Their mappers read the tables of the column too. In the small tables, a `FOB`, `NTE`, `INC`, `LM` or `V1` segment on an

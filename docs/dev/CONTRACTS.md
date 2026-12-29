@@ -44,6 +44,8 @@ Fixed caps that do not raise an error:
   candidate decodes (`pdf.attachment_skipped` warning). Its partial output is given back to the
   decoded budget, but only until one budget has been given back per document; after that, and
   once the budget is used up, further attachments fail without decoding.
+- An X12 856 repeats at most 100,000 lot instances over the lines of packs in one message; past that those lines have no
+  `instances`, with one `map.value` warning.
 
 Every other rule, with what it means for a user and what to do, is in
 [docs/guides/03-errors.md](../guides/03-errors.md). `make check_docs` fails when a rule id written in
