@@ -32,7 +32,8 @@ wrong value again.
    new tables are written from the published directories, one per message type for all versions: EDIFACT D.96A INVOIC,
    ORDERS and DESADV and D.01B INVOIC (<https://www.stylusstudio.com/edifact/>, <https://www.edifactory.de/edifact/>),
    X12 004010 810, 850, 855, 856 and 830 (<https://www.stedi.com/edi/x12-004010>), plus a few segments that real files of
-   other versions have. The mappers keep their tables, so the default output does not change.
+   other versions have. The INVOIC mapper reads the same table (corrected afterwards, see below); the other mappers keep
+   their own.
    - `section`: `header`, `detail` or `summary`.
    - `line`: 1 for the first LIN / IT1 / PO1 group, and so on in file order; NULL outside. It is the index into `lines`
      (`items` for an 830); a DESADV with a LIN before the first CPS can differ. An X12 856 has no lines but HL loops: its
@@ -43,7 +44,8 @@ wrong value again.
      The 004010 850 and 855 also put the `AMT` after `CTT` in a `CTT` loop. It is left out too: `CTT01` is the number of
      lines, so the label would change with every order, and `AMT*TT` there is the total of the order.
    - A segment that no open group knows has `within` `?`: it is in no path. The segments after it are placed as if it
-     were not there.
+     were not there. The same holds in an INVOIC for a segment that only the header has (`AJT`, `INP`, `EQD`, `GIR`) and
+     that stands in a line or after `UNS`.
 4. **Message types without a group table** (ORDRSP, DELFOR, X12 860 …) have their segments with `section`, `line` and
    `within` NULL, and the functions below return NULL for them. A guess would be worse.
 5. **`segments` is NULL** for XML, PDF and IDoc rows and for a message that could not be read, like `raw`.
@@ -73,12 +75,27 @@ wrong value again.
 
 What stays true after a rule: `warnings` and the totals checks describe the values **as read**, not as replaced.
 
-### Known differences to the invoice columns (not changed here)
-The mappers still use their own tables, because the default output was not to change. In an INVOIC:
-- the `RFF+ON` of a package group (`PAC > PCI`) is read as `purchase_order_reference`;
-- a line's `RFF` that follows `MOA` without a `PRI` between them is lost (`map.not_carried` lists it).
+### Where the invoice columns differed (2026-12-29, corrected)
+Up to v2026.12.19 the INVOIC mapper had a smaller table of its own. A segment that this table did not know closed the
+line, and what followed became the invoice's: after a `DGS` on a line, the line lost its amount, its tax rate and its
+order, and its `ALC` and `NAD+DP` were read as the invoice's. The `RFF+ON` of a package (`PAC`, `PCI`) was read as
+`purchase_order_reference`, and a line's `RFF` after `MOA` without a `PRI` between them was lost.
 
-A later change can give the mappers the complete tables.
+The INVOIC mapper now reads the table of the column, so the two cannot disagree. No real sample file changes. Two things
+stay as they were although the tables now place them in a group, because they say something about the invoice:
+- an `FTX` under a header `RFF`, `AJT` or `INP` is a note;
+- a date that the header itself does not have is taken from a place of the invoice's transport (`TDT`, `LOC`; the day of
+  delivery `DTM+35`), or from a reference when it does not stand directly after the `RFF` (`RFF`, `FTX`, `DTM+137`): no
+  directory has a date there, so it is not the reference's.
+
+**Senders do not all keep the published order**, and a complete table is stricter than a small one. The first version of
+this correction lost the totals after a `DTM`, `CUX` or `EQD` between them, and the amount of a line's `ALC` after an
+`RFF`. So the table also has what the old one allowed there (marked "added"). To find such cases, the old and the new mapper
+read about 117,000 variants of the seven INVOIC samples, each with one to three segments inserted or one moved. Moving a
+segment never loses a value now. What an inserted one still changes follows the directory: a reference after `TDT` is the
+transport's, and a header segment such as `EQD` between a `NAD` and its `RFF` ends the party.
+
+The mappers of ORDERS, DESADV and X12 still have tables of their own with the same kind of gap.
 
 ### Not done
 - **Partner profiles in the parser, a rules DSL, a rules table that erpl_edi interprets.** Each is a second language for

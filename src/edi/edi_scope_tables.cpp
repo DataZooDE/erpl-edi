@@ -1,7 +1,7 @@
 // The group tables of the `segments` column (ADR 0012): where a segment stands. They are complete, written from the
 // published directories, because a group that a table leaves out makes its segments look like the header's or the
-// line's own, and edi_value would return them. The tables of the mappers (edi_groups.cpp) hold only what the mappers
-// read and are not used here.
+// line's own, and edi_value would return them. The INVOIC mapper reads its table from here too; the tables of the other
+// mappers (edi_groups.cpp) hold only what they read and are not used here.
 //
 // One table per message type serves every version of it. A line marked "added" is not in the named directory: files of
 // other versions or older habits have it. A tag that opens a group at a level is listed as that group, not also as a
@@ -15,21 +15,28 @@ namespace edi {
 
 namespace {
 
-//! A group: its trigger, the tags of its members separated by blanks, and its groups.
-EdiGroupSpec G(const char *trigger, std::string_view members = "", std::initializer_list<EdiGroupSpec> children = {}) {
-	EdiGroupSpec spec {trigger, trigger, {}, children};
-	while (!members.empty()) {
-		auto end = members.find(' ');
-		spec.members.emplace_back(members.substr(0, end));
-		members.remove_prefix(end == std::string_view::npos ? members.size() : end + 1);
+//! Tags separated by blanks.
+std::vector<std::string> Tags(std::string_view text) {
+	std::vector<std::string> tags;
+	while (!text.empty()) {
+		auto end = text.find(' ');
+		tags.emplace_back(text.substr(0, end));
+		text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
 	}
-	return spec;
+	return tags;
 }
 
-//! The root of a message type: no trigger.
-EdiGroupSpec Root(const char *type, std::string_view members, std::initializer_list<EdiGroupSpec> children) {
+//! A group: its trigger, the tags of its members separated by blanks, and its groups.
+EdiGroupSpec G(const char *trigger, std::string_view members = "", std::initializer_list<EdiGroupSpec> children = {}) {
+	return EdiGroupSpec {trigger, trigger, Tags(members), children, {}};
+}
+
+//! The root of a message type: no trigger. `before_lines`: see EdiGroupSpec.
+EdiGroupSpec Root(const char *type, std::string_view members, std::initializer_list<EdiGroupSpec> children,
+                  std::string_view before_lines = {}) {
 	auto spec = G("", members, children);
 	spec.name = type;
+	spec.before_lines = Tags(before_lines);
 	return spec;
 }
 
@@ -38,7 +45,7 @@ EdiGroupSpec Root(const char *type, std::string_view members, std::initializer_l
 // UN/EDIFACT INVOIC, the union of D.96A and D.01B
 // (https://www.stylusstudio.com/edifact/D96A/INVOIC.htm, https://www.stylusstudio.com/edifact/D01B/INVOIC.htm,
 // https://www.edifactory.de/edifact/directory/D96A/message/INVOIC and .../D01B/message/INVOIC).
-const EdiGroupSpec &Invoic() {
+const EdiGroupSpec &InvoicTable() {
 	static const EdiGroupSpec spec = [] {
 		auto rff = G("RFF", "DTM");
 		auto doc = G("DOC", "DTM");
@@ -59,7 +66,7 @@ const EdiGroupSpec &Invoic() {
 		              {// only CUX, on purpose: an RFF or DTM after a line's MOA is the line's
 		               G("MOA", "CUX"), G("PAT", "DTM PCD MOA"), G("PRI", "CUX APR RNG DTM"), rff, pac,
 		               G("LOC", "QTY DTM"), tax, G("NAD", "LOC FII", {rff, doc, cta}),
-		               G("ALC", "ALI DTM FTX", {qty, pcd, G("MOA", "RNG CUX DTM"), rte, charge_tax}),
+		               alc, // added: RFF
 		               G("TDT", "", {G("LOC", "DTM")}), tod, rcs, G("GIS", "RFF DTM GIR LOC MEA QTY FTX MOA")});
 		return Root("INVOIC",
 		            // added: CNT, for messages without UNS
@@ -80,7 +87,9 @@ const EdiGroupSpec &Invoic() {
 		             G("MOA"), // added: the totals of a message without UNS
 		             line,
 		             // the summary: its groups are children of UNS, so they are not the header's
-		             G("UNS", "CNT", {G("MOA", "", {rff}), charge_tax, alc})});
+		             // added: CUX and DTM under MOA, LOC under TAX (as in the header)
+		             G("UNS", "CNT", {G("MOA", "CUX DTM", {rff}), tax, alc})},
+		            "AJT INP EQD GIR");
 	}();
 	return spec;
 }
@@ -274,6 +283,10 @@ const EdiGroupSpec &Schedule830() {
 
 } // namespace
 
+const EdiGroupSpec &InvoicGroups() {
+	return InvoicTable();
+}
+
 const EdiGroupSpec *SegmentGroups(const std::string &type, EdiSyntax syntax) {
 	struct Table {
 		EdiSyntax syntax;
@@ -281,7 +294,7 @@ const EdiGroupSpec *SegmentGroups(const std::string &type, EdiSyntax syntax) {
 		const EdiGroupSpec &(*spec)();
 	};
 	static const Table tables[] = {
-	    {EdiSyntax::Edifact, "INVOIC", Invoic}, {EdiSyntax::Edifact, "ORDERS", Orders},
+	    {EdiSyntax::Edifact, "INVOIC", InvoicGroups}, {EdiSyntax::Edifact, "ORDERS", Orders},
 	    {EdiSyntax::Edifact, "DESADV", Desadv}, {EdiSyntax::X12, "810", Invoice810},
 	    {EdiSyntax::X12, "856", ShipNotice856}, {EdiSyntax::X12, "850", Order850},
 	    {EdiSyntax::X12, "855", OrderAck855},   {EdiSyntax::X12, "830", Schedule830},

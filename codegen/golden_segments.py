@@ -460,6 +460,9 @@ def additions(tables):
     invoic[1]["MOA"] = g()  # messages without UNS
     add(invoic, "ALC", "DTM")
     add(invoic, "LIN", "DLM")
+    at(invoic, "LIN/ALC")[1]["RFF"] = g("DTM")  # the agreement of a line's discount
+    add(invoic, "UNS/MOA", "CUX DTM")
+    add(invoic, "UNS/TAX", "LOC")  # as in the header's TAX group
     invoic[1]["UNS"][1]["ALC"] = copy.deepcopy(invoic[1]["ALC"])
 
     orders = tables[("edifact", "ORDERS")]
@@ -508,6 +511,9 @@ TABLES = {
 additions(TABLES)
 for _table in TABLES.values():
     only_loops(_table)
+# Tags that an INVOIC has before its lines only. In a line or after UNS that does not know them they are out of place: no
+# group ends, and they are not placed.
+BEFORE_LINES = {id(TABLES[("edifact", "INVOIC")]): {"AJT", "INP", "EQD", "GIR"}}
 LINE_TRIGGERS = {"LIN", "IT1", "PO1"}
 DETAIL_TRIGGERS = {"HL", "CPS"}
 SUMMARY_TAGS = {"UNS", "TDS", "CTT", "CNT"}
@@ -536,6 +542,8 @@ def positions(segments, root, opened=None):
         # from the innermost open group outwards; at each group its members come before its loops
         for depth in range(len(stack) - 1, -1, -1):
             members, loops = stack[depth][0]
+            if depth == 0 and tag in BEFORE_LINES.get(id(root), ()) and len(stack) > 1 and stack[1][4][0] in ("LIN", "UNS"):
+                break
             if tag in members:
                 del stack[depth + 1:]
                 within = stack[-1][2]
@@ -888,6 +896,8 @@ ALC+A++++DI
 ALI+DE
 DTM+263:20260110:102
 FTX+AAI+++discount
+RFF+CT:LINE-CONTRACT
+DTM+171:20251202:102
 QTY+1:1
 RNG+4+PCE:1:10
 PCD+1:2
@@ -920,13 +930,18 @@ FTX+AAI+++processing
 MOA+203:1
 LIN+2++4000862141411:EN
 QTY+47:2:PCE
+AJT+2
 MOA+203:50
 UNS+S
 CNT+2:2
 MOA+77:178.5
+CUX+2:EUR:4
+DTM+13:20260210:102
 RFF+ON:SUMMARY-ORDER
 DTM+171:20260110:102
+EQD+CN+CONT9
 TAX+7+VAT+++:::19+S
+LOC+19+DE
 MOA+124:28.5
 ALC+C++++FC
 ALI+DE

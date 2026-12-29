@@ -55,6 +55,10 @@ EdiGroup BuildGroups(const EdiMessage &message, const EdiGroupSpec &root, std::v
 		// groups inside it: a QTY after a line's PRI group belongs to the line again.
 		for (size_t depth = open.size(); depth-- > 0;) {
 			auto *group = open[depth];
+			if (depth == 0 && open.size() > 1 && Lists(root.before_lines, tag) &&
+			    (open[1]->spec->trigger == "LIN" || open[1]->spec->trigger == "UNS")) {
+				break;
+			}
 			if (Lists(group->spec->members, tag)) {
 				open.resize(depth + 1);
 				group->segments.push_back(i);
@@ -154,59 +158,8 @@ PointerTree BuildPointerTree(const std::vector<const EdiGroup *> &groups,
 }
 
 // ---- tables -------------------------------------------------------------------------------------------------------
-// INVOIC: the groups the mapper reads, with the members that are stable from D93A to D20B and in EANCOM 2002. The
-// summary section starts at UNS; its MOA, TAX and ALC groups are children of UNS so that they are not mistaken for the
-// header's TAX or ALC groups.
-const EdiGroupSpec &InvoicGroups() {
-	static const EdiGroupSpec spec = [] {
-		EdiGroupSpec moa {"MOA", "MOA", {"CUX", "DTM", "RFF"}, {}};
-		EdiGroupSpec tax {"TAX", "TAX", {"MOA", "LOC"}, {}};
-		EdiGroupSpec rff {"RFF", "RFF", {"DTM"}, {}};
-		EdiGroupSpec alc {"ALC", "ALC", {"ALI", "DTM", "FTX"},
-		                  {{"QTY", "QTY", {"RNG"}, {}},
-		                   {"PCD", "PCD", {"RNG"}, {}},
-		                   {"MOA", "MOA", {"RNG", "CUX", "DTM"}, {}},
-		                   {"RTE", "RTE", {"RNG"}, {}},
-		                   {"TAX", "TAX", {"MOA"}, {}},
-		                   rff}};
-		EdiGroupSpec nad {"NAD", "NAD", {"LOC", "FII"},
-		                  {{"RFF", "RFF", {"DTM"}, {}},
-		                   {"DOC", "DOC", {"DTM"}, {}},
-		                   {"CTA", "CTA", {"COM"}, {}}}};
-		EdiGroupSpec lin {"LIN", "LIN",
-		                  {"PIA", "IMD", "MEA", "QTY", "PCD", "ALI", "DTM", "GIN", "GIR", "QVR", "EQD", "FTX", "DLM"},
-		                  {moa,
-		                   {"PAT", "PAT", {"DTM", "PCD", "MOA"}, {}},
-		                   {"PRI", "PRI", {"CUX", "APR", "RNG", "DTM"}, {}},
-		                   rff,
-		                   {"PAC", "PAC", {"MEA", "EQD", "PCI"}, {}},
-		                   {"LOC", "LOC", {"QTY", "DTM"}, {}},
-		                   tax,
-		                   nad,
-		                   alc,
-		                   {"TDT", "TDT", {"LOC"}, {}},
-		                   {"TOD", "TOD", {"LOC"}, {}},
-		                   {"RCS", "RCS", {"RFF", "DTM", "FTX"}, {}}}};
-		EdiGroupSpec uns {"UNS", "UNS", {"CNT"}, {moa, tax, alc}};
-		EdiGroupSpec root {"INVOIC", "",
-		                   {"BGM", "DTM", "PAI", "ALI", "IMD", "FTX", "LOC", "GIS", "DGS", "CNT"},
-		                   {rff,
-		                    nad,
-		                    tax,
-		                    {"CUX", "CUX", {"DTM"}, {}},
-		                    {"PAT", "PAT", {"DTM", "PCD", "MOA", "PAI", "FII"}, {}},
-		                    {"TDT", "TDT", {"LOC"}, {}},
-		                    {"TOD", "TOD", {"LOC"}, {}},
-		                    {"PAC", "PAC", {"MEA", "PCI"}, {}},
-		                    alc,
-		                    {"RCS", "RCS", {"RFF", "DTM", "FTX"}, {}},
-		                    {"MOA", "MOA", {}, {}},
-		                    lin,
-		                    uns}};
-		return root;
-	}();
-	return spec;
-}
+// INVOIC has one table for the mapper and the `segments` column, InvoicGroups in edi_scope_tables.cpp. The tables here
+// hold only the groups their mapper reads.
 
 // X12 810: the heading (BIG ... ITD, DTM), the detail loop IT1 with its PID and SAC loops, and the summary from TDS.
 // SAC and TXI after TDS belong to the summary: TDS closes the IT1 loop because the root lists it.

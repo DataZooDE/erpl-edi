@@ -88,12 +88,12 @@ FROM (SELECT filename, document_index, unnest(segments) AS s
 query III
 SELECT count(DISTINCT file), count(DISTINCT (file, document_index)), count(*) FROM golden_groups;
 ----
-8	11	1166
+8	11	1173
 
 query III
 SELECT count(DISTINCT file), count(DISTINCT (file, document_index)), count(*) FROM actual_groups;
 ----
-8	11	1166
+8	11	1173
 
 query IIIIIIII
 SELECT * FROM golden_groups EXCEPT ALL SELECT * FROM actual_groups ORDER BY ALL;

@@ -80,7 +80,8 @@ the fetched XSDs (`make xsd_diff` checks it and compares every corpus file with 
   (`ParsedDocument::segments`). The DuckDB layer writes the `segments` column from it straight into the vectors, only
   when the query selects the column, and counts it in the chunk's byte budget. `edi_value`, `edi_values` and `edi_date`
   (`src/register_edi_values.cpp`) read that column; any NULL argument gives NULL, so the default of an omitted argument
-  is never NULL. The column has its own complete group tables (`src/edi/edi_scope_tables.cpp`); the mappers' tables are not used.
+  is never NULL. The column has complete group tables (`src/edi/edi_scope_tables.cpp`). The INVOIC
+  mapper reads the same one; the other mappers have smaller tables of their own (`edi_groups.cpp`).
 
 ## 4. Errors
 
