@@ -325,6 +325,14 @@ TEST_CASE("INVOIC: a line's MOA does not take the RFF after it", "[edi_scope]") 
 	                                                    "DTM 2|detail|1|-", "UNT 1|summary|-|-"});
 }
 
+TEST_CASE("INVOIC: the TAX of the summary has only its MOA", "[edi_scope]") {
+	// D.96A SG50 and D.01B SG52 are TAX MOA: a LOC after them is the message's, not the tax's
+	auto docs = Parse(Edifact("INVOIC", "UNS+S'TAX+7+VAT'MOA+124:19'LOC+19+DE'"));
+	CHECK(Rows(docs.at(0)) == std::vector<std::string> {"UNH 1|header|-|-", "UNS S|summary|-|-", "TAX 7|summary|-|-",
+	                                                    "MOA 124|summary|-|TAX+7", "LOC 19|summary|-|-",
+	                                                    "UNT 1|summary|-|-"});
+}
+
 TEST_CASE("ORDERS: the header's TAX has its MOA, a SCC its QTY and DTM", "[edi_scope]") {
 	auto docs = Parse(Edifact("ORDERS", "NAD+BY'RFF+VA:1'TAX+7+VAT'MOA+124:19'SCC+1'QTY+113:100'DTM+2:20260510:102'"
 	                                    "LIN+1'QTY+21:1'SCC+1'QTY+1:1'DTM+2:20260511:102'UNS+S'"));
