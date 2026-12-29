@@ -123,3 +123,14 @@ SELECT promised_delivery, document_references, len([w FOR w IN warnings IF w.rul
 FROM ack WHERE order_reference = 'PO-8554';
 ----
 NULL	NULL	0	14
+
+# --- a line's note and date stay on the line (groups/855.x12, line 1) ----------------------------------------------------------
+
+# NTE*GEN*line note stands in PO1 1; DTM*067*20260206 follows its ACK*IA*2*EA, which has no date of its own.
+# The header has NTE*GEN*header note and no DTM*067 / 068.
+query IIII
+SELECT [n.text FOR n IN notes], promised_delivery.start_date, [n.text FOR n IN lines[1].notes],
+       lines[1].promised_delivery.start_date
+FROM read_order_response('test/data/edi_edge/groups/855.x12');
+----
+[header note]	NULL	[line note]	2026-02-06

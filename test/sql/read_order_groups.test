@@ -241,3 +241,10 @@ SELECT l.id, l.quantity, l.item.name, l.requested_delivery.start_date
 FROM x12po, unnest(lines) AS u(l) WHERE number = 'PO-8504';
 ----
 1	10.000000	Gasket	2026-02-15
+
+# --- 850: a line's note stays on the line (groups/850.x12, NTE*GEN*line note in PO1 1) ----------------------------------------
+
+query II
+SELECT [n.text FOR n IN notes], [n.text FOR n IN lines[1].notes] FROM read_order('test/data/edi_edge/groups/850.x12');
+----
+[header note]	[line note]
