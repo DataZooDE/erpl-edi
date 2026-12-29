@@ -79,6 +79,29 @@ TEST_CASE("INVOIC: what stands under a package, a transport or a line stays ther
 	CHECK(lin->Children("GIS").size() == 1);
 }
 
+TEST_CASE("INVOIC: segments out of the published order do not end an allowance, a line or the summary", "[edi_groups]") {
+	auto m = Tags({"UNH", "BGM", "LIN", "AJT", "QTY", "ALC", "RFF", "DTM", "PCD", "MOA", "TAX", "UNS", "MOA", "EQD", "MOA", "DTM",
+	               "MOA", "CUX", "MOA", "TAX", "MOA", "LOC", "MOA", "UNT"});
+	std::vector<size_t> unplaced;
+	auto tree = BuildGroups(m, InvoicGroups(), &unplaced);
+	CHECK(unplaced == std::vector<size_t> {3, 13}); // AJT on the line, EQD in the summary
+	CHECK(tree.Children("CUX").empty());
+	REQUIRE(tree.Children("LIN").size() == 1);
+	auto *lin = tree.Children("LIN")[0];
+	CHECK(lin->Segments(m, "QTY").size() == 1);
+	CHECK(lin->Children("TAX").empty());
+	REQUIRE(lin->Children("ALC").size() == 1);
+	for (auto tag : {"RFF", "PCD", "MOA", "TAX"}) {
+		INFO(tag);
+		CHECK(lin->Children("ALC")[0]->Children(tag).size() == 1);
+	}
+	REQUIRE(tree.Children("UNS").size() == 1);
+	auto *uns = tree.Children("UNS")[0];
+	CHECK(uns->Children("MOA").size() == 4);
+	REQUIRE(uns->Children("TAX").size() == 1);
+	CHECK(uns->Children("TAX")[0]->Segments(m, "MOA").size() == 2);
+}
+
 TEST_CASE("A member of the line after a child group returns to the line", "[edi_groups]") {
 	auto m = Tags({"UNH", "BGM", "LIN", "PRI", "QTY", "LIN", "UNS", "UNT"});
 	auto tree = BuildGroups(m, InvoicGroups());

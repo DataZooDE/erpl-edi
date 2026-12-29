@@ -325,12 +325,22 @@ TEST_CASE("INVOIC: a line's MOA does not take the RFF after it", "[edi_scope]") 
 	                                                    "DTM 2|detail|1|-", "UNT 1|summary|-|-"});
 }
 
-TEST_CASE("INVOIC: the TAX of the summary has only its MOA", "[edi_scope]") {
-	// D.96A SG50 and D.01B SG52 are TAX MOA: a LOC after them is the message's, not the tax's
-	auto docs = Parse(Edifact("INVOIC", "UNS+S'TAX+7+VAT'MOA+124:19'LOC+19+DE'"));
+TEST_CASE("INVOIC: the TAX of the summary has its MOA and its LOC", "[edi_scope]") {
+	// as the header's TAX (D.96A SG6: TAX MOA LOC); the MOA after the LOC is still the tax's
+	auto docs = Parse(Edifact("INVOIC", "UNS+S'TAX+7+VAT'MOA+125:100'LOC+17+DE'MOA+124:19'"));
 	CHECK(Rows(docs.at(0)) == std::vector<std::string> {"UNH 1|header|-|-", "UNS S|summary|-|-", "TAX 7|summary|-|-",
-	                                                    "MOA 124|summary|-|TAX+7", "LOC 19|summary|-|-",
-	                                                    "UNT 1|summary|-|-"});
+	                                                    "MOA 125|summary|-|TAX+7", "LOC 17|summary|-|TAX+7",
+	                                                    "MOA 124|summary|-|TAX+7", "UNT 1|summary|-|-"});
+}
+
+TEST_CASE("INVOIC: a segment of the header in a line or in the summary is out of place and ends nothing", "[edi_scope]") {
+	auto docs = Parse(Edifact("INVOIC", "AJT+1'FTX+AAI+++a'EQD+CN+C1'LIN+1'AJT+2'MOA+203:100'EQD+CN+C2'INP+1'MOA+66:1'"
+	                                    "UNS+S'GIR+1+S:BN'EQD+CN+C3'MOA+77:119'"));
+	CHECK(Rows(docs.at(0)) == std::vector<std::string> {
+	                              "UNH 1|header|-|-", "AJT 1|header|-|-", "FTX AAI|header|-|AJT+1", "EQD CN|header|-|-",
+	                              "LIN 1|detail|1|-", "AJT 2|detail|1|?", "MOA 203|detail|1|-", "EQD CN|detail|1|-",
+	                              "INP 1|detail|1|?", "MOA 66|detail|1|-", "UNS S|summary|-|-", "GIR 1|summary|-|?",
+	                              "EQD CN|summary|-|?", "MOA 77|summary|-|-", "UNT 1|summary|-|-"});
 }
 
 TEST_CASE("ORDERS: the header's TAX has its MOA, a SCC its QTY and DTM", "[edi_scope]") {

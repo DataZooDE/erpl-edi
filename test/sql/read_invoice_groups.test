@@ -67,6 +67,41 @@ FROM read_invoice('test/data/edi_edge/groups/invoic.edi'), unnest(lines) AS u(l)
 1	100.0000	LINEPO	7	[2.0000]
 2	50.0000	NULL	NULL	NULL
 
+# --- segments out of the published order ------------------------------------------------------------------------------------
+
+# A sender whose segments are not where the directory has them. Nothing is lost by it; v2026.12.19 reads the same values.
+statement ok
+CREATE TABLE late AS FROM read_invoice('test/data/edi_edge/invoic_out_of_order.edi');
+
+# RFF+ON:PO-8100, FTX+AAI, DTM+137:20260212: a date after the text is the invoice's, not the order's. RFF+IV:RE-2026-0187
+# has DTM+171:20260130 directly after it
+query IIIII
+SELECT number, issue_date, purchase_order_reference, [(p.number, p.issue_date) FOR p IN preceding_invoices],
+       [n.text FOR n IN notes] FROM late;
+----
+RE-2026-0212	2026-02-12	PO-8100	[(RE-2026-0187, 2026-01-30)]	[Please pay with the open invoice, Delivery to gate 4]
+
+# AJT+5 between IMD and QTY+47:10; ALC+A, RFF+CT:RV-2026-4, PCD+3:5, MOA+204:10.00, TAX 19: the reference does not end the
+# allowance
+query IIIIII
+SELECT l.quantity, l.net_amount, l.price.net, l.vat.rate, [(a.amount, a.percent, a.vat_rate) FOR a IN l.allowances_charges],
+       allowances_charges
+FROM late, unnest(lines) AS u(l);
+----
+10.000000	190.0000	20.0000000000	19.0000	[(10.0000, 5.000000, 19.0000)]	NULL
+
+# UNS+S, MOA+79:190.00, EQD, MOA+77:226.10, DTM+13, MOA+113:26.10, CUX, MOA+9:200.00, TAX, MOA+125:190.00, LOC, MOA+124:36.10
+query IIIII
+SELECT totals.line_net, totals.tax_inclusive, totals.prepaid, totals.payable, [(v.rate, v.taxable, v.tax) FOR v IN vat_breakdown]
+FROM late;
+----
+190.0000	226.1000	26.1000	200.0000	[(19.0000, 190.0000, 36.1000)]
+
+query I
+SELECT count(*) FROM late, unnest(warnings) AS u(w) WHERE w.rule <> 'map.not_carried';
+----
+0
+
 # --- the invoice columns and the segments column agree --------------------------------------------------------------------
 
 # every INVOIC of the samples: the order of the header and of each line is the one edi_value finds there
