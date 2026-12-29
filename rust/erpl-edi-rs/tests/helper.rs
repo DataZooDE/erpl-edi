@@ -396,7 +396,9 @@ fn concurrent_helpers_are_limited_to_four() {
 }
 
 /// F9: the helper inherits no file descriptor but stdin, stdout and stderr, not even one the host left without
-/// FD_CLOEXEC. Observed from outside: /proc/<helper pid>/fd while a slow template runs.
+/// FD_CLOEXEC. Observed from outside: /proc/<helper pid>/fd while a slow template runs. While it loads, the helper opens
+/// files of its own (its libraries, /proc/self/maps) and closes them again, so one look proves nothing: the test looks
+/// until only stdio is left. An inherited descriptor stays open, and the test fails with its name.
 #[test]
 #[cfg(target_os = "linux")]
 fn the_helper_inherits_only_stdio() {
@@ -412,21 +414,33 @@ fn the_helper_inherits_only_stdio() {
     }
     let slow = "#let n = 0\n#for i in range(1, 400000000) { n = n + i }\n#n";
     let me = std::process::id().to_string();
+    let stdio = ["0", "1", "2"];
     let seen = std::thread::scope(|s| {
         let h = s.spawn(|| own(slow, &dir));
         let t0 = Instant::now();
-        let mut seen = None;
-        while seen.is_none() && t0.elapsed() < Duration::from_secs(10) {
+        let mut seen: Vec<String> = Vec::new(); // the last look; empty: the helper was not seen
+        while seen != stdio && t0.elapsed() < Duration::from_secs(10) {
             for e in std::fs::read_dir("/proc").unwrap().flatten() {
                 let p = e.path();
                 let Ok(exe) = std::fs::read_link(p.join("exe")) else { continue };
                 let Ok(stat) = std::fs::read_to_string(p.join("stat")) else { continue };
                 let ppid = stat.rsplit(')').next().unwrap().split_whitespace().nth(1).unwrap_or("");
                 if ppid == me && exe.to_string_lossy().contains("erpl-edi-render-") {
-                    let mut fds: Vec<String> =
-                        std::fs::read_dir(p.join("fd")).unwrap().flatten().map(|f| f.file_name().to_string_lossy().to_string()).collect();
-                    fds.sort();
-                    seen = Some(fds);
+                    let Ok(fds) = std::fs::read_dir(p.join("fd")) else { continue };
+                    let mut now: Vec<String> = fds
+                        .flatten()
+                        .map(|f| {
+                            let fd = f.file_name().to_string_lossy().to_string();
+                            match std::fs::read_link(f.path()) {
+                                Ok(file) if !stdio.contains(&fd.as_str()) => format!("{fd} -> {}", file.display()),
+                                _ => fd,
+                            }
+                        })
+                        .collect();
+                    now.sort();
+                    if !now.is_empty() {
+                        seen = now;
+                    }
                 }
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -436,5 +450,5 @@ fn the_helper_inherits_only_stdio() {
         seen
     });
     drop(leak);
-    assert_eq!(seen.expect("the helper process was seen"), ["0", "1", "2"]);
+    assert_eq!(seen, stdio, "open files of the helper (empty: it was not seen)");
 }
