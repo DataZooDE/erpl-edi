@@ -30,8 +30,8 @@ struct SegmentScope {
 struct EdiScope {
 	bool grouped = false;               // the message type has a group table
 	std::vector<SegmentScope> segments; // one per segment of the message, in file order
-	//! "NAD+SU/CTA+IC", or "?" for a segment the table does not place. One text per group, shared by its segments: a repeated copy per segment would let one long
-	//! qualifier multiply by the number of segments below it.
+	//! "NAD+SU/CTA+IC", or "?" for a segment the table does not place. One text per group, shared by its segments: a
+	//! repeated copy per segment would let one long qualifier multiply by the number of segments below it.
 	std::vector<std::string> within;
 
 	//! The within text of segment `i`; "" if it is in no group.

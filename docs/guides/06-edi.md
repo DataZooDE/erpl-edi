@@ -265,7 +265,8 @@ FROM (SELECT filename, document_index FROM partner_rules GROUP BY ALL HAVING cou
 
 To see which, group by `filename, document_index` and select `list(rule)`.
 
-Is there a rule that matched nothing, for example because of a mistyped sender? Compare with your list of rules; here the last one looks for a sender `ACNE` that does not exist:
+Is there a rule that matched nothing, for example because of a mistyped sender? Compare with your list of rules; here
+the last one looks for a sender `ACNE` that does not exist:
 
 ```sql
 SELECT name FROM (VALUES ('pedal: RFF+ON is the contract'), ('foodseller: number repeats'),
@@ -352,8 +353,8 @@ a `DATE`. The qualifier is the first component of the segment's first element (`
 - `edi_date` reads the EDIFACT formats 101, 102, 203, 204, 303 and 304 (the date part) and X12 dates of 8 or 6 digits
   (years 00 to 69 are 20xx). A range, another code, text or an impossible date is NULL.
 - NULL also comes out when `segments` is NULL (XML, PDF) and when any argument is NULL, for example a `line` from a
-  column or a parameter. Leave an argument out to not give it; `within := ''` is the same as leaving it out. The tag is compared without regard to case; the qualifier and
-  `within` exactly.
+  column or a parameter. Leave an argument out to not give it; `within := ''` is the same as leaving it out.
+- The tag is compared without regard to case; the qualifier and `within` exactly.
 
 ### Limits of rules
 
@@ -370,6 +371,9 @@ a `DATE`. The qualifier is the first component of the segment's first element (`
   give NULL.
 - A segment the group tables do not know has the `within` `?` (`within := '?'` finds it). The segments after it are
   placed as if it were not there.
+- A segment belongs to the group before it that may hold it. In an X12 830 every `FST` after an `SDP` is therefore
+  `within` `SDP+…`. In an 850 a `REF` directly after an `SLN` counts as the line's own, because the 004010 `SLN` loop has
+  no `REF`.
 - `check_invoice` and `COPY` ignore `segments`, but not your column `rule`: pass `SELECT * EXCLUDE (rule)`.
 
 ## When a partner's file is not quite right
