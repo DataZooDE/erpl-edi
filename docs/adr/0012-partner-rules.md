@@ -1,6 +1,8 @@
 # ADR 0012: Partner rules as plain SQL (EDIFACT, X12)
 
-Status: decisions 1–12 accepted, 2026-12-29 (the owner approved the plan). `apply_partner_rules` (last section) is a
+Status: decisions 1–12 accepted, 2026-12-29 (the owner approved the plan), except two points that changed afterwards in
+review and that the owner confirms with the pull request: the column's own group tables (3; the plan used the mappers')
+and NULL for any NULL argument (7; in the plan NULL meant "not given"). `apply_partner_rules` (last section) is a
 proposal and is **not built**.
 
 ## Context
@@ -57,8 +59,8 @@ wrong value again.
 8. **Repeats:** `edi_value` returns the first match that is not empty, `edi_values` all of them in file order. `within`
    is a label, not one group: two `NAD+DP` or two `RFF+ON` groups are searched together.
 9. **`edi_date`** reads the EDIFACT formats 101, 102, 203, 204, 303 and 304 (the date part) and X12 dates of 8 or 6
-   digits (years 00–69 are 20xx). A range (718), another code, text or an impossible date (also year 0000) is NULL. It never returns the
-   text as written, unlike the mapper, which has `map.value` to report it.
+   digits (years 00–69 are 20xx). A range (718), another code, text or an impossible date (also year 0000) is NULL. It
+   never returns the text as written, unlike the mapper, which has `map.value` to report it.
 10. **Numbers stay text** (`901,78`). The decimal mark and X12's implied decimals depend on the file and the element; the
     guide shows the cast. There is no function for numbers.
 11. **`check_invoice` and `COPY` ignore `segments`**, like `raw`: it is a reader column. **`rule` stays an error** that
