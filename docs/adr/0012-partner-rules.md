@@ -33,8 +33,8 @@ wrong value again.
    new tables are written from the published directories, one per message type for all versions: EDIFACT D.96A INVOIC,
    ORDERS and DESADV and D.01B INVOIC (<https://www.stylusstudio.com/edifact/>, <https://www.edifactory.de/edifact/>),
    X12 004010 810, 850, 855, 856 and 830 (<https://www.stedi.com/edi/x12-004010>), plus a few segments that real files of
-   other versions have. The INVOIC mapper reads the same table (corrected afterwards, see below); the other mappers keep
-   their own.
+   other versions have. The mappers of INVOIC, ORDERS, 850 and 855 read the same tables (corrected afterwards, see
+   below); the others keep their own.
    - `section`: `header`, `detail` or `summary`.
    - `line`: 1 for the first LIN / IT1 / PO1 group, and so on in file order; NULL outside. It is the index into `lines`
      (`items` for an 830); a DESADV with a LIN before the first CPS can differ. An X12 856 has no lines but HL loops: its
@@ -46,7 +46,7 @@ wrong value again.
      lines, so the label would change with every order, and `AMT*TT` there is the total of the order.
    - A segment that no open group knows has `within` `?`: it is in no path. The segments after it are placed as if it
      were not there. The same holds in an INVOIC for a segment that only the header has (`AJT`, `INP`, `EQD`, `GIR`) and
-     that stands in a line or after `UNS`.
+     that stands in a line or after `UNS`, and in an ORDERS for `CUX`, `APR` and `RFF`.
 4. **Message types without a group table** (ORDRSP, DELFOR, X12 860 …) have their segments with `section`, `line` and
    `within` NULL, and the functions below return NULL for them. A guess would be worse.
 5. **`segments` is NULL** for XML, PDF and IDoc rows and for a message that could not be read, like `raw`.
@@ -96,7 +96,19 @@ read about 117,000 variants of the seven INVOIC samples, each with one to three 
 segment never loses a value now. What an inserted one still changes follows the directory: a reference after `TDT` is the
 transport's, and a header segment such as `EQD` between a `NAD` and its `RFF` ends the party.
 
-The mappers of ORDERS, DESADV and X12 still have tables of their own with the same kind of gap.
+The mappers of ORDERS, 850 and 855 followed (see the next section). Those of DESADV, 810, 856 and 830 still have tables
+of their own with the same kind of gap.
+
+### ORDERS, 850 and 855 (2026-12-29)
+Their mappers read the tables of the column too. In the small tables, a segment such as `PER`, `CUR`, `FOB` or `AMT` on a
+`PO1` line closed the line: an 855 lost the answer of the line, and a line's date or total became the order's. Rules for
+what the complete tables place in a loop:
+- **The header's own segment wins.** Only where the header has none does the value of a loop count: a date, contract or
+  currency of a transport, schedule, requirement, reference or amount loop; never of a package, of equipment or of
+  dangerous goods. A `CUX` or `CUR` on a line says the currency only where the header has none.
+- **A line keeps its own.** An ORDERS line without a `DTM+2` runs from the first to the last date of its `SCC` loops. Only
+  the `ACK` of the `PO1` itself answers an 855 line, not the one of an `SLN`; where neither `ACK` nor `SCH` promises a
+  date, the `DTM` 067 or 068 of the line does. The `NTE` of a `PO1` is a note of the line.
 
 ### Not done
 - **Partner profiles in the parser, a rules DSL, a rules table that erpl_edi interprets.** Each is a second language for

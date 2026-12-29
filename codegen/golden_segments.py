@@ -469,6 +469,7 @@ def additions(tables):
     add(orders, "", "CNT")
     add(orders, "LIN/NAD", "FII")
     add(orders, "LIN", "DGS")
+    add(orders, "UNS", "CUX DTM")  # after a summary MOA
     for alc in list(every(orders, "ALC")):
         alc[0].add("FTX")
         if "MOA" in alc[1]:
@@ -511,9 +512,10 @@ TABLES = {
 additions(TABLES)
 for _table in TABLES.values():
     only_loops(_table)
-# Tags that an INVOIC has before its lines only. In a line or after UNS that does not know them they are out of place: no
+# Tags that a message has before its lines only. In a line or after UNS that does not know them they are out of place: no
 # group ends, and they are not placed.
-BEFORE_LINES = {id(TABLES[("edifact", "INVOIC")]): {"AJT", "INP", "EQD", "GIR"}}
+BEFORE_LINES = {id(TABLES[("edifact", "INVOIC")]): {"AJT", "INP", "EQD", "GIR"},
+                id(TABLES[("edifact", "ORDERS")]): {"CUX", "APR", "RFF"}}
 LINE_TRIGGERS = {"LIN", "IT1", "PO1"}
 DETAIL_TRIGGERS = {"HL", "CPS"}
 SUMMARY_TAGS = {"UNS", "TDS", "CTT", "CNT"}
@@ -542,7 +544,7 @@ def positions(segments, root, opened=None):
         # from the innermost open group outwards; at each group its members come before its loops
         for depth in range(len(stack) - 1, -1, -1):
             members, loops = stack[depth][0]
-            if depth == 0 and tag in BEFORE_LINES.get(id(root), ()) and len(stack) > 1 and stack[1][4][0] in ("LIN", "UNS"):
+            if depth == 0 and tag in BEFORE_LINES.get(id(root), ()) and len(stack) > 1 and stack[1][4][0] in LINE_TRIGGERS | {"UNS"}:
                 break
             if tag in members:
                 del stack[depth + 1:]

@@ -1,7 +1,7 @@
 // The group tables of the `segments` column (ADR 0012): where a segment stands. They are complete, written from the
 // published directories, because a group that a table leaves out makes its segments look like the header's or the
-// line's own, and edi_value would return them. The INVOIC mapper reads its table from here too; the tables of the other
-// mappers (edi_groups.cpp) hold only what they read and are not used here.
+// line's own, and edi_value would return them. The mappers of INVOIC, ORDERS, 850 and 855 read their tables from here
+// too; the tables of the other mappers (edi_groups.cpp) hold only what they read and are not used here.
 //
 // One table per message type serves every version of it. A line marked "added" is not in the named directory: files of
 // other versions or older habits have it. A tag that opens a group at a level is listed as that group, not also as a
@@ -134,7 +134,9 @@ const EdiGroupSpec &Orders() {
 		             alc,
 		             rcs,
 		             line,
-		             G("UNS", "MOA CNT", {G("ALC", "ALI MOA FTX")})});
+		             // added: CUX and DTM after a summary MOA, so that they are not the header's
+		             G("UNS", "MOA CNT CUX DTM", {G("ALC", "ALI MOA FTX")})},
+		            "CUX APR RFF");
 	}();
 	return spec;
 }
@@ -286,6 +288,15 @@ const EdiGroupSpec &Schedule830() {
 const EdiGroupSpec &InvoicGroups() {
 	return InvoicTable();
 }
+const EdiGroupSpec &OrdersGroups() {
+	return Orders();
+}
+const EdiGroupSpec &X12PurchaseOrderGroups() {
+	return Order850();
+}
+const EdiGroupSpec &X12OrderAckGroups() {
+	return OrderAck855();
+}
 
 const EdiGroupSpec *SegmentGroups(const std::string &type, EdiSyntax syntax) {
 	struct Table {
@@ -294,10 +305,10 @@ const EdiGroupSpec *SegmentGroups(const std::string &type, EdiSyntax syntax) {
 		const EdiGroupSpec &(*spec)();
 	};
 	static const Table tables[] = {
-	    {EdiSyntax::Edifact, "INVOIC", InvoicGroups}, {EdiSyntax::Edifact, "ORDERS", Orders},
+	    {EdiSyntax::Edifact, "INVOIC", InvoicGroups}, {EdiSyntax::Edifact, "ORDERS", OrdersGroups},
 	    {EdiSyntax::Edifact, "DESADV", Desadv}, {EdiSyntax::X12, "810", Invoice810},
-	    {EdiSyntax::X12, "856", ShipNotice856}, {EdiSyntax::X12, "850", Order850},
-	    {EdiSyntax::X12, "855", OrderAck855},   {EdiSyntax::X12, "830", Schedule830},
+	    {EdiSyntax::X12, "856", ShipNotice856}, {EdiSyntax::X12, "850", X12PurchaseOrderGroups},
+	    {EdiSyntax::X12, "855", X12OrderAckGroups},   {EdiSyntax::X12, "830", Schedule830},
 	};
 	for (auto &t : tables) {
 		if (t.syntax == syntax && type == t.type) {

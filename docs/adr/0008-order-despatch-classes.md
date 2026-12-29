@@ -465,7 +465,7 @@ Precedence and `map.repeated` as in ADR 0006 decision 8. Anything present but no
 | lines: id, quantity, unit | LineItem/ID, Quantity@unitCode | LIN 1082, QTY 21 (else 1) | PO101, PO102, PO103 (Rec 20 map) |
 | line price | Price/PriceAmount, BaseQuantity | PRI AAA (else AAB) | PO104 + PO105 basis |
 | line item | Item ids, Name | LIN 7140, PIA, IMD | PO106+ pairs, PID F |
-| line requested_delivery | LineItem/Delivery/RequestedDeliveryPeriod | line DTM 2 | line DTM 002, SCH |
+| line requested_delivery | LineItem/Delivery/RequestedDeliveryPeriod | line DTM 2, else first to last of its SCC | line DTM 002 |
 | totals | AnticipatedMonetaryTotal | UNS S + MOA 79/86/128 | AMT TT |
 | order change only | SequenceNumberID, OrderReference, LineStatusCode | — | — |
 

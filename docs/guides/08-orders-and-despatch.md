@@ -83,6 +83,11 @@ GROUP BY ALL ORDER BY ALL;
 `read_order` on an order change gives `not_an_order`, and `read_order_change` on an order
 `not_an_order_change`.
 
+In EDI the header's own segment wins: a date, contract or currency that stands in a loop (transport, schedule, reference,
+amount) counts only where the header has none, and a line's values are never the order's (only its currency, where the
+header names none). An ORDERS line without its own `DTM+2` is requested from the first to the last date of its schedules
+(`SCC`).
+
 ## Order confirmations
 
 `response_code` is UNCL1225 and `response` its word: `accepted` (AP), `rejected` (RE),
@@ -93,7 +98,9 @@ normalised: AD, AK and AT give AP, AC gives CA, RD and RJ give RE; any other cod
 Lines: `status_code` (UNCL1229) and `line_status` its word. An X12 855 line may have several ACK segments;
 all their codes are in `status_detail`, and the line's code is 7 (`rejected`) if any ACK rejects, else 2
 (`deleted`), else 3 (`changed`), else 5 (`accepted`). An unknown ACK01 gives NULL with `map.value`. A line
-without ACK has `line_status` NULL with the info `map.missing`: silence is not acceptance. An 855 without
+without ACK has `line_status` NULL with the info `map.missing`: silence is not acceptance. Only the ACK of the line
+itself counts, not the one of a sub-line (`SLN`). Where neither ACK nor SCH promises a date, the line's `DTM` 067 or 068
+does. An 855 without
 `BAK09` takes the date of `GS04` (info `map.assumed`).
 
 Which lines did the supplier not simply accept?

@@ -14,6 +14,12 @@ the version you have.
   example 16). `apply_partner_rules('msg', 'partner_rules')` returns every message once, corrected where a rule matches. It
   stops when two rules match one message or a rule changes the type of a column, and checks the totals again where a rule
   changed amounts.
+- **`read_order` and `read_order_response` keep the values of an ORDERS, 850 and 855 where they belong.** An 855 line with
+  a `PER`, `CUR`, `FOB` or similar segment before its `ACK` keeps its status, quantity, date and name, and an 850 line its
+  name and requested date; before, these were empty and the line's date or total could become the order's. The `ACK` of a
+  sub-line (`SLN`) no longer answers the line, and a value of a package or of equipment is no longer the order's. An ORDERS
+  line with several schedules is requested from the first to the last date. A date of the header itself now wins over one of
+  a transport or a schedule. If you store orders or order responses of such files, read them again.
 - **`check_totals(invoice)`** says whether the totals of an invoice row add up, also of one you built in SQL.
 - **`read_invoice` puts the values of an EDIFACT INVOIC where they belong.** The order number of a package (`PAC`, `PCI`) is
   no longer read as `purchase_order_reference`. A line keeps what is its own: its order after `MOA` without a `PRI`, and its
