@@ -15,21 +15,28 @@ namespace edi {
 
 namespace {
 
-//! A group: its trigger, the tags of its members separated by blanks, and its groups.
-EdiGroupSpec G(const char *trigger, std::string_view members = "", std::initializer_list<EdiGroupSpec> children = {}) {
-	EdiGroupSpec spec {trigger, trigger, {}, children};
-	while (!members.empty()) {
-		auto end = members.find(' ');
-		spec.members.emplace_back(members.substr(0, end));
-		members.remove_prefix(end == std::string_view::npos ? members.size() : end + 1);
+//! Tags separated by blanks.
+std::vector<std::string> Tags(std::string_view text) {
+	std::vector<std::string> tags;
+	while (!text.empty()) {
+		auto end = text.find(' ');
+		tags.emplace_back(text.substr(0, end));
+		text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
 	}
-	return spec;
+	return tags;
 }
 
-//! The root of a message type: no trigger.
-EdiGroupSpec Root(const char *type, std::string_view members, std::initializer_list<EdiGroupSpec> children) {
+//! A group: its trigger, the tags of its members separated by blanks, and its groups.
+EdiGroupSpec G(const char *trigger, std::string_view members = "", std::initializer_list<EdiGroupSpec> children = {}) {
+	return EdiGroupSpec {trigger, trigger, Tags(members), children, {}};
+}
+
+//! The root of a message type: no trigger. `before_lines`: see EdiGroupSpec.
+EdiGroupSpec Root(const char *type, std::string_view members, std::initializer_list<EdiGroupSpec> children,
+                  std::string_view before_lines = {}) {
 	auto spec = G("", members, children);
 	spec.name = type;
+	spec.before_lines = Tags(before_lines);
 	return spec;
 }
 
@@ -59,7 +66,7 @@ const EdiGroupSpec &InvoicTable() {
 		              {// only CUX, on purpose: an RFF or DTM after a line's MOA is the line's
 		               G("MOA", "CUX"), G("PAT", "DTM PCD MOA"), G("PRI", "CUX APR RNG DTM"), rff, pac,
 		               G("LOC", "QTY DTM"), tax, G("NAD", "LOC FII", {rff, doc, cta}),
-		               G("ALC", "ALI DTM FTX", {qty, pcd, G("MOA", "RNG CUX DTM"), rte, charge_tax}),
+		               alc, // added: RFF
 		               G("TDT", "", {G("LOC", "DTM")}), tod, rcs, G("GIS", "RFF DTM GIR LOC MEA QTY FTX MOA")});
 		return Root("INVOIC",
 		            // added: CNT, for messages without UNS
@@ -80,7 +87,9 @@ const EdiGroupSpec &InvoicTable() {
 		             G("MOA"), // added: the totals of a message without UNS
 		             line,
 		             // the summary: its groups are children of UNS, so they are not the header's
-		             G("UNS", "CNT", {G("MOA", "", {rff}), charge_tax, alc})});
+		             // added: CUX and DTM under MOA, LOC under TAX (as in the header)
+		             G("UNS", "CNT", {G("MOA", "CUX DTM", {rff}), tax, alc})},
+		            "AJT INP EQD GIR");
 	}();
 	return spec;
 }

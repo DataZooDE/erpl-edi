@@ -44,7 +44,8 @@ wrong value again.
      The 004010 850 and 855 also put the `AMT` after `CTT` in a `CTT` loop. It is left out too: `CTT01` is the number of
      lines, so the label would change with every order, and `AMT*TT` there is the total of the order.
    - A segment that no open group knows has `within` `?`: it is in no path. The segments after it are placed as if it
-     were not there.
+     were not there. The same holds in an INVOIC for a segment that only the header has (`AJT`, `INP`, `EQD`, `GIR`) and
+     that stands in a line or after `UNS`.
 4. **Message types without a group table** (ORDRSP, DELFOR, X12 860 …) have their segments with `section`, `line` and
    `within` NULL, and the functions below return NULL for them. A guess would be worse.
 5. **`segments` is NULL** for XML, PDF and IDoc rows and for a message that could not be read, like `raw`.
@@ -81,9 +82,18 @@ order, and its `ALC` and `NAD+DP` were read as the invoice's. The `RFF+ON` of a 
 `purchase_order_reference`, and a line's `RFF` after `MOA` without a `PRI` between them was lost.
 
 The INVOIC mapper now reads the table of the column, so the two cannot disagree. No real sample file changes. Two things
-stay as they were although the tables now place them in a group, because they say something about the invoice: the
-`DTM+35` of a place of the invoice's transport (`TDT`, `LOC`) is `delivery.date` when the header has none, and an `FTX`
-under a header `RFF`, `AJT` or `INP` is a note.
+stay as they were although the tables now place them in a group, because they say something about the invoice:
+- an `FTX` under a header `RFF`, `AJT` or `INP` is a note;
+- a date that the header itself does not have is taken from a place of the invoice's transport (`TDT`, `LOC`; the day of
+  delivery `DTM+35`), or from a reference when it does not stand directly after the `RFF` (`RFF`, `FTX`, `DTM+137`): no
+  directory has a date there, so it is not the reference's.
+
+**Senders do not all keep the published order**, and a complete table is stricter than a small one. The first version of
+this correction lost the totals after a `DTM`, `CUX` or `EQD` between them, and the amount of a line's `ALC` after an
+`RFF`. So the table also has what the old one allowed there (marked "added"). To find such cases, the old and the new mapper
+read about 117,000 variants of the seven INVOIC samples, each with one to three segments inserted or one moved. Moving a
+segment never loses a value now. What an inserted one still changes follows the directory: a reference after `TDT` is the
+transport's, and a header segment such as `EQD` between a `NAD` and its `RFF` ends the party.
 
 The mappers of ORDERS, DESADV and X12 still have tables of their own with the same kind of gap.
 

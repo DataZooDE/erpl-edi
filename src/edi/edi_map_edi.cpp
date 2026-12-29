@@ -217,6 +217,21 @@ void ReadLine(const EdiGroup &lin, EdiCtx &ctx, InvoiceLine &l) {
 	}
 }
 
+//! The DTM of a header RFF group: those directly after the RFF, which date the reference (`own`), or the later ones. No
+//! directory has a DTM behind another segment of the group, so those are not the reference's.
+std::vector<size_t> ReferenceDates(const EdiGroup &rff, const EdiMessage &m, bool own) {
+	std::vector<size_t> out;
+	bool direct = true;
+	for (size_t k = 1; k < rff.segments.size(); k++) {
+		bool date = m.Seg(rff.segments[k]).tag() == "DTM";
+		direct = direct && date;
+		if (date && direct == own) {
+			out.push_back(rff.segments[k]);
+		}
+	}
+	return out;
+}
+
 //! The shared totals checker (edi_map_common) with its findings at segment `at` of the message.
 void CheckTotals(const Invoice &v, EdiCtx &ctx, size_t at, const TaxForCheck &tax) {
 	CheckTotals(v, tax, [&](const std::string &message, const char *rule, Severity severity) {
@@ -238,51 +253,62 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 		Take(v.number, std::string(s.Get(1, 0)), ctx, i, "the invoice number");
 	}
 	std::string issue_3;
-	for (auto i : tree.Segments(m, "DTM")) {
-		auto s = m.Seg(i);
-		auto q = s.Get(0, 0);
-		auto date = EdiDate(s.Get(0, 1), s.Get(0, 2));
-		if (q == "137") {
-			ctx.Use(i);
-			Take(v.issue_date, date, ctx, i, "the invoice date");
-		} else if (q == "3") {
-			ctx.Use(i);
-			Take(issue_3, date, ctx, i, "the invoice date (DTM+3)");
-		} else if (q == "35") {
-			ctx.Use(i);
-			Take(v.delivery.date, date, ctx, i, "the delivery date");
-		} else if (q == "13") {
-			ctx.Use(i);
-			Take(v.due_date, date, ctx, i, "the due date");
-		} else if (q == "131") {
-			ctx.Use(i);
-			Take(v.tax_point_date, date, ctx, i, "the tax point date");
-		} else if (q == "263" && s.Get(0, 2) == "718") {
-			ctx.Use(i);
-			std::string range(s.Get(0, 1));
-			if (range.size() == 17 && range[8] == '-') {
-				v.period_start = EdiDate(range.substr(0, 8), "102");
-				v.period_end = EdiDate(range.substr(9), "102");
-			} else {
-				v.period_start = range;
+	std::set<std::string> stated; // the qualifiers of the header's own dates
+	auto read_dates = [&](const std::vector<size_t> &at, bool own) {
+		for (auto i : at) {
+			auto s = m.Seg(i);
+			std::string q(s.Get(0, 0));
+			if (own) {
+				stated.insert(q);
+			} else if (stated.count(q)) {
+				continue;
 			}
-		}
-	}
-	if (v.issue_date.empty()) {
-		v.issue_date = issue_3; // DTM+3 (invoice date) where there is no 137 (document date)
-	}
-	if (v.delivery.date.empty()) { // the day of delivery at a place of the invoice's transport (TDT, LOC, DTM+35)
-		for (auto *t : tree.Children("TDT")) {
-			for (auto *loc : t->Children("LOC")) {
-				for (auto i : loc->Segments(m, "DTM")) {
-					auto s = m.Seg(i);
-					if (s.Get(0, 0) == "35") {
-						ctx.Use(i);
-						Take(v.delivery.date, EdiDate(s.Get(0, 1), s.Get(0, 2)), ctx, i, "the delivery date");
-					}
+			auto date = EdiDate(s.Get(0, 1), s.Get(0, 2));
+			if (q == "137") {
+				ctx.Use(i);
+				Take(v.issue_date, date, ctx, i, "the invoice date");
+			} else if (q == "3") {
+				ctx.Use(i);
+				Take(issue_3, date, ctx, i, "the invoice date (DTM+3)");
+			} else if (q == "35") {
+				ctx.Use(i);
+				Take(v.delivery.date, date, ctx, i, "the delivery date");
+			} else if (q == "13") {
+				ctx.Use(i);
+				Take(v.due_date, date, ctx, i, "the due date");
+			} else if (q == "131") {
+				ctx.Use(i);
+				Take(v.tax_point_date, date, ctx, i, "the tax point date");
+			} else if (q == "263" && s.Get(0, 2) == "718") {
+				ctx.Use(i);
+				std::string range(s.Get(0, 1));
+				if (range.size() == 17 && range[8] == '-') {
+					v.period_start = EdiDate(range.substr(0, 8), "102");
+					v.period_end = EdiDate(range.substr(9), "102");
+				} else {
+					v.period_start = range;
 				}
 			}
 		}
+	};
+	read_dates(tree.Segments(m, "DTM"), true);
+	// Where the header itself has none: the dates that do not stand directly after their reference (behind its FTX, say),
+	// and those of a place of the invoice's transport (TDT, LOC), such as the day of delivery DTM+35.
+	std::vector<size_t> elsewhere;
+	for (auto *r : tree.Children("RFF")) {
+		auto late = ReferenceDates(*r, m, false);
+		elsewhere.insert(elsewhere.end(), late.begin(), late.end());
+	}
+	for (auto *t : tree.Children("TDT")) {
+		for (auto *loc : t->Children("LOC")) {
+			auto there = loc->Segments(m, "DTM");
+			elsewhere.insert(elsewhere.end(), there.begin(), there.end());
+		}
+	}
+	std::sort(elsewhere.begin(), elsewhere.end());
+	read_dates(elsewhere, false);
+	if (v.issue_date.empty()) {
+		v.issue_date = issue_3; // DTM+3 (invoice date) where there is no 137 (document date)
 	}
 	for (auto i : tree.Segments(m, "PAI")) {
 		Take(v.payment.means_code, std::string(ctx.Use(i).Get(0, 2)), ctx, i, "the payment means");
@@ -323,7 +349,7 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 		} else if (q == "IV" || q == "OI") {
 			ctx.Use(r->trigger());
 			PrecedingInvoice p {value, "", ""};
-			for (auto d : r->Segments(m, "DTM")) {
+			for (auto d : ReferenceDates(*r, m, true)) {
 				p.issue_date = EdiDate(ctx.Use(d).Get(0, 1), m.Seg(d).Get(0, 2));
 			}
 			v.preceding_invoices.push_back(p);

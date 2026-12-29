@@ -55,6 +55,10 @@ EdiGroup BuildGroups(const EdiMessage &message, const EdiGroupSpec &root, std::v
 		// groups inside it: a QTY after a line's PRI group belongs to the line again.
 		for (size_t depth = open.size(); depth-- > 0;) {
 			auto *group = open[depth];
+			if (depth == 0 && open.size() > 1 && Lists(root.before_lines, tag) &&
+			    (open[1]->spec->trigger == "LIN" || open[1]->spec->trigger == "UNS")) {
+				break;
+			}
 			if (Lists(group->spec->members, tag)) {
 				open.resize(depth + 1);
 				group->segments.push_back(i);

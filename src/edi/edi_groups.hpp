@@ -19,6 +19,9 @@ struct EdiGroupSpec {
 	std::string trigger;              // the tag that opens the group; "" for the root
 	std::vector<std::string> members; // tags that may follow the trigger inside the group
 	std::vector<EdiGroupSpec> children;
+	//! Root only: tags that stand before the lines. In a line or a summary that does not know them (after LIN or UNS) they
+	//! are out of place: unplaced, and what follows is still the line's or the summary's.
+	std::vector<std::string> before_lines {};
 };
 
 struct EdiGroup {
