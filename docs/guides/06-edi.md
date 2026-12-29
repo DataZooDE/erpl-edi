@@ -70,11 +70,17 @@ directory, and `NAD+SU` the supplier. So D93A and D20B files map the same way. T
 | `payment.accounts` | `FII+RB`/`FII+BF` under `PAT` or under `NAD+SU`/`SE`/`PE`; never another party's bank | — |
 | `currency` | `CUX` | `CUR02`; without `CUR`, `USD` with the info `map.assumed` |
 | party ids | `NAD` C082 with agency `9` → GLN (`0088`), `16` → D-U-N-S (`0060`) | `N103` `UL` → GLN, `1`/`9` → D-U-N-S |
-| `purchase_order_reference` | `RFF+ON` or `RFF+CO`, also on lines | `BIG04`, `REF*PO` |
+| `delivery.date` | `DTM+35`, else the `DTM+35` of a place of the invoice's transport (`TDT`, `LOC`) | — |
+| `purchase_order_reference` | `RFF+ON` or `RFF+CO` of the invoice; on a line, that of the line | `BIG04`, `REF*PO` |
 | lines | `LIN`, `IMD`, `QTY+47`, `PRI+AAA` (net) or else `PRI+INV`, with the base quantity of the same `PRI` (a `PRI+AAB` gross price on another base quantity or unit is left out with `map.value`; no quantity means 1); `MOA+203`, else `MOA+66` | `IT1`, `PID`, `SAC` (`A`, `C`; `N` is information only), `TXI`; the line amount is quantity × price (per `IT105`: each, or `HP`/`TP`, which also set the base quantity 100/1000) ± the line's `SAC`, to the cent |
 | `totals.line_net` | `MOA+79`, else `MOA+66` | — |
 | `totals.payable` | `MOA+9`; without it and without prepaid or rounding, the total with tax (`MOA+77`, `128`, `39`, `86`) | `TDS01`, two implied decimals (`28566` → 285.66) |
 | `totals.tax`, `vat_breakdown` | `MOA+124`; `TAX` with its `MOA+124` after `UNS` | the sum of `TXI*VA`, one row each; other taxes (`TXI*ST`, …) give `map.other_tax` and count only in the totals check |
+
+In an INVOIC a value belongs to the group it stands in. The `RFF+ON` of a package (`PAC`, `PCI`) is not the order of the
+invoice, and the `NAD+DP` or `ALC` of a line is not the invoice's. The groups are those of the published directories, the
+same as in the [`segments` column](#partner-rules). To read the order of a package, use
+`edi_value(segments, 'RFF', 'ON', within := 'PAC+1/PCI+33E')`.
 
 What the model has no column for is reported once per tag and qualifier as `map.not_carried` (for example `ALI` or
 `MOA+64`; X12 segments whose first value is not a code, such as `N3`, by tag only). It is still in `raw` and in

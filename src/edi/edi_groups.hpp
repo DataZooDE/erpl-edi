@@ -74,7 +74,7 @@ PointerTree BuildPointerTree(const std::vector<const EdiGroup *> &groups,
                              const std::function<std::string(const EdiGroup &)> &parent_of,
                              const PointerLimits &limits = PointerLimits());
 
-//! The tables: EDIFACT INVOIC (D93A..D20B, EANCOM) and X12 810 (003010..008010).
+//! The tables: EDIFACT INVOIC (D93A..D20B, EANCOM; the complete one, edi_scope_tables.cpp) and X12 810 (003010..008010).
 const EdiGroupSpec &InvoicGroups();
 const EdiGroupSpec &X12InvoiceGroups();
 //! ADR 0008: EDIFACT DESADV (D.01B..D.20B, EANCOM) with its CPS / PAC / LIN nesting, and X12 856 with its HL loops.

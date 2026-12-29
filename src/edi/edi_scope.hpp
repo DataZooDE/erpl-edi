@@ -1,8 +1,8 @@
 #pragma once
 
 // Where a segment stands in its message (ADR 0012): the section, the line and the groups around it. The placing rule is
-// the one the mappers use (BuildGroups, edi_groups.hpp), the group tables are not: the mappers' hold only what they read
-// (edi_scope_tables.cpp).
+// the one the mappers use (BuildGroups, edi_groups.hpp). The group tables are complete (edi_scope_tables.cpp); of the
+// mappers only INVOIC's reads the same one, the others' hold only what they read.
 
 #include "edi_groups.hpp"
 #include "edi_segments.hpp"

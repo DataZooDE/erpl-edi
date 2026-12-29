@@ -71,11 +71,11 @@ FROM read_invoice('test/data/edi_edge/groups/invoic.edi'), unnest(lines) AS u(l)
 
 # every INVOIC of the samples: the order of the header and of each line is the one edi_value finds there
 query II
-SELECT count(*) > 15,
+SELECT count(*) > 10,
        count(*) FILTER (WHERE purchase_order_reference IS DISTINCT FROM
                               coalesce(edi_value(segments, 'RFF', 'ON'), edi_value(segments, 'RFF', 'CO')))
 FROM read_invoice(['test/data/committed/**/*.edi', 'test/data/committed/smooks/*', 'test/data/edi_edge/*.edi',
                    'test/data/edi_edge/groups/*.edi'], include_segments := true, ignore_errors := true)
-WHERE syntax = 'edifact' AND segments IS NOT NULL;
+WHERE segments[1].elements[2][1][1] = 'INVOIC';
 ----
 true	0

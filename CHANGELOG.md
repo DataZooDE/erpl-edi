@@ -12,6 +12,11 @@ the version you have.
 - **Partner rules in plain SQL:** `edi_value`, `edi_values` and `edi_date` read one value or date of a message from
   `segments`, so a `SELECT … * REPLACE` can say what a partner means ([guide 06](docs/guides/06-edi.md#partner-rules),
   example 16).
+- **`read_invoice` puts the values of an EDIFACT INVOIC where they belong.** The order number of a package (`PAC`, `PCI`) is
+  no longer read as `purchase_order_reference`. A line keeps what is its own: its order after `MOA` without a `PRI`, and its
+  amount, tax, allowances and delivery address when it has a `DGS`, `GIS` or `PGI`; before, these were lost or became the
+  invoice's, with a false `map.totals`. Files without such segments read as before. If you store invoices, read the files
+  with `PAC`, `DGS`, `GIS` or `PGI` again.
 
 **Breaking:** `SET enable_external_access = false` now also forbids LLM extraction: a query with `llm := 'fallback'` fails.
 Before, the PDF was sent all the same.

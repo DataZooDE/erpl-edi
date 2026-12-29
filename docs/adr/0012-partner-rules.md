@@ -32,7 +32,8 @@ wrong value again.
    new tables are written from the published directories, one per message type for all versions: EDIFACT D.96A INVOIC,
    ORDERS and DESADV and D.01B INVOIC (<https://www.stylusstudio.com/edifact/>, <https://www.edifactory.de/edifact/>),
    X12 004010 810, 850, 855, 856 and 830 (<https://www.stedi.com/edi/x12-004010>), plus a few segments that real files of
-   other versions have. The mappers keep their tables, so the default output does not change.
+   other versions have. The INVOIC mapper reads the same table (corrected afterwards, see below); the other mappers keep
+   their own.
    - `section`: `header`, `detail` or `summary`.
    - `line`: 1 for the first LIN / IT1 / PO1 group, and so on in file order; NULL outside. It is the index into `lines`
      (`items` for an 830); a DESADV with a LIN before the first CPS can differ. An X12 856 has no lines but HL loops: its
@@ -73,12 +74,18 @@ wrong value again.
 
 What stays true after a rule: `warnings` and the totals checks describe the values **as read**, not as replaced.
 
-### Known differences to the invoice columns (not changed here)
-The mappers still use their own tables, because the default output was not to change. In an INVOIC:
-- the `RFF+ON` of a package group (`PAC > PCI`) is read as `purchase_order_reference`;
-- a line's `RFF` that follows `MOA` without a `PRI` between them is lost (`map.not_carried` lists it).
+### Where the invoice columns differed (2026-12-29, corrected)
+Up to v2026.12.19 the INVOIC mapper had a smaller table of its own. A segment that this table did not know closed the
+line, and what followed became the invoice's: after a `DGS` on a line, the line lost its amount, its tax rate and its
+order, and its `ALC` and `NAD+DP` were read as the invoice's. The `RFF+ON` of a package (`PAC`, `PCI`) was read as
+`purchase_order_reference`, and a line's `RFF` after `MOA` without a `PRI` between them was lost.
 
-A later change can give the mappers the complete tables.
+The INVOIC mapper now reads the table of the column, so the two cannot disagree. No real sample file changes. Two things
+stay as they were although the tables now place them in a group, because they say something about the invoice: the
+`DTM+35` of a place of the invoice's transport (`TDT`, `LOC`) is `delivery.date` when the header has none, and an `FTX`
+under a header `RFF`, `AJT` or `INP` is a note.
+
+The mappers of ORDERS, DESADV and X12 still have tables of their own with the same kind of gap.
 
 ### Not done
 - **Partner profiles in the parser, a rules DSL, a rules table that erpl_edi interprets.** Each is a second language for

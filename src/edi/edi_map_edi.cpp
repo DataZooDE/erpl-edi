@@ -271,10 +271,32 @@ Invoice MapEdifactInvoic(const EdiInterchange &ic, const EdiMessage &m, std::vec
 	if (v.issue_date.empty()) {
 		v.issue_date = issue_3; // DTM+3 (invoice date) where there is no 137 (document date)
 	}
+	if (v.delivery.date.empty()) { // the day of delivery at a place of the invoice's transport (TDT, LOC, DTM+35)
+		for (auto *t : tree.Children("TDT")) {
+			for (auto *loc : t->Children("LOC")) {
+				for (auto i : loc->Segments(m, "DTM")) {
+					auto s = m.Seg(i);
+					if (s.Get(0, 0) == "35") {
+						ctx.Use(i);
+						Take(v.delivery.date, EdiDate(s.Get(0, 1), s.Get(0, 2)), ctx, i, "the delivery date");
+					}
+				}
+			}
+		}
+	}
 	for (auto i : tree.Segments(m, "PAI")) {
 		Take(v.payment.means_code, std::string(ctx.Use(i).Get(0, 2)), ctx, i, "the payment means");
 	}
-	for (auto i : tree.Segments(m, "FTX")) {
+	// the notes of the header, with those that stand under a reference, an adjustment or an instruction
+	auto texts = tree.Segments(m, "FTX");
+	for (auto tag : {"RFF", "AJT", "INP"}) {
+		for (auto *g : tree.Children(tag)) {
+			auto more = g->Segments(m, "FTX");
+			texts.insert(texts.end(), more.begin(), more.end());
+		}
+	}
+	std::sort(texts.begin(), texts.end());
+	for (auto i : texts) {
 		auto note = EdiNote(ctx.Use(i));
 		if (note.subject_code == "AAB") { // terms of payments: free text has no place in PAT before D01B (4277 is a code list)
 			v.payment.terms = Join({v.payment.terms, note.text});
