@@ -133,9 +133,12 @@ FROM apply_partner_rules('msg', 'partner_rules')     -- the columns of msg, plus
     of a CTE would be captured (`test/sql/macro_name_capture.test`). A C++ table function would add only a subquery as
     argument, and would have to take two relations by name and plan them itself.
 14. **Every message once**, or an error that names the message and the rules: two rules for one message, a rule without a
-    name, a rule that changes `filename` or `document_index`, a message that is twice in `messages`. The error is raised
+    name, a rule that gives a `filename` and `document_index` that are not in `messages`, a message that is twice in
+    `messages`, with a rule or without. A rule that gives the key of *another* message there cannot be told from a rule for
+    that message; the guide says so. The error is raised
     in both halves of the `UNION ALL`, so a query of one column, `count(*)` or `LIMIT 1` has it too. A query whose result is
-    empty anyway (`LIMIT 0`, a rule name that no rule has) may not.
+    empty anyway (`LIMIT 0`, a rule name that no rule has) may not. It is raised by `system.main.error`: with the short name
+    a user's macro `error` would turn it off.
 15. **The columns are compared when the query is bound**, before a row is read. The proposal said that only a C++ table
     function could do that. A scalar can: its bind function sees the types of its arguments, so
     `__erpl_edi_rule_columns(row of messages, row of rules)` over no rows compares them, STRUCT fields and list elements
@@ -148,14 +151,18 @@ FROM apply_partner_rules('msg', 'partner_rules')     -- the columns of msg, plus
       a rule on the date must not change the findings.
     - Only for EDIFACT and X12. The readers do not check the totals of an XML invoice; a rule must not add a finding that
       the row would not have had. `check_totals` does it on request.
+    - Only where `status` and `warnings` have the types the readers give. Other types are kept, and nothing is checked.
     - All other warnings stay, `map.not_carried` of a segment that the rule now reads included: they describe the file.
 17. **`check_totals(invoice)`** is `CheckTotals` for any invoice row, with the findings in the shape of `warnings`.
     `check_invoice` reports `write.total`, but as part of everything that stops a *write*.
     - Taxes other than VAT (X12 `TXI*ST`) have no column. The row's `warnings` say that there was one (`map.other_tax`), or
       that an X12 tax amount could not be read. Then the total with tax is `map.totals_unchecked`, never `map.totals`. An
       invoice row without `warnings` cannot say so.
+    - A total the reader could not read is NULL in the row, like one the invoice does not state. `map.value` in `warnings` has
+      its text, which goes back into the check, so it says `map.totals_unchecked` as the reader did. A value that a rule has
+      set since is taken as it is.
     - Amounts are compared at the model's 4 decimals: `0.1 + 0.2` as DOUBLE is no difference to `0.3`.
     - On every EDIFACT and X12 sample without another tax it says what `read_invoice` says (`test/sql/check_totals.test`).
 
 `messages` must be a table: the macro reads it several times, and it cannot tell a table from a view cheaply (probe 3).
-For 20,000 messages with segments it took 2 to 3 seconds, the hand-written query 1.1.
+For 20,000 messages with segments it took 1.4 to 2.6 seconds, the hand-written query 1.4.

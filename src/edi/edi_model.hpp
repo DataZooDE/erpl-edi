@@ -44,7 +44,8 @@ struct Party {
 
 struct AllowanceCharge {
 	bool is_charge = false;
-	//! LLM path only: the answer did not say (is_charge NULL); left out of the totals relation (2).
+	//! The LLM answer or the SQL row did not say (is_charge NULL); the totals relation (2) is then not checked. The readers
+	//! of XML and EDI never set it.
 	bool is_charge_unknown = false;
 	std::string amount, base_amount, percent, reason, reason_code, vat_category, vat_rate;
 };

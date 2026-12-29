@@ -2099,10 +2099,10 @@ edi::Invoice InvoiceAmounts(const Value &row) {
 	}
 	for (auto &a : v["allowances_charges"].List()) {
 		edi::AllowanceCharge ac;
-		if (auto *flag = a["is_charge"].Raw()) {
-			auto is_charge = flag->DefaultTryCastAs(LogicalType::BOOLEAN);
-			ac.is_charge = is_charge && is_charge->GetValue<bool>();
-		}
+		auto *flag = a["is_charge"].Raw();
+		auto is_charge = flag ? flag->DefaultTryCastAs(LogicalType::BOOLEAN) : optional<Value>();
+		ac.is_charge_unknown = !is_charge || is_charge->IsNull();
+		ac.is_charge = !ac.is_charge_unknown && is_charge->GetValue<bool>();
 		ac.amount = AmountText(a["amount"]);
 		inv.allowances_charges.push_back(std::move(ac));
 	}

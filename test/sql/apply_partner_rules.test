@@ -256,7 +256,7 @@ FROM apply_partner_rules('msg', 'moved');
 
 # the same message twice in the messages, for example an inbox read again into the same table
 statement ok
-CREATE TABLE read_twice AS FROM msg UNION ALL FROM msg;
+CREATE TABLE read_twice AS FROM msg UNION ALL FROM msg WHERE number = 'INV-3';
 
 statement ok
 CREATE VIEW read_twice_rules AS SELECT *, 'r' AS rule FROM read_twice WHERE number = 'INV-3';
@@ -270,7 +270,7 @@ FROM apply_partner_rules('read_twice', 'read_twice_rules');
 statement error
 SELECT count(*) FROM apply_partner_rules('read_twice', 'no_match');
 ----
-<REGEX>:.*'read_twice' has LICENSE, 2 times.*
+<REGEX>:.*'read_twice' has test/data/edi_edge/broken_middle.edi, document 2, 2 times.*
 
 # messages without a filename (not from a reader): the errors come all the same
 statement ok
@@ -571,12 +571,12 @@ UNION ALL BY NAME
 SELECT * REPLACE (struct_update(totals, prepaid := 60) AS totals), 'a wrong amount' AS rule FROM unread WHERE number = 'RE-prepaid';
 
 query TT
-SELECT number, [w.message FOR w IN warnings IF w.rule LIKE 'map.totals%'] FROM apply_partner_rules('unread', 'unread_rules')
+SELECT number, array_to_string([w.message FOR w IN warnings IF w.rule LIKE 'map.totals%'], '; ') FROM apply_partner_rules('unread', 'unread_rules')
 WHERE rule IS NOT NULL ORDER BY document_index;
 ----
-RE-tax	[the total tax '19.O0' is not an amount, so the total with tax is not checked]
-RE-charges	[]
-RE-prepaid	[the total with tax 119.00, less prepaid and plus rounding give 59.00 to pay, the invoice states 69.00; both are kept as written]
+RE-tax	the total tax '19.O0' is not an amount, so the total with tax is not checked
+RE-charges	(empty)
+RE-prepaid	the total with tax 119.00, less prepaid and plus rounding give 59.00 to pay, the invoice states 69.00; both are kept as written
 
 # status and warnings of another type than the readers give: the columns keep their types, and the totals are not checked
 statement ok
@@ -590,10 +590,10 @@ SELECT typeof(status), status, [w.rule FOR w IN warnings] FROM apply_partner_rul
 ----
 ENUM('ok', 'warning', 'error')	ok	[map.assumed]
 
-foreach shape array_to_string([w.rule FOR w IN warnings], ',') [w.rule FOR w IN warnings]
+foreach shape VARCHAR VARCHAR[]
 
 statement ok
-CREATE OR REPLACE TABLE own_warnings AS SELECT * REPLACE ({shape} AS warnings) FROM books;
+CREATE OR REPLACE TABLE own_warnings AS SELECT * REPLACE ([w.rule FOR w IN warnings]::{shape} AS warnings) FROM books;
 
 statement ok
 CREATE OR REPLACE VIEW own_warnings_rules AS SELECT * REPLACE ([] AS lines), 'x' AS rule FROM own_warnings;
@@ -639,9 +639,9 @@ FROM apply_partner_rules('many', 'many_rules');
 # amounts of its message
 statement ok
 CREATE TABLE many_amounts AS
-SELECT * REPLACE (struct_update(totals, tax_inclusive := (285.66 + n)::DECIMAL(19,4), payable := (285.66 + n)::DECIMAL(19,4)) AS totals,
+SELECT * EXCLUDE (n)
+       REPLACE (struct_update(totals, tax_inclusive := (285.66 + n)::DECIMAL(19,4), payable := (285.66 + n)::DECIMAL(19,4)) AS totals,
                   list_transform(lines, lambda l, i: struct_update(l, net_amount := (l.net_amount + CASE WHEN i = 1 THEN n ELSE 0 END)::DECIMAL(19,4))) AS lines)
-       EXCLUDE (n)
 FROM (SELECT * REPLACE ('in/' || range AS filename), range::INTEGER AS n FROM books, range(5000));
 
 statement ok

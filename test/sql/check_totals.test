@@ -172,14 +172,14 @@ FROM read_invoice('test/data/edi_edge/810_line_tax_unreadable.x12') i;
 
 # a tax that a rule has set is known, whatever the TXI said: 100.00 + 10.00 = 110.00, and 100.00 + 99.00 is not
 query TT
-SELECT stated, [w.message FOR w IN check_totals(i)]
+SELECT stated, array_to_string([w.message FOR w IN check_totals(i)], '; ')
 FROM (SELECT t.stated, r.* REPLACE (struct_update(r.totals, tax := t.stated) AS totals)
       FROM read_invoice('test/data/edi_edge/810_line_tax_unreadable.x12') r, (VALUES (10.00::DECIMAL(19,4)), (99.00)) t(stated)) x,
      LATERAL (SELECT x.* EXCLUDE (stated)) i
 ORDER BY stated;
 ----
-10.0000	[]
-99.0000	[the line total 100.00 with allowances, charges and tax gives 199.00, the invoice states 110.00 as total with tax; both are kept as written]
+10.0000	(empty)
+99.0000	the line total 100.00 with allowances, charges and tax gives 199.00, the invoice states 110.00 as total with tax; both are kept as written
 
 # an amount the reader could not read (MOA+124:19.O0) is NULL in the row. It is not the same as no amount: 100.00 against
 # 119.00 is no finding. The row says so in its warnings (map.value)

@@ -257,7 +257,8 @@ per sender first.
 - **Totals.** After a rule that changes amounts, `warnings` and `status` of an EDIFACT or X12 invoice have the new result
   of the totals check. All other `warnings` describe the values as read.
 
-Before `COPY` and `check_totals`, `SELECT * EXCLUDE (rule)`. Guide: `docs/guides/06-edi.md#partner-rules`.
+Before `COPY` and `check_totals`, `SELECT * EXCLUDE (rule)`. Keep `warnings` in the row for `check_totals`: it says which
+amounts could not be read. Guide: `docs/guides/06-edi.md#partner-rules`.
 
 ## Reading the detection columns
 

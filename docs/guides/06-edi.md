@@ -232,7 +232,11 @@ column, when
 - two rules match one message (it would be in the result twice), or a rule has no name;
 - a rule changes the type of a column, leaves one out or adds one. This error comes before any row is read. NULL, `[]`
   and a number that fits into the column are fine; cast anything else, for example `'2026-01-10'::DATE`;
-- a rule changes `filename` or `document_index`, or `msg` has a message twice.
+- a rule changes `filename` or `document_index` to a message that is not in `msg`, or `msg` has a message twice, whether a
+  rule matches it or not.
+
+One mistake it cannot see: a rule that changes `document_index` from 0 to 1, when `msg` has a document 1 too. Message 0 is
+then as read, and message 1 has the values of message 0. Leave these two columns alone.
 
 When a rule changes amounts, the [totals are checked again](#a-rule-that-changes-amounts).
 
@@ -392,6 +396,8 @@ a `DATE`. The qualifier is the first component of the segment's first element (`
   invoice gets no such finding from the reader; use `check_totals` on its row.
 - The totals are not checked when they include a tax other than VAT (X12 `TXI*ST`): there is no column for it. The reader
   knows it, `check_totals` and a rule do not. They say `map.totals_unchecked` instead of a wrong finding.
+- An amount that could not be read (`19.O0`) is NULL in the row, and only `warnings` says why (`map.value`). `check_totals`
+  reads that column too, so pass the whole row: without `warnings` the amount looks like one the invoice does not state.
 - The names in `apply_partner_rules('msg', 'partner_rules')` are names, not queries. Give a query a name first with `WITH`
   or `CREATE VIEW`. `msg` must be a table: a view is read again several times.
 - `edi_value` gives text. Turn a number into one yourself; the amounts of the model are `DECIMAL(19,4)`. With a

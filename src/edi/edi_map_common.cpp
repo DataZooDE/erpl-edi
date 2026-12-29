@@ -670,7 +670,8 @@ bool SameTotals(const Invoice &a, const Invoice &b) {
 	       all(a.vat_breakdown, b.vat_breakdown,
 	           [&](const VatBreakdown &x, const VatBreakdown &y) { return same(x.tax, y.tax); }) &&
 	       all(a.allowances_charges, b.allowances_charges, [&](const AllowanceCharge &x, const AllowanceCharge &y) {
-		       return x.is_charge == y.is_charge && same(x.amount, y.amount);
+		       return x.is_charge == y.is_charge && x.is_charge_unknown == y.is_charge_unknown &&
+		              same(x.amount, y.amount);
 	       });
 }
 

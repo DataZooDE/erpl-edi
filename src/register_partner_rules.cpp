@@ -56,34 +56,76 @@ string TextOf(const Value &diagnostic, const char *field) {
 	return value.IsNull() ? string() : value.ToString();
 }
 
-//! What the reader knew about taxes and the invoice columns do not have, from the `warnings` of the row: a tax other than
-//! VAT is in the totals (map.other_tax), or an X12 tax amount could not be read.
-edi::TaxForCheck TaxOf(const edi::Invoice &invoice, const Value &warnings) {
-	bool other_taxes = false;
-	string unknown;
+//! A finding as DiagnosticValue makes it: a rule can give the fields in another order.
+Value AsDiagnostic(const Value &finding) {
+	const auto type = DiagnosticType();
+	if (finding.type() == type || finding.IsNull()) {
+		return finding.IsNull() ? Value(type) : finding;
+	}
+	child_list_t<Value> fields;
+	for (auto &c : StructType::GetChildTypes(type)) {
+		auto at = FieldOf(finding.type(), Name(c));
+		auto value = at.IsValid() ? StructValue::GetChildren(finding)[at.GetIndex()] : Value();
+		fields.emplace_back(c.first, value.DefaultCastAs(c.second));
+	}
+	return Value::STRUCT(std::move(fields));
+}
+
+//! The text of an amount the reader could not read, from its map.value: "'19.O0' is not a decimal number ...". Any text
+//! that is no number will do when the message is not the reader's.
+string UnreadText(const string &message) {
+	for (auto problem : {"' is not a decimal number", "' is too large for ", "' cannot be converted to "}) {
+		auto end = message.rfind(problem);
+		if (!message.empty() && message[0] == '\'' && end != string::npos && end > 1) {
+			return message.substr(1, end - 1);
+		}
+	}
+	return "?";
+}
+
+//! Puts into the amounts what the reader knew and the invoice columns do not have, from the `warnings` of the row. A total
+//! that could not be read is NULL in the row, which would look like a total the invoice does not state. A tax other than VAT
+//! has no column (map.other_tax), and an unreadable X12 tax leaves none.
+edi::TaxForCheck AddWhatWasRead(edi::Invoice &invoice, const Value &warnings) {
+	auto &t = invoice.totals;
+	const std::pair<const char *, string *> totals[] = {
+	    {"totals.line_net", &t.line_net},   {"totals.allowances", &t.allowances},       {"totals.charges", &t.charges},
+	    {"totals.tax", &t.tax},             {"totals.tax_inclusive", &t.tax_inclusive}, {"totals.prepaid", &t.prepaid},
+	    {"totals.rounding", &t.rounding},   {"totals.payable", &t.payable}};
+	bool other_taxes = false, unread_tax = false, cut_off = false;
 	if (!warnings.IsNull() && warnings.type().id() == LogicalTypeId::LIST) {
 		for (auto &w : ListValue::GetChildren(warnings)) {
 			auto rule = TextOf(w, "rule");
 			other_taxes = other_taxes || rule == "map.other_tax";
-			if (rule == "map.value" && StringUtil::Contains(TextOf(w, "location"), " TXI")) {
-				unknown = "a TXI has no readable amount, so the total with tax is not checked";
-			} else if (rule == "edi.diagnostics_capped") {
-				unknown = "the list of warnings is cut off, so a tax other than VAT may be missing; the total with tax is not "
-				          "checked";
+			cut_off = cut_off || rule == "edi.diagnostics_capped";
+			if (rule != "map.value") {
+				continue;
+			}
+			auto location = TextOf(w, "location");
+			unread_tax = unread_tax || StringUtil::Contains(location, " TXI");
+			for (auto &total : totals) {
+				if (location == total.first && total.second->empty()) {
+					*total.second = UnreadText(TextOf(w, "message"));
+				}
 			}
 		}
 	}
 	auto tax = edi::llm::TaxForTotals(invoice, other_taxes);
-	if (tax.known && !unknown.empty()) {
+	if (tax.known && cut_off) {
 		tax.known = false;
-		tax.why_unknown = unknown;
+		tax.why_unknown = "the list of warnings is cut off, so a tax other than VAT may be missing; the total with tax is not "
+		                  "checked";
+	} else if (tax.known && unread_tax && t.tax.empty() && invoice.vat_breakdown.empty()) {
+		tax.known = false;
+		tax.why_unknown = "a TXI has no readable amount, so the total with tax is not checked";
 	}
 	return tax;
 }
 
-vector<Value> TotalsFindings(const edi::Invoice &invoice, const Value &warnings) {
+vector<Value> TotalsFindings(edi::Invoice invoice, const Value &warnings) {
 	vector<Value> found;
-	edi::CheckTotals(invoice, TaxOf(invoice, warnings),
+	auto tax = AddWhatWasRead(invoice, warnings);
+	edi::CheckTotals(invoice, tax,
 	                 [&](const std::string &message, const char *rule, edi::Severity severity) {
 		                 edi::Diagnostic d;
 		                 d.kind = edi::DiagKind::Mapping;
@@ -216,8 +258,18 @@ void RuleColumnsFunction(DataChunk &args, ExpressionState &, Vector &result) {
 //! The columns the totals check reads; a row without one of them (an order) keeps its findings.
 const char *const AMOUNT_COLUMNS[] = {"totals", "lines", "vat_breakdown", "allowances_charges"};
 
-LogicalType RuleResultType() {
-	return LogicalType::STRUCT({{"status", LogicalType::VARCHAR}, {"warnings", LogicalType::LIST(DiagnosticType())}});
+//! status and warnings in the types they have in the messages, so that the columns keep them.
+LogicalType RuleResultType(const LogicalType &message) {
+	return LogicalType::STRUCT({{"status", FieldType(message, "status")}, {"warnings", FieldType(message, "warnings")}});
+}
+
+unique_ptr<FunctionData> RuleResultBind(BindScalarFunctionInput &input) {
+	auto &message = input.GetArguments()[1]->GetReturnType();
+	if (!FieldOf(message, "status").IsValid() || !FieldOf(message, "warnings").IsValid()) {
+		throw BinderException("__erpl_edi_rule_result: the message has no column status or warnings");
+	}
+	input.GetBoundFunction().SetReturnType(RuleResultType(message));
+	return nullptr;
 }
 
 //! One row of the messages or of the rules, by column. Only the columns asked for are read: a row can carry the whole
@@ -246,25 +298,23 @@ private:
 	optional_ptr<const vector<Vector>> columns_;
 };
 
-//! Whether the rows are invoices with the totals the readers check, and warnings as the readers write them.
+//! Whether the rows are invoices with the totals the readers check, and warnings as the readers write them. The columns of
+//! the rule fit those of the message (__erpl_edi_rule_columns).
 bool HasCheckedTotals(const LogicalType &rule, const LogicalType &message) {
 	for (auto name : AMOUNT_COLUMNS) {
 		if (!FieldOf(rule, name).IsValid() || !FieldOf(message, name).IsValid()) {
 			return false;
 		}
 	}
-	auto warnings = LogicalType::LIST(DiagnosticType());
-	auto status = FieldType(rule, "status").id();
-	auto rule_warnings = FieldType(rule, "warnings");
-	return FieldOf(message, "format").IsValid() && FieldType(message, "warnings") == warnings &&
-	       (rule_warnings == warnings || rule_warnings.id() == LogicalTypeId::SQLNULL) &&
-	       (status == LogicalTypeId::VARCHAR || status == LogicalTypeId::SQLNULL);
+	return FieldOf(message, "format").IsValid() &&
+	       FieldType(message, "warnings") == LogicalType::LIST(DiagnosticType()) &&
+	       FieldType(message, "status").id() == LogicalTypeId::VARCHAR;
 }
 
 //! (row of the rules, row of the messages): NULL when the rule changed no amount the totals check reads, or when the
 //! reader does not check the totals of this format. Otherwise the rule's status and warnings with new findings.
 void RuleResultFunction(DataChunk &args, ExpressionState &, Vector &result) {
-	const auto type = RuleResultType();
+	const auto type = RuleResultType(args.data[1].GetType());
 	const bool checked = HasCheckedTotals(args.data[0].GetType(), args.data[1].GetType());
 	const RowColumns rules(args.data[0]), messages(args.data[1]);
 	for (idx_t i = 0; i < args.size(); i++) {
@@ -283,7 +333,7 @@ void RuleResultFunction(DataChunk &args, ExpressionState &, Vector &result) {
 		if (!before.IsNull()) {
 			for (auto &w : ListValue::GetChildren(before)) {
 				if (!IsTotalsRule(TextOf(w, "rule"))) {
-					warnings.push_back(w);
+					warnings.push_back(AsDiagnostic(w));
 				}
 			}
 		}
@@ -311,7 +361,7 @@ void RuleResultFunction(DataChunk &args, ExpressionState &, Vector &result) {
 // Both halves read __erpl_edi_ok, so its errors come whatever the query asks for. It is read inside the subqueries, and
 // reads __erpl_edi_columns first, because DuckDB binds in that order: a missing column is then our error, not one about
 // the first alias that lacks it. document_index is NULL for a file that could not be read: every comparison of messages
-// is IS NOT DISTINCT FROM.
+// is IS NOT DISTINCT FROM. error has its full name: a macro of the user with that name would switch the checks off.
 const char *const APPLY_PARTNER_RULES_SQL = R"SQL(
 WITH __erpl_edi_rule AS MATERIALIZED (
   FROM query_table(rules)
@@ -321,38 +371,41 @@ WITH __erpl_edi_rule AS MATERIALIZED (
   FROM (FROM query_table(messages) LIMIT 0) AS __erpl_edi_m, (FROM __erpl_edi_rule LIMIT 0) AS __erpl_edi_r
 ), __erpl_edi_hit AS (
   SELECT __erpl_edi_r.filename, __erpl_edi_r.document_index, count(*) AS n, count(__erpl_edi_r.rule) AS named,
-         string_agg('''' || __erpl_edi_r.rule || '''', ', ' ORDER BY __erpl_edi_r.rule) AS names,
-         __erpl_edi_r.filename || coalesce(', document ' || __erpl_edi_r.document_index, '') AS document
+         string_agg('''' || __erpl_edi_r.rule || '''', ', ' ORDER BY __erpl_edi_r.rule) AS names
   FROM __erpl_edi_rule AS __erpl_edi_r GROUP BY ALL
 ), __erpl_edi_known AS (
   SELECT __erpl_edi_m.filename, __erpl_edi_m.document_index, count(*) AS n
-  FROM query_table(messages) AS __erpl_edi_m SEMI JOIN __erpl_edi_hit AS __erpl_edi_h
-    ON __erpl_edi_h.filename IS NOT DISTINCT FROM __erpl_edi_m.filename
-   AND __erpl_edi_h.document_index IS NOT DISTINCT FROM __erpl_edi_m.document_index
-  GROUP BY ALL
-), __erpl_edi_problem AS (
-  SELECT CASE
-           WHEN __erpl_edi_k.n IS NULL THEN
-             'the rule ' || coalesce(__erpl_edi_h.names, 'without a name') || ' of ''' || rules || ''' gives '
-             || coalesce(__erpl_edi_h.document, 'a row without filename') || ', which is not in ''' || messages
-             || ''': a rule must not change filename or document_index [rules.message]'
-           WHEN __erpl_edi_k.n > 1 THEN
-             '''' || messages || ''' has ' || __erpl_edi_h.document || ', ' || __erpl_edi_k.n
-             || ' times. A rule needs each message once [rules.messages]'
-           WHEN __erpl_edi_h.named < __erpl_edi_h.n THEN
-             'a rule of ''' || rules || ''' matches ' || __erpl_edi_h.document
-             || ', and has no name: its column rule is NULL [rules.name]'
-           ELSE __erpl_edi_h.n || ' rules of ''' || rules || ''' match ' || __erpl_edi_h.document || ': '
-             || __erpl_edi_h.names || '. One rule per message: narrow a WHERE, or make one rule of them [rules.overlap]'
-         END AS text
-  FROM __erpl_edi_hit AS __erpl_edi_h LEFT JOIN __erpl_edi_known AS __erpl_edi_k
+  FROM query_table(messages) AS __erpl_edi_m GROUP BY ALL
+), __erpl_edi_pair AS (
+  SELECT __erpl_edi_h.n AS rules_n, __erpl_edi_h.named, __erpl_edi_h.names, __erpl_edi_k.n AS messages_n,
+         coalesce(__erpl_edi_h.filename, __erpl_edi_k.filename) AS filename,
+         coalesce(__erpl_edi_h.document_index, __erpl_edi_k.document_index) AS document_index
+  FROM __erpl_edi_known AS __erpl_edi_k FULL JOIN __erpl_edi_hit AS __erpl_edi_h
     ON __erpl_edi_h.filename IS NOT DISTINCT FROM __erpl_edi_k.filename
    AND __erpl_edi_h.document_index IS NOT DISTINCT FROM __erpl_edi_k.document_index
-  WHERE __erpl_edi_h.n > 1 OR __erpl_edi_h.named < __erpl_edi_h.n OR __erpl_edi_k.n IS DISTINCT FROM 1
-  ORDER BY __erpl_edi_h.filename, __erpl_edi_h.document_index LIMIT 1
+), __erpl_edi_problem AS (
+  -- no text is NULL: every part that can be is in a coalesce
+  SELECT coalesce(filename, 'a message without filename') || coalesce(', document ' || document_index, '') AS document,
+         CASE
+           WHEN messages_n IS NULL THEN
+             'the rule ' || coalesce(names, 'without a name') || ' of ''' || rules || ''' gives ' || document
+             || ', which is not in ''' || messages
+             || ''': a rule must not change filename or document_index [rules.message]'
+           WHEN messages_n > 1 THEN
+             '''' || messages || ''' has ' || document || ', ' || messages_n
+             || ' times. filename and document_index must name one message [rules.messages]'
+           WHEN named < rules_n THEN
+             'a rule of ''' || rules || ''' matches ' || document
+             || ', and has no name: its column rule is NULL [rules.name]'
+           ELSE rules_n || ' rules of ''' || rules || ''' match ' || document || ': ' || names
+             || '. One rule per message: narrow a WHERE, or make one rule of them [rules.overlap]'
+         END AS text
+  FROM __erpl_edi_pair
+  WHERE rules_n > 1 OR named < rules_n OR messages_n IS DISTINCT FROM 1
+  ORDER BY filename, document_index LIMIT 1
 ), __erpl_edi_ok AS (
   SELECT CASE WHEN count(__erpl_edi_p.text) = 0 THEN true
-              ELSE error('apply_partner_rules: ' || any_value(__erpl_edi_p.text)) END AS ok
+              ELSE system.main.error('apply_partner_rules: ' || any_value(__erpl_edi_p.text)) END AS ok
   FROM __erpl_edi_columns AS __erpl_edi_c LEFT JOIN __erpl_edi_problem AS __erpl_edi_p ON __erpl_edi_c.n = 0
 )
 SELECT __erpl_edi_m.*, NULL::VARCHAR AS rule
@@ -368,7 +421,7 @@ FROM (
   SELECT __erpl_edi_r.*, __erpl_edi_rule_result(__erpl_edi_r, __erpl_edi_m) AS __erpl_edi_new
   FROM (FROM __erpl_edi_rule WHERE (SELECT ok FROM __erpl_edi_ok)) AS __erpl_edi_r
   JOIN (SELECT COLUMNS(lambda c: list_contains(['filename', 'document_index', 'format', 'warnings', 'totals', 'lines',
-                                                'vat_breakdown', 'allowances_charges'], lower(c)))
+                                                'vat_breakdown', 'allowances_charges', 'status'], lower(c)))
         FROM query_table(messages)) AS __erpl_edi_m
     ON __erpl_edi_r.filename IS NOT DISTINCT FROM __erpl_edi_m.filename
    AND __erpl_edi_r.document_index IS NOT DISTINCT FROM __erpl_edi_m.document_index)
@@ -398,8 +451,8 @@ void RegisterPartnerRuleFunctions(ExtensionLoader &loader) {
 	                          {"SELECT __erpl_edi_rule_columns(m, r, 'msg', 'my_rules') FROM msg AS m, my_rules AS r"},
 	                          {"message", "rule", "messages", "rules"});
 
-	ScalarFunction result(Identifier("__erpl_edi_rule_result"), {LogicalType::ANY, LogicalType::ANY}, RuleResultType(),
-	                      RuleResultFunction);
+	ScalarFunction result(Identifier("__erpl_edi_rule_result"), {LogicalType::ANY, LogicalType::ANY}, LogicalType::ANY,
+	                      RuleResultFunction, RuleResultBind);
 	result.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	RegisterDocScalarFunction(loader, result,
 	                          "Internal to apply_partner_rules; may change without notice. Status and warnings of a row "
