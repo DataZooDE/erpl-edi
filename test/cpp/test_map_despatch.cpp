@@ -1027,3 +1027,55 @@ TEST_CASE("856 hostile: many lots over many packs are not repeated on every line
 	}
 	CHECK(Find(r.warnings[0], "map.value", "too many lots") != nullptr);
 }
+
+TEST_CASE("856 hostile: many items with many lots over many packs share one budget", "[despatch][x12][hostile]") {
+	// 20 items, each with 316 lots (CLD / REF*LT) above 316 packs: 99 856 instances each, two million in all
+	std::string s = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00501*000000001*0*P*>~"
+	                "GS*SH*S*R*20260101*0000*1*X*005010~ST*856*0001~BSN*00*N1*20260101*0000~HL*1**S~";
+	int hl = 1;
+	for (int item = 0; item < 20; item++) {
+		const int at = ++hl;
+		s += "HL*" + std::to_string(at) + "*1*I~LIN**VP*A~";
+		for (int i = 0; i < 316; i++) {
+			s += "CLD*1*1~REF*LT*LOT" + std::to_string(i) + "~";
+		}
+		for (int i = 0; i < 316; i++) {
+			s += "HL*" + std::to_string(++hl) + "*" + std::to_string(at) + "*P~SN1**1*EA~";
+		}
+	}
+	s += "SE*1*0001~GE*1*1~IEA*1*000000001~";
+	auto r = MapBytes(s, true);
+	REQUIRE(r.advices.size() == 1);
+	REQUIRE(r.advices[0].lines.size() == 20 * 316);
+	size_t instances = 0;
+	for (auto &line : r.advices[0].lines) {
+		instances += line.instances.size();
+	}
+	CHECK(instances <= 100000);
+	CHECK(instances >= 99856); // the first item's still are on its lines
+	size_t said = 0;
+	for (auto &w : r.warnings[0]) {
+		said += w.message.find("too many lots") != std::string::npos;
+	}
+	CHECK(said == 1);
+}
+
+TEST_CASE("DESADV hostile: many dates of a line and many labels stay linear", "[despatch][edifact][hostile]") {
+	const int n = 20000;
+	std::vector<std::string> segments {"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN"};
+	segments.insert(segments.end(), n, "DTM+36:20270101:102");
+	for (int i = 0; i < n; i++) {
+		segments.push_back("PCI+33E");
+		segments.push_back("GIN+BX+L" + std::to_string(i));
+	}
+	auto bytes = Desadv(segments);
+	auto t0 = std::chrono::steady_clock::now();
+	auto r = MapBytes(bytes, false);
+	CHECK(edi_test::Seconds(t0) < edi_test::Budget(3.0));
+	REQUIRE(r.advices.size() == 1);
+	REQUIRE(r.advices[0].lines.size() == 1);
+	auto &instances = r.advices[0].lines[0].instances;
+	REQUIRE(instances.size() == static_cast<size_t>(n));
+	CHECK(instances.back().lot == "L19999");
+	CHECK(instances.back().expiry_date == "2027-01-01");
+}

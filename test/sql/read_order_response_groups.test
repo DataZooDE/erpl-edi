@@ -134,3 +134,17 @@ SELECT [n.text FOR n IN notes], promised_delivery.start_date, [n.text FOR n IN l
 FROM read_order_response('test/data/edi_edge/groups/855.x12');
 ----
 [header note]	NULL	[line note]	2026-02-06
+
+# --- ADV inside a line (855_adv.x12) ------------------------------------------------------------------------------------------
+
+statement ok
+CREATE TABLE adv AS FROM read_order_response('test/data/edi_edge/855_adv.x12');
+
+# PO-8651: PO1*1*10*EA, ADV*ZZ*1, DTM*068*20260215, PID*F****Pump part, ACK*IA*10*EA, CTT*1: all of the line
+query IIIIII
+SELECT promised_delivery.start_date, lines[1].quantity, lines[1].line_status, lines[1].item.name,
+       lines[1].promised_delivery.start_date,
+       len([w FOR w IN warnings IF w.rule LIKE 'edi.%' OR w.rule = 'map.missing'])
+FROM adv;
+----
+NULL	10.000000	accepted	Pump part	2026-02-15	0

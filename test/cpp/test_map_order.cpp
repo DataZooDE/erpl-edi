@@ -2,6 +2,9 @@
 // is read by hand from the file; the segment or element it comes from is quoted next to it.
 #include "catch.hpp"
 #include "edi_map_order.hpp"
+#include "test_timing.hpp"
+
+#include <chrono>
 
 #include <fstream>
 #include <sstream>
@@ -561,4 +564,21 @@ TEST_CASE("UBL OrderResponse: an unknown LineStatusCode warns, as in OrderChange
 	CHECK(r.lines[0].status_code == "9");
 	CHECK(r.lines[0].line_status.empty());
 	CHECK(Find(w, "map.value", "LineStatusCode '9'") != nullptr);
+}
+
+TEST_CASE("ORDERS hostile: many CUX out of place and many UNS stay linear", "[order][edifact][hostile]") {
+	const int n = 40000;
+	std::string s = "UNB+UNOC:3+S:14+B:14+260101:0000+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO-1+9'LIN+1++A:EN'";
+	for (int i = 0; i < n; i++) {
+		s += "CUX+2:EUR'";
+	}
+	for (int i = 0; i < n; i++) {
+		s += "UNS+S'";
+	}
+	s += "UNT+1+1'UNZ+1+1'";
+	auto t0 = std::chrono::steady_clock::now();
+	auto r = MapType<Order>(s, false, "ORDERS", MapEdifactOrders);
+	CHECK(edi_test::Seconds(t0) < edi_test::Budget(3.0));
+	REQUIRE(r.docs.size() == 1);
+	CHECK(r.docs[0].currency == "EUR");
 }

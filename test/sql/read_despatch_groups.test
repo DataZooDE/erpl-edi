@@ -253,3 +253,78 @@ SELECT l.quantity, l.item.seller_item_id, l.item.name, l.order_reference,
 FROM sh_lines WHERE number = 'SHP-2604';
 ----
 4.000000	A-100	Seal kit	PO-4714	[(LOT-Z, NULL, 2027-02-28, NULL)]
+
+# --- one instance per lot and serial (desadv_instances.edi) -------------------------------------------------------------------
+
+statement ok
+CREATE TABLE ins AS FROM read_despatch_advice('test/data/edi_edge/desadv_instances.edi');
+
+statement ok
+CREATE TABLE ins_lines AS SELECT number, unnest(lines) AS l FROM ins;
+
+query I
+SELECT count(*) FROM ins, unnest(warnings) AS u(w) WHERE w.rule LIKE 'edi.%';
+----
+0
+
+# line 1: GIN+BN+SER-1 on the line, GIN+BX+LOT-1 under PCI
+# line 2: GIN+BX+LOT-2 on the line, PCI / GIN+BN+SER-21, PCI / GIN+BN+SER-22: both serials are of that lot
+# line 3: GIN+BX+LOT-31, GIN+BX+LOT-32 on the line. Line 4: the same two under one PCI. Line 5: GIN+BX+LOT-51+LOT-52
+# line 6: GIN+BN+SER-61+SER-62, GIN+BX+LOT-6: one lot, so both serials have it
+# line 7: GIN+BX+LOT-71, GIN+BN+SER-71, GIN+BX+LOT-72, GIN+BN+SER-72: read in file order
+query II
+SELECT l.id, [(x.lot, x.serial) FOR x IN l.instances] FROM ins_lines WHERE number = 'DN-2701' ORDER BY l.id::INTEGER;
+----
+1	[(LOT-1, SER-1)]
+2	[(LOT-2, SER-21), (LOT-2, SER-22)]
+3	[(LOT-31, NULL), (LOT-32, NULL)]
+4	[(LOT-41, NULL), (LOT-42, NULL)]
+5	[(LOT-51, NULL), (LOT-52, NULL)]
+6	[(LOT-6, SER-61), (LOT-6, SER-62)]
+7	[(LOT-71, SER-71), (LOT-72, SER-72)]
+
+query I
+SELECT count(*) FROM ins, unnest(warnings) AS u(w)
+WHERE number = 'DN-2701' AND w.rule = 'map.not_carried' AND w.message LIKE 'GIN%';
+----
+0
+
+# line 1: PCI / GIN+BX+LOT-1, then a PCI with only DTM+36:20270101: the date of the only lot
+# line 2: GIN+BX+LOT-A2 on the line; PCI / DTM+36:20270201 / GIN+BX+LOT-A2: the same lot with its date
+# line 3: the line's GIN+BX+LOT-A3 and DTM+36:20270301; a PCI with DTM+36:20280301: the line's date stands
+# line 4: the line's DTM+36:20270401; PCI / DTM+36:20280401 / GIN+BX+LOT-A4: the label's own date stands
+# line 5: two labels with a lot each, a third with only DTM+36:20270501: no telling which lot it is of
+query II
+SELECT l.id, [(x.lot, x.serial, x.expiry_date) FOR x IN l.instances]
+FROM ins_lines WHERE number = 'DN-2702' ORDER BY l.id::INTEGER;
+----
+1	[(LOT-1, NULL, 2027-01-01)]
+2	[(LOT-A2, NULL, 2027-02-01)]
+3	[(LOT-A3, NULL, 2027-03-01)]
+4	[(LOT-A4, NULL, 2028-04-01)]
+5	[(LOT-51, NULL, NULL), (LOT-52, NULL, NULL)]
+
+# the three dates that are not in a row: 20280301 of line 3, 20270401 of line 4, 20270501 of line 5
+query I
+SELECT [split_part(w.message, ' has', 1) FOR w IN warnings IF w.message LIKE 'DTM+36%']
+FROM ins WHERE number = 'DN-2702';
+----
+[DTM+36 (3×)]
+
+# SHP-2701 item 1: REF*LT*L1, REF*LT*L2. Item 2: LIN**VP*A-200*LT*L3 and REF*LT*L3, one lot.
+# Item 3: REF*LT*L4, CLD / REF*LT*L4, DTM*036*20270101. Item 4: LIN..LT*L5 and REF*LT*L6
+query II
+SELECT l.id, [(x.lot, x.expiry_date) FOR x IN l.instances]
+FROM (SELECT unnest(lines) AS l FROM read_despatch_advice('test/data/edi_edge/856_instances.x12'))
+ORDER BY l.id::INTEGER;
+----
+1	[(L1, NULL), (L2, NULL)]
+2	[(L3, NULL)]
+3	[(L4, 2027-01-01)]
+4	[(L5, NULL), (L6, NULL)]
+
+query I
+SELECT count(*) FROM read_despatch_advice('test/data/edi_edge/856_instances.x12'), unnest(warnings) AS u(w)
+WHERE w.rule LIKE 'edi.%' OR w.message LIKE 'REF%';
+----
+0

@@ -248,3 +248,53 @@ query II
 SELECT [n.text FOR n IN notes], [n.text FOR n IN lines[1].notes] FROM read_order('test/data/edi_edge/groups/850.x12');
 ----
 [header note]	[line note]
+
+# --- ORDERS: the quantity of a line (orders_line_quantities.edi) --------------------------------------------------------------
+
+statement ok
+CREATE TABLE q AS FROM read_order('test/data/edi_edge/orders_line_quantities.edi');
+
+# line 1: its own QTY+1:100 stands before SCC / QTY+21:60 and SCC / QTY+21:40
+# line 2: no QTY of its own: the schedules' 60 + 40. Line 3: 6 PCE and 4 KGM are not added, the first stays
+# line 4: only STG / QTY+21:9, a stage's quantity. Line 5: its own QTY+21:8 over its own QTY+1:999
+# line 6: its own QTY+1:3, then STG / QTY+21:9
+query III
+SELECT l.id, l.quantity, l.unit FROM q, unnest(lines) AS u(l) ORDER BY l.id::INTEGER;
+----
+1	100.000000	PCE
+2	100.000000	PCE
+3	6.000000	PCE
+4	NULL	NULL
+5	8.000000	PCE
+6	3.000000	PCE
+
+query II
+SELECT l.requested_delivery.start_date, l.requested_delivery.end_date FROM q, unnest(lines) AS u(l) WHERE l.id = '1';
+----
+2026-02-03	2026-02-10
+
+# --- 850: ADV inside a line, and an order without CTT (850_adv_total.x12) -----------------------------------------------------
+
+statement ok
+CREATE TABLE adv AS FROM read_order('test/data/edi_edge/850_adv_total.x12');
+
+query I
+SELECT count(*) FROM adv, unnest(warnings) AS u(w) WHERE w.rule LIKE 'edi.%';
+----
+0
+
+# PO-8601: PO1, ADV*ZZ*1, DTM*002*20260215, PID*F****Pump part, REF*CT*LINE-CT, CTT*1: all of the line
+query IIII
+SELECT requested_delivery.start_date, contract_reference, lines[1].item.name, lines[1].requested_delivery.start_date
+FROM adv WHERE number = 'PO-8601';
+----
+NULL	NULL	Pump part	2026-02-15
+
+# PO-8602: no CTT, the only AMT*TT is in the last PO1: the order's total (10 x 5.00 + 10 x 5.00). PO-8603: one in each
+# line. PO-8604: only in the first of two
+query II
+SELECT number, totals.payable FROM adv WHERE number > 'PO-8601' ORDER BY number;
+----
+PO-8602	100.0000
+PO-8603	NULL
+PO-8604	NULL
