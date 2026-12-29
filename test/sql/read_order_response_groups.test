@@ -1,0 +1,125 @@
+# name: test/sql/read_order_response_groups.test
+# description: X12 855: what stands in a line stays in the line, and only the PO1's own ACK answers it (ADR 0012)
+# group: [erpl_edi]
+
+# Expected values are read by hand from the file; the segments are quoted.
+
+require erpl_edi
+
+statement ok
+CREATE TABLE ack AS FROM read_order_response('test/data/edi_edge/855_line_loops.x12');
+
+# four messages, SE and GE counts right
+query II
+SELECT count(*), count(*) FILTER (WHERE len([w FOR w IN warnings IF w.rule LIKE 'edi.%']) > 0) FROM ack;
+----
+4	0
+
+# --- PO-8551: the published order -----------------------------------------------------------------------------------------
+
+# BAK*00*AC*PO-8551; REF*VN*V77; header DTM*068*20260212, then N9 / DTM*068*20260301: the header's own date
+query IIIIII
+SELECT order_reference, number, response_code, promised_delivery.start_date, promised_delivery.end_date,
+       seller.name
+FROM ack WHERE order_reference = 'PO-8551';
+----
+PO-8551	SO-9001	CA	2026-02-12	2026-02-12	Brandt Seals
+
+query II
+SELECT list_contains([r.type_code || ' ' || r.id FOR r IN document_references], 'VN V77'),
+       len([r FOR r IN document_references IF r.date = DATE '2026-02-15'])
+FROM ack WHERE order_reference = 'PO-8551';
+----
+true	0
+
+# line 1: CUR, PID, REF, PER, then ACK*IA*10*EA*068*20260215
+# line 2: CSH, ITD, FOB, TD3, ACK*IA*4; SLN / PID Sub part / ACK*IR*2 (the sub-line's)
+# line 3: ACK*IR*6; SLN / ACK*IA*1
+# line 4: no ACK of its own; SLN / ACK*IA*2*EA*068*20260228
+# line 5: ACK*IA*8, its only PID in the SLN
+# line 6: SCH*1*EA***068*20260218, SCH*2*EA***068*20260224
+# line 7: ACK*IA*2, N1*ST / SCH*2*EA***068*20260226
+query IIIIIIIII
+SELECT l.id, l.line_status, l.status_detail, l.quantity, l.unit, l.unit_source, l.promised_delivery.start_date,
+       l.promised_delivery.end_date, l.item.name
+FROM ack, unnest(lines) AS u(l) WHERE order_reference = 'PO-8551' ORDER BY l.id;
+----
+1	accepted	[IA]	10.000000	C62	EA	2026-02-15	2026-02-15	Pump part
+2	accepted	[IA]	4.000000	C62	EA	2026-02-16	2026-02-16	Valve
+3	rejected	[IR]	6.000000	C62	EA	NULL	NULL	Seal
+4	NULL	NULL	NULL	NULL	NULL	NULL	NULL	Cap
+5	accepted	[IA]	8.000000	C62	EA	NULL	NULL	NULL
+6	accepted	[IA]	3.000000	C62	EA	2026-02-18	2026-02-24	Bearing
+7	accepted	[IA]	2.000000	C62	EA	2026-02-26	2026-02-26	Coupling
+
+query IIII
+SELECT l.id, l.price.net, l.item.seller_item_id, l.order_line_id
+FROM ack, unnest(lines) AS u(l) WHERE order_reference = 'PO-8551' AND l.id IN ('1', '2') ORDER BY l.id;
+----
+1	5.0000000000	A-1	1
+2	12.5000000000	A-2	2
+
+# only line 4 has no answer
+query I
+SELECT [split_part(w.message, ' ', 2) FOR w IN warnings IF w.rule = 'map.missing'] FROM ack
+WHERE order_reference = 'PO-8551';
+----
+[4]
+
+query III
+SELECT list_contains(c, 'PER+OC'), list_contains(c, 'CSH'), list_contains(c, 'SLN')
+FROM (SELECT [split_part(w.message, ' ', 1) FOR w IN warnings IF w.rule = 'map.not_carried'] AS c
+      FROM ack WHERE order_reference = 'PO-8551');
+----
+true	true	true
+
+# --- PO-8552: the only promised date is the N9 loop's, as before -----------------------------------------------------------
+
+query III
+SELECT promised_delivery.start_date, promised_delivery.end_date, lines[1].line_status FROM ack
+WHERE order_reference = 'PO-8552';
+----
+2026-03-02	2026-03-02	accepted
+
+# --- PO-8553: a line's date is not the document's; segments out of order -----------------------------------------------------
+
+# line 1: PER, DTM*068*20260220, PID, ACK*IA*5; line 2: AMT, ACK*IA*7, then PID. The header has no DTM*068
+query II
+SELECT promised_delivery.start_date, promised_delivery.end_date FROM ack WHERE order_reference = 'PO-8553';
+----
+NULL	NULL
+
+query IIIIII
+SELECT l.id, l.line_status, l.status_detail, l.quantity, l.promised_delivery.start_date, l.item.name
+FROM ack, unnest(lines) AS u(l) WHERE order_reference = 'PO-8553' ORDER BY l.id;
+----
+1	accepted	[IA]	5.000000	2026-02-20	Gasket
+2	accepted	[IA]	7.000000	2026-02-21	Washer
+
+# --- PO-8554: one segment that the reader did not know in a line, before PID and ACK -----------------------------------------
+
+# PER, CUR, ITD, FOB, CSH, TD3, LDT, AMT, TAX, MAN, MSG, QTY, N9, SDQ: line i is accepted, promised 2026-02-i, Part i
+query IIIIII
+SELECT l.id::INTEGER, l.line_status, l.status_detail, l.quantity, l.promised_delivery.start_date, l.item.name
+FROM ack, unnest(lines) AS u(l) WHERE order_reference = 'PO-8554' ORDER BY 1;
+----
+1	accepted	[IA]	1.000000	2026-02-01	Part 1
+2	accepted	[IA]	1.000000	2026-02-02	Part 2
+3	accepted	[IA]	1.000000	2026-02-03	Part 3
+4	accepted	[IA]	1.000000	2026-02-04	Part 4
+5	accepted	[IA]	1.000000	2026-02-05	Part 5
+6	accepted	[IA]	1.000000	2026-02-06	Part 6
+7	accepted	[IA]	1.000000	2026-02-07	Part 7
+8	accepted	[IA]	1.000000	2026-02-08	Part 8
+9	accepted	[IA]	1.000000	2026-02-09	Part 9
+10	accepted	[IA]	1.000000	2026-02-10	Part 10
+11	accepted	[IA]	1.000000	2026-02-11	Part 11
+12	accepted	[IA]	1.000000	2026-02-12	Part 12
+13	accepted	[IA]	1.000000	2026-02-13	Part 13
+14	accepted	[IA]	1.000000	2026-02-14	Part 14
+
+query IIII
+SELECT promised_delivery, document_references, len([w FOR w IN warnings IF w.rule = 'map.missing']), len(lines)
+FROM ack WHERE order_reference = 'PO-8554';
+----
+NULL	NULL	0	14

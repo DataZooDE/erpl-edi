@@ -1,6 +1,7 @@
 // Segment group tree (ADR 0006, decision 7) on hand-built messages: the tree must not depend on a tokeniser.
 #include "catch.hpp"
 #include "edi_groups.hpp"
+#include "edi_scope.hpp"
 #include "test_timing.hpp"
 
 #include <chrono>
@@ -22,7 +23,114 @@ EdiMessage Tags(std::vector<std::string> tags) {
 	}
 	return m;
 }
+
+//! The group a segment stands in as the chain of triggers, "LIN/SCC/QTY"; "" for the root.
+std::string GroupOf(const EdiGroup &group, size_t segment, const std::string &path = "") {
+	for (auto i : group.segments) {
+		if (i == segment) {
+			return path;
+		}
+	}
+	for (auto &c : group.children) {
+		auto found = GroupOf(c, segment, path.empty() ? c.spec->trigger : path + "/" + c.spec->trigger);
+		if (found != "-") {
+			return found;
+		}
+	}
+	return "-";
+}
 } // namespace
+
+TEST_CASE("The group trees of the seven message types: a loop's segments stay in the loop", "[edi_groups]") {
+	struct Case {
+		const char *name;
+		const EdiGroupSpec &spec;
+		std::vector<std::string> tags;
+		std::vector<std::string> groups; // of every segment after UNH / ST, without UNT / SE
+	};
+	auto table = [](const char *type, EdiSyntax syntax) -> const EdiGroupSpec & { return *SegmentGroups(type, syntax); };
+	const Case cases[] = {
+	    {"ORDERS", OrdersGroups(),
+	     {"UNH", "BGM", "DTM", "EQD", "FTX", "SCC", "QTY", "DTM", "LIN", "QTY",  "MOA", "DTM",
+	      "SCC", "QTY", "DTM", "PAC", "PCI", "RFF", "DTM", "UNS", "MOA", "ALC", "MOA", "UNT"},
+	     {"", "", "EQD", "EQD", "SCC", "SCC/QTY", "SCC/QTY", "LIN", "LIN", "LIN", "LIN", "LIN/SCC", "LIN/SCC/QTY",
+	      "LIN/SCC/QTY", "LIN/PAC", "LIN/PAC/PCI", "LIN/PAC/PCI", "LIN/PAC/PCI", "UNS", "UNS", "UNS/ALC", "UNS/ALC"}},
+	    {"850", X12PurchaseOrderGroups(),
+	     {"ST", "BEG", "AMT", "DTM", "N9", "DTM", "PO1", "CUR", "PID", "AMT", "REF", "DTM", "SLN", "PID", "DTM", "CTT",
+	      "AMT", "SE"},
+	     {"", "AMT", "AMT", "N9", "N9", "PO1", "PO1", "PO1/PID", "PO1/AMT", "PO1/AMT", "PO1", "PO1/SLN", "PO1/SLN",
+	      "PO1/SLN", "", "AMT"}},
+	    {"855", X12OrderAckGroups(),
+	     {"ST", "BAK", "N9", "DTM", "PO1", "PER", "PID", "ACK", "DTM", "SLN", "PID", "ACK", "PO1", "N1", "SCH", "CTT",
+	      "SE"},
+	     {"", "N9", "N9", "PO1", "PO1", "PO1/PID", "PO1/ACK", "PO1/ACK", "PO1/SLN", "PO1/SLN", "PO1/SLN", "PO1",
+	      "PO1/N1", "PO1/N1", ""}},
+	    {"DESADV", table("DESADV", EdiSyntax::Edifact),
+	     {"UNH", "BGM", "DTM", "EQD", "MEA", "CPS", "PAC", "PCI", "GIN", "LIN", "QTY", "DGS", "QTY", "SGP", "QTY", "PCI",
+	      "GIN", "UNT"},
+	     {"", "", "EQD", "EQD", "CPS", "CPS/PAC", "CPS/PAC/PCI", "CPS/PAC/PCI/GIN", "CPS/LIN", "CPS/LIN", "CPS/LIN/DGS",
+	      "CPS/LIN/DGS", "CPS/LIN/SGP", "CPS/LIN/SGP", "CPS/LIN/PCI", "CPS/LIN/PCI/GIN"}},
+	    {"810", table("810", EdiSyntax::X12),
+	     {"ST", "BIG", "DTM", "IT1", "PID", "V1", "DTM", "SAC", "TXI", "TDS", "SAC", "TXI", "CTT", "SE"},
+	     {"", "", "IT1", "IT1/PID", "IT1/V1", "IT1/V1", "IT1/SAC", "IT1/SAC", "", "SAC", "SAC", ""}},
+	    {"856", table("856", EdiSyntax::X12),
+	     {"ST", "BSN", "DTM", "HL", "V1", "DTM", "HL", "CLD", "REF", "CLD", "REF", "CTT", "SE"},
+	     {"", "", "HL", "HL/V1", "HL/V1", "HL", "HL/CLD", "HL/CLD", "HL/CLD", "HL/CLD", ""}},
+	    {"830", table("830", EdiSyntax::X12),
+	     {"ST", "BFR", "LIN", "SLN", "PID", "FST", "SDQ", "CTT", "SE"},
+	     {"", "LIN", "LIN/SLN", "LIN/SLN", "LIN/FST", "LIN/FST", ""}},
+	};
+	for (auto &c : cases) {
+		INFO(c.name);
+		auto m = Tags(c.tags);
+		std::vector<size_t> unplaced;
+		auto tree = BuildGroups(m, c.spec, &unplaced);
+		CHECK(unplaced.empty());
+		std::vector<std::string> groups;
+		for (size_t i = 1; i + 1 < c.tags.size(); i++) {
+			groups.push_back(GroupOf(tree, i));
+		}
+		CHECK(groups == c.groups);
+	}
+}
+
+TEST_CASE("The mappers of ORDERS, 850 and 855 read the table of the segments column", "[edi_groups]") {
+	CHECK(&OrdersGroups() == SegmentGroups("ORDERS", EdiSyntax::Edifact));
+	CHECK(&X12PurchaseOrderGroups() == SegmentGroups("850", EdiSyntax::X12));
+	CHECK(&X12OrderAckGroups() == SegmentGroups("855", EdiSyntax::X12));
+}
+
+TEST_CASE("ORDERS: a header segment out of place in a line or the summary does not end it", "[edi_groups]") {
+	auto m = Tags({"UNH", "BGM", "LIN", "QTY", "CUX", "DTM", "PRI", "UNS", "MOA", "CUX", "DTM", "RFF", "MOA", "UNT"});
+	std::vector<size_t> unplaced;
+	auto tree = BuildGroups(m, OrdersGroups(), &unplaced);
+	CHECK(unplaced == std::vector<size_t> {4, 11}); // CUX on the line, RFF in the summary
+	CHECK(tree.Segments(m, "DTM").empty());
+	REQUIRE(tree.Children("LIN").size() == 1);
+	CHECK(tree.Children("LIN")[0]->Segments(m, "DTM").size() == 1);
+	CHECK(tree.Children("LIN")[0]->Children("PRI").size() == 1);
+	REQUIRE(tree.Children("UNS").size() == 1);
+	CHECK(tree.Children("UNS")[0]->Segments(m, "MOA").size() == 2);
+	CHECK(tree.Children("UNS")[0]->Segments(m, "DTM").size() == 1);
+}
+
+TEST_CASE("A tag that stands before the lines does not end a PO1 or an IT1", "[edi_groups]") {
+	for (std::string line : {"PO1", "IT1"}) {
+		INFO(line);
+		EdiGroupSpec pid {"PID", "PID", {}, {}};
+		EdiGroupSpec loop {line, line, {"DTM"}, {pid}};
+		EdiGroupSpec root {"test", "", {"FOB", "CTT"}, {loop}, {"FOB"}};
+		auto m = Tags({"ST", "FOB", line, "FOB", "PID", "DTM", "CTT", "SE"});
+		std::vector<size_t> unplaced;
+		auto tree = BuildGroups(m, root, &unplaced);
+		CHECK(unplaced == std::vector<size_t> {3});
+		CHECK(tree.Segments(m, "FOB").size() == 1);
+		REQUIRE(tree.Children(line).size() == 1);
+		CHECK(tree.Children(line)[0]->Segments(m, "DTM").size() == 1);
+		CHECK(tree.Children(line)[0]->Children("PID").size() == 1);
+		CHECK(tree.Segments(m, "CTT").size() == 1); // the summary still closes the line
+	}
+}
 
 TEST_CASE("RFF after NAD belongs to the party, RFF after the line groups to the line", "[edi_groups]") {
 	auto m = Tags({"UNH", "BGM", "DTM", "RFF", "DTM", "NAD", "RFF", "CTA", "COM", "NAD", "CUX", "LIN", "QTY", "MOA",

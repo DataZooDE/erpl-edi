@@ -420,8 +420,9 @@ TEST_CASE("every mapped message type has a complete group table for the column",
 		INFO(t.name);
 		auto spec = SegmentGroups(t.name, t.syntax);
 		REQUIRE(spec);
-		// the INVOIC mapper reads the same table; the other mappers' tables hold only what they read
-		CHECK((spec == &t.mapper()) == (std::string(t.name) == "INVOIC"));
+		// the mappers of INVOIC, ORDERS, 850 and 855 read the same table; the others' tables hold only what they read
+		std::string name = t.name;
+		CHECK((spec == &t.mapper()) == (name == "INVOIC" || name == "ORDERS" || name == "850" || name == "855"));
 		CHECK(seen.insert(spec).second);
 		CHECK(CheckTable(*spec) <= 4);
 	}
@@ -432,7 +433,7 @@ TEST_CASE("every mapped message type has a complete group table for the column",
 }
 
 TEST_CASE("every committed message has as many lines as the mapper's tree has", "[edi_scope]") {
-	// but for INVOIC the mappers have tables of their own; both must count the same LIN / IT1 / PO1 groups
+	// some mappers have tables of their own; both must count the same LIN / IT1 / PO1 groups
 	auto mapper = [](const std::string &type, EdiSyntax syntax) -> const EdiGroupSpec * {
 		if (syntax == EdiSyntax::Edifact) {
 			return type == "INVOIC" ? &InvoicGroups() : type == "ORDERS" ? &OrdersGroups()
