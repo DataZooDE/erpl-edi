@@ -101,11 +101,14 @@ edi::TaxForCheck AddWhatWasRead(edi::Invoice &invoice, const Value &warnings) {
 			if (rule != "map.value") {
 				continue;
 			}
-			auto location = TextOf(w, "location");
+			auto location = TextOf(w, "location"), message = TextOf(w, "message");
+			if (StringUtil::Contains(message, "; " + location + " is rounded to ")) {
+				continue; // it was read: if it is NULL now, a rule has removed it
+			}
 			unread_tax = unread_tax || StringUtil::Contains(location, " TXI");
 			for (auto &total : totals) {
 				if (location == total.first && total.second->empty()) {
-					*total.second = UnreadText(TextOf(w, "message"));
+					*total.second = UnreadText(message);
 				}
 			}
 		}
