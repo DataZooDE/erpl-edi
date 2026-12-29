@@ -201,6 +201,19 @@ FROM edi_segments('test/data/committed/staedi/simple810.edi')
 LIMIT 6;
 ```
 
+Every reader also takes `include_segments := true`: the column `segments` puts the message's segments next to the
+invoice, each with its `section`, `line` and the groups `within` which it stands, so that a value the columns leave out
+is read from the same row.
+
+When a partner means something else by a segment, write a **partner rule**: a `SELECT` with `* REPLACE` that reads the
+value with `edi_value`, `edi_values` or `edi_date` ([guide 06, partner rules](docs/guides/06-edi.md#partner-rules),
+[example 16](examples/16_partner_rules.sql)):
+
+```sql
+SELECT number, issue_date, edi_date(segments, 'DTM', '003') AS invoice_date_per_partner
+FROM read_invoice('test/data/committed/edinet/x12.810a.edi', include_segments := true);
+```
+
 Guide: [EDIFACT and X12](docs/guides/06-edi.md).
 
 ### Orders, despatch advices and forecasts (preview)

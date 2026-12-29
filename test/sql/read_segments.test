@@ -1,0 +1,527 @@
+# name: test/sql/read_segments.test
+# description: ADR 0012: the `segments` column of the readers (include_segments := true). Expected positions, segment
+#   numbers and counts are read by hand from the files (segments counted from UNH / ST = 0).
+# group: [erpl_edi]
+
+require erpl_edi
+
+require json
+
+# --- the default output does not change -------------------------------------------------------------------------------
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi'));
+----
+filename,document_index,status,format,syntax,container,version,profile,specification_id,business_process,type_code,number,issue_date,due_date,tax_point_date,tax_point_code,period_start,period_end,currency,tax_currency,buyer_reference,purchase_order_reference,sales_order_reference,contract_reference,project_reference,tender_reference,despatch_advice_reference,receiving_advice_reference,buyer_accounting_reference,invoiced_object,preceding_invoices,notes,seller,buyer,payee,tax_representative,other_parties,delivery,payment,allowances_charges,vat_breakdown,totals,lines,attachments,envelope,ksef,warnings,error
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := false));
+----
+filename,document_index,status,format,syntax,container,version,profile,specification_id,business_process,type_code,number,issue_date,due_date,tax_point_date,tax_point_code,period_start,period_end,currency,tax_currency,buyer_reference,purchase_order_reference,sales_order_reference,contract_reference,project_reference,tender_reference,despatch_advice_reference,receiving_advice_reference,buyer_accounting_reference,invoiced_object,preceding_invoices,notes,seller,buyer,payee,tax_representative,other_parties,delivery,payment,allowances_charges,vat_breakdown,totals,lines,attachments,envelope,ksef,warnings,error
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM read_order('test/data/committed/staedi/invoic_d93a_una.edi'));
+----
+filename,document_index,status,format,syntax,container,version,profile,specification_id,business_process,type_code,number,issue_date,issue_time,currency,notes,document_references,other_parties,buyer_reference,sales_order_reference,contract_reference,buyer,seller,invoicee,delivery_party,delivery_location,requested_delivery,delivery_terms,allowances_charges,totals,lines,envelope,warnings,error
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM read_order('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := false));
+----
+filename,document_index,status,format,syntax,container,version,profile,specification_id,business_process,type_code,number,issue_date,issue_time,currency,notes,document_references,other_parties,buyer_reference,sales_order_reference,contract_reference,buyer,seller,invoicee,delivery_party,delivery_location,requested_delivery,delivery_terms,allowances_charges,totals,lines,envelope,warnings,error
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM read_despatch_advice('test/data/committed/staedi/invoic_d93a_una.edi'));
+----
+filename,document_index,status,format,syntax,container,version,profile,specification_id,business_process,type_code,number,issue_date,issue_time,currency,notes,document_references,other_parties,order_reference,supplier,customer,buyer,ship_from,shipment,packages,lines,envelope,warnings,error
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM read_despatch_advice('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := false));
+----
+filename,document_index,status,format,syntax,container,version,profile,specification_id,business_process,type_code,number,issue_date,issue_time,currency,notes,document_references,other_parties,order_reference,supplier,customer,buyer,ship_from,shipment,packages,lines,envelope,warnings,error
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM read_document('test/data/committed/staedi/invoic_d93a_una.edi'));
+----
+filename,document_index,status,format,syntax,container,version,profile,class,specification_id,document,raw,warnings,error
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM read_document('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := false));
+----
+filename,document_index,status,format,syntax,container,version,profile,class,specification_id,document,raw,warnings,error
+
+statement error
+FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := NULL);
+----
+read_invoice: include_segments must not be NULL [read.option]
+
+statement error
+FROM read_document('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := NULL);
+----
+read_document: include_segments must not be NULL [read.option]
+
+# --- the column is there on request, on every reader that has include_raw ----------------------------------------------
+
+query II
+SELECT count(DISTINCT function_name), count(*) FILTER (WHERE NOT list_contains(parameters, 'include_segments'))
+FROM duckdb_functions() WHERE function_name LIKE 'read\_%' ESCAPE '\' AND list_contains(parameters, 'include_raw');
+----
+7	0
+
+query II
+SELECT count(*), max(len(segments)) FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := true);
+----
+1	28
+
+query II
+SELECT count(*), max(len(segments)) FROM read_document('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := true);
+----
+1	28
+
+query II
+SELECT count(*), max(len(segments)) FROM read_order('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := true);
+----
+1	28
+
+query II
+SELECT count(*), max(len(segments)) FROM read_order_response('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := true);
+----
+1	28
+
+query II
+SELECT count(*), max(len(segments)) FROM read_order_change('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := true);
+----
+1	28
+
+query II
+SELECT count(*), max(len(segments)) FROM read_despatch_advice('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := true);
+----
+1	28
+
+query II
+SELECT count(*), max(len(segments)) FROM read_delivery_schedule('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := true);
+----
+1	28
+
+# just before warnings, after raw when both exist
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := true));
+----
+filename,document_index,status,format,syntax,container,version,profile,specification_id,business_process,type_code,number,issue_date,due_date,tax_point_date,tax_point_code,period_start,period_end,currency,tax_currency,buyer_reference,purchase_order_reference,sales_order_reference,contract_reference,project_reference,tender_reference,despatch_advice_reference,receiving_advice_reference,buyer_accounting_reference,invoiced_object,preceding_invoices,notes,seller,buyer,payee,tax_representative,other_parties,delivery,payment,allowances_charges,vat_breakdown,totals,lines,attachments,envelope,ksef,segments,warnings,error
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi', include_raw := true, include_segments := true));
+----
+filename,document_index,status,format,syntax,container,version,profile,specification_id,business_process,type_code,number,issue_date,due_date,tax_point_date,tax_point_code,period_start,period_end,currency,tax_currency,buyer_reference,purchase_order_reference,sales_order_reference,contract_reference,project_reference,tender_reference,despatch_advice_reference,receiving_advice_reference,buyer_accounting_reference,invoiced_object,preceding_invoices,notes,seller,buyer,payee,tax_representative,other_parties,delivery,payment,allowances_charges,vat_breakdown,totals,lines,attachments,envelope,ksef,raw,segments,warnings,error
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM read_document('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := true));
+----
+filename,document_index,status,format,syntax,container,version,profile,class,specification_id,document,raw,segments,warnings,error
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM read_document('test/data/committed/staedi/invoic_d93a_una.edi', include_raw := false, include_segments := true));
+----
+filename,document_index,status,format,syntax,container,version,profile,class,specification_id,document,segments,warnings,error
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM read_order('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := true));
+----
+filename,document_index,status,format,syntax,container,version,profile,specification_id,business_process,type_code,number,issue_date,issue_time,currency,notes,document_references,other_parties,buyer_reference,sales_order_reference,contract_reference,buyer,seller,invoicee,delivery_party,delivery_location,requested_delivery,delivery_terms,allowances_charges,totals,lines,envelope,segments,warnings,error
+
+# one struct per segment
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT unnest(s) FROM
+  (SELECT unnest(segments) AS s FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := true)));
+----
+segment_index	BIGINT
+tag	VARCHAR
+elements	VARCHAR[][][]
+section	VARCHAR
+line	BIGINT
+within	VARCHAR
+
+# both extra columns carry their values
+
+query IIT
+SELECT len(segments), raw IS NOT NULL, segments[2].elements[2][1][1]
+FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi', include_raw := true, include_segments := true);
+----
+28	true	9908001
+
+# --- where the column is NULL -----------------------------------------------------------------------------------------
+
+# XML and PDF have no segments; a text file cannot be read at all
+
+query TTI
+SELECT parse_filename(filename), status, segments IS NULL
+FROM read_document(['test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', 'test/data/hostile/pdf/plain.pdf', 'LICENSE'],
+                   include_segments := true, ignore_errors := true) ORDER BY 1;
+----
+01.01a-INVOICE_ubl.xml	ok	true
+LICENSE	error	true
+plain.pdf	unrecognised	true
+
+# message 1 of broken_middle has no UNT; messages 0 and 2 are UNH BGM DTM CUX UNS MOA UNT
+
+query ITIT
+SELECT document_index, status, len(segments), list_transform(segments, lambda s: s.tag)::VARCHAR
+FROM read_invoice('test/data/edi_edge/broken_middle.edi', include_segments := true, ignore_errors := true)
+ORDER BY document_index;
+----
+0	ok	7	[UNH, BGM, DTM, CUX, UNS, MOA, UNT]
+1	error	NULL	NULL
+2	ok	7	[UNH, BGM, DTM, CUX, UNS, MOA, UNT]
+
+# an ORDERS read by read_invoice is no invoice, but its segments are there: 18 from UNH to UNT (the file's UNT says 21)
+
+query TIT
+SELECT status, len(segments), segments[-1].tag
+FROM read_invoice('test/data/committed/staedi/orders-with-group.edi', include_segments := true);
+----
+not_an_invoice	18	UNT
+
+# --- section, line and within, read by hand ----------------------------------------------------------------------------
+
+# smooks (UNT+36): the first RFF+VA is the buyer's (NAD+BY), the second the seller's (NAD+SU)
+
+query ITTIT
+SELECT s.segment_index, s.tag, s.section, s.line, s.within
+FROM (SELECT unnest(segments) AS s FROM read_invoice('test/data/committed/smooks/invoic.txt', include_segments := true))
+ORDER BY s.segment_index;
+----
+0	UNH	header	NULL	NULL
+1	BGM	header	NULL	NULL
+2	DTM	header	NULL	NULL
+3	RFF	header	NULL	NULL
+4	NAD	header	NULL	NULL
+5	RFF	header	NULL	NAD+BY
+6	NAD	header	NULL	NULL
+7	RFF	header	NULL	NAD+SU
+8	RFF	header	NULL	NAD+SU
+9	NAD	header	NULL	NULL
+10	CUX	header	NULL	NULL
+11	LIN	detail	1	NULL
+12	IMD	detail	1	NULL
+13	QTY	detail	1	NULL
+14	MOA	detail	1	NULL
+15	PRI	detail	1	NULL
+16	RFF	detail	1	NULL
+17	ALC	detail	1	NULL
+18	MOA	detail	1	ALC+C
+19	LIN	detail	2	NULL
+20	IMD	detail	2	NULL
+21	QTY	detail	2	NULL
+22	MOA	detail	2	NULL
+23	PRI	detail	2	NULL
+24	PAC	detail	2	NULL
+25	UNS	summary	NULL	NULL
+26	MOA	summary	NULL	NULL
+27	MOA	summary	NULL	NULL
+28	MOA	summary	NULL	NULL
+29	MOA	summary	NULL	NULL
+30	MOA	summary	NULL	NULL
+31	TAX	summary	NULL	NULL
+32	MOA	summary	NULL	TAX+7
+33	TAX	summary	NULL	NULL
+34	MOA	summary	NULL	TAX+7
+35	UNT	summary	NULL	NULL
+
+# edinet x12.810a (SE*64): N1 loops in the header and inside each IT1; DTM*003 is after the header N1 loops
+
+query ITTIT
+SELECT s.segment_index, s.tag, s.section, s.line, s.within
+FROM (SELECT unnest(segments) AS s FROM read_invoice('test/data/committed/edinet/x12.810a.edi', include_segments := true))
+WHERE s.segment_index IN (0, 1, 3, 4, 5, 9, 10, 14, 17, 18, 23, 24, 25, 26, 27, 28, 29, 30, 34, 39, 40, 50, 55, 56, 57, 60, 62, 63)
+ORDER BY s.segment_index;
+----
+0	ST	header	NULL	NULL
+1	BIG	header	NULL	NULL
+3	REF	header	NULL	NULL
+4	N1	header	NULL	NULL
+5	N2	header	NULL	N1+SO
+9	PER	header	NULL	N1+SO
+10	N1	header	NULL	NULL
+14	REF	header	NULL	N1+RI
+17	PER	header	NULL	N1+RI
+18	ITD	header	NULL	NULL
+23	DTM	header	NULL	NULL
+24	IT1	detail	1	NULL
+25	PID	detail	1	NULL
+26	REF	detail	1	NULL
+27	SAC	detail	1	NULL
+28	SAC	detail	1	NULL
+29	N1	detail	1	NULL
+30	N3	detail	1	N1+SF
+34	N1	detail	1	NULL
+39	PER	detail	1	N1+ST
+40	IT1	detail	2	NULL
+50	N1	detail	2	NULL
+55	PER	detail	2	N1+ST
+56	TDS	summary	NULL	NULL
+57	AMT	summary	NULL	NULL
+60	SAC	summary	NULL	NULL
+62	CTT	summary	NULL	NULL
+63	SE	summary	NULL	NULL
+
+# ST to DTM are 24 header segments; each IT1 loop has 16
+
+query IIII
+SELECT len(segments), len(list_filter(segments, lambda s: s.line = 1)),
+       len(list_filter(segments, lambda s: s.line = 2)), len(list_filter(segments, lambda s: s.section = 'header'))
+FROM read_invoice('test/data/committed/edinet/x12.810a.edi', include_segments := true);
+----
+64	16	16	24
+
+# edinet Issue288 (UNT+22): no lines; from UNS on the summary; a TAX group holds the MOA after it (the qualifier of
+# TAX+7+VAT+++:::19+S is 7, tax; 19 is the rate)
+
+query ITTIT
+SELECT s.segment_index, s.tag, s.section, s.line, s.within
+FROM (SELECT unnest(segments) AS s FROM read_invoice('test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi', include_segments := true))
+ORDER BY s.segment_index;
+----
+0	UNH	header	NULL	NULL
+1	BGM	header	NULL	NULL
+2	DTM	header	NULL	NULL
+3	RFF	header	NULL	NULL
+4	TAX	header	NULL	NULL
+5	CUX	header	NULL	NULL
+6	UNS	summary	NULL	NULL
+7	MOA	summary	NULL	NULL
+8	MOA	summary	NULL	NULL
+9	MOA	summary	NULL	NULL
+10	MOA	summary	NULL	NULL
+11	TAX	summary	NULL	NULL
+12	MOA	summary	NULL	TAX+7
+13	TAX	summary	NULL	NULL
+14	MOA	summary	NULL	TAX+7
+15	MOA	summary	NULL	TAX+7
+16	TAX	summary	NULL	NULL
+17	MOA	summary	NULL	TAX+7
+18	TAX	summary	NULL	NULL
+19	MOA	summary	NULL	TAX+7
+20	MOA	summary	NULL	TAX+7
+21	UNT	summary	NULL	NULL
+
+# staedi D93A (UNT+28): DTM+4 is the date of RFF+ON; three lines of five segments
+
+query ITTIT
+SELECT s.segment_index, s.tag, s.section, s.line, s.within
+FROM (SELECT unnest(segments) AS s FROM read_invoice('test/data/committed/staedi/invoic_d93a_una.edi', include_segments := true))
+ORDER BY s.segment_index;
+----
+0	UNH	header	NULL	NULL
+1	BGM	header	NULL	NULL
+2	DTM	header	NULL	NULL
+3	RFF	header	NULL	NULL
+4	DTM	header	NULL	RFF+ON
+5	NAD	header	NULL	NULL
+6	NAD	header	NULL	NULL
+7	LIN	detail	1	NULL
+8	IMD	detail	1	NULL
+9	QTY	detail	1	NULL
+10	MOA	detail	1	NULL
+11	PRI	detail	1	NULL
+12	LIN	detail	2	NULL
+13	IMD	detail	2	NULL
+14	QTY	detail	2	NULL
+15	MOA	detail	2	NULL
+16	PRI	detail	2	NULL
+17	LIN	detail	3	NULL
+18	IMD	detail	3	NULL
+19	QTY	detail	3	NULL
+20	MOA	detail	3	NULL
+21	PRI	detail	3	NULL
+22	UNS	summary	NULL	NULL
+23	MOA	summary	NULL	NULL
+24	MOA	summary	NULL	NULL
+25	MOA	summary	NULL	NULL
+26	TAX	summary	NULL	NULL
+27	UNT	summary	NULL	NULL
+
+# --- the two messages of simple810 (SE*32, SE*22) do not mix -----------------------------------------------------------
+
+query IIIIT
+SELECT document_index, len(segments), segments[1].segment_index, segments[-1].segment_index,
+       [s.elements[7][1][1] FOR s IN segments IF s.tag = 'IT1']::VARCHAR
+FROM read_invoice('test/data/committed/staedi/simple810.edi', include_segments := true) ORDER BY document_index;
+----
+0	32	0	31	[002840022222, 002840033333, 002840044444, 002840055555, 002840066666, 002840077777, 002840088888]
+1	22	0	21	[002840022222, 002840066666]
+
+# EDIFACT and X12 in one call, and both in one file (MIX-1 UNT+14, MIX-2 SE*8)
+
+query TITIT
+SELECT parse_filename(filename), document_index, syntax, len(segments), segments[1].tag
+FROM read_invoice(['test/data/committed/staedi/invoic_d97b.edi', 'test/data/committed/staedi/simple810.edi', 'test/data/edi_edge/mixed_syntax.edi'],
+                  include_segments := true) ORDER BY 1, 2;
+----
+invoic_d97b.edi	0	edifact	24	UNH
+mixed_syntax.edi	0	edifact	14	UNH
+mixed_syntax.edi	1	x12	8	ST
+simple810.edi	0	x12	32	ST
+simple810.edi	1	x12	22	ST
+
+# --- the same segments as edi_segments(), for every message ------------------------------------------------------------
+
+statement ok
+SET VARIABLE files = ['test/data/committed/{staedi,edinet,apiome,ediflow,stupidedi}/*.edi', 'test/data/committed/smooks/*.txt',
+  'test/data/committed/lailarallc/856_clean.edi', 'test/data/committed/lailarallc/*.x12',
+  'test/data/committed/pyedi830/*.{edi,x12}', 'test/data/edi_edge/mixed_syntax.edi'];
+
+statement ok
+CREATE TABLE from_column AS
+SELECT filename, document_index, s.segment_index AS segment_index, s.tag AS tag, s.elements AS elements
+FROM (SELECT filename, document_index, unnest(segments) AS s
+      FROM read_document(getvariable('files'), include_segments := true));
+
+statement ok
+CREATE TABLE from_function AS
+SELECT filename, document_index, segment_index, tag, elements
+FROM edi_segments(getvariable('files')) WHERE document_index IS NOT NULL;
+
+query I
+SELECT count(*) > 900 FROM from_function;
+----
+true
+
+query TIITT
+SELECT * FROM from_column EXCEPT ALL SELECT * FROM from_function;
+----
+
+query TIITT
+SELECT * FROM from_function EXCEPT ALL SELECT * FROM from_column;
+----
+
+# --- line: the n-th LIN / IT1 is the n-th entry of `lines` -------------------------------------------------------------
+
+statement ok
+CREATE TABLE inv AS
+SELECT filename, document_index, lines, segments
+FROM read_invoice(getvariable('files'), include_segments := true)
+WHERE status <> 'not_an_invoice';
+
+# 16 invoices with 39 lines: staedi 3+2+2+2+2, simple810 7+2, the dual file 7+2, smooks 2+2, 810a 2, Issue288 0, IN810 2,
+# mixed_syntax 1+1
+query II
+SELECT count(*), sum(coalesce(len(lines), 0)) FROM inv;
+----
+16	39
+
+# every line number 1..len(lines) is there, and no other
+query TI
+SELECT filename, document_index FROM inv
+WHERE list_sort(list_distinct([s.line FOR s IN segments IF s.line IS NOT NULL]))
+      IS DISTINCT FROM range(1, coalesce(len(lines), 0) + 1);
+----
+
+# lines[n].id is element 1 of the LIN / IT1 with line = n (empty in X12 files that do not number their lines)
+query II
+SELECT count(*), count(*) FILTER (WHERE lines[s.line].id IS DISTINCT FROM nullif(s.elements[1][1][1], ''))
+FROM (SELECT lines, unnest([s FOR s IN segments IF s.tag IN ('LIN', 'IT1')]) AS s FROM inv);
+----
+39	0
+
+# --- despatch advices: HL (X12) and CPS (EDIFACT) are groups like the others -------------------------------------------
+
+# lailarallc 856 (SE*35): HL*1 opens the shipment, HL*2 the order; the loops are not nested in `within`
+
+query ITTIT
+SELECT s.segment_index, s.tag, s.section, s.line, s.within
+FROM (SELECT unnest(segments) AS s FROM read_despatch_advice('test/data/committed/lailarallc/856_clean.edi', include_segments := true))
+WHERE s.segment_index IN (0, 1, 2, 3, 9, 10, 15, 16, 33, 34)
+ORDER BY s.segment_index;
+----
+0	ST	header	NULL	NULL
+1	BSN	header	NULL	NULL
+2	HL	detail	NULL	NULL
+3	TD1	detail	NULL	HL+1
+9	N1	detail	NULL	HL+1
+10	N3	detail	NULL	HL+1/N1+SF
+15	HL	detail	NULL	NULL
+16	PRF	detail	NULL	HL+2
+33	CTT	summary	NULL	NULL
+34	SE	summary	NULL	NULL
+
+# apiome DESADV (UNT+21): CPS+1, PAC+3, two lines, CNT
+
+query ITTIT
+SELECT s.segment_index, s.tag, s.section, s.line, s.within
+FROM (SELECT unnest(segments) AS s FROM read_despatch_advice('test/data/committed/apiome/03-typical-desadv-d01b.edi', include_segments := true))
+WHERE s.segment_index IN (7, 8, 9, 10, 13, 16, 18, 19, 20)
+ORDER BY s.segment_index;
+----
+7	TDT	header	NULL	NULL
+8	CPS	detail	NULL	NULL
+9	PAC	detail	NULL	CPS+1
+10	MEA	detail	NULL	CPS+1/PAC+3
+13	LIN	detail	1	CPS+1
+16	LIN	detail	2	CPS+1
+18	RFF	detail	2	CPS+1
+19	CNT	summary	NULL	NULL
+20	UNT	summary	NULL	NULL
+
+# a message type without a group table (ORDRSP): its 31 segments from UNH to UNT (the UNT says 17), without a position
+
+query IIIIT
+SELECT len(segments), len(list_filter(segments, lambda s: s.section IS NULL)),
+       len(list_filter(segments, lambda s: s.line IS NULL)), len(list_filter(segments, lambda s: s.within IS NULL)),
+       segments[-1].tag
+FROM read_document('test/data/committed/edinet/edifact.ORDRSP.edi', include_segments := true);
+----
+31	31	31	31	UNT
+
+# --- projection, filters, many files -----------------------------------------------------------------------------------
+
+query T
+SELECT number FROM read_invoice('test/data/committed/staedi/simple810.edi', include_segments := true) ORDER BY document_index;
+----
+00001
+00001
+
+query I
+SELECT document_index FROM read_invoice('test/data/committed/staedi/simple810.edi', include_segments := true) WHERE len(segments) > 30;
+----
+0
+
+# a folder: every message has its segments, from UNH / ST to UNT / SE
+
+query III
+SELECT count(*) > 5, count(*) - count(segments),
+       count(*) FILTER (WHERE segments[1].tag NOT IN ('UNH', 'ST') OR segments[-1].tag NOT IN ('UNT', 'SE'))
+FROM read_document('test/data/committed/staedi/*.edi', include_segments := true);
+----
+true	0	0
+
+# more rows than one chunk holds: 1100 names of one file with two messages, 1100 x (32 + 22) segments. The names differ
+# in the number of slashes and stay short: macOS takes no path of more than 1024 bytes.
+
+query IIII
+SELECT count(*), sum(len(segments)), count(DISTINCT segments), count(DISTINCT filename)
+FROM read_document(['test' || repeat('/', 1 + i::INT % 11) || 'data' || repeat('/', 1 + i::INT // 11 % 10) || 'committed' ||
+                    repeat('/', 1 + i::INT // 110) || 'staedi/simple810.edi' FOR i IN range(1100)],
+                   include_segments := true);
+----
+2200	59400	2	1100
+
+# rows without segments between rows with them keep their own lists
+
+query TII
+SELECT parse_filename(filename), document_index, len(segments)
+FROM read_document(['test/data/committed/staedi/simple810.edi', 'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml', 'test/data/committed/staedi/invoic_d97b.edi'],
+                   include_segments := true) ORDER BY filename, document_index;
+----
+01.01a-INVOICE_ubl.xml	0	NULL
+invoic_d97b.edi	0	24
+simple810.edi	0	32
+simple810.edi	1	22
+
+# a row with segments can still be checked and written: the writers ignore the column, as they ignore `raw`
+query I
+SELECT (SELECT check_invoice(r, 'edifact') FROM read_invoice('test/data/committed/staedi/invoic_d97b.edi') r)
+     = (SELECT check_invoice(r, 'edifact')
+        FROM read_invoice('test/data/committed/staedi/invoic_d97b.edi', include_segments := true) r);
+----
+true

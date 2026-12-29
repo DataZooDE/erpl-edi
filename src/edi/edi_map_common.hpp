@@ -132,6 +132,10 @@ private:
 //! EDIFACT 2379 date formats (ADR 0006, decision 8). Text that is not a valid date of its format stays as written; the
 //! SQL layer turns it into NULL with map.value at the column.
 std::string EdiDate(std::string_view value, std::string_view format);
+//! A date for a rule (ADR 0012, edi_date): "YYYY-MM-DD" or "", never the text as written. `composite`: the value
+//! element has more than one component, and `format` is the one after the value (101, 102, 203, 204, 303, 304; "" for
+//! none). Otherwise `format` is not looked at and the value has 8 or 6 digits.
+std::string EdiStrictDate(std::string_view value, std::string_view format, bool composite);
 //! An X12 CCYYMMDD date as ISO; anything else stays as written.
 std::string X12Date(std::string_view v);
 std::string Join(std::initializer_list<std::string_view> parts);

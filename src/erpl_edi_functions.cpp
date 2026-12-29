@@ -8,6 +8,7 @@ void RegisterEdiFunctions(ExtensionLoader &loader) {
 	RegisterScalarFunctions(loader);
 	RegisterValidateFunctions(loader);
 	RegisterSegmentFunctions(loader);
+	RegisterEdiValueFunctions(loader);
 	RegisterIdocFunctions(loader);
 	RegisterWriteFunctions(loader);
 	RegisterXadesFunctions(loader);

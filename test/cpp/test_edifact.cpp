@@ -820,6 +820,9 @@ TEST_CASE("input over max_input_bytes is refused before scanning", "[edifact][ho
 
 // ---- fuzz ----------------------------------------------------------------------------------------------------------
 
+// test_edi_scope.cpp
+void CheckScopeInvariants(const edi::EdiMessage &message, edi::EdiSyntax syntax);
+
 namespace {
 
 std::vector<std::string> FuzzCorpus() {
@@ -886,6 +889,7 @@ void WalkInterchanges(const std::vector<EdiInterchange> &all, size_t input_size)
 			}
 		}
 		for (auto &m : ic.messages) {
+			CheckScopeInvariants(m, EdiSyntax::Edifact);
 			if (m.failed) {
 				REQUIRE_FALSE(m.error.rule.empty());
 			}

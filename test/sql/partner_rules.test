@@ -1,0 +1,320 @@
+# name: test/sql/partner_rules.test
+# description: ADR 0012, the acceptance story: a partner rule is a SELECT over read_invoice(..., include_segments := true).
+#   An AP inbox of real files goes in; the same rows come out, corrected where a partner means something else. The rules
+#   are invented for illustration. Every value is read by hand from the file; the segment is quoted next to it.
+# group: [erpl_edi]
+
+require erpl_edi
+
+# --- the inbox: five senders with a rule or without, an XML invoice, a PDF, a cut-off message, a stray text file --------
+
+statement ok
+CREATE TABLE msg AS
+FROM read_invoice(['test/data/committed/staedi/invoic_d93a_una.edi',
+                   'test/data/committed/staedi/invoic_d97b.edi',
+                   'test/data/committed/staedi/simple810.edi',
+                   'test/data/committed/smooks/invoic.txt',
+                   'test/data/committed/edinet/x12.810a.edi',
+                   'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml',
+                   'test/data/edi_edge/broken_middle.edi',
+                   'test/data/hostile/pdf/plain.pdf',
+                   'LICENSE'], include_segments := true, ignore_errors := true);
+
+# as every partner is read today. The 810a says 2003-03-10 in BIG*20030310*DO091003TESTINV01 and 2003-09-10 in
+# DTM*003*20030910 (003 = invoice date); simple810 holds two invoices that are both BIG*...*00001
+query TITTTTT
+SELECT parse_filename(filename), document_index, number, issue_date, purchase_order_reference, contract_reference,
+       buyer_reference
+FROM msg WHERE format IN ('edifact', 'x12') AND status <> 'error' ORDER BY ALL;
+----
+broken_middle.edi	0	INV-1	2026-01-10	NULL	NULL	NULL
+broken_middle.edi	2	INV-3	2026-01-11	NULL	NULL	NULL
+invoic.txt	0	539602	1999-04-20	01671727	NULL	NULL
+invoic_d93a_una.edi	0	9908001	1999-08-02	O0010001	NULL	NULL
+invoic_d97b.edi	0	342459	2006-05-15	521052	NULL	NULL
+simple810.edi	0	00001	1997-12-11	A99999-01	NULL	NULL
+simple810.edi	1	00001	1997-12-15	A99999-04	NULL	NULL
+x12.810a.edi	0	DO091003TESTINV01	2003-03-10	DO091003	NULL	NULL
+
+# --- query 1: the invoices, corrected ----------------------------------------------------------------------------------
+
+statement ok
+CREATE VIEW partner_rules AS
+SELECT * REPLACE (edi_value(segments, 'RFF', 'ON') AS contract_reference, NULL AS purchase_order_reference),
+       'pedal: RFF+ON is the contract' AS rule
+FROM msg WHERE envelope.sender.id = 'FHPEDAL'
+UNION ALL BY NAME
+SELECT * REPLACE (number || '/' || strftime(issue_date, '%Y%m%d') AS number), 'foodseller: number repeats' AS rule
+FROM msg WHERE envelope.sender.id = 'SENDERISA'
+UNION ALL BY NAME
+SELECT * REPLACE (edi_value(segments, 'RFF', 'ADE', within := 'NAD+SU') AS buyer_reference),
+       'ibm: RFF+ADE is our account' AS rule
+FROM msg WHERE envelope.sender.id = '5790000274017'
+UNION ALL BY NAME
+SELECT * REPLACE (edi_date(segments, 'DTM', '003') AS issue_date), 'abc: DTM*003 is the invoice date' AS rule
+FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+
+# IS NOT DISTINCT FROM, not USING: document_index is NULL for a file that could not be read (see "by file name" below)
+statement ok
+CREATE VIEW invoices AS
+FROM partner_rules
+UNION ALL BY NAME
+SELECT m.*, NULL::VARCHAR AS rule FROM msg m ANTI JOIN partner_rules r
+  ON r.filename = m.filename AND r.document_index IS NOT DISTINCT FROM m.document_index;
+
+# invoic_d93a_una: RFF+ON:O0010001; invoic.txt: NAD+SU++IBM UK / RFF+VA:UK19430839 / RFF+ADE:00000767
+query TITTTTTTT
+SELECT parse_filename(filename), document_index, status, number, issue_date, purchase_order_reference,
+       contract_reference, buyer_reference, rule
+FROM invoices ORDER BY parse_filename(filename), document_index;
+----
+01.01a-INVOICE_ubl.xml	0	ok	123456XX	2016-04-04	NULL	NULL	04011000-12345-03	NULL
+LICENSE	NULL	error	NULL	NULL	NULL	NULL	NULL	NULL
+broken_middle.edi	0	ok	INV-1	2026-01-10	NULL	NULL	NULL	NULL
+broken_middle.edi	1	error	NULL	NULL	NULL	NULL	NULL	NULL
+broken_middle.edi	2	ok	INV-3	2026-01-11	NULL	NULL	NULL	NULL
+invoic.txt	0	warning	539602	1999-04-20	01671727	NULL	00000767	ibm: RFF+ADE is our account
+invoic_d93a_una.edi	0	warning	9908001	1999-08-02	NULL	O0010001	NULL	pedal: RFF+ON is the contract
+invoic_d97b.edi	0	warning	342459	2006-05-15	521052	NULL	NULL	NULL
+plain.pdf	0	unrecognised	NULL	NULL	NULL	NULL	NULL	NULL
+simple810.edi	0	warning	00001/19971211	1997-12-11	A99999-01	NULL	NULL	foodseller: number repeats
+simple810.edi	1	warning	00001/19971215	1997-12-15	A99999-04	NULL	NULL	foodseller: number repeats
+x12.810a.edi	0	warning	DO091003TESTINV01	2003-09-10	DO091003	NULL	NULL	abc: DTM*003 is the invoice date
+
+# every row of the inbox once: no invoice lost, none doubled
+query III
+SELECT (SELECT count(*) FROM msg), (SELECT count(*) FROM invoices),
+       (SELECT count(*) FROM (SELECT DISTINCT filename, document_index FROM invoices));
+----
+12	12	12
+
+# the same columns with the same types, plus rule
+query T
+SELECT column_name FROM (SELECT column_name, column_type FROM (DESCRIBE invoices))
+EXCEPT SELECT column_name FROM (SELECT column_name, column_type FROM (DESCRIBE msg));
+----
+rule
+
+query I
+SELECT count(*) FROM (SELECT column_name, column_type FROM (DESCRIBE msg)
+                      EXCEPT SELECT column_name, column_type FROM (DESCRIBE invoices));
+----
+0
+
+# what a rule did not name is as it was read, for example the totals and lines
+query I
+SELECT count(*) FROM invoices i JOIN msg m USING (filename, document_index)
+WHERE i.totals IS DISTINCT FROM m.totals OR i.lines IS DISTINCT FROM m.lines OR i.seller IS DISTINCT FROM m.seller;
+----
+0
+
+# over a view of the files instead of a table: the same rows (each rule then reads the files again)
+statement ok
+CREATE VIEW msg_view AS
+FROM read_invoice('test/data/committed/staedi/invoic_d9*.edi', include_segments := true, ignore_errors := true);
+
+query TTT
+SELECT parse_filename(filename), contract_reference, rule FROM (
+  WITH r AS (SELECT * REPLACE (edi_value(segments, 'RFF', 'ON') AS contract_reference), 'pedal' AS rule
+             FROM msg_view WHERE envelope.sender.id = 'FHPEDAL')
+  FROM r UNION ALL BY NAME
+  SELECT m.*, NULL::VARCHAR AS rule FROM msg_view m ANTI JOIN r
+    ON r.filename = m.filename AND r.document_index IS NOT DISTINCT FROM m.document_index)
+ORDER BY 1;
+----
+invoic_d93a_una.edi	O0010001	pedal
+invoic_d97b.edi	NULL	NULL
+invoic_d97b_bad.edi	NULL	NULL
+invoic_d97b_una.edi	NULL	NULL
+
+# --- query 2: what does a sender use, and where ------------------------------------------------------------------------
+
+statement ok
+CREATE VIEW sender_pairs AS
+SELECT envelope.sender.id AS sender, s.tag || '+' || s.elements[1][1][1] AS pair, s.within, s.line IS NOT NULL AS on_lines,
+       count(DISTINCT (filename, document_index)) AS messages, count(*) AS n,
+       list(coalesce(s.elements[1][1][2], s.elements[2][1][1]) ORDER BY filename, document_index, s.segment_index)[:3] AS examples
+FROM msg, unnest(segments) AS u(s)
+WHERE s.tag IN ('RFF', 'REF', 'DTM')
+GROUP BY ALL;
+
+# invoic.txt: RFF+CO:01671727 in the header and RFF+CO:01671727:1 on line 1; one RFF+VA under NAD+BY, one under NAD+SU
+query TTTIIT
+SELECT pair, within, on_lines, messages, n, examples FROM sender_pairs WHERE sender = '5790000274017' ORDER BY ALL;
+----
+DTM+137	NULL	false	1	1	[19990420]
+RFF+ADE	NAD+SU	false	1	1	[00000767]
+RFF+CO	NULL	false	1	1	[01671727]
+RFF+CO	NULL	true	1	1	[01671727]
+RFF+VA	NAD+BY	false	1	1	[UK37499919]
+RFF+VA	NAD+SU	false	1	1	[UK19430839]
+
+# x12.810a: REF*VN in the header, REF*AP and REF*RT under N1*RI (XYZ Bank), REF*FJ*1 and REF*FJ*2 on the lines
+query TTTIIT
+SELECT pair, within, on_lines, messages, n, examples FROM sender_pairs WHERE sender = 'ABCMUSICSUPPLY' ORDER BY ALL;
+----
+DTM+003	NULL	false	1	1	[20030910]
+REF+AP	N1+RI	false	1	1	[00000-11111]
+REF+FJ	NULL	true	1	2	[1, 2]
+REF+RT	N1+RI	false	1	1	[123456789]
+REF+VN	NULL	false	1	1	[DO091003]
+
+# invoic_d93a_una: DTM+4:19999715:102 follows RFF+ON, so it is the date of that reference
+query TTTIIT
+SELECT pair, within, on_lines, messages, n, examples FROM sender_pairs WHERE sender = 'FHPEDAL' ORDER BY ALL;
+----
+DTM+3	NULL	false	1	1	[19990802]
+DTM+4	RFF+ON	false	1	1	[19999715]
+RFF+ON	NULL	false	1	1	[O0010001]
+
+# --- query 3: do two rules hit one message ------------------------------------------------------------------------------
+
+query TIT
+SELECT parse_filename(filename), document_index, list(rule ORDER BY rule)
+FROM partner_rules GROUP BY filename, document_index HAVING count(*) > 1;
+----
+
+statement ok
+CREATE VIEW overlapping_rules AS
+SELECT *, 'by sender' AS rule FROM msg WHERE envelope.sender.id = 'FHPEDAL'
+UNION ALL BY NAME
+SELECT *, 'by seller name' AS rule FROM msg WHERE seller.name = 'Fahrradhandel Pedal';
+
+query TIT
+SELECT parse_filename(filename), document_index, list(rule ORDER BY rule)
+FROM overlapping_rules GROUP BY filename, document_index HAVING count(*) > 1;
+----
+invoic_d93a_una.edi	0	[by seller name, by sender]
+
+# what the check protects from: the invoice is there twice
+query I
+SELECT count(*) FROM (FROM overlapping_rules UNION ALL BY NAME
+                      SELECT m.*, NULL AS rule FROM msg m ANTI JOIN overlapping_rules r
+                        ON r.filename = m.filename AND r.document_index IS NOT DISTINCT FROM m.document_index)
+WHERE number = '9908001';
+----
+2
+
+# a rule by file name also matches what could not be read there. The LICENSE row has no document_index: it stays one row
+# with IS NOT DISTINCT FROM, and USING (which never matches NULL) would double it
+statement ok
+CREATE VIEW by_file_name AS SELECT *, 'by file name' AS rule FROM msg WHERE filename = 'LICENSE';
+
+query II
+SELECT (SELECT count(*) FROM (FROM by_file_name UNION ALL BY NAME
+                              SELECT m.*, NULL AS rule FROM msg m ANTI JOIN by_file_name r
+                                ON r.filename = m.filename AND r.document_index IS NOT DISTINCT FROM m.document_index)),
+       (SELECT count(*) FROM (FROM by_file_name UNION ALL BY NAME
+                              SELECT m.*, NULL AS rule FROM msg m ANTI JOIN by_file_name r USING (filename, document_index)));
+----
+12	13
+
+# a rule that matched nothing (a mistyped sender) is found from the list of rules
+query T
+SELECT name FROM (VALUES ('pedal: RFF+ON is the contract'), ('foodseller: number repeats'), ('ibm: RFF+ADE is our account'),
+                         ('abc: DTM*003 is the invoice date'), ('acme: sender ACNE')) r(name)
+WHERE name NOT IN (SELECT rule FROM partner_rules);
+----
+acme: sender ACNE
+
+# --- query 4: a lookup table for codes ----------------------------------------------------------------------------------
+
+statement ok
+CREATE TABLE unit_codes(sender VARCHAR, theirs VARCHAR, ours VARCHAR);
+
+statement ok
+INSERT INTO unit_codes VALUES ('FHPEDAL', 'PCE', 'H87'), ('5790000274017', 'PCE', 'H87');
+
+statement ok
+CREATE VIEW with_our_units AS
+SELECT m.* REPLACE (list_transform(m.lines, lambda l: struct_update(l, unit := coalesce(u.codes[l.unit], l.unit))) AS lines)
+FROM msg m JOIN (SELECT sender, map(list(theirs), list(ours)) AS codes FROM unit_codes GROUP BY sender) u
+     ON u.sender = m.envelope.sender.id;
+
+# QTY+47:1:PCE, QTY+47:1:PCE, QTY+47:3:PCE; the smooks file has QTY+47:5:PCE and QTY+47:2:PCE
+query TTT
+SELECT m.number, [l.unit FOR l IN m.lines], [l.unit FOR l IN r.lines]
+FROM msg m JOIN with_our_units r USING (filename, document_index) ORDER BY 1;
+----
+539602	[PCE, PCE]	[H87, H87]
+9908001	[PCE, PCE, PCE]	[H87, H87, H87]
+
+# PCE is no UN/ECE Rec 20 unit: one problem per line, none after the lookup
+query II
+SELECT (SELECT len([p FOR p IN check_invoice(m, 'edifact') IF p.rule = 'write.code']) FROM msg m WHERE number = '9908001'),
+       (SELECT len([p FOR p IN check_invoice(r, 'edifact') IF p.rule = 'write.code']) FROM with_our_units r
+        WHERE number = '9908001');
+----
+3	0
+
+# --- a rule on the lines ------------------------------------------------------------------------------------------------
+
+# x12.810a: IT1*1 / REF*FJ*1 and IT1*2 / REF*FJ*2; line := i is the same index as lines[i]
+query TT
+SELECT [l.purchase_order_line_reference FOR l IN lines],
+       [l.purchase_order_line_reference FOR l IN list_transform(lines, lambda l, i:
+           struct_update(l, purchase_order_line_reference := edi_value(segments, 'REF', 'FJ', line := i)))]
+FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+----
+[NULL, NULL]	[1, 2]
+
+# --- who is it: a sender id can be a service provider, a GLN is the party itself ----------------------------------------
+
+# NAD+BY+5708601000836::9 (agency 9 = GS1); the interchange came from 5790000274017
+query TT
+SELECT number, envelope.sender.id FROM msg
+WHERE list_contains([i.id FOR i IN buyer.ids IF i.scheme = '0088'], '5708601000836');
+----
+539602	5790000274017
+
+# the other readers have the column, too. orders-with-group.edi: NAD+SU+5013546107732::9, FTX+PUR+1++THIS IS AN EXAMPLE...
+query TT
+SELECT number, edi_value(segments, 'FTX', 'PUR', element := 4)
+FROM read_order('test/data/committed/staedi/orders-with-group.edi', include_segments := true)
+WHERE list_contains([i.id FOR i IN seller.ids IF i.scheme = '0088'], '5013546107732');
+----
+C1441747	THIS IS AN EXAMPLE OF EDIFACT FILE.
+
+# --- a partner leaves a segment out --------------------------------------------------------------------------------------
+
+# simple810 has no DTM segment at all (BIG*19971211*00001 and BIG*19971215*00001): a rule that only takes DTM*003 loses
+# the date it had; with coalesce the date stays as read
+query ITT
+SELECT document_index, edi_date(segments, 'DTM', '003'),
+       coalesce(edi_date(segments, 'DTM', '003'), issue_date)
+FROM msg WHERE envelope.sender.id = 'SENDERISA' ORDER BY ALL;
+----
+0	NULL	1997-12-11
+1	NULL	1997-12-15
+
+statement ok
+CREATE VIEW dated AS
+SELECT * REPLACE (coalesce(edi_date(segments, 'DTM', '003'), issue_date) AS issue_date)
+FROM msg WHERE envelope.sender.id = 'SENDERISA';
+
+query T
+SELECT issue_date FROM dated ORDER BY ALL;
+----
+1997-12-11
+1997-12-15
+
+# --- a rule that replaces an amount ------------------------------------------------------------------------------------
+
+# x12.810a: SAC*C*G830***600 , an amount with two implied decimals. Multiply, then cast to the model's DECIMAL(19,4):
+# a division by 100 would give a DOUBLE
+statement ok
+CREATE VIEW charged AS
+SELECT * REPLACE (struct_update(totals, charges :=
+                  (edi_value(segments, 'SAC', 'C', element := 5)::DECIMAL(18,2) * 0.01)::DECIMAL(19,4)) AS totals)
+FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+
+query TT
+SELECT totals.charges, typeof(totals.charges) FROM charged;
+----
+6.0000	DECIMAL(19,4)
+
+query I
+SELECT count(*) FROM (SELECT column_name, column_type FROM (DESCRIBE charged)
+                      EXCEPT SELECT column_name, column_type FROM (DESCRIBE msg));
+----
+0

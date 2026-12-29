@@ -25,3 +25,4 @@ duckdb -unsigned -cmd "LOAD erpl_edi" < examples/01_ap_inbox.sql
 | [13_invoices_to_idoc_file.sql](13_invoices_to_idoc_file.sql) | write an INVOIC02 IDoc file from invoices with erpl_idoc, and read it back | [04](../docs/guides/04-invoices-to-sap-idocs.md#4-records-validation-and-the-file) |
 | [14_sap_billing_to_xrechnung.sql](14_sap_billing_to_xrechnung.sql) | turn SAP's INVOIC02 billing IDocs into XRechnung files, completed from master data and checked | [04](../docs/guides/04-invoices-to-sap-idocs.md#sap-billing-to-xrechnung) |
 | [15_llm_fallback.sql](15_llm_fallback.sql) | read a PDF without XML with an LLM, store the result, read only new files; prints SKIP without a secret | [10](../docs/guides/10-llm-extraction.md) |
+| [16_partner_rules.sql](16_partner_rules.sql) | correct what a partner means differently, with rules in plain SQL, and check the rules | [06](../docs/guides/06-edi.md#partner-rules) |

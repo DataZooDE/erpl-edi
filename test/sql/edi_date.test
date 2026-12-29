@@ -1,0 +1,195 @@
+# name: test/sql/edi_date.test
+# description: ADR 0012: edi_date reads a date from the `segments` column. Real files first, then one hand-built segment
+#   per rule. The segment is quoted next to every value of a file.
+# group: [erpl_edi]
+
+require erpl_edi
+
+statement ok
+CREATE TABLE inv AS FROM read_invoice(['test/data/committed/smooks/invoic.txt',
+    'test/data/committed/staedi/invoic_d93a_una.edi', 'test/data/committed/staedi/invoic_d97b.edi',
+    'test/data/committed/edinet/x12.810a.edi', 'test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi'],
+    include_segments := true);
+
+statement ok
+CREATE TABLE ord AS FROM read_order('test/data/committed/staedi/orders_718_range.edi', include_segments := true);
+
+# --- real files -----------------------------------------------------------------------------------------------------
+
+# DTM+137:19990420:102'
+query T
+SELECT edi_date(segments, 'DTM', '137') FROM inv WHERE number = '539602';
+----
+1999-04-20
+
+# DTM+3:19990802:102' ; DTM+4:19999715:102' (month 97) after RFF+ON
+query TTTT
+SELECT edi_date(segments, 'DTM', '3'), edi_date(segments, 'DTM', '4', within := 'RFF+ON'),
+       edi_value(segments, 'DTM', '4', within := 'RFF+ON'), edi_date(segments, 'DTM', '4')
+FROM inv WHERE number = '9908001';
+----
+1999-08-02	NULL	19999715	NULL
+
+# DTM+3:20060515:102'
+query TT
+SELECT edi_date(segments, 'DTM', '3'), typeof(edi_date(segments, 'DTM', '3')) FROM inv WHERE number = '342459';
+----
+2006-05-15	DATE
+
+# DTM*003*20030910*105920*PD~
+query TT
+SELECT edi_date(segments, 'DTM', '003'), edi_date(segments, 'dtm', '003') FROM inv WHERE number = 'DO091003TESTINV01';
+----
+2003-09-10	2003-09-10
+
+# DTM*003*20030910*105920*PD~ : element 3 is a time, not a date
+query T
+SELECT edi_date(segments, 'DTM', '003', element := 3) FROM inv WHERE number = 'DO091003TESTINV01';
+----
+NULL
+
+# DTM+137:20251008:102'
+query T
+SELECT edi_date(segments, 'DTM', '137') FROM inv WHERE number = '39001';
+----
+2025-10-08
+
+# DTM+137:200105022200:203' and DTM+2:20010510-20010515:718'
+query TTT
+SELECT edi_date(segments, 'DTM', '137'), edi_date(segments, 'DTM', '2'), edi_value(segments, 'DTM', '2') FROM ord;
+----
+2001-05-02	NULL	20010510-20010515
+
+# DTM+2:20010511-20010512:718' on line 1
+query TT
+SELECT edi_date(segments, 'DTM', '2', line := 1), edi_value(segments, 'DTM', '2', line := 1) FROM ord;
+----
+NULL	20010511-20010512
+
+# REF*PD*040209~ of the 850 in staedi/invoice810_po850_dual.edi; REF*WH*24~ is no date
+query TT
+SELECT edi_date(segments, 'REF', 'PD'), edi_date(segments, 'REF', 'WH')
+FROM read_order('test/data/committed/staedi/invoice810_po850_dual.edi', include_segments := true)
+WHERE edi_value(segments, 'REF', 'PD') IS NOT NULL;
+----
+2004-02-09	NULL
+
+# ORDRSP has no group table
+query TT
+SELECT edi_date(segments, 'DTM', '137'), edi_date(NULL, 'DTM', '137')
+FROM read_order_response('test/data/committed/edinet/edifact.ORDRSP.edi', include_segments := true);
+----
+NULL	NULL
+
+# NULL from a column finds nothing
+query TT
+SELECT edi_date(segments, 'DTM', '137', line := n), edi_date(segments, 'DTM', '137', within := n::VARCHAR)
+FROM inv, (VALUES (NULL::BIGINT)) v(n) WHERE number = '539602';
+----
+NULL	NULL
+
+# --- one segment per rule -------------------------------------------------------------------------------------------
+
+statement ok
+CREATE MACRO seg(tag, elements) AS
+  {'segment_index': 0, 'tag': tag, 'elements': elements, 'section': 'header', 'line': NULL::BIGINT, 'within': NULL::VARCHAR};
+
+# DTM+137:<value>:<code>' : the code says how to read the value
+query ITTT
+SELECT n, v, code, edi_date([seg('DTM', [[['137', v, code]]])], 'DTM', '137')
+FROM (VALUES
+  (1, '060515', '101'), (2, '690101', '101'), (3, '700101', '101'),
+  (4, '20060515', '102'), (5, '202608160700', '203'), (6, '20260816070059', '204'),
+  (7, '202608160700+01', '303'), (8, '20260816070059CET', '304'),
+  (9, '20240229', '102'), (10, '20000229', '102'), (11, '19000229', '102'), (12, '20230229', '102'),
+  (13, '240229', '101'), (14, '230229', '101'),
+  (15, '20240230', '102'), (16, '20240431', '102'), (17, '20240001', '102'), (18, '20240100', '102'),
+  (19, '20241301', '102'), (20, '19999715', '102'),
+  (21, '2006051520060520', '718'), (22, '20060515', '999'), (23, '2006051', '102'), (24, '060515', '102'),
+  (25, '202608160700', '303'), (26, 'soon', '102'), (27, '2006O515', '102'), (28, '', '102'),
+  (29, '00000101', '102'), (30, '000000', '101')
+) c(n, v, code) ORDER BY n;
+----
+1	060515	101	2006-05-15
+2	690101	101	2069-01-01
+3	700101	101	1970-01-01
+4	20060515	102	2006-05-15
+5	202608160700	203	2026-08-16
+6	20260816070059	204	2026-08-16
+7	202608160700+01	303	2026-08-16
+8	20260816070059CET	304	2026-08-16
+9	20240229	102	2024-02-29
+10	20000229	102	2000-02-29
+11	19000229	102	NULL
+12	20230229	102	NULL
+13	240229	101	2024-02-29
+14	230229	101	NULL
+15	20240230	102	NULL
+16	20240431	102	NULL
+17	20240001	102	NULL
+18	20240100	102	NULL
+19	20241301	102	NULL
+20	19999715	102	NULL
+21	2006051520060520	718	NULL
+22	20060515	999	NULL
+23	2006051	102	NULL
+24	060515	102	NULL
+25	202608160700	303	NULL
+26	soon	102	NULL
+27	2006O515	102	NULL
+28	(empty)	102	NULL
+29	00000101	102	NULL
+30	000000	101	NULL
+
+# a composite value without a code: 8 digits only
+query TT
+SELECT edi_date([seg('DTM', [[['137', '20060515']]])], 'DTM', '137'),
+       edi_date([seg('DTM', [[['137', '060515']]])], 'DTM', '137');
+----
+2006-05-15	NULL
+
+# an element that is not composite (X12): 8 or 6 digits, years 00-69 are 20xx
+query ITT
+SELECT n, v, edi_date([seg('DTM', [[['003']], [[v]]])], 'DTM', '003')
+FROM (VALUES (1, '20030910'), (2, '030910'), (3, '690101'), (4, '700101'), (5, '040229'), (6, '030229'),
+             (7, '0309101'), (8, '200309101200'), (9, 'today'), (10, '00000101')) c(n, v) ORDER BY n;
+----
+1	20030910	2003-09-10
+2	030910	2003-09-10
+3	690101	2069-01-01
+4	700101	1970-01-01
+5	040229	2004-02-29
+6	030229	NULL
+7	0309101	NULL
+8	200309101200	NULL
+9	today	NULL
+10	00000101	NULL
+
+# the first value that is not empty, even when a later one would be a date
+query TT
+SELECT edi_date([seg('DTM', [[['137', 'bad', '102']]]), seg('DTM', [[['137', '20060515', '102']]])], 'DTM', '137'),
+       edi_date([seg('DTM', [[['137', '', '102']]]), seg('DTM', [[['137', '20060515', '102']]])], 'DTM', '137');
+----
+NULL	2006-05-15
+
+# the code is the component right after the value, wherever component := points
+query TT
+SELECT edi_date([seg('DTM', [[['X']], [['a', '060515', '101']]])], 'DTM', 'X', component := 2),
+       edi_date([seg('DTM', [[['X', 'a', '060515', '101']]])], 'DTM', 'X', component := 3);
+----
+2006-05-15	2006-05-15
+
+# nothing to read
+query TTTT
+SELECT edi_date([], 'DTM', '137'), edi_date([NULL], 'DTM', '137'), edi_date([seg('DTM', NULL)], 'DTM', '137'),
+       edi_date([seg('DTM', [[['137']]])], 'DTM', '137');
+----
+NULL	NULL	NULL	NULL
+
+# many rows with a filter: day i from 2000-01-01
+query II
+SELECT count(*), count(*) FILTER (WHERE edi_date([seg('DTM', [[['137', strftime(d, '%Y%m%d'), '102']]])], 'DTM', '137')
+                                        IS DISTINCT FROM d)
+FROM (SELECT i, DATE '2000-01-01' + i::INTEGER AS d FROM range(20000) t(i)) WHERE i % 3 = 1;
+----
+6667	0

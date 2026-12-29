@@ -1,5 +1,6 @@
 // Helpers shared by the EDIFACT and X12 mappers (ADR 0008, decision 11). See edi_map_common.hpp.
 #include "edi_map_common.hpp"
+#include "edi_tokenise.hpp"
 
 #include <algorithm>
 
@@ -47,6 +48,39 @@ std::string EdiDate(std::string_view value, std::string_view format) {
 		return std::string(yy < 70 ? "20" : "19") + v.substr(0, 2) + "-" + v.substr(2, 2) + "-" + v.substr(4, 2);
 	}
 	return v;
+}
+
+namespace {
+
+//! The calendar arithmetic knows a year 0; a document date does not.
+std::string CalendarDate(std::string_view digits) {
+	auto iso = tok::IsoDate(digits);
+	return iso.compare(0, 4, "0000") == 0 ? std::string() : iso;
+}
+
+} // namespace
+
+std::string EdiStrictDate(std::string_view value, std::string_view format, bool composite) {
+	if (!composite) {
+		return value.size() == 8 || value.size() == 6 ? CalendarDate(value) : std::string();
+	}
+	struct Format {
+		const char *code;
+		size_t date, digits, zone; // length of the date, of all digits, and at most of the zone behind them
+	};
+	static const Format formats[] = {{"", 8, 8, 0},     {"101", 6, 6, 0},   {"102", 8, 8, 0}, {"203", 8, 12, 0},
+	                                 {"204", 8, 14, 0}, {"303", 8, 12, 3}, {"304", 8, 14, 3}};
+	for (auto &f : formats) {
+		if (format != f.code) {
+			continue;
+		}
+		size_t least = f.digits + (f.zone ? 1 : 0);
+		if (value.size() < least || value.size() > f.digits + f.zone || !Digits(value.substr(0, f.digits))) {
+			break;
+		}
+		return CalendarDate(value.substr(0, f.date));
+	}
+	return std::string();
 }
 
 std::string Join(std::initializer_list<std::string_view> parts) {

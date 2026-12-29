@@ -57,3 +57,8 @@ regenerate to make a failing extension test pass.
 
 Oracle self-tests: `uv run --with pytest --with lxml --with pypdf pytest codegen/`
 (expected values there were typed in by reading the XML by eye).
+
+`segments.csv` and `segments_groups.csv` (ADR 0012, `segments_golden.test`) are the position of every segment of the
+committed EDIFACT and X12 files and of the hand-written messages in `../edi_edge/groups`. `codegen/golden_segments.py`
+(standard library only) writes them from the published segment directories named in it. Regenerate with
+`python3 -I codegen/golden_segments.py`; `make golden_segments_check` fails when they are not current.

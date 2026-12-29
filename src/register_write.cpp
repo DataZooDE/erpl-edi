@@ -63,7 +63,8 @@ const LogicalType &InvoiceType() {
 
 //! Columns of read_invoice that are not invoice fields: a row of read_invoice can be written as it is.
 const char *const READER_COLUMNS[] = {"filename", "document_index", "status",  "format", "syntax", "container",
-                                      "version",  "profile",        "raw",     "warnings", "error", nullptr};
+                                      "version",  "profile",        "raw",     "segments", "warnings", "error",
+                                      nullptr};
 
 bool IsReaderColumn(const string &name) {
 	for (auto c = READER_COLUMNS; *c; c++) {

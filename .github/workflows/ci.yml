@@ -110,6 +110,8 @@ jobs:
         run: ERPL_EDI_REQUIRE_IDOC=1 make sql_tests
       - name: Story checks (ulimit battery, remote over loopback, telemetry sentinel)
         run: ERPL_EDI_REQUIRE_REMOTE=1 make process_tests
+      - name: The oracle of the segments column is current (make golden_segments_check)
+        run: make golden_segments_check
       - name: Every SQL block in README, guides and plugin skills runs (make check_docs)
         run: make check_docs
       - name: Every example runs and passes its checks (make examples)

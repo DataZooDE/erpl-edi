@@ -1,0 +1,1074 @@
+file,document_index,segment_index,tag,elements,section,line,within
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,0,UNH,"[[[""3""]],[[""DESADV"",""D"",""01B"",""UN""]]]",header,,
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,1,BGM,"[[[""351""]],[[""DESADV-88120""]],[[""9""]]]",header,,
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,2,DTM,"[[[""137"",""202608160700"",""203""]]]",header,,
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,3,DTM,"[[[""11"",""202608170900"",""203""]]]",header,,
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,4,RFF,"[[[""ON"",""PO-0001""]]]",header,,
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,5,NAD,"[[[""SU""]],[[""SUPPLIER1"","""",""9""]]]",header,,
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,6,NAD,"[[[""ST""]],[[""BUYER01WH1"","""",""9""]],[[""""]],[[""Acme Retail Warehouse 1""]],[[""Havenweg 12""]],[[""Rotterdam""]],[[""""]],[[""3011 XX""]],[[""NL""]]]",header,,
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,7,TDT,"[[[""20""]],[[""TRK-4471""]],[[""3""]],[[""""]],[[""CARRIER01"","""",""172""]]]",header,,
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,8,CPS,"[[[""1""]]]",detail,,
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,9,PAC,"[[[""3""]],[[""""]],[[""201""]]]",detail,,CPS+1
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,10,MEA,"[[[""PD""]],[[""AAB""]],[[""KGM"",""412.5""]]]",detail,,CPS+1/PAC+3
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,11,PCI,"[[[""33E""]]]",detail,,CPS+1/PAC+3
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,12,GIN,"[[[""BJ""]],[[""00312345678900001234""]]]",detail,,CPS+1/PAC+3/PCI+33E
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,13,LIN,"[[[""1""]],[[""""]],[[""WIDGET-001"",""BP""]]]",detail,1,CPS+1
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,14,QTY,"[[[""12"",""100""]]]",detail,1,CPS+1
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,15,RFF,"[[[""ON"",""PO-0001"",""1""]]]",detail,1,CPS+1
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,16,LIN,"[[[""2""]],[[""""]],[[""GADGET-007"",""BP""]]]",detail,2,CPS+1
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,17,QTY,"[[[""12"",""50""]]]",detail,2,CPS+1
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,18,RFF,"[[[""ON"",""PO-0001"",""2""]]]",detail,2,CPS+1
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,19,CNT,"[[[""2"",""2""]]]",summary,,
+test/data/committed/apiome/03-typical-desadv-d01b.edi,0,20,UNT,"[[[""21""]],[[""3""]]]",summary,,
+test/data/committed/apiome/desadv_pallet_carton.edi,0,0,UNH,"[[[""4""]],[[""DESADV"",""D"",""01B"",""UN""]]]",header,,
+test/data/committed/apiome/desadv_pallet_carton.edi,0,1,BGM,"[[[""351""]],[[""DESADV-88121""]],[[""9""]]]",header,,
+test/data/committed/apiome/desadv_pallet_carton.edi,0,2,DTM,"[[[""137"",""202608160700"",""203""]]]",header,,
+test/data/committed/apiome/desadv_pallet_carton.edi,0,3,DTM,"[[[""11"",""202608170900"",""203""]]]",header,,
+test/data/committed/apiome/desadv_pallet_carton.edi,0,4,RFF,"[[[""ON"",""PO-0002""]]]",header,,
+test/data/committed/apiome/desadv_pallet_carton.edi,0,5,NAD,"[[[""SU""]],[[""SUPPLIER1"","""",""9""]]]",header,,
+test/data/committed/apiome/desadv_pallet_carton.edi,0,6,NAD,"[[[""ST""]],[[""BUYER01WH1"","""",""9""]],[[""""]],[[""Acme Retail Warehouse 1""]],[[""Havenweg 12""]],[[""Rotterdam""]],[[""""]],[[""3011 XX""]],[[""NL""]]]",header,,
+test/data/committed/apiome/desadv_pallet_carton.edi,0,7,TDT,"[[[""20""]],[[""TRK-4472""]],[[""3""]],[[""""]],[[""CARRIER01"","""",""172""]]]",header,,
+test/data/committed/apiome/desadv_pallet_carton.edi,0,8,CPS,"[[[""1""]]]",detail,,
+test/data/committed/apiome/desadv_pallet_carton.edi,0,9,PAC,"[[[""1""]],[[""""]],[[""201""]]]",detail,,CPS+1
+test/data/committed/apiome/desadv_pallet_carton.edi,0,10,MEA,"[[[""PD""]],[[""AAB""]],[[""KGM"",""230.5""]]]",detail,,CPS+1/PAC+1
+test/data/committed/apiome/desadv_pallet_carton.edi,0,11,PCI,"[[[""33E""]]]",detail,,CPS+1/PAC+1
+test/data/committed/apiome/desadv_pallet_carton.edi,0,12,GIN,"[[[""BJ""]],[[""340123456789012340""]]]",detail,,CPS+1/PAC+1/PCI+33E
+test/data/committed/apiome/desadv_pallet_carton.edi,0,13,CPS,"[[[""2""]],[[""1""]]]",detail,,
+test/data/committed/apiome/desadv_pallet_carton.edi,0,14,PAC,"[[[""""]],[[""""]],[[""CT""]]]",detail,,CPS+2
+test/data/committed/apiome/desadv_pallet_carton.edi,0,15,LIN,"[[[""1""]],[[""""]],[[""WIDGET-001"",""BP""]]]",detail,1,CPS+2
+test/data/committed/apiome/desadv_pallet_carton.edi,0,16,QTY,"[[[""12"",""60""]]]",detail,1,CPS+2
+test/data/committed/apiome/desadv_pallet_carton.edi,0,17,RFF,"[[[""ON"",""PO-0002"",""1""]]]",detail,1,CPS+2
+test/data/committed/apiome/desadv_pallet_carton.edi,0,18,CPS,"[[[""3""]],[[""1""]]]",detail,,
+test/data/committed/apiome/desadv_pallet_carton.edi,0,19,PAC,"[[[""""]],[[""""]],[[""CT""]]]",detail,,CPS+3
+test/data/committed/apiome/desadv_pallet_carton.edi,0,20,LIN,"[[[""1""]],[[""""]],[[""WIDGET-001"",""BP""]]]",detail,2,CPS+3
+test/data/committed/apiome/desadv_pallet_carton.edi,0,21,QTY,"[[[""12"",""40""]]]",detail,2,CPS+3
+test/data/committed/apiome/desadv_pallet_carton.edi,0,22,RFF,"[[[""ON"",""PO-0002"",""1""]]]",detail,2,CPS+3
+test/data/committed/apiome/desadv_pallet_carton.edi,0,23,LIN,"[[[""2""]],[[""""]],[[""GADGET-007"",""BP""]]]",detail,3,CPS+3
+test/data/committed/apiome/desadv_pallet_carton.edi,0,24,QTY,"[[[""12"",""50""]]]",detail,3,CPS+3
+test/data/committed/apiome/desadv_pallet_carton.edi,0,25,RFF,"[[[""ON"",""PO-0002"",""2""]]]",detail,3,CPS+3
+test/data/committed/apiome/desadv_pallet_carton.edi,0,26,CNT,"[[[""2"",""3""]]]",summary,,
+test/data/committed/apiome/desadv_pallet_carton.edi,0,27,UNT,"[[[""28""]],[[""4""]]]",summary,,
+test/data/committed/ediflow/desadv.edi,0,0,UNH,"[[[""1""]],[[""DESADV"",""D"",""02B"",""UN"",""EAN008""]]]",header,,
+test/data/committed/ediflow/desadv.edi,0,1,BGM,"[[[""351""]],[[""ASN-2026-001""]],[[""9""]]]",header,,
+test/data/committed/ediflow/desadv.edi,0,2,DTM,"[[[""137"",""20260503"",""102""]]]",header,,
+test/data/committed/ediflow/desadv.edi,0,3,DTM,"[[[""11"",""20260504"",""102""]]]",header,,
+test/data/committed/ediflow/desadv.edi,0,4,RFF,"[[[""ON"",""PO-2026-001""]]]",header,,
+test/data/committed/ediflow/desadv.edi,0,5,NAD,"[[[""BY""]],[[""5412345000013"","""",""9""]],[[""""]],[[""ACME Retail""]],[[""High Street 1""]],[[""London""]],[[""""]],[[""EC1A""]],[[""GB""]]]",header,,
+test/data/committed/ediflow/desadv.edi,0,6,NAD,"[[[""SU""]],[[""4012345000014"","""",""9""]],[[""""]],[[""Best Supplier GmbH""]],[[""Industriestr. 5""]],[[""Hamburg""]],[[""""]],[[""20095""]],[[""DE""]]]",header,,
+test/data/committed/ediflow/desadv.edi,0,7,TDT,"[[[""20""]],[[""TRUCK-001""]],[[""30""]],[[""""]],[[""DHL"",""160"",""ZZZ""]]]",header,,
+test/data/committed/ediflow/desadv.edi,0,8,CPS,"[[[""1""]]]",detail,,
+test/data/committed/ediflow/desadv.edi,0,9,PAC,"[[[""2""]],[[""""]],[[""CT""]]]",detail,,CPS+1
+test/data/committed/ediflow/desadv.edi,0,10,MEA,"[[[""AAE""]],[[""AAB""]],[[""KGM"",""25""]]]",detail,,CPS+1/PAC+2
+test/data/committed/ediflow/desadv.edi,0,11,QTY,"[[[""12"",""2"",""PCE""]]]",detail,,CPS+1/PAC+2
+test/data/committed/ediflow/desadv.edi,0,12,LIN,"[[[""1""]],[[""""]],[[""5412345111116"",""EN""]]]",detail,1,CPS+1
+test/data/committed/ediflow/desadv.edi,0,13,PIA,"[[[""5""]],[[""WIDGET-A"",""SA""]]]",detail,1,CPS+1
+test/data/committed/ediflow/desadv.edi,0,14,IMD,"[[[""F""]],[[""""]],[["""","""","""",""Premium Widget Type A""]]]",detail,1,CPS+1
+test/data/committed/ediflow/desadv.edi,0,15,QTY,"[[[""12"",""100"",""PCE""]]]",detail,1,CPS+1
+test/data/committed/ediflow/desadv.edi,0,16,NAD,"[[[""UC""]],[[""5412345000013"","""",""9""]]]",detail,1,CPS+1
+test/data/committed/ediflow/desadv.edi,0,17,LIN,"[[[""2""]],[[""""]],[[""5412345222223"",""EN""]]]",detail,2,CPS+1
+test/data/committed/ediflow/desadv.edi,0,18,PIA,"[[[""5""]],[[""GADGET-B"",""SA""]]]",detail,2,CPS+1
+test/data/committed/ediflow/desadv.edi,0,19,IMD,"[[[""F""]],[[""""]],[["""","""","""",""Smart Gadget Type B""]]]",detail,2,CPS+1
+test/data/committed/ediflow/desadv.edi,0,20,QTY,"[[[""12"",""50"",""PCE""]]]",detail,2,CPS+1
+test/data/committed/ediflow/desadv.edi,0,21,NAD,"[[[""UC""]],[[""5412345000013"","""",""9""]]]",detail,2,CPS+1
+test/data/committed/ediflow/desadv.edi,0,22,UNS,"[[[""S""]]]",summary,,
+test/data/committed/ediflow/desadv.edi,0,23,CNT,"[[[""2"",""2""]]]",summary,,
+test/data/committed/ediflow/desadv.edi,0,24,UNT,"[[[""25""]],[[""1""]]]",summary,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,0,UNH,"[[[""4""]],[[""INVOIC"",""D"",""01B"",""UN"",""EAN010""]]]",header,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,1,BGM,"[[[""393""]],[[""39001""]],[[""9""]]]",header,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,2,DTM,"[[[""137"",""20251008"",""102""]]]",header,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,3,RFF,"[[[""CT"",""fh""]]]",header,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,4,TAX,"[[[""7""]],[[""VAT""]],[[""""]],[[""""]],[["""","""","""",""7""]],[[""S""]]]",header,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,5,CUX,"[[[""2"",""EUR"",""4""]]]",header,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,6,UNS,"[[[""S""]]]",summary,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,7,MOA,"[[[""86"",""9999.990000""]]]",summary,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,8,MOA,"[[[""9"",""9999.990000""]]]",summary,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,9,MOA,"[[[""124"",""999.990000""]]]",summary,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,10,MOA,"[[[""125"",""9999.990000""]]]",summary,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,11,TAX,"[[[""7""]],[[""VAT""]],[[""""]],[[""""]],[["""","""","""",""7""]],[[""S""]]]",summary,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,12,MOA,"[[[""86"",""1111.110000""]]]",summary,,TAX+7
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,13,TAX,"[[[""7""]],[[""VAT""]],[[""""]],[[""""]],[["""","""","""",""7""]],[[""S""]]]",summary,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,14,MOA,"[[[""124"",""222.220000""]]]",summary,,TAX+7
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,15,MOA,"[[[""125"",""3333.330000""]]]",summary,,TAX+7
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,16,TAX,"[[[""7""]],[[""VAT""]],[[""""]],[[""""]],[["""","""","""",""19""]],[[""S""]]]",summary,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,17,MOA,"[[[""86"",""4444.440000""]]]",summary,,TAX+7
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,18,TAX,"[[[""7""]],[[""VAT""]],[[""""]],[[""""]],[["""","""","""",""19""]],[[""S""]]]",summary,,
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,19,MOA,"[[[""124"",""555.550000""]]]",summary,,TAX+7
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,20,MOA,"[[[""125"",""666.660000""]]]",summary,,TAX+7
+test/data/committed/edinet/edifact.Issue288.D01B.INVOIC.edi,0,21,UNT,"[[[""22""]],[[""1256685""]]]",summary,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,0,UNH,"[[[""9IMX20YSP0009""]],[[""ORDRSP"",""D"",""10A"",""UN"",""1.1e""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,1,BGM,"[[[""Z12""]],[[""IM20U000000000CNF""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,2,DTM,"[[[""137"",""201603211421"",""203""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,3,IMD,"[[[""""]],[[""Z14""]],[[""Z07""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,4,DTM,"[[[""203"",""20151023"",""102""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,5,DTM,"[[[""Z02"",""20110408"",""102""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,6,IMD,"[[[""""]],[[""Z01""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,7,IMD,"[[[""""]],[[""Z10""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,8,IMD,"[[[""""]],[[""Z14""]],[[""Z06""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,9,RFF,"[[[""ON"",""00001672""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,10,DTM,"[[[""171"",""201510231149"",""203""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,11,RFF,"[[[""Z13"",""19101""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,12,AJT,"[[[""Z15""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,13,NAD,"[[[""MS""]],[[""9900080000007"","""",""293""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,14,CTA,"[[[""IC""]],[["""",""Spiderman, Clack""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,15,COM,"[[[""+49 123 45678 8652"",""TE""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,16,COM,"[[[""marktpartner@something.de"",""EM""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,17,NAD,"[[[""MR""]],[[""990000000000X"","""",""293""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,18,NAD,"[[[""DP""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,19,LOC,"[[[""172""]],[[""DE12345610243DE00000000000123456""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,20,CUX,"[[[""2"",""EUR"",""9""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,21,LIN,"[[[""1""]],[[""""]],[[""9900010000649"",""Z01""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,22,QTY,"[[[""145"",""1"",""PCS""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,23,MOA,"[[[""203"",""825""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,24,FTX,"[[[""ACB""]],[[""""]],[[""""]],[[""Text1"",""Text2"",""Text3"",""Text4"",""Text5""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,25,PRI,"[[[""CAL"",""50.5""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,26,RFF,"[[[""Z09"",""8465921113""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,27,RFF,"[[[""Z06"",""7""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,28,UNS,"[[[""S""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,29,MOA,"[[[""24"",""9""]]]",,,
+test/data/committed/edinet/edifact.ORDRSP.edi,0,30,UNT,"[[[""17""]],[[""9IM20YSP9""]]]",,,
+test/data/committed/edinet/x12.810a.edi,0,0,ST,"[[[""810""]],[[""0001""]]]",header,,
+test/data/committed/edinet/x12.810a.edi,0,1,BIG,"[[[""20030310""]],[[""DO091003TESTINV01""]],[[""20030910""]],[[""DO091003""]],[[""""]],[[""""]],[[""DI""]],[[""00""]]]",header,,
+test/data/committed/edinet/x12.810a.edi,0,2,CUR,"[[[""SE""]],[[""USD""]]]",header,,
+test/data/committed/edinet/x12.810a.edi,0,3,REF,"[[[""VN""]],[[""DO091003""]]]",header,,
+test/data/committed/edinet/x12.810a.edi,0,4,N1,"[[[""SO""]],[[""Aaron Copeland""]]]",header,,
+test/data/committed/edinet/x12.810a.edi,0,5,N2,"[[[""Aaron Copeland""]]]",header,,N1+SO
+test/data/committed/edinet/x12.810a.edi,0,6,N3,"[[[""123 Symphony Street""]]]",header,,N1+SO
+test/data/committed/edinet/x12.810a.edi,0,7,N4,"[[[""San Francisco""]],[[""CA""]],[[""94107""]],[[""US""]]]",header,,N1+SO
+test/data/committed/edinet/x12.810a.edi,0,8,PER,"[[[""CN""]],[[""default""]],[[""EM""]],[[""aaronc@musicinsurance.com""]]]",header,,N1+SO
+test/data/committed/edinet/x12.810a.edi,0,9,PER,"[[[""CN""]],[[""work""]],[[""TE""]],[[""14151234567""]],[[""FX""]],[[""14151112222""]]]",header,,N1+SO
+test/data/committed/edinet/x12.810a.edi,0,10,N1,"[[[""RI""]],[[""XYZ Bank""]]]",header,,
+test/data/committed/edinet/x12.810a.edi,0,11,N2,"[[[""XYZ Bank""]]]",header,,N1+RI
+test/data/committed/edinet/x12.810a.edi,0,12,N3,"[[[""111 5th Avenue""]]]",header,,N1+RI
+test/data/committed/edinet/x12.810a.edi,0,13,N4,"[[[""New York""]],[[""NY""]],[[""10007""]],[[""US""]]]",header,,N1+RI
+test/data/committed/edinet/x12.810a.edi,0,14,REF,"[[[""AP""]],[[""00000-11111""]]]",header,,N1+RI
+test/data/committed/edinet/x12.810a.edi,0,15,REF,"[[[""RT""]],[[""123456789""]]]",header,,N1+RI
+test/data/committed/edinet/x12.810a.edi,0,16,PER,"[[[""CN""]],[[""default""]],[[""EM""]],[[""money@xyzbank.com""]]]",header,,N1+RI
+test/data/committed/edinet/x12.810a.edi,0,17,PER,"[[[""CN""]],[[""work""]],[[""TE""]],[[""12121234567""]]]",header,,N1+RI
+test/data/committed/edinet/x12.810a.edi,0,18,ITD,"[[[""52""]],[[""3""]],[[""10""]],[[""""]],[[""10""]]]",header,,
+test/data/committed/edinet/x12.810a.edi,0,19,ITD,"[[[""52""]],[[""3""]],[[""5""]],[[""""]],[[""20""]]]",header,,
+test/data/committed/edinet/x12.810a.edi,0,20,ITD,"[[[""52""]],[[""3""]],[[""0""]],[[""""]],[[""30""]]]",header,,
+test/data/committed/edinet/x12.810a.edi,0,21,ITD,"[[[""05""]],[[""3""]],[[""-5""]],[[""""]],[[""40""]]]",header,,
+test/data/committed/edinet/x12.810a.edi,0,22,ITD,"[[[""05""]],[[""3""]],[[""-10""]],[[""""]],[[""50""]]]",header,,
+test/data/committed/edinet/x12.810a.edi,0,23,DTM,"[[[""003""]],[[""20030910""]],[[""105920""]],[[""PD""]]]",header,,
+test/data/committed/edinet/x12.810a.edi,0,24,IT1,"[[[""1""]],[[""2""]],[[""EA""]],[[""99.99""]],[[""""]],[[""VP""]],[[""ID001""]]]",detail,1,
+test/data/committed/edinet/x12.810a.edi,0,25,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""Power Cord""]],[[""""]],[[""""]],[[""""]],[[""EN""]]]",detail,1,
+test/data/committed/edinet/x12.810a.edi,0,26,REF,"[[[""FJ""]],[[""1""]]]",detail,1,
+test/data/committed/edinet/x12.810a.edi,0,27,SAC,"[[[""N""]],[[""B840""]],[[""AB""]],[[""Buyer assi""]],[[""19998""]],[[""Z""]],[[""100""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""ABC123456789""]],[[""Purchasing""]],[[""Production Control""]],[[""EN""]]]",detail,1,
+test/data/committed/edinet/x12.810a.edi,0,28,SAC,"[[[""C""]],[[""G830""]],[[""""]],[[""""]],[[""300""]]]",detail,1,
+test/data/committed/edinet/x12.810a.edi,0,29,N1,"[[[""SF""]],[[""Philadelphia""]]]",detail,1,
+test/data/committed/edinet/x12.810a.edi,0,30,N3,"[[[""555 W. Any Street""]]]",detail,1,N1+SF
+test/data/committed/edinet/x12.810a.edi,0,31,N4,"[[[""Philadelphia""]],[[""PA""]],[[""19002""]],[[""US""]]]",detail,1,N1+SF
+test/data/committed/edinet/x12.810a.edi,0,32,PER,"[[[""CN""]],[[""default""]],[[""EM""]],[[""shipping@a1bestmusicwarehouse.com""]]]",detail,1,N1+SF
+test/data/committed/edinet/x12.810a.edi,0,33,PER,"[[[""CN""]],[[""work""]],[[""TE""]],[[""14151234567""]],[[""FX""]],[[""14151112222""]]]",detail,1,N1+SF
+test/data/committed/edinet/x12.810a.edi,0,34,N1,"[[[""ST""]],[[""Music Insurance Co. - San Fran""]]]",detail,1,
+test/data/committed/edinet/x12.810a.edi,0,35,N2,"[[[""Aaron Copeland""]]]",detail,1,N1+ST
+test/data/committed/edinet/x12.810a.edi,0,36,N3,"[[[""123 Symphony Street""]]]",detail,1,N1+ST
+test/data/committed/edinet/x12.810a.edi,0,37,N4,"[[[""San Francisco""]],[[""CA""]],[[""94107""]],[[""US""]]]",detail,1,N1+ST
+test/data/committed/edinet/x12.810a.edi,0,38,PER,"[[[""CN""]],[[""default""]],[[""EM""]],[[""aaronc@musicinsurance.com""]]]",detail,1,N1+ST
+test/data/committed/edinet/x12.810a.edi,0,39,PER,"[[[""CN""]],[[""work""]],[[""TE""]],[[""14151234567""]],[[""FX""]],[[""14151112222""]]]",detail,1,N1+ST
+test/data/committed/edinet/x12.810a.edi,0,40,IT1,"[[[""2""]],[[""2""]],[[""EA""]],[[""79.99""]],[[""""]],[[""VP""]],[[""ID002""]]]",detail,2,
+test/data/committed/edinet/x12.810a.edi,0,41,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""Power Cord""]],[[""""]],[[""""]],[[""""]],[[""EN""]]]",detail,2,
+test/data/committed/edinet/x12.810a.edi,0,42,REF,"[[[""FJ""]],[[""2""]]]",detail,2,
+test/data/committed/edinet/x12.810a.edi,0,43,SAC,"[[[""N""]],[[""B840""]],[[""AB""]],[[""Buyer assi""]],[[""15998""]],[[""Z""]],[[""100""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""ABC123456789""]],[[""Purchasing""]],[[""Production Control""]],[[""EN""]]]",detail,2,
+test/data/committed/edinet/x12.810a.edi,0,44,SAC,"[[[""C""]],[[""G830""]],[[""""]],[[""""]],[[""300""]]]",detail,2,
+test/data/committed/edinet/x12.810a.edi,0,45,N1,"[[[""SF""]],[[""Philadelphia""]]]",detail,2,
+test/data/committed/edinet/x12.810a.edi,0,46,N3,"[[[""555 W. Any Street""]]]",detail,2,N1+SF
+test/data/committed/edinet/x12.810a.edi,0,47,N4,"[[[""Philadelphia""]],[[""PA""]],[[""19002""]],[[""US""]]]",detail,2,N1+SF
+test/data/committed/edinet/x12.810a.edi,0,48,PER,"[[[""CN""]],[[""default""]],[[""EM""]],[[""shipping@a1bestmusicwarehouse.com""]]]",detail,2,N1+SF
+test/data/committed/edinet/x12.810a.edi,0,49,PER,"[[[""CN""]],[[""work""]],[[""TE""]],[[""14151234567""]],[[""FX""]],[[""14151112222""]]]",detail,2,N1+SF
+test/data/committed/edinet/x12.810a.edi,0,50,N1,"[[[""ST""]],[[""Music Insurance Co. - San Fran""]]]",detail,2,
+test/data/committed/edinet/x12.810a.edi,0,51,N2,"[[[""Aaron Copeland""]]]",detail,2,N1+ST
+test/data/committed/edinet/x12.810a.edi,0,52,N3,"[[[""123 Symphony Street""]]]",detail,2,N1+ST
+test/data/committed/edinet/x12.810a.edi,0,53,N4,"[[[""San Francisco""]],[[""CA""]],[[""94107""]],[[""US""]]]",detail,2,N1+ST
+test/data/committed/edinet/x12.810a.edi,0,54,PER,"[[[""CN""]],[[""default""]],[[""EM""]],[[""aaronc@musicinsurance.com""]]]",detail,2,N1+ST
+test/data/committed/edinet/x12.810a.edi,0,55,PER,"[[[""CN""]],[[""work""]],[[""TE""]],[[""14151234567""]],[[""FX""]],[[""14151112222""]]]",detail,2,N1+ST
+test/data/committed/edinet/x12.810a.edi,0,56,TDS,"[[[""36596""]]]",summary,,
+test/data/committed/edinet/x12.810a.edi,0,57,AMT,"[[[""1""]],[[""359.96""]]]",summary,,
+test/data/committed/edinet/x12.810a.edi,0,58,AMT,"[[[""N""]],[[""365.96""]]]",summary,,
+test/data/committed/edinet/x12.810a.edi,0,59,AMT,"[[[""BAP""]],[[""365.96""]]]",summary,,
+test/data/committed/edinet/x12.810a.edi,0,60,SAC,"[[[""C""]],[[""G830""]],[[""""]],[[""""]],[[""600""]]]",summary,,
+test/data/committed/edinet/x12.810a.edi,0,61,SAC,"[[[""C""]],[[""H850""]],[[""""]],[[""""]],[[""0""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""no tax""]],[[""EN""]]]",summary,,
+test/data/committed/edinet/x12.810a.edi,0,62,CTT,"[[[""2""]]]",summary,,
+test/data/committed/edinet/x12.810a.edi,0,63,SE,"[[[""64""]],[[""0001""]]]",summary,,
+test/data/committed/lailarallc/856_clean.edi,0,0,ST,"[[[""856""]],[[""0001""]]]",header,,
+test/data/committed/lailarallc/856_clean.edi,0,1,BSN,"[[[""00""]],[[""SHP20260510001""]],[[""20260510""]],[[""1430""]]]",header,,
+test/data/committed/lailarallc/856_clean.edi,0,2,HL,"[[[""1""]],[[""""]],[[""S""]]]",detail,,
+test/data/committed/lailarallc/856_clean.edi,0,3,TD1,"[[[""CTN""]],[[""10""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_clean.edi,0,4,TD5,"[[[""B""]],[[""2""]],[[""UPSN""]],[[""M""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_clean.edi,0,5,TD3,"[[[""TL""]],[[""UPSN""]],[[""53F-12345""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_clean.edi,0,6,REF,"[[[""BM""]],[[""BOL20260510001""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_clean.edi,0,7,DTM,"[[[""011""]],[[""20260510""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_clean.edi,0,8,DTM,"[[[""017""]],[[""20260514""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_clean.edi,0,9,N1,"[[[""SF""]],[[""CINDERHAVEN PROVISIONS""]],[[""92""]],[[""CIND001""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_clean.edi,0,10,N3,"[[[""123 ARTISAN WAY""]]]",detail,,HL+1/N1+SF
+test/data/committed/lailarallc/856_clean.edi,0,11,N4,"[[[""PORTLAND""]],[[""OR""]],[[""97201""]],[[""US""]]]",detail,,HL+1/N1+SF
+test/data/committed/lailarallc/856_clean.edi,0,12,N1,"[[[""ST""]],[[""WALMART DC 6025""]],[[""92""]],[[""0006025""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_clean.edi,0,13,N3,"[[[""2901 SE MOBERLY LANE""]]]",detail,,HL+1/N1+ST
+test/data/committed/lailarallc/856_clean.edi,0,14,N4,"[[[""BENTONVILLE""]],[[""AR""]],[[""72712""]],[[""US""]]]",detail,,HL+1/N1+ST
+test/data/committed/lailarallc/856_clean.edi,0,15,HL,"[[[""2""]],[[""1""]],[[""O""]]]",detail,,
+test/data/committed/lailarallc/856_clean.edi,0,16,PRF,"[[[""4500012345""]]]",detail,,HL+2
+test/data/committed/lailarallc/856_clean.edi,0,17,HL,"[[[""3""]],[[""2""]],[[""P""]]]",detail,,
+test/data/committed/lailarallc/856_clean.edi,0,18,MAN,"[[[""GM""]],[[""000787420312340014""]]]",detail,,HL+3
+test/data/committed/lailarallc/856_clean.edi,0,19,HL,"[[[""4""]],[[""3""]],[[""I""]]]",detail,,
+test/data/committed/lailarallc/856_clean.edi,0,20,SN1,"[[[""1""]],[[""48""]],[[""CS""]]]",detail,,HL+4
+test/data/committed/lailarallc/856_clean.edi,0,21,LIN,"[[[""""]],[[""IN""]],[[""0078742031234""]],[[""UP""]],[[""012345678901""]],[[""VN""]],[[""CRK-SEA-12""]]]",detail,,HL+4
+test/data/committed/lailarallc/856_clean.edi,0,22,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""Artisanal Sea Salt Crackers 12ct""]]]",detail,,HL+4
+test/data/committed/lailarallc/856_clean.edi,0,23,HL,"[[[""5""]],[[""3""]],[[""I""]]]",detail,,
+test/data/committed/lailarallc/856_clean.edi,0,24,SN1,"[[[""2""]],[[""72""]],[[""CS""]]]",detail,,HL+5
+test/data/committed/lailarallc/856_clean.edi,0,25,LIN,"[[[""""]],[[""IN""]],[[""0078742031235""]],[[""UP""]],[[""012345678902""]],[[""VN""]],[[""CRK-RSM-12""]]]",detail,,HL+5
+test/data/committed/lailarallc/856_clean.edi,0,26,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""Rosemary Olive Oil Crackers 12ct""]]]",detail,,HL+5
+test/data/committed/lailarallc/856_clean.edi,0,27,HL,"[[[""6""]],[[""2""]],[[""P""]]]",detail,,
+test/data/committed/lailarallc/856_clean.edi,0,28,MAN,"[[[""GM""]],[[""000787420312340021""]]]",detail,,HL+6
+test/data/committed/lailarallc/856_clean.edi,0,29,HL,"[[[""7""]],[[""6""]],[[""I""]]]",detail,,
+test/data/committed/lailarallc/856_clean.edi,0,30,SN1,"[[[""3""]],[[""36""]],[[""CS""]]]",detail,,HL+7
+test/data/committed/lailarallc/856_clean.edi,0,31,LIN,"[[[""""]],[[""IN""]],[[""0078742031236""]],[[""UP""]],[[""012345678903""]],[[""VN""]],[[""CRK-PPR-12""]]]",detail,,HL+7
+test/data/committed/lailarallc/856_clean.edi,0,32,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""Cracked Black Pepper Crackers 12ct""]]]",detail,,HL+7
+test/data/committed/lailarallc/856_clean.edi,0,33,CTT,"[[[""7""]]]",summary,,
+test/data/committed/lailarallc/856_clean.edi,0,34,SE,"[[[""35""]],[[""0001""]]]",summary,,
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,0,ST,"[[[""856""]],[[""0001""]]]",header,,
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,1,BSN,"[[[""00""]],[[""SHP20260510001""]],[[""20260510""]],[[""1430""]]]",header,,
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,2,HL,"[[[""1""]],[[""""]],[[""S""]]]",detail,,
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,3,TD1,"[[[""CTN""]],[[""10""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,4,TD5,"[[[""B""]],[[""2""]],[[""UPSN""]],[[""M""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,5,TD3,"[[[""TL""]],[[""UPSN""]],[[""53F-12345""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,6,REF,"[[[""BM""]],[[""BOL20260510001""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,7,DTM,"[[[""011""]],[[""20260510""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,8,DTM,"[[[""017""]],[[""20260514""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,9,N1,"[[[""SF""]],[[""CINDERHAVEN PROVISIONS""]],[[""92""]],[[""CIND001""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,10,N3,"[[[""123 ARTISAN WAY""]]]",detail,,HL+1/N1+SF
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,11,N4,"[[[""PORTLAND""]],[[""OR""]],[[""97201""]],[[""US""]]]",detail,,HL+1/N1+SF
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,12,N1,"[[[""ST""]],[[""WALMART DC 6025""]],[[""92""]],[[""0006025""]]]",detail,,HL+1
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,13,N3,"[[[""2901 SE MOBERLY LANE""]]]",detail,,HL+1/N1+ST
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,14,N4,"[[[""BENTONVILLE""]],[[""AR""]],[[""72712""]],[[""US""]]]",detail,,HL+1/N1+ST
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,15,HL,"[[[""2""]],[[""1""]],[[""O""]]]",detail,,
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,16,PRF,"[[[""4500012345""]]]",detail,,HL+2
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,17,HL,"[[[""3""]],[[""2""]],[[""T""]]]",detail,,
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,18,MAN,"[[[""GM""]],[[""340123456789012340""]]]",detail,,HL+3
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,19,HL,"[[[""4""]],[[""3""]],[[""P""]]]",detail,,
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,20,HL,"[[[""5""]],[[""4""]],[[""I""]]]",detail,,
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,21,SN1,"[[[""1""]],[[""48""]],[[""CS""]]]",detail,,HL+5
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,22,LIN,"[[[""""]],[[""IN""]],[[""0078742031234""]],[[""UP""]],[[""012345678901""]],[[""VN""]],[[""CRK-SEA-12""]]]",detail,,HL+5
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,23,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""Artisanal Sea Salt Crackers 12ct""]]]",detail,,HL+5
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,24,HL,"[[[""6""]],[[""4""]],[[""I""]]]",detail,,
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,25,SN1,"[[[""2""]],[[""72""]],[[""CS""]]]",detail,,HL+6
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,26,LIN,"[[[""""]],[[""IN""]],[[""0078742031235""]],[[""UP""]],[[""012345678902""]],[[""VN""]],[[""CRK-RSM-12""]]]",detail,,HL+6
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,27,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""Rosemary Olive Oil Crackers 12ct""]]]",detail,,HL+6
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,28,HL,"[[[""7""]],[[""3""]],[[""P""]]]",detail,,
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,29,HL,"[[[""8""]],[[""7""]],[[""I""]]]",detail,,
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,30,SN1,"[[[""3""]],[[""36""]],[[""CS""]]]",detail,,HL+8
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,31,LIN,"[[[""""]],[[""IN""]],[[""0078742031236""]],[[""UP""]],[[""012345678903""]],[[""VN""]],[[""CRK-PPR-12""]]]",detail,,HL+8
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,32,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""Cracked Black Pepper Crackers 12ct""]]]",detail,,HL+8
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,33,CTT,"[[[""8""]]]",summary,,
+test/data/committed/lailarallc/856_pallet_only_sscc.x12,0,34,SE,"[[[""35""]],[[""0001""]]]",summary,,
+test/data/committed/pyedi830/830_mixed_units.x12,0,0,ST,"[[[""830""]],[[""6650001""]]]",header,,
+test/data/committed/pyedi830/830_mixed_units.x12,0,1,BFR,"[[[""00""]],[[""107917420230130161236""]],[[""""]],[[""BB""]],[[""A""]],[[""20230129""]],[[""20230729""]],[[""20230130""]],[[""""]],[[""""]],[[""""]],[[""AA""]]]",header,,
+test/data/committed/pyedi830/830_mixed_units.x12,0,2,N1,"[[[""TO""]],[[""Heartland Sweeteners LLC""]]]",header,,
+test/data/committed/pyedi830/830_mixed_units.x12,0,3,N1,"[[[""BY""]],[[""LOBLAWS INC.""]],[[""9""]],[[""2471916380099""]]]",header,,
+test/data/committed/pyedi830/830_mixed_units.x12,0,4,LIN,"[[[""""]],[[""UK""]],[[""10060383117488""]],[[""""]],[[""""]],[[""F7""]],[[""NN CYCLAMATE SWEETENER""]]]",detail,1,
+test/data/committed/pyedi830/830_mixed_units.x12,0,5,PO4,"[[[""12""]]]",detail,1,
+test/data/committed/pyedi830/830_mixed_units.x12,0,6,FST,"[[[""144""]],[[""D""]],[[""X""]],[[""20230129""]],[[""20230204""]]]",detail,1,
+test/data/committed/pyedi830/830_mixed_units.x12,0,7,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380028""]],[[""72""]]]",detail,1,FST+144
+test/data/committed/pyedi830/830_mixed_units.x12,0,8,SDQ,"[[[""EA""]],[[""9""]],[[""2489580680020""]],[[""0""]]]",detail,1,FST+144
+test/data/committed/pyedi830/830_mixed_units.x12,0,9,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380022""]],[[""72""]]]",detail,1,FST+144
+test/data/committed/pyedi830/830_mixed_units.x12,0,10,FST,"[[[""216""]],[[""D""]],[[""X""]],[[""20230205""]],[[""20230211""]]]",detail,1,
+test/data/committed/pyedi830/830_mixed_units.x12,0,11,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380028""]],[[""144""]]]",detail,1,FST+216
+test/data/committed/pyedi830/830_mixed_units.x12,0,12,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380022""]],[[""72""]]]",detail,1,FST+216
+test/data/committed/pyedi830/830_mixed_units.x12,0,13,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680020""]],[[""0""]]]",detail,1,FST+216
+test/data/committed/pyedi830/830_mixed_units.x12,0,14,LIN,"[[[""""]],[[""UK""]],[[""10060383103115""]],[[""""]],[[""""]],[[""F7""]],[[""PC LQID WTR ENHNCR PCH MANGO""]]]",detail,2,
+test/data/committed/pyedi830/830_mixed_units.x12,0,15,PO4,"[[[""12""]]]",detail,2,
+test/data/committed/pyedi830/830_mixed_units.x12,0,16,FST,"[[[""175""]],[[""D""]],[[""X""]],[[""20230129""]],[[""20230204""]]]",detail,2,
+test/data/committed/pyedi830/830_mixed_units.x12,0,17,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680030""]],[[""50""]]]",detail,2,FST+175
+test/data/committed/pyedi830/830_mixed_units.x12,0,18,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680010""]],[[""0""]]]",detail,2,FST+175
+test/data/committed/pyedi830/830_mixed_units.x12,0,19,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680050""]],[[""0""]]]",detail,2,FST+175
+test/data/committed/pyedi830/830_mixed_units.x12,0,20,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380022""]],[[""125""]]]",detail,2,FST+175
+test/data/committed/pyedi830/830_mixed_units.x12,0,21,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380028""]],[[""0""]]]",detail,2,FST+175
+test/data/committed/pyedi830/830_mixed_units.x12,0,22,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680020""]],[[""0""]]]",detail,2,FST+175
+test/data/committed/pyedi830/830_mixed_units.x12,0,23,FST,"[[[""325""]],[[""D""]],[[""X""]],[[""20230205""]],[[""20230211""]]]",detail,2,
+test/data/committed/pyedi830/830_mixed_units.x12,0,24,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380028""]],[[""125""]]]",detail,2,FST+325
+test/data/committed/pyedi830/830_mixed_units.x12,0,25,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380022""]],[[""125""]]]",detail,2,FST+325
+test/data/committed/pyedi830/830_mixed_units.x12,0,26,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680030""]],[[""25""]]]",detail,2,FST+325
+test/data/committed/pyedi830/830_mixed_units.x12,0,27,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680020""]],[[""0""]]]",detail,2,FST+325
+test/data/committed/pyedi830/830_mixed_units.x12,0,28,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680010""]],[[""0""]]]",detail,2,FST+325
+test/data/committed/pyedi830/830_mixed_units.x12,0,29,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680050""]],[[""50""]]]",detail,2,FST+325
+test/data/committed/pyedi830/830_mixed_units.x12,0,30,CTT,"[[[""35""]]]",summary,,
+test/data/committed/pyedi830/830_mixed_units.x12,0,31,SE,"[[[""4366""]],[[""6650001""]]]",summary,,
+test/data/committed/pyedi830/830_sdq_mismatch.x12,0,0,ST,"[[[""830""]],[[""6650001""]]]",header,,
+test/data/committed/pyedi830/830_sdq_mismatch.x12,0,1,BFR,"[[[""00""]],[[""107917420230130161236""]],[[""""]],[[""BB""]],[[""A""]],[[""20230129""]],[[""20230729""]],[[""20230130""]],[[""""]],[[""""]],[[""""]],[[""AA""]]]",header,,
+test/data/committed/pyedi830/830_sdq_mismatch.x12,0,2,N1,"[[[""TO""]],[[""Heartland Sweeteners LLC""]]]",header,,
+test/data/committed/pyedi830/830_sdq_mismatch.x12,0,3,N1,"[[[""BY""]],[[""LOBLAWS INC.""]],[[""9""]],[[""2471916380099""]]]",header,,
+test/data/committed/pyedi830/830_sdq_mismatch.x12,0,4,LIN,"[[[""""]],[[""UK""]],[[""10060383117488""]],[[""""]],[[""""]],[[""F7""]],[[""NN CYCLAMATE SWEETENER""]]]",detail,1,
+test/data/committed/pyedi830/830_sdq_mismatch.x12,0,5,PO4,"[[[""12""]]]",detail,1,
+test/data/committed/pyedi830/830_sdq_mismatch.x12,0,6,FST,"[[[""100""]],[[""D""]],[[""X""]],[[""20230129""]],[[""20230204""]]]",detail,1,
+test/data/committed/pyedi830/830_sdq_mismatch.x12,0,7,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380028""]],[[""40""]]]",detail,1,FST+100
+test/data/committed/pyedi830/830_sdq_mismatch.x12,0,8,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380022""]],[[""50""]]]",detail,1,FST+100
+test/data/committed/pyedi830/830_sdq_mismatch.x12,0,9,CTT,"[[[""1""]]]",summary,,
+test/data/committed/pyedi830/830_sdq_mismatch.x12,0,10,SE,"[[[""14""]],[[""6650001""]]]",summary,,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,0,ST,"[[[""830""]],[[""6650001""]]]",header,,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,1,BFR,"[[[""00""]],[[""107917420230130161236""]],[[""""]],[[""BB""]],[[""A""]],[[""20230129""]],[[""20230729""]],[[""20230130""]],[[""""]],[[""""]],[[""""]],[[""AA""]]]",header,,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,2,N1,"[[[""TO""]],[[""Heartland Sweeteners LLC""]]]",header,,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,3,N1,"[[[""BY""]],[[""LOBLAWS INC.""]],[[""9""]],[[""2471916380099""]]]",header,,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,4,LIN,"[[[""""]],[[""UK""]],[[""10060383117488""]],[[""""]],[[""""]],[[""F7""]],[[""NN CYCLAMATE SWEETENER""]]]",detail,1,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,5,PO4,"[[[""12""]]]",detail,1,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,6,FST,"[[[""144""]],[[""D""]],[[""X""]],[[""20230129""]],[[""20230204""]]]",detail,1,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,7,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380028""]],[[""72""]]]",detail,1,FST+144
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,8,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680020""]],[[""0""]]]",detail,1,FST+144
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,9,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380022""]],[[""72""]]]",detail,1,FST+144
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,10,FST,"[[[""216""]],[[""D""]],[[""X""]],[[""20230205""]],[[""20230211""]]]",detail,1,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,11,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380028""]],[[""144""]]]",detail,1,FST+216
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,12,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380022""]],[[""72""]]]",detail,1,FST+216
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,13,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680020""]],[[""0""]]]",detail,1,FST+216
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,14,LIN,"[[[""""]],[[""UK""]],[[""10060383103115""]],[[""""]],[[""""]],[[""F7""]],[[""PC LQID WTR ENHNCR PCH MANGO""]]]",detail,2,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,15,PO4,"[[[""12""]]]",detail,2,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,16,FST,"[[[""175""]],[[""D""]],[[""X""]],[[""20230129""]],[[""20230204""]]]",detail,2,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,17,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680030""]],[[""50""]]]",detail,2,FST+175
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,18,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680010""]],[[""0""]]]",detail,2,FST+175
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,19,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680050""]],[[""0""]]]",detail,2,FST+175
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,20,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380022""]],[[""125""]]]",detail,2,FST+175
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,21,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380028""]],[[""0""]]]",detail,2,FST+175
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,22,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680020""]],[[""0""]]]",detail,2,FST+175
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,23,FST,"[[[""325""]],[[""D""]],[[""X""]],[[""20230205""]],[[""20230211""]]]",detail,2,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,24,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380028""]],[[""125""]]]",detail,2,FST+325
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,25,SDQ,"[[[""CA""]],[[""9""]],[[""2471916380022""]],[[""125""]]]",detail,2,FST+325
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,26,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680030""]],[[""25""]]]",detail,2,FST+325
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,27,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680020""]],[[""0""]]]",detail,2,FST+325
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,28,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680010""]],[[""0""]]]",detail,2,FST+325
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,29,SDQ,"[[[""CA""]],[[""9""]],[[""2489580680050""]],[[""50""]]]",detail,2,FST+325
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,30,CTT,"[[[""35""]]]",summary,,
+test/data/committed/pyedi830/test_edi_830_forecast.edi,0,31,SE,"[[[""4366""]],[[""6650001""]]]",summary,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,0,UNH,"[[[""30""]],[[""INVOIC"",""D"",""03B"",""UN""]]]",header,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,1,BGM,"[[[""380""]],[[""539602""]]]",header,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,2,DTM,"[[[""137"",""19990420"",""102""]]]",header,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,3,RFF,"[[[""CO"",""01671727""]]]",header,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,4,NAD,"[[[""BY""]],[[""5708601000836"","""",""9""]]]",header,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,5,RFF,"[[[""VA"",""UK37499919""]]]",header,,NAD+BY
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,6,NAD,"[[[""SU""]],[[""""]],[[""IBM UK""]]]",header,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,7,RFF,"[[[""VA"",""UK19430839""]]]",header,,NAD+SU
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,8,RFF,"[[[""ADE"",""00000767""]]]",header,,NAD+SU
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,9,NAD,"[[[""DP""]],[[""""]],[[""""]],[[""MyCompany""]],[[""MyStreet""]],[[""MyTown""]],[[""""]],[[""1234""]],[[""UK""]]]",header,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,10,LIN,"[[[""1""]],[[""""]],[[""V0370246"",""IN""]]]",detail,1,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,11,IMD,"[[[""F""]],[[""""]],[["""","""","""",""Collectors edition of The Hobbit with Tolkien's original colours on sleeve""]]]",detail,1,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,12,QTY,"[[[""47"",""5"",""PCE""]]]",detail,1,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,13,MOA,"[[[""66"",""49.15"",""GBP""]]]",detail,1,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,14,PRI,"[[[""AAA"",""9.83"",""CT"","""",""1"",""PCE""]]]",detail,1,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,15,RFF,"[[[""CO"",""01671727"",""1""]]]",detail,1,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,16,ALC,"[[[""C""]]]",detail,1,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,17,MOA,"[[[""23"",""13.6"",""GBP""]]]",detail,1,ALC+C
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,18,LIN,"[[[""2""]],[[""""]],[["""",""IN""]]]",detail,2,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,19,IMD,"[[[""F""]],[[""""]],[["""","""","""",""Packaging""]]]",detail,2,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,20,QTY,"[[[""47"",""2"",""PCE""]]]",detail,2,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,21,MOA,"[[[""106"",""50"",""GBP""]]]",detail,2,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,22,PRI,"[[[""AAA"",""25"",""CT"","""",""1"",""PCE""]]]",detail,2,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,23,PAC,"[[[""""]],[[""""]],[["""","""","""",""Box""]]]",detail,2,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,24,UNS,"[[[""S""]]]",summary,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,25,MOA,"[[[""64"",""100.95"",""GBP""]]]",summary,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,26,MOA,"[[[""67"",""50.5"",""GBP""]]]",summary,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,27,MOA,"[[[""86"",""362"",""GBP""]]]",summary,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,28,MOA,"[[[""136"",""0.19"",""GBP""]]]",summary,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,29,MOA,"[[[""286"",""25.25"",""GBP""]]]",summary,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,30,TAX,"[[[""7""]],[[""VAT""]]]",summary,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,31,MOA,"[[[""124"",""72.36"",""GBP""]]]",summary,,TAX+7
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,32,TAX,"[[[""7""]],[[""VAT""]]]",summary,,
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,33,MOA,"[[[""124"",""539.82"",""UK"","""",""9""]]]",summary,,TAX+7
+test/data/committed/smooks/INVOIC_D.03B_Interchange_with_UNA.txt,0,34,UNT,"[[[""36""]],[[""30""]]]",summary,,
+test/data/committed/smooks/invoic.txt,0,0,UNH,"[[[""30""]],[[""INVOIC"",""D"",""03B"",""UN""]]]",header,,
+test/data/committed/smooks/invoic.txt,0,1,BGM,"[[[""380""]],[[""539602""]]]",header,,
+test/data/committed/smooks/invoic.txt,0,2,DTM,"[[[""137"",""19990420"",""102""]]]",header,,
+test/data/committed/smooks/invoic.txt,0,3,RFF,"[[[""CO"",""01671727""]]]",header,,
+test/data/committed/smooks/invoic.txt,0,4,NAD,"[[[""BY""]],[[""5708601000836"","""",""9""]]]",header,,
+test/data/committed/smooks/invoic.txt,0,5,RFF,"[[[""VA"",""UK37499919""]]]",header,,NAD+BY
+test/data/committed/smooks/invoic.txt,0,6,NAD,"[[[""SU""]],[[""""]],[[""IBM UK""]]]",header,,
+test/data/committed/smooks/invoic.txt,0,7,RFF,"[[[""VA"",""UK19430839""]]]",header,,NAD+SU
+test/data/committed/smooks/invoic.txt,0,8,RFF,"[[[""ADE"",""00000767""]]]",header,,NAD+SU
+test/data/committed/smooks/invoic.txt,0,9,NAD,"[[[""DP""]],[[""""]],[[""""]],[[""MyCompany""]],[[""MyStreet""]],[[""MyTown""]],[[""""]],[[""1234""]],[[""UK""]]]",header,,
+test/data/committed/smooks/invoic.txt,0,10,CUX,"[[[""3""],[""1""]]]",header,,
+test/data/committed/smooks/invoic.txt,0,11,LIN,"[[[""1""]],[[""""]],[[""V0370246"",""IN""]]]",detail,1,
+test/data/committed/smooks/invoic.txt,0,12,IMD,"[[[""F""]],[[""""]],[["""","""","""","""",""Collectors edition of The Hobbit with Tolkien's original colours on sleeve""]]]",detail,1,
+test/data/committed/smooks/invoic.txt,0,13,QTY,"[[[""47"",""5"",""PCE""]]]",detail,1,
+test/data/committed/smooks/invoic.txt,0,14,MOA,"[[[""66"",""49.15"",""GBP""]]]",detail,1,
+test/data/committed/smooks/invoic.txt,0,15,PRI,"[[[""AAA"",""9.83"",""CT"","""",""1"",""PCE""]]]",detail,1,
+test/data/committed/smooks/invoic.txt,0,16,RFF,"[[[""CO"",""01671727"",""1""]]]",detail,1,
+test/data/committed/smooks/invoic.txt,0,17,ALC,"[[[""C""]]]",detail,1,
+test/data/committed/smooks/invoic.txt,0,18,MOA,"[[[""23"",""13.6"",""GBP""]]]",detail,1,ALC+C
+test/data/committed/smooks/invoic.txt,0,19,LIN,"[[[""2""]],[[""""]],[["""",""IN""]]]",detail,2,
+test/data/committed/smooks/invoic.txt,0,20,IMD,"[[[""F""]],[[""""]],[["""","""","""","""",""Packaging""]]]",detail,2,
+test/data/committed/smooks/invoic.txt,0,21,QTY,"[[[""47"",""2"",""PCE""]]]",detail,2,
+test/data/committed/smooks/invoic.txt,0,22,MOA,"[[[""106"",""50"",""GBP""]]]",detail,2,
+test/data/committed/smooks/invoic.txt,0,23,PRI,"[[[""AAA"",""25"",""CT"","""",""1"",""PCE""]]]",detail,2,
+test/data/committed/smooks/invoic.txt,0,24,PAC,"[[[""""]],[[""""]],[["""","""","""",""Box""]]]",detail,2,
+test/data/committed/smooks/invoic.txt,0,25,UNS,"[[[""S""]]]",summary,,
+test/data/committed/smooks/invoic.txt,0,26,MOA,"[[[""64"",""100.95"",""GBP""]]]",summary,,
+test/data/committed/smooks/invoic.txt,0,27,MOA,"[[[""67"",""50.5"",""GBP""]]]",summary,,
+test/data/committed/smooks/invoic.txt,0,28,MOA,"[[[""86"",""362"",""GBP""]]]",summary,,
+test/data/committed/smooks/invoic.txt,0,29,MOA,"[[[""136"",""0.19"",""GBP""]]]",summary,,
+test/data/committed/smooks/invoic.txt,0,30,MOA,"[[[""286"",""25.25"",""GBP""]]]",summary,,
+test/data/committed/smooks/invoic.txt,0,31,TAX,"[[[""7""]],[[""VAT""]]]",summary,,
+test/data/committed/smooks/invoic.txt,0,32,MOA,"[[[""124"",""72.36"",""GBP""]]]",summary,,TAX+7
+test/data/committed/smooks/invoic.txt,0,33,TAX,"[[[""7""]],[[""VAT""]]]",summary,,
+test/data/committed/smooks/invoic.txt,0,34,MOA,"[[[""124"",""539.82"",""UK"","""",""9""]]]",summary,,TAX+7
+test/data/committed/smooks/invoic.txt,0,35,UNT,"[[[""36""]],[[""30""]]]",summary,,
+test/data/committed/staedi/invoic_d93a_una.edi,0,0,UNH,"[[[""INVOIC0001""]],[[""INVOIC"",""D"",""93A"",""UN""]]]",header,,
+test/data/committed/staedi/invoic_d93a_una.edi,0,1,BGM,"[[[""380""]],[[""9908001""]],[[""9""]]]",header,,
+test/data/committed/staedi/invoic_d93a_una.edi,0,2,DTM,"[[[""3"",""19990802"",""102""]]]",header,,
+test/data/committed/staedi/invoic_d93a_una.edi,0,3,RFF,"[[[""ON"",""O0010001""]]]",header,,
+test/data/committed/staedi/invoic_d93a_una.edi,0,4,DTM,"[[[""4"",""19999715"",""102""]]]",header,,RFF+ON
+test/data/committed/staedi/invoic_d93a_una.edi,0,5,NAD,"[[[""SE""]],[[""""]],[[""Fahrradhandel Pedal""]],[[""""]],[[""Wagingerstr. 5""]],[[""München""]],[[""""]],[[""81549""]]]",header,,
+test/data/committed/staedi/invoic_d93a_una.edi,0,6,NAD,"[[[""BY""]],[[""""]],[[""Huber GmbH""]],[[""""]],[[""Obstgasse 2""]],[[""München""]],[[""""]],[[""81549""]]]",header,,
+test/data/committed/staedi/invoic_d93a_una.edi,0,7,LIN,"[[[""1""]],[[""""]],[[""4711.001""]]]",detail,1,
+test/data/committed/staedi/invoic_d93a_una.edi,0,8,IMD,"[[[""F""]],[[""""]],[["""","""","""",""Fahrrad, Damen""]]]",detail,1,
+test/data/committed/staedi/invoic_d93a_una.edi,0,9,QTY,"[[[""47"",""1"",""PCE""]]]",detail,1,
+test/data/committed/staedi/invoic_d93a_una.edi,0,10,MOA,"[[[""66"",""750""]]]",detail,1,
+test/data/committed/staedi/invoic_d93a_una.edi,0,11,PRI,"[[[""AAA"",""750""]]]",detail,1,
+test/data/committed/staedi/invoic_d93a_una.edi,0,12,LIN,"[[[""2""]],[[""""]],[[""4711.002""]]]",detail,2,
+test/data/committed/staedi/invoic_d93a_una.edi,0,13,IMD,"[[[""F""]],[[""""]],[["""","""","""",""Luftpumpe, Stand-""]]]",detail,2,
+test/data/committed/staedi/invoic_d93a_una.edi,0,14,QTY,"[[[""47"",""1"",""PCE""]]]",detail,2,
+test/data/committed/staedi/invoic_d93a_una.edi,0,15,MOA,"[[[""66"",""19,9""]]]",detail,2,
+test/data/committed/staedi/invoic_d93a_una.edi,0,16,PRI,"[[[""AAA"",""19,9""]]]",detail,2,
+test/data/committed/staedi/invoic_d93a_una.edi,0,17,LIN,"[[[""3""]],[[""""]],[[""4711.003""]]]",detail,3,
+test/data/committed/staedi/invoic_d93a_una.edi,0,18,IMD,"[[[""F""]],[[""""]],[["""","""","""",""Ersatzventil""]]]",detail,3,
+test/data/committed/staedi/invoic_d93a_una.edi,0,19,QTY,"[[[""47"",""3"",""PCE""]]]",detail,3,
+test/data/committed/staedi/invoic_d93a_una.edi,0,20,MOA,"[[[""66"",""7,5""]]]",detail,3,
+test/data/committed/staedi/invoic_d93a_una.edi,0,21,PRI,"[[[""AAA"",""2,5""]]]",detail,3,
+test/data/committed/staedi/invoic_d93a_una.edi,0,22,UNS,"[[[""S""]]]",summary,,
+test/data/committed/staedi/invoic_d93a_una.edi,0,23,MOA,"[[[""79"",""777,4""]]]",summary,,
+test/data/committed/staedi/invoic_d93a_una.edi,0,24,MOA,"[[[""124"",""124,38""]]]",summary,,
+test/data/committed/staedi/invoic_d93a_una.edi,0,25,MOA,"[[[""128"",""901,78""]]]",summary,,
+test/data/committed/staedi/invoic_d93a_una.edi,0,26,TAX,"[[[""7""]],[[""VAT""]],[[""""]],[[""""]],[["""","""","""",""16""]],[[""S""]]]",summary,,
+test/data/committed/staedi/invoic_d93a_una.edi,0,27,UNT,"[[[""28""]],[[""INVOIC0001""]]]",summary,,
+test/data/committed/staedi/invoic_d97b.edi,0,0,UNH,"[[[""00000000000117""]],[[""INVOIC"",""D"",""97B"",""UN""]]]",header,,
+test/data/committed/staedi/invoic_d97b.edi,0,1,BGM,"[[[""380""]],[[""342459""]],[[""9""]]]",header,,
+test/data/committed/staedi/invoic_d97b.edi,0,2,DTM,"[[[""3"",""20060515"",""102""]]]",header,,
+test/data/committed/staedi/invoic_d97b.edi,0,3,RFF,"[[[""ON"",""521052""]]]",header,,
+test/data/committed/staedi/invoic_d97b.edi,0,4,NAD,"[[[""BY""]],[[""792820524"","""",""16""]],[[""""]],[[""CUMMINS MID-RANGE ENGINE PLANT""]]]",header,,
+test/data/committed/staedi/invoic_d97b.edi,0,5,NAD,"[[[""SE""]],[[""005435656"","""",""16""]],[[""""]],[[""BÜTTNER WIDGET COMPANY""]]]",header,,
+test/data/committed/staedi/invoic_d97b.edi,0,6,CUX,"[[[""1"",""USD""]]]",header,,
+test/data/committed/staedi/invoic_d97b.edi,0,7,LIN,"[[[""1""]],[[""""]],[[""157870"",""IN""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b.edi,0,8,IMD,"[[[""F""]],[[""""]],[["""","""","""",""WIDGET""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b.edi,0,9,QTY,"[[[""47"",""1020"",""EA""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b.edi,0,10,ALI,"[[[""US""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b.edi,0,11,MOA,"[[[""203"",""1202.58""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b.edi,0,12,PRI,"[[[""INV"",""1.179""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b.edi,0,13,LIN,"[[[""2""]],[[""""]],[[""157871"",""IN""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b.edi,0,14,IMD,"[[[""F""]],[[""""]],[["""","""","""",""DIFFERENT WIDGET""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b.edi,0,15,QTY,"[[[""47"",""20"",""EA""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b.edi,0,16,ALI,"[[[""JP""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b.edi,0,17,MOA,"[[[""203"",""410""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b.edi,0,18,PRI,"[[[""INV"",""20.5""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b.edi,0,19,UNS,"[[[""S""]]]",summary,,
+test/data/committed/staedi/invoic_d97b.edi,0,20,MOA,"[[[""39"",""2137.58""]]]",summary,,
+test/data/committed/staedi/invoic_d97b.edi,0,21,ALC,"[[[""C""]],[[""ABG""]]]",summary,,
+test/data/committed/staedi/invoic_d97b.edi,0,22,MOA,"[[[""8"",""525""]]]",summary,,ALC+C
+test/data/committed/staedi/invoic_d97b.edi,0,23,UNT,"[[[""24""]],[[""00000000000117""]]]",summary,,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,0,UNH,"[[[""00000000000117""]],[[""INVOIC"",""D"",""97B"",""UN""]]]",header,,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,1,BGM,"[[[""380""]],[[""342459""]],[[""9""]]]",header,,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,2,DTM,"[[[""3"",""20060515"",""102""]]]",header,,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,3,RFF,"[[[""ON"",""521052""]]]",header,,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,4,NAD,"[[[""BYZZ""]],[[""792820524"","""",""16""]],[[""""]],[[""CUMMINS MID-RANGE ENGINE PLANT""]]]",header,,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,5,NAD,"[[[""SE""]],[[""005435656"","""",""16""]],[[""""]],[[""GENERAL WIDGET COMPANY""]]]",header,,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,6,CUX,"[[[""1"",""USD""]]]",header,,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,7,LIN,"[[[""1""]],[[""""]],[[""157870"",""IN""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,8,IMD,"[[[""F""]],[[""""]],[["""","""","""",""WIDGET""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,9,QTY,"[[[""47"",""1020A"",""EA""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,10,ALI,"[[[""US""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,11,MOA,"[[[""203"",""1202.58""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,12,PRI,"[[[""INV"",""$1.179""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,13,LIN,"[[[""2""]],[[""""]],[[""157871"",""IN""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,14,IMD,"[[[""F""]],[[""""]],[["""","""","""",""DIFFERENT WIDGET""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,15,QTY,"[[[""47"",""20"",""EA""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,16,ALI,"[[[""JP""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,17,MOA,"[[[""203"",""410""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,18,PRI,"[[[""INV"",""20.5""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,19,UNS,"[[[""S""]]]",summary,,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,20,UNS,"[[[""S""]]]",summary,,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,21,MOA,"[[[""39"",""2137.58""]]]",summary,,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,22,ALC,"[[[""C""]],[[""ABG""]]]",summary,,
+test/data/committed/staedi/invoic_d97b_bad.edi,0,23,MOA,"[[[""8"",""525""]]]",summary,,ALC+C
+test/data/committed/staedi/invoic_d97b_bad.edi,0,24,UNT,"[[[""25""]],[[""00000000000117""]]]",summary,,
+test/data/committed/staedi/invoic_d97b_una.edi,0,0,UNH,"[[[""00000000000117""]],[[""INVOIC"",""D"",""97B"",""UN""]]]",header,,
+test/data/committed/staedi/invoic_d97b_una.edi,0,1,BGM,"[[[""380""]],[[""342459""]],[[""9""]]]",header,,
+test/data/committed/staedi/invoic_d97b_una.edi,0,2,DTM,"[[[""3"",""20060515"",""102""]]]",header,,
+test/data/committed/staedi/invoic_d97b_una.edi,0,3,RFF,"[[[""ON"",""521052""]]]",header,,
+test/data/committed/staedi/invoic_d97b_una.edi,0,4,NAD,"[[[""BY""]],[[""792820524"","""",""16""]],[[""""]],[[""CUMMINS MID-RANGE ENGINE PLANT""]]]",header,,
+test/data/committed/staedi/invoic_d97b_una.edi,0,5,NAD,"[[[""SE""]],[[""005435656"","""",""16""]],[[""""]],[[""GENERAL WIDGET COMPANY""]]]",header,,
+test/data/committed/staedi/invoic_d97b_una.edi,0,6,CUX,"[[[""1"",""USD""]]]",header,,
+test/data/committed/staedi/invoic_d97b_una.edi,0,7,LIN,"[[[""1""]],[[""""]],[[""157870"",""IN""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b_una.edi,0,8,IMD,"[[[""F""]],[[""""]],[["""","""","""",""WIDGET""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b_una.edi,0,9,QTY,"[[[""47"",""1020"",""EA""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b_una.edi,0,10,ALI,"[[[""US""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b_una.edi,0,11,MOA,"[[[""203"",""1202.58""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b_una.edi,0,12,PRI,"[[[""INV"",""1.179""]]]",detail,1,
+test/data/committed/staedi/invoic_d97b_una.edi,0,13,LIN,"[[[""2""]],[[""""]],[[""157871"",""IN""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b_una.edi,0,14,IMD,"[[[""F""]],[[""""]],[["""","""","""",""DIFFERENT WIDGET""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b_una.edi,0,15,QTY,"[[[""47"",""20"",""EA""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b_una.edi,0,16,ALI,"[[[""JP""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b_una.edi,0,17,MOA,"[[[""203"",""410""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b_una.edi,0,18,PRI,"[[[""INV"",""20.5""]]]",detail,2,
+test/data/committed/staedi/invoic_d97b_una.edi,0,19,UNS,"[[[""S""]]]",summary,,
+test/data/committed/staedi/invoic_d97b_una.edi,0,20,MOA,"[[[""39"",""2137.58""]]]",summary,,
+test/data/committed/staedi/invoic_d97b_una.edi,0,21,ALC,"[[[""C""]],[[""ABG""]]]",summary,,
+test/data/committed/staedi/invoic_d97b_una.edi,0,22,MOA,"[[[""8"",""525""]]]",summary,,ALC+C
+test/data/committed/staedi/invoic_d97b_una.edi,0,23,UNT,"[[[""24""]],[[""00000000000117""]]]",summary,,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,0,ST,"[[[""810""]],[[""000000001""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,1,BIG,"[[[""19971211""]],[[""00001""]],[[""""]],[[""A99999-01""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,2,N1,"[[[""ST""]],[[""BUYSNACKS PORT""]],[[""9""]],[[""1223334445""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,3,N3,"[[[""1000 N. SAMPLE HIGHWAY""]]]",header,,N1+ST
+test/data/committed/staedi/invoice810_po850_dual.edi,0,4,N4,"[[[""ATHENS""]],[[""GA""]],[[""30603""]]]",header,,N1+ST
+test/data/committed/staedi/invoice810_po850_dual.edi,0,5,N1,"[[[""BT""]],[[""BUYSNACKS""]],[[""9""]],[[""1223334444""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,6,N3,"[[[""P.O. BOX 0000""]]]",header,,N1+BT
+test/data/committed/staedi/invoice810_po850_dual.edi,0,7,N4,"[[[""TEMPLE""]],[[""TX""]],[[""76503""]]]",header,,N1+BT
+test/data/committed/staedi/invoice810_po850_dual.edi,0,8,N1,"[[[""RE""]],[[""FOODSELLER""]],[[""9""]],[[""12345QQQQ""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,9,N3,"[[[""P.O. BOX 222222""]]]",header,,N1+RE
+test/data/committed/staedi/invoice810_po850_dual.edi,0,10,N4,"[[[""DALLAS""]],[[""TX""]],[[""723224444""]]]",header,,N1+RE
+test/data/committed/staedi/invoice810_po850_dual.edi,0,11,ITD,"[[[""01""]],[[""3""]],[[""1.000""]],[[""""]],[[""15""]],[[""""]],[[""16""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""1/15 NET 30""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,12,FOB,"[[[""PP""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,13,IT1,"[[[""""]],[[""16""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840022222""]]]",detail,1,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,14,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""CRUNCHY CHIPS LSS""]]]",detail,1,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,15,IT1,"[[[""""]],[[""13""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840033333""]]]",detail,2,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,16,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""NACHO CHIPS LSS""]]]",detail,2,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,17,IT1,"[[[""""]],[[""32""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840044444""]]]",detail,3,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,18,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""POTATO CHIPS""]]]",detail,3,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,19,IT1,"[[[""""]],[[""51""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840055555""]]]",detail,4,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,20,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""CORN CHIPS""]]]",detail,4,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,21,IT1,"[[[""""]],[[""9""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840066666""]]]",detail,5,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,22,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""BBQ CHIPS""]]]",detail,5,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,23,IT1,"[[[""""]],[[""85""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840077777""]]]",detail,6,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,24,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""GREAT BIG CHIPS LSS""]]]",detail,6,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,25,IT1,"[[[""""]],[[""1""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840088888""]]]",detail,7,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,26,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""MINI CHIPS LSS""]]]",detail,7,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,27,TDS,"[[[""255438""]]]",summary,,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,28,CAD,"[[[""""]],[[""""]],[[""""]],[[""""]],[[""FREEFORM""]]]",summary,,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,29,ISS,"[[[""207""]],[[""CA""]]]",summary,,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,30,CTT,"[[[""7""]]]",summary,,
+test/data/committed/staedi/invoice810_po850_dual.edi,0,31,SE,"[[[""32""]],[[""000000001""]]]",summary,,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,0,ST,"[[[""810""]],[[""000000002""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,1,BIG,"[[[""19971215""]],[[""00001""]],[[""""]],[[""A99999-04""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,2,N1,"[[[""ST""]],[[""BUYER CHIPS""]],[[""9""]],[[""1223334445""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,3,N3,"[[[""1234 N. BUYER HIGHWAY""]]]",header,,N1+ST
+test/data/committed/staedi/invoice810_po850_dual.edi,1,4,N4,"[[[""LOS ANGELES""]],[[""CA""]],[[""30603""]]]",header,,N1+ST
+test/data/committed/staedi/invoice810_po850_dual.edi,1,5,N1,"[[[""BT""]],[[""BUYER CHIPS""]],[[""9""]],[[""1223334444""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,6,N3,"[[[""P.O. BOX 123400""]]]",header,,N1+BT
+test/data/committed/staedi/invoice810_po850_dual.edi,1,7,N4,"[[[""CARSON""]],[[""CA""]],[[""76503""]]]",header,,N1+BT
+test/data/committed/staedi/invoice810_po850_dual.edi,1,8,N1,"[[[""RE""]],[[""FOODSELLER""]],[[""9""]],[[""12345QQQQ""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,9,N3,"[[[""P.O. BOX 222222""]]]",header,,N1+RE
+test/data/committed/staedi/invoice810_po850_dual.edi,1,10,N4,"[[[""DALLAS""]],[[""TX""]],[[""723224444""]]]",header,,N1+RE
+test/data/committed/staedi/invoice810_po850_dual.edi,1,11,ITD,"[[[""01""]],[[""3""]],[[""1.000""]],[[""""]],[[""15""]],[[""""]],[[""16""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""1/15 NET 30""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,12,FOB,"[[[""PP""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,13,IT1,"[[[""""]],[[""50""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840022222""]]]",detail,1,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,14,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""CRUNCHY CHIPS LSS""]]]",detail,1,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,15,IT1,"[[[""""]],[[""100""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840066666""]]]",detail,2,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,16,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""BBQ CHIPS""]]]",detail,2,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,17,TDS,"[[[""255438""]]]",summary,,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,18,CAD,"[[[""""]],[[""""]],[[""""]],[[""""]],[[""FREEFORM""]]]",summary,,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,19,ISS,"[[[""207""]],[[""CA""]]]",summary,,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,20,CTT,"[[[""2""]]]",summary,,
+test/data/committed/staedi/invoice810_po850_dual.edi,1,21,SE,"[[[""22""]],[[""000000002""]]]",summary,,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,0,ST,"[[[""850""]],[[""000191240""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,1,BEG,"[[[""00""]],[[""NE""]],[[""S115921858""]],[[""1017760""]],[[""040317""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,2,REF,"[[[""PD""]],[[""040209""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,3,REF,"[[[""MU""]],[[""0.3492""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,4,REF,"[[[""WH""]],[[""24""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,5,FOB,"[[[""CC""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,6,TD5,"[[[""""]],[[""""]],[[""""]],[[""""]],[[""WORLDWIDE FREIGHT FLEET""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,7,N1,"[[[""BY""]],[[""SHIPPING GROUP, INC.""]],[[""1""]],[[""999999999""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,8,N1,"[[[""ST""]],[[""CARGO LIMITED #112""]],[[""92""]]]",header,,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,9,N3,"[[[""3000 LONG BEACH DRIVE""]]]",header,,N1+ST
+test/data/committed/staedi/invoice810_po850_dual.edi,2,10,N4,"[[[""SAN PEDRO""]],[[""CA""]],[[""83308""]]]",header,,N1+ST
+test/data/committed/staedi/invoice810_po850_dual.edi,2,11,PO1,"[[[""1""]],[[""150""]],[[""EA""]],[[""""]],[[""""]],[[""IN""]],[[""02006""]]]",detail,1,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,12,PO1,"[[[""2""]],[[""50""]],[[""EA""]],[[""""]],[[""""]],[[""IN""]],[[""02008""]]]",detail,2,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,13,PO1,"[[[""3""]],[[""25""]],[[""EA""]],[[""""]],[[""""]],[[""IN""]],[[""01019""]]]",detail,3,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,14,PO1,"[[[""4""]],[[""25""]],[[""EA""]],[[""""]],[[""""]],[[""IN""]],[[""01220""]]]",detail,4,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,15,CTT,"[[[""4""]],[[""250""]]]",summary,,
+test/data/committed/staedi/invoice810_po850_dual.edi,2,16,SE,"[[[""17""]],[[""000191240""]]]",summary,,
+test/data/committed/staedi/orders-with-group.edi,0,0,UNH,"[[[""1""]],[[""ORDERS"",""D"",""96B"",""UN"",""EAN008B""]]]",header,,
+test/data/committed/staedi/orders-with-group.edi,0,1,BGM,"[[[""220""]],[[""C1441747""]]]",header,,
+test/data/committed/staedi/orders-with-group.edi,0,2,DTM,"[[[""137"",""200105022200"",""203""]]]",header,,
+test/data/committed/staedi/orders-with-group.edi,0,3,FTX,"[[[""PUR""]],[[""1""]],[[""""]],[[""THIS IS AN EXAMPLE OF EDIFACT FILE.""]]]",header,,
+test/data/committed/staedi/orders-with-group.edi,0,4,NAD,"[[[""BY""]],[[""5400110000009"","""",""9""]]]",header,,
+test/data/committed/staedi/orders-with-group.edi,0,5,NAD,"[[[""SU""]],[[""5013546107732"","""",""9""]],[[""COMPANY ABC""]]]",header,,
+test/data/committed/staedi/orders-with-group.edi,0,6,LIN,"[[[""1""]],[[""""]],[[""5400111864181"",""EN""]]]",detail,1,
+test/data/committed/staedi/orders-with-group.edi,0,7,PIA,"[[[""1""]],[[""8641800"",""BP""]]]",detail,1,
+test/data/committed/staedi/orders-with-group.edi,0,8,IMD,"[[[""C""]],[[""""]],[[""CU"","""",""9"",""WIDGETS""]]]",detail,1,
+test/data/committed/staedi/orders-with-group.edi,0,9,IMD,"[[[""F""]],[[""""]],[["""","""","""",""0.7066 EURO""]]]",detail,1,
+test/data/committed/staedi/orders-with-group.edi,0,10,MEA,"[[[""PD""]],[[""LAY"",""4""]],[[""NAR"",""6""]]]",detail,1,
+test/data/committed/staedi/orders-with-group.edi,0,11,MEA,"[[[""PD""]],[[""ULY"",""4""]],[[""NAR"",""48""]]]",detail,1,
+test/data/committed/staedi/orders-with-group.edi,0,12,QTY,"[[[""21"",""288""]]]",detail,1,
+test/data/committed/staedi/orders-with-group.edi,0,13,QTY,"[[[""59"",""12""]]]",detail,1,
+test/data/committed/staedi/orders-with-group.edi,0,14,PRI,"[[[""AAA"",""12.80"",""CT"",""AAE""]]]",detail,1,
+test/data/committed/staedi/orders-with-group.edi,0,15,SCC,"[[[""7""]]]",detail,1,
+test/data/committed/staedi/orders-with-group.edi,0,16,UNS,"[[[""S""]]]",summary,,
+test/data/committed/staedi/orders-with-group.edi,0,17,UNT,"[[[""21""]],[[""1""]]]",summary,,
+test/data/committed/staedi/orders_718_range.edi,0,0,UNH,"[[[""1""]],[[""ORDERS"",""D"",""96B"",""UN"",""EAN008B""]]]",header,,
+test/data/committed/staedi/orders_718_range.edi,0,1,BGM,"[[[""220""]],[[""C1441747""]]]",header,,
+test/data/committed/staedi/orders_718_range.edi,0,2,DTM,"[[[""137"",""200105022200"",""203""]]]",header,,
+test/data/committed/staedi/orders_718_range.edi,0,3,DTM,"[[[""2"",""20010510-20010515"",""718""]]]",header,,
+test/data/committed/staedi/orders_718_range.edi,0,4,FTX,"[[[""PUR""]],[[""1""]],[[""""]],[[""THIS IS AN EXAMPLE OF EDIFACT FILE.""]]]",header,,
+test/data/committed/staedi/orders_718_range.edi,0,5,NAD,"[[[""BY""]],[[""5400110000009"","""",""9""]]]",header,,
+test/data/committed/staedi/orders_718_range.edi,0,6,NAD,"[[[""SU""]],[[""5013546107732"","""",""9""]],[[""COMPANY ABC""]]]",header,,
+test/data/committed/staedi/orders_718_range.edi,0,7,LIN,"[[[""1""]],[[""""]],[[""5400111864181"",""EN""]]]",detail,1,
+test/data/committed/staedi/orders_718_range.edi,0,8,PIA,"[[[""1""]],[[""8641800"",""BP""]]]",detail,1,
+test/data/committed/staedi/orders_718_range.edi,0,9,IMD,"[[[""C""]],[[""""]],[[""CU"","""",""9"",""WIDGETS""]]]",detail,1,
+test/data/committed/staedi/orders_718_range.edi,0,10,IMD,"[[[""F""]],[[""""]],[["""","""","""",""0.7066 EURO""]]]",detail,1,
+test/data/committed/staedi/orders_718_range.edi,0,11,MEA,"[[[""PD""]],[[""LAY"",""4""]],[[""NAR"",""6""]]]",detail,1,
+test/data/committed/staedi/orders_718_range.edi,0,12,MEA,"[[[""PD""]],[[""ULY"",""4""]],[[""NAR"",""48""]]]",detail,1,
+test/data/committed/staedi/orders_718_range.edi,0,13,QTY,"[[[""21"",""288""]]]",detail,1,
+test/data/committed/staedi/orders_718_range.edi,0,14,QTY,"[[[""59"",""12""]]]",detail,1,
+test/data/committed/staedi/orders_718_range.edi,0,15,DTM,"[[[""2"",""20010511-20010512"",""718""]]]",detail,1,
+test/data/committed/staedi/orders_718_range.edi,0,16,PRI,"[[[""AAA"",""12.80"",""CT"",""AAE""]]]",detail,1,
+test/data/committed/staedi/orders_718_range.edi,0,17,SCC,"[[[""7""]]]",detail,1,
+test/data/committed/staedi/orders_718_range.edi,0,18,UNS,"[[[""S""]]]",summary,,
+test/data/committed/staedi/orders_718_range.edi,0,19,UNT,"[[[""23""]],[[""1""]]]",summary,,
+test/data/committed/staedi/simple810.edi,0,0,ST,"[[[""810""]],[[""000000001""]]]",header,,
+test/data/committed/staedi/simple810.edi,0,1,BIG,"[[[""19971211""]],[[""00001""]],[[""""]],[[""A99999-01""]]]",header,,
+test/data/committed/staedi/simple810.edi,0,2,N1,"[[[""ST""]],[[""BUYSNACKS PORT""]],[[""9""]],[[""1223334445""]]]",header,,
+test/data/committed/staedi/simple810.edi,0,3,N3,"[[[""1000 N. SAMPLE HIGHWAY""]]]",header,,N1+ST
+test/data/committed/staedi/simple810.edi,0,4,N4,"[[[""ATHENS""]],[[""GA""]],[[""30603""]]]",header,,N1+ST
+test/data/committed/staedi/simple810.edi,0,5,N1,"[[[""BT""]],[[""BUYSNACKS""]],[[""9""]],[[""1223334444""]]]",header,,
+test/data/committed/staedi/simple810.edi,0,6,N3,"[[[""P.O. BOX 0000""]]]",header,,N1+BT
+test/data/committed/staedi/simple810.edi,0,7,N4,"[[[""TEMPLE""]],[[""TX""]],[[""76503""]]]",header,,N1+BT
+test/data/committed/staedi/simple810.edi,0,8,N1,"[[[""RE""]],[[""FOODSELLER""]],[[""9""]],[[""12345QQQQ""]]]",header,,
+test/data/committed/staedi/simple810.edi,0,9,N3,"[[[""P.O. BOX 222222""]]]",header,,N1+RE
+test/data/committed/staedi/simple810.edi,0,10,N4,"[[[""DALLAS""]],[[""TX""]],[[""723224444""]]]",header,,N1+RE
+test/data/committed/staedi/simple810.edi,0,11,ITD,"[[[""01""]],[[""3""]],[[""1.000""]],[[""""]],[[""15""]],[[""""]],[[""16""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""1/15 NET 30""]]]",header,,
+test/data/committed/staedi/simple810.edi,0,12,FOB,"[[[""PP""]]]",header,,
+test/data/committed/staedi/simple810.edi,0,13,IT1,"[[[""""]],[[""16""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840022222""]]]",detail,1,
+test/data/committed/staedi/simple810.edi,0,14,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""CRUNCHY CHIPS LSS""]]]",detail,1,
+test/data/committed/staedi/simple810.edi,0,15,IT1,"[[[""""]],[[""13""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840033333""]]]",detail,2,
+test/data/committed/staedi/simple810.edi,0,16,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""NACHO CHIPS LSS""]]]",detail,2,
+test/data/committed/staedi/simple810.edi,0,17,IT1,"[[[""""]],[[""32""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840044444""]]]",detail,3,
+test/data/committed/staedi/simple810.edi,0,18,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""POTATO CHIPS""]]]",detail,3,
+test/data/committed/staedi/simple810.edi,0,19,IT1,"[[[""""]],[[""51""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840055555""]]]",detail,4,
+test/data/committed/staedi/simple810.edi,0,20,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""CORN CHIPS""]]]",detail,4,
+test/data/committed/staedi/simple810.edi,0,21,IT1,"[[[""""]],[[""9""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840066666""]]]",detail,5,
+test/data/committed/staedi/simple810.edi,0,22,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""BBQ CHIPS""]]]",detail,5,
+test/data/committed/staedi/simple810.edi,0,23,IT1,"[[[""""]],[[""85""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840077777""]]]",detail,6,
+test/data/committed/staedi/simple810.edi,0,24,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""GREAT BIG CHIPS LSS""]]]",detail,6,
+test/data/committed/staedi/simple810.edi,0,25,IT1,"[[[""""]],[[""1""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840088888""]]]",detail,7,
+test/data/committed/staedi/simple810.edi,0,26,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""MINI CHIPS LSS""]]]",detail,7,
+test/data/committed/staedi/simple810.edi,0,27,TDS,"[[[""255438""]]]",summary,,
+test/data/committed/staedi/simple810.edi,0,28,CAD,"[[[""""]],[[""""]],[[""""]],[[""""]],[[""FREEFORM""]]]",summary,,
+test/data/committed/staedi/simple810.edi,0,29,ISS,"[[[""207""]],[[""CA""]]]",summary,,
+test/data/committed/staedi/simple810.edi,0,30,CTT,"[[[""7""]]]",summary,,
+test/data/committed/staedi/simple810.edi,0,31,SE,"[[[""32""]],[[""000000001""]]]",summary,,
+test/data/committed/staedi/simple810.edi,1,0,ST,"[[[""810""]],[[""000000002""]]]",header,,
+test/data/committed/staedi/simple810.edi,1,1,BIG,"[[[""19971215""]],[[""00001""]],[[""""]],[[""A99999-04""]]]",header,,
+test/data/committed/staedi/simple810.edi,1,2,N1,"[[[""ST""]],[[""BUYER CHIPS""]],[[""9""]],[[""1223334445""]]]",header,,
+test/data/committed/staedi/simple810.edi,1,3,N3,"[[[""1234 N. BUYER HIGHWAY""]]]",header,,N1+ST
+test/data/committed/staedi/simple810.edi,1,4,N4,"[[[""LOS ANGELES""]],[[""CA""]],[[""30603""]]]",header,,N1+ST
+test/data/committed/staedi/simple810.edi,1,5,N1,"[[[""BT""]],[[""BUYER CHIPS""]],[[""9""]],[[""1223334444""]]]",header,,
+test/data/committed/staedi/simple810.edi,1,6,N3,"[[[""P.O. BOX 123400""]]]",header,,N1+BT
+test/data/committed/staedi/simple810.edi,1,7,N4,"[[[""CARSON""]],[[""CA""]],[[""76503""]]]",header,,N1+BT
+test/data/committed/staedi/simple810.edi,1,8,N1,"[[[""RE""]],[[""FOODSELLER""]],[[""9""]],[[""12345QQQQ""]]]",header,,
+test/data/committed/staedi/simple810.edi,1,9,N3,"[[[""P.O. BOX 222222""]]]",header,,N1+RE
+test/data/committed/staedi/simple810.edi,1,10,N4,"[[[""DALLAS""]],[[""TX""]],[[""723224444""]]]",header,,N1+RE
+test/data/committed/staedi/simple810.edi,1,11,ITD,"[[[""01""]],[[""3""]],[[""1.000""]],[[""""]],[[""15""]],[[""""]],[[""16""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""1/15 NET 30""]]]",header,,
+test/data/committed/staedi/simple810.edi,1,12,FOB,"[[[""PP""]]]",header,,
+test/data/committed/staedi/simple810.edi,1,13,IT1,"[[[""""]],[[""50""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840022222""]]]",detail,1,
+test/data/committed/staedi/simple810.edi,1,14,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""CRUNCHY CHIPS LSS""]]]",detail,1,
+test/data/committed/staedi/simple810.edi,1,15,IT1,"[[[""""]],[[""100""]],[[""CA""]],[[""12.34""]],[[""""]],[[""UA""]],[[""002840066666""]]]",detail,2,
+test/data/committed/staedi/simple810.edi,1,16,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""BBQ CHIPS""]]]",detail,2,
+test/data/committed/staedi/simple810.edi,1,17,TDS,"[[[""255438""]]]",summary,,
+test/data/committed/staedi/simple810.edi,1,18,CAD,"[[[""""]],[[""""]],[[""""]],[[""""]],[[""FREEFORM""]]]",summary,,
+test/data/committed/staedi/simple810.edi,1,19,ISS,"[[[""207""]],[[""CA""]]]",summary,,
+test/data/committed/staedi/simple810.edi,1,20,CTT,"[[[""2""]]]",summary,,
+test/data/committed/staedi/simple810.edi,1,21,SE,"[[[""22""]],[[""000000002""]]]",summary,,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,0,UNH,"[[[""00000000000117""]],[[""INVOIC"",""D"",""97B"",""UN""]]]",header,,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,1,BGM,"[[[""380""]],[[""342459""]],[[""9""]]]",header,,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,2,DTM,"[[[""3"",""20060515"",""102""]]]",header,,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,3,RFF,"[[[""ON"",""521052""]]]",header,,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,4,NAD,"[[[""BY""]],[[""792820524"","""",""16""]],[[""""]],[[""CUMMINS MID-RANGE ENGINE PLANT""]]]",header,,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,5,NAD,"[[[""SE""]],[[""005435656"","""",""16""]],[[""""]],[[""BÜTTNER WIDGET COMPANY""]]]",header,,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,6,CUX,"[[[""1"",""USD""]]]",header,,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,7,LIN,"[[[""1""]],[[""""]],[[""157870"",""IN""]]]",detail,1,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,8,IMD,"[[[""F""]],[[""""]],[["""","""","""",""WIDGET""]]]",detail,1,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,9,QTY,"[[[""47"",""1020"",""EA""]]]",detail,1,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,10,ALI,"[[[""US""]]]",detail,1,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,11,MOA,"[[[""203"",""1202.58""]]]",detail,1,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,12,PRI,"[[[""INV"",""1.179""]]]",detail,1,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,13,LIN,"[[[""2""]],[[""""]],[[""157871"",""IN""]]]",detail,2,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,14,IMD,"[[[""F""]],[[""""]],[["""","""","""",""DIFFERENT WIDGET""]]]",detail,2,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,15,QTY,"[[[""47"",""20"",""EA""]]]",detail,2,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,16,ALI,"[[[""JP""]]]",detail,2,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,17,MOA,"[[[""203"",""410""]]]",detail,2,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,18,PRI,"[[[""INV"",""20.5""]]]",detail,2,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,19,UNS,"[[[""S""]]]",summary,,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,20,MOA,"[[[""39"",""2137.58""]]]",summary,,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,21,ALC,"[[[""C""]],[[""ABG""]]]",summary,,
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,22,MOA,"[[[""8"",""525""]]]",summary,,ALC+C
+test/data/committed/staedi/wrapped_invoic_d97b.edi,0,23,UNT,"[[[""24""]],[[""00000000000117""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,0,ST,"[[[""856""]],[[""0001""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,1,BSN,"[[[""00""]],[[""35100""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,2,DTM,"[[[""011""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,3,HL,"[[[""1""]],[[""""]],[[""S""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,4,MEA,"[[[""PD""]],[[""G""]],[[""1200""]],[[""LB""]],[[""0""]],[[""0""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,5,TD1,"[[[""CNT79""]],[[""3""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,6,TD3,"[[[""TL""]],[[""MOLU""]],[[""5671238""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,7,REF,"[[[""BM""]],[[""BM3930""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,8,N1,"[[[""SU""]],[[""SUPPLIER NAME""]],[[""92""]],[[""1234567""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,9,HL,"[[[""2""]],[[""1""]],[[""T""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,10,REF,"[[[""LS""]],[[""ML13479""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,11,HL,"[[[""3""]],[[""2""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,12,LIN,"[[[""""]],[[""BP""]],[[""7389141G01""]],[[""ON""]],[[""RG61372""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,13,SN1,"[[[""""]],[[""1000""]],[[""PC""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,14,PO4,"[[[""4""]],[[""250""]],[[""PC""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,15,REF,"[[[""LS""]],[[""S125""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,16,REF,"[[[""LS""]],[[""S126""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,17,REF,"[[[""LS""]],[[""S127""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,18,REF,"[[[""LS""]],[[""S128""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,19,HL,"[[[""4""]],[[""1""]],[[""T""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,20,REF,"[[[""LS""]],[[""GS87939""]]]",detail,,HL+4
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,21,HL,"[[[""5""]],[[""4""]],[[""I""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,22,LIN,"[[[""""]],[[""BP""]],[[""6500012G00""]],[[""ON""]],[[""SH89457""]]]",detail,,HL+5
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,23,SN1,"[[[""""]],[[""176""]],[[""PC""]]]",detail,,HL+5
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,24,HL,"[[[""6""]],[[""5""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,25,SN1,"[[[""""]],[[""76""]],[[""PC""]]]",detail,,HL+6
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,26,REF,"[[[""LS""]],[[""S3489""]]]",detail,,HL+6
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,27,HL,"[[[""7""]],[[""5""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,28,SN1,"[[[""""]],[[""100""]],[[""PC""]]]",detail,,HL+7
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,29,REF,"[[[""LS""]],[[""S2387""]]]",detail,,HL+7
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,30,HL,"[[[""8""]],[[""1""]],[[""T""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,31,REF,"[[[""LS""]],[[""G87659""]]]",detail,,HL+8
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,32,HL,"[[[""9""]],[[""8""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,33,LIN,"[[[""""]],[[""BP""]],[[""7340912G00""]],[[""ON""]],[[""SG88287""]]]",detail,,HL+9
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,34,SN1,"[[[""""]],[[""100""]],[[""PC""]]]",detail,,HL+9
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,35,REF,"[[[""LS""]],[[""S5666""]]]",detail,,HL+9
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,36,HL,"[[[""10""]],[[""8""]],[[""I""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,37,LIN,"[[[""""]],[[""BP""]],[[""7450013G00""]],[[""ON""]],[[""SH75457""]]]",detail,,HL+10
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,38,SN1,"[[[""""]],[[""156""]],[[""PC""]]]",detail,,HL+10
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,39,HL,"[[[""11""]],[[""10""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,40,SN1,"[[[""""]],[[""100""]],[[""PC""]]]",detail,,HL+11
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,41,REF,"[[[""LS""]],[[""S5789""]]]",detail,,HL+11
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,42,HL,"[[[""12""]],[[""10""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,43,SN1,"[[[""""]],[[""56""]],[[""PC""]]]",detail,,HL+12
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,44,REF,"[[[""LS""]],[[""S5790""]]]",detail,,HL+12
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,45,CTT,"[[[""12""]],[[""1432""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,0,46,SE,"[[[""47""]],[[""0001""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,0,ST,"[[[""856""]],[[""0002""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,1,BSN,"[[[""00""]],[[""02""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,2,DTM,"[[[""011""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,3,HL,"[[[""1""]],[[""""]],[[""S""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,4,MEA,"[[[""PD""]],[[""G""]],[[""1340""]],[[""LB""]],[[""0""]],[[""0""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,5,TD1,"[[[""CNT79""]],[[""2""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,6,TD3,"[[[""PT""]],[[""YSAA""]],[[""399548""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,7,REF,"[[[""BM""]],[[""BM3930""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,8,N1,"[[[""SU""]],[[""SUPPLIER NAME""]],[[""92""]],[[""1234567""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,9,HL,"[[[""2""]],[[""1""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,10,LIN,"[[[""""]],[[""BP""]],[[""3104982G00""]],[[""ON""]],[[""SH34227""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,11,SN1,"[[[""""]],[[""234""]],[[""PC""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,12,REF,"[[[""LS""]],[[""S3456789""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,13,HL,"[[[""3""]],[[""1""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,14,LIN,"[[[""""]],[[""BP""]],[[""8930212G01""]],[[""ON""]],[[""SG87362""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,15,SN1,"[[[""""]],[[""25""]],[[""PC""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,16,REF,"[[[""LS""]],[[""S1234567""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,17,CTT,"[[[""3""]],[[""259""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1.edi,1,18,SE,"[[[""19""]],[[""0002""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,0,ST,"[[[""856""]],[[""0001""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,1,BSN,"[[[""00""]],[[""35100""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,2,DTM,"[[[""011""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,3,HL,"[[[""1""]],[[""""]],[[""S""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,4,MEA,"[[[""PD""]],[[""G""]],[[""1200""]],[[""LB""]],[[""0""]],[[""0""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,5,TD1,"[[[""CNT79""]],[[""3""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,6,TD3,"[[[""TL""]],[[""MOLU""]],[[""5671238""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,7,REF,"[[[""BM""]],[[""BM3930""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,8,N1,"[[[""SU""]],[[""SUPPLIER NAME""]],[[""92""]],[[""1234567""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,9,HL,"[[[""2""]],[[""1""]],[[""T""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,10,REF,"[[[""LS""]],[[""ML13479""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,11,HL,"[[[""3""]],[[""2""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,12,LIN,"[[[""""]],[[""BP""]],[[""7389141G01""]],[[""ON""]],[[""RG61372""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,13,SN1,"[[[""""]],[[""1000""]],[[""PC""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,14,PO4,"[[[""4""]],[[""250""]],[[""PC""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,15,REF,"[[[""LS""]],[[""S125""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,16,REF,"[[[""LS""]],[[""S126""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,17,REF,"[[[""LS""]],[[""S127""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,18,REF,"[[[""LS""]],[[""S128""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,19,HL,"[[[""4""]],[[""1""]],[[""T""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,20,REF,"[[[""LS""]],[[""GS87939""]]]",detail,,HL+4
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,21,HL,"[[[""5""]],[[""4""]],[[""I""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,22,LIN,"[[[""""]],[[""BP""]],[[""6500012G00""]],[[""ON""]],[[""SH89457""]]]",detail,,HL+5
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,23,SN1,"[[[""""]],[[""176""]],[[""PC""]]]",detail,,HL+5
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,24,HL,"[[[""6""]],[[""5""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,25,SN1,"[[[""""]],[[""30""]],[[""PC""]]]",detail,,HL+6
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,26,REF,"[[[""LS""]],[[""S3489""]]]",detail,,HL+6
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,27,HL,"[[[""7""]],[[""5""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,28,SN1,"[[[""""]],[[""30""]],[[""PC""]]]",detail,,HL+7
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,29,REF,"[[[""LS""]],[[""S2387""]]]",detail,,HL+7
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,30,HL,"[[[""8""]],[[""1""]],[[""T""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,31,REF,"[[[""LS""]],[[""G87659""]]]",detail,,HL+8
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,32,HL,"[[[""9""]],[[""8""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,33,LIN,"[[[""""]],[[""BP""]],[[""7340912G00""]],[[""ON""]],[[""SG88287""]]]",detail,,HL+9
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,34,SN1,"[[[""""]],[[""100""]],[[""PC""]]]",detail,,HL+9
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,35,REF,"[[[""LS""]],[[""S5666""]]]",detail,,HL+9
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,36,HL,"[[[""10""]],[[""8""]],[[""I""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,37,LIN,"[[[""""]],[[""BP""]],[[""7450013G00""]],[[""ON""]],[[""SH75457""]]]",detail,,HL+10
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,38,SN1,"[[[""""]],[[""156""]],[[""PC""]]]",detail,,HL+10
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,39,HL,"[[[""11""]],[[""10""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,40,SN1,"[[[""""]],[[""100""]],[[""PC""]]]",detail,,HL+11
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,41,REF,"[[[""LS""]],[[""S5789""]]]",detail,,HL+11
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,42,HL,"[[[""12""]],[[""10""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,43,SN1,"[[[""""]],[[""56""]],[[""PC""]]]",detail,,HL+12
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,44,REF,"[[[""LS""]],[[""S5790""]]]",detail,,HL+12
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,45,CTT,"[[[""12""]],[[""1432""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,0,46,SE,"[[[""47""]],[[""0001""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,0,ST,"[[[""856""]],[[""0002""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,1,BSN,"[[[""00""]],[[""02""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,2,DTM,"[[[""011""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,3,HL,"[[[""1""]],[[""""]],[[""S""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,4,MEA,"[[[""PD""]],[[""G""]],[[""1340""]],[[""LB""]],[[""0""]],[[""0""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,5,TD1,"[[[""CNT79""]],[[""2""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,6,TD3,"[[[""PT""]],[[""YSAA""]],[[""399548""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,7,REF,"[[[""BM""]],[[""BM3930""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,8,N1,"[[[""SU""]],[[""SUPPLIER NAME""]],[[""92""]],[[""1234567""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,9,HL,"[[[""2""]],[[""1""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,10,LIN,"[[[""""]],[[""BP""]],[[""3104982G00""]],[[""ON""]],[[""SH34227""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,11,SN1,"[[[""""]],[[""234""]],[[""PC""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,12,REF,"[[[""LS""]],[[""S3456789""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,13,HL,"[[[""3""]],[[""1""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,14,LIN,"[[[""""]],[[""BP""]],[[""8930212G01""]],[[""ON""]],[[""SG87362""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,15,SN1,"[[[""""]],[[""25""]],[[""PC""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,16,REF,"[[[""LS""]],[[""S1234567""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,17,CTT,"[[[""3""]],[[""259""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_pack_mismatch.edi,1,18,SE,"[[[""19""]],[[""0002""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,0,ST,"[[[""856""]],[[""0001""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,1,BSN,"[[[""00""]],[[""35100""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,2,DTM,"[[[""011""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,3,HL,"[[[""1""]],[[""""]],[[""S""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,4,MEA,"[[[""PD""]],[[""G""]],[[""1200""]],[[""LB""]],[[""0""]],[[""0""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,5,TD1,"[[[""CNT79""]],[[""3""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,6,TD3,"[[[""TL""]],[[""MOLU""]],[[""5671238""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,7,REF,"[[[""BM""]],[[""BM3930""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,8,N1,"[[[""SU""]],[[""SUPPLIER NAME""]],[[""92""]],[[""1234567""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,9,HL,"[[[""2""]],[[""1""]],[[""T""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,10,REF,"[[[""LS""]],[[""ML13479""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,11,HL,"[[[""3""]],[[""2""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,12,LIN,"[[[""""]],[[""BP""]],[[""7389141G01""]],[[""ON""]],[[""RG61372""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,13,SN1,"[[[""""]],[[""1000""]],[[""PC""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,14,PO4,"[[[""4""]],[[""250""]],[[""PC""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,15,REF,"[[[""LS""]],[[""S125""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,16,REF,"[[[""LS""]],[[""S126""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,17,REF,"[[[""LS""]],[[""S127""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,18,REF,"[[[""LS""]],[[""S128""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,19,HL,"[[[""4""]],[[""1""]],[[""T""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,20,REF,"[[[""LS""]],[[""GS87939""]]]",detail,,HL+4
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,21,HL,"[[[""5""]],[[""4""]],[[""I""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,22,LIN,"[[[""""]],[[""BP""]],[[""6500012G00""]],[[""ON""]],[[""SH89457""]]]",detail,,HL+5
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,23,HL,"[[[""6""]],[[""5""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,24,SN1,"[[[""""]],[[""76""]],[[""PC""]]]",detail,,HL+6
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,25,REF,"[[[""LS""]],[[""S3489""]]]",detail,,HL+6
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,26,HL,"[[[""7""]],[[""5""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,27,REF,"[[[""LS""]],[[""S2387""]]]",detail,,HL+7
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,28,HL,"[[[""8""]],[[""1""]],[[""T""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,29,REF,"[[[""LS""]],[[""G87659""]]]",detail,,HL+8
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,30,HL,"[[[""9""]],[[""8""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,31,LIN,"[[[""""]],[[""BP""]],[[""7340912G00""]],[[""ON""]],[[""SG88287""]]]",detail,,HL+9
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,32,SN1,"[[[""""]],[[""100""]],[[""PC""]]]",detail,,HL+9
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,33,REF,"[[[""LS""]],[[""S5666""]]]",detail,,HL+9
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,34,HL,"[[[""10""]],[[""8""]],[[""I""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,35,LIN,"[[[""""]],[[""BP""]],[[""7450013G00""]],[[""ON""]],[[""SH75457""]]]",detail,,HL+10
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,36,SN1,"[[[""""]],[[""156""]],[[""PC""]]]",detail,,HL+10
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,37,HL,"[[[""11""]],[[""10""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,38,SN1,"[[[""""]],[[""100""]],[[""PC""]]]",detail,,HL+11
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,39,REF,"[[[""LS""]],[[""S5789""]]]",detail,,HL+11
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,40,HL,"[[[""12""]],[[""10""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,41,SN1,"[[[""""]],[[""56""]],[[""PC""]]]",detail,,HL+12
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,42,REF,"[[[""LS""]],[[""S5790""]]]",detail,,HL+12
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,43,CTT,"[[[""12""]],[[""1432""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,0,44,SE,"[[[""45""]],[[""0001""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,0,ST,"[[[""856""]],[[""0002""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,1,BSN,"[[[""00""]],[[""02""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,2,DTM,"[[[""011""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,3,HL,"[[[""1""]],[[""""]],[[""S""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,4,MEA,"[[[""PD""]],[[""G""]],[[""1340""]],[[""LB""]],[[""0""]],[[""0""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,5,TD1,"[[[""CNT79""]],[[""2""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,6,TD3,"[[[""PT""]],[[""YSAA""]],[[""399548""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,7,REF,"[[[""BM""]],[[""BM3930""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,8,N1,"[[[""SU""]],[[""SUPPLIER NAME""]],[[""92""]],[[""1234567""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,9,HL,"[[[""2""]],[[""1""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,10,LIN,"[[[""""]],[[""BP""]],[[""3104982G00""]],[[""ON""]],[[""SH34227""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,11,SN1,"[[[""""]],[[""234""]],[[""PC""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,12,REF,"[[[""LS""]],[[""S3456789""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,13,HL,"[[[""3""]],[[""1""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,14,LIN,"[[[""""]],[[""BP""]],[[""8930212G01""]],[[""ON""]],[[""SG87362""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,15,SN1,"[[[""""]],[[""25""]],[[""PC""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,16,REF,"[[[""LS""]],[[""S1234567""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,17,CTT,"[[[""3""]],[[""259""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1_item_without_sn1.edi,1,18,SE,"[[[""19""]],[[""0002""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,0,ST,"[[[""856""]],[[""0001""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,1,BSN,"[[[""00""]],[[""35100""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,2,DTM,"[[[""011""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,3,HL,"[[[""1""]],[[""""]],[[""S""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,4,MEA,"[[[""PD""]],[[""G""]],[[""1200""]],[[""LB""]],[[""0""]],[[""0""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,5,TD1,"[[[""CNT79""]],[[""3""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,6,TD3,"[[[""TL""]],[[""MOLU""]],[[""5671238""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,7,REF,"[[[""BM""]],[[""BM3930""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,8,N1,"[[[""SU""]],[[""SUPPLIER NAME""]],[[""92""]],[[""1234567""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,9,HL,"[[[""2""]],[[""1""]],[[""T""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,10,REF,"[[[""LS""]],[[""ML13479""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,11,HL,"[[[""3""]],[[""2""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,12,LIN,"[[[""""]],[[""BP""]],[[""7389141G01""]],[[""ON""]],[[""RG61372""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,13,SN1,"[[[""""]],[[""1000""]],[[""PC""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,14,PO4,"[[[""4""]],[[""250""]],[[""PC""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,15,REF,"[[[""LS""]],[[""S125""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,16,REF,"[[[""LS""]],[[""S126""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,17,REF,"[[[""LS""]],[[""S127""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,18,REF,"[[[""LS""]],[[""S128""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,19,HL,"[[[""4""]],[[""1""]],[[""T""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,20,REF,"[[[""LS""]],[[""GS87939""]]]",detail,,HL+4
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,21,HL,"[[[""5""]],[[""4""]],[[""I""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,22,LIN,"[[[""""]],[[""BP""]],[[""6500012G00""]],[[""ON""]],[[""SH89457""]]]",detail,,HL+5
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,23,SN1,"[[[""""]],[[""176""]],[[""PC""]]]",detail,,HL+5
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,24,HL,"[[[""6""]],[[""5""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,25,REF,"[[[""LS""]],[[""S3489""]]]",detail,,HL+6
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,26,HL,"[[[""7""]],[[""5""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,27,REF,"[[[""LS""]],[[""S2387""]]]",detail,,HL+7
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,28,HL,"[[[""8""]],[[""1""]],[[""T""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,29,REF,"[[[""LS""]],[[""G87659""]]]",detail,,HL+8
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,30,HL,"[[[""9""]],[[""8""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,31,LIN,"[[[""""]],[[""BP""]],[[""7340912G00""]],[[""ON""]],[[""SG88287""]]]",detail,,HL+9
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,32,SN1,"[[[""""]],[[""100""]],[[""PC""]]]",detail,,HL+9
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,33,REF,"[[[""LS""]],[[""S5666""]]]",detail,,HL+9
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,34,HL,"[[[""10""]],[[""8""]],[[""I""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,35,LIN,"[[[""""]],[[""BP""]],[[""7450013G00""]],[[""ON""]],[[""SH75457""]]]",detail,,HL+10
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,36,SN1,"[[[""""]],[[""156""]],[[""PC""]]]",detail,,HL+10
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,37,HL,"[[[""11""]],[[""10""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,38,SN1,"[[[""""]],[[""100""]],[[""PC""]]]",detail,,HL+11
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,39,REF,"[[[""LS""]],[[""S5789""]]]",detail,,HL+11
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,40,HL,"[[[""12""]],[[""10""]],[[""P""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,41,SN1,"[[[""""]],[[""56""]],[[""PC""]]]",detail,,HL+12
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,42,REF,"[[[""LS""]],[[""S5790""]]]",detail,,HL+12
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,43,CTT,"[[[""12""]],[[""1432""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,0,44,SE,"[[[""45""]],[[""0001""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,0,ST,"[[[""856""]],[[""0002""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,1,BSN,"[[[""00""]],[[""02""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,2,DTM,"[[[""011""]],[[""070101""]],[[""1130""]]]",header,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,3,HL,"[[[""1""]],[[""""]],[[""S""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,4,MEA,"[[[""PD""]],[[""G""]],[[""1340""]],[[""LB""]],[[""0""]],[[""0""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,5,TD1,"[[[""CNT79""]],[[""2""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,6,TD3,"[[[""PT""]],[[""YSAA""]],[[""399548""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,7,REF,"[[[""BM""]],[[""BM3930""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,8,N1,"[[[""SU""]],[[""SUPPLIER NAME""]],[[""92""]],[[""1234567""]]]",detail,,HL+1
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,9,HL,"[[[""2""]],[[""1""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,10,LIN,"[[[""""]],[[""BP""]],[[""3104982G00""]],[[""ON""]],[[""SH34227""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,11,SN1,"[[[""""]],[[""234""]],[[""PC""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,12,REF,"[[[""LS""]],[[""S3456789""]]]",detail,,HL+2
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,13,HL,"[[[""3""]],[[""1""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,14,LIN,"[[[""""]],[[""BP""]],[[""8930212G01""]],[[""ON""]],[[""SG87362""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,15,SN1,"[[[""""]],[[""25""]],[[""PC""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,16,REF,"[[[""LS""]],[[""S1234567""]]]",detail,,HL+3
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,17,CTT,"[[[""3""]],[[""259""]]]",summary,,
+test/data/committed/stupidedi/002001__SH856__fail__1_packs_without_sn1.edi,1,18,SE,"[[[""19""]],[[""0002""]]]",summary,,
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,0,0,ST,"[[[""810""]],[[""5639689""]]]",header,,
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,0,1,BIG,"[[[""20211118""]],[[""00237058""]],[[""20211102""]],[[""0691-0014403""]]]",header,,
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,0,2,N1,"[[[""ST""]],[[""Store Shipping Address""]],[[""ZZ""]],[[""1091581""]]]",header,,
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,0,3,N3,"[[[""123 address_1""]],[[""address_2""]]]",header,,N1+ST
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,0,4,N4,"[[[""SAVANNAH""]],[[""GA""]],[[""314014245""]]]",header,,N1+ST
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,0,5,ITD,"[[[""""]],[[""3""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""30""]]]",header,,
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,0,6,IT1,"[[[""""]],[[""4""]],[[""""]],[[""70""]],[[""""]],[[""""]],[[""""]],[[""EN""]],[[""9781501331978""]],[[""GC""]],[[""01""]]]",detail,1,
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,0,7,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""Retail Buying From Basics to Fashion""]]]",detail,1,
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,0,8,IT1,"[[[""""]],[[""1""]],[[""""]],[[""5.66""]],[[""""]],[[""""]],[[""""]],[[""EN""]],[[""9780316154680""]],[[""GC""]],[[""02""]]]",detail,2,
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,0,9,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""When You Are Engulfed in Flames""]]]",detail,2,
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,0,10,TDS,"[[[""28566""]]]",summary,,
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,0,11,CTT,"[[[""2""]],[[""5""]]]",summary,,
+test/data/committed/stupidedi/004010__IN810__pass__1.edi,0,12,SE,"[[[""13""]],[[""5639689""]]]",summary,,
+test/data/committed/stupidedi/004010__PR855__pass__1.edi,0,0,ST,"[[[""855""]],[[""000002015""]]]",header,,
+test/data/committed/stupidedi/004010__PR855__pass__1.edi,0,1,BAK,"[[[""00""]],[[""AT""]],[[""1D711419""]],[[""20170502""]],[[""""]],[[""""]],[[""""]],[[""338093""]],[[""20170425""]],[[""CJ""]]]",header,,
+test/data/committed/stupidedi/004010__PR855__pass__1.edi,0,2,N1,"[[[""SU""]],[[""SHRADER CANADA""]],[[""92""]],[[""SHRAA""]]]",header,,
+test/data/committed/stupidedi/004010__PR855__pass__1.edi,0,3,N3,"[[[""830 PROGRESS CT""]]]",header,,N1+SU
+test/data/committed/stupidedi/004010__PR855__pass__1.edi,0,4,N4,"[[[""OAKVILLE""]],[[""ON""]]]",header,,N1+SU
+test/data/committed/stupidedi/004010__PR855__pass__1.edi,0,5,PO1,"[[[""0001""]],[[""72""]],[[""EA""]],[[""47.34""]],[[""UM""]],[[""BP""]],[[""C000900237""]]]",detail,1,
+test/data/committed/stupidedi/004010__PR855__pass__1.edi,0,6,SE,"[[[""7""]],[[""000002015""]]]",summary,,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,0,ST,"[[[""830""]],[[""000503141""]]]",header,,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,1,BFR,"[[[""00""]],[[""0259083902""]],[[""0259083903""]],[[""SH""]],[[""A""]],[[""20030401""]],[[""20040331""]],[[""20030728""]],[[""""]],[[""""]],[[""02590""]]]",header,,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,2,N1,"[[[""EV""]],[[""""]],[[""12""]],[[""3102120292""]]]",header,,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,3,N1,"[[[""BT""]],[["" NISSAN NORTH AMERICA, INC.""]],[[""01""]],[[""009602533""]]]",header,,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,4,LIN,"[[[""""]],[[""BP""]],[[""2371M5S111RE""]]]",detail,1,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,5,UIT,"[[[""PC"","""","""",""LB"","""",""3.25""]],[[""432.65""]]]",detail,1,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,6,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""ENGINE CONTROL MODULE""]]]",detail,1,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,7,N1,"[[[""SF""]],[[""NMMC/HITACHI AUTOMOTIVE PRODUCT""]],[[""92""]],[[""FH0001101""]]]",detail,1,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,8,SDP,"[[[""Y""]],[[""Y""]]]",detail,1,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,9,FST,"[[[""3""]],[[""C""]],[[""F""]],[[""20030401""]],[[""20030812""]],[[""""]],[[""""]],[[""CUR""]],[[""0259083903""]]]",detail,1,SDP+Y
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,10,FST,"[[[""4""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20030928""]],[[""""]],[[""""]],[[""PLN""]],[[""0259093901""]]]",detail,1,SDP+Y
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,11,FST,"[[[""3""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20031028""]],[[""""]],[[""""]],[[""PLN""]],[[""02590A3901""]]]",detail,1,SDP+Y
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,12,FST,"[[[""4""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20031128""]],[[""""]],[[""""]],[[""PLN""]],[[""02590B3901""]]]",detail,1,SDP+Y
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,13,FST,"[[[""3""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20031228""]],[[""""]],[[""""]],[[""PLN""]],[[""02590C3901""]]]",detail,1,SDP+Y
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,14,FST,"[[[""3""]],[[""D""]],[[""F""]],[[""20030401""]],[[""20040128""]],[[""""]],[[""""]],[[""PLN""]],[[""0259013901""]]]",detail,1,SDP+Y
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,15,SHP,"[[[""02""]],[[""24""]],[[""011""]],[[""20030821""]]]",detail,1,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,16,LIN,"[[[""""]],[[""BP""]],[[""2371M5S111RE""]]]",detail,2,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,17,UIT,"[[[""PC"","""","""",""LB"","""",""3.25""]],[[""432.65""]]]",detail,2,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,18,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""ENGINE CONTROL MODULE""]]]",detail,2,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,19,N1,"[[[""ST""]],[[""NISSAN SMYRNA""]],[[""92""]],[[""NMC18""]]]",detail,2,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,20,SDP,"[[[""Y""]],[[""Y""]]]",detail,2,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,21,FST,"[[[""3""]],[[""C""]],[[""F""]],[[""20030401""]],[[""20030812""]],[[""""]],[[""""]],[[""CUR""]],[[""0259083903""]]]",detail,2,SDP+Y
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,22,SHP,"[[[""02""]],[[""20""]],[[""011""]],[[""20030821""]]]",detail,2,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,23,CTT,"[[[""2""]]]",summary,,
+test/data/committed/stupidedi/004010__PS830__pass__1.edi,0,24,SE,"[[[""25""]],[[""000503141""]]]",summary,,
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,0,ST,"[[[""856""]],[[""0000001""]]]",header,,
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,1,BSN,"[[[""00""]],[[""861554""]],[[""20180313""]],[[""2130""]]]",header,,
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,2,DTM,"[[[""011""]],[[""20180620""]],[[""2120""]]]",header,,
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,3,HL,"[[[""1""]],[[""""]],[[""S""]],[[""1""]]]",detail,,
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,4,MEA,"[[[""PD""]],[[""G""]],[[""3401""]],[[""LB""]]]",detail,,HL+1
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,5,MEA,"[[[""PD""]],[[""N""]],[[""3400""]],[[""LB""]]]",detail,,HL+1
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,6,TD1,"[[[""7239""]],[[""40""]]]",detail,,HL+1
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,7,TD5,"[[[""B""]],[[""2""]],[[""MATL""]],[[""SR""]],[[""""]],[[""""]],[[""DE""]],[[""TORONTO""]]]",detail,,HL+1
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,8,TD3,"[[[""TL""]],[[""""]],[[""861554""]]]",detail,,HL+1
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,9,REF,"[[[""BM""]],[[""861554""]]]",detail,,HL+1
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,10,N1,"[[[""SU""]],[[""SUPPLIER ABC INC""]],[[""92""]],[[""010020001-ABCINC~N3""]],[[""123 MAIN ST.~N4""]],[[""BEAUPORT""]],[[""QC""]],[[""G1K 8Y2""]],[[""CAN~HL""]],[[""2""]],[[""1""]],[[""O""]],[[""1""]]]",detail,,HL+1
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,11,PRF,"[[[""3D812906""]]]",detail,,HL+1
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,12,REF,"[[[""MH""]],[[""3D812906""]]]",detail,,HL+1
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,13,N1,"[[[""ST""]],[[""TORONTO PDC PARTS""]],[[""92""]],[[""207046228T""]]]",detail,,HL+1
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,14,N3,"[[[""80 TEST AVE""]],[[""""]]]",detail,,HL+1/N1+ST
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,15,N4,"[[[""SCARBOROUGH""]],[[""ON""]],[[""G0X3A0""]],[[""CAN""]]]",detail,,HL+1/N1+ST
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,16,HL,"[[[""3""]],[[""2""]],[[""I""]],[[""0""]]]",detail,,
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,17,LIN,"[[[""1""]],[[""BP""]],[[""C0355UCAD8""]]]",detail,,HL+3
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,18,SN1,"[[[""""]],[[""40""]],[[""PC""]]]",detail,,HL+3
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,19,PID,"[[[""F""]],[[""""]],[[""""]],[[""""]],[[""GREY MET. PAINT""]]]",detail,,HL+3
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,20,CTT,"[[[""1""]]]",summary,,
+test/data/committed/stupidedi/004010__SH856__fail__2.edi,0,21,SE,"[[[""25""]],[[""0000001""]]]",summary,,
+test/data/committed/stupidedi/004010__X357__basic-po.edi,0,0,ST,"[[[""850""]],[[""0001""]]]",header,,
+test/data/committed/stupidedi/004010__X357__basic-po.edi,0,1,BEG,"[[[""00""]],[[""RL""]],[[""508517""]],[[""1001""]],[[""20000506""]],[[""""]],[[""NA""]],[[""IEL""]]]",header,,
+test/data/committed/stupidedi/004010__X357__basic-po.edi,0,2,N1,"[[[""BY""]],[[""ABC Aerospace Corporation""]],[[""9""]],[[""123456789-0101""]]]",header,,
+test/data/committed/stupidedi/004010__X357__basic-po.edi,0,3,N3,"[[[""1000 BOARDWALK DRIVE""]]]",header,,N1+BY
+test/data/committed/stupidedi/004010__X357__basic-po.edi,0,4,N4,"[[[""SOMEWHERE""]],[[""CA""]],[[""98898""]]]",header,,N1+BY
+test/data/committed/stupidedi/004010__X357__basic-po.edi,0,5,PO1,"[[[""1""]],[[""48""]],[[""EA""]],[[""3""]],[[""PE""]],[[""MG""]],[[""R5656-2""]]]",detail,1,
+test/data/committed/stupidedi/004010__X357__basic-po.edi,0,6,IT8,"[[[""""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""B0""]]]",detail,1,
+test/data/committed/stupidedi/004010__X357__basic-po.edi,0,7,CTT,"[[[""1""]]]",summary,,
+test/data/committed/stupidedi/004010__X357__basic-po.edi,0,8,AMT,"[[[""TT""]],[[""144""]]]",summary,,
+test/data/committed/stupidedi/004010__X357__basic-po.edi,0,9,SE,"[[[""10""]],[[""0001""]]]",summary,,
+test/data/committed/stupidedi/004010__X358__basic-po-ack-accepted.edi,0,0,ST,"[[[""855""]],[[""0001""]]]",header,,
+test/data/committed/stupidedi/004010__X358__basic-po-ack-accepted.edi,0,1,BAK,"[[[""11""]],[[""AT""]],[[""XX-1234""]],[[""20170406""]],[[""""]],[[""""]],[[""AE123""]]]",header,,
+test/data/committed/stupidedi/004010__X358__basic-po-ack-accepted.edi,0,2,PER,"[[[""SU""]],[[""XYZ AIRCRAFT PARTS""]],[[""TE""]],[[""1-800-555-1212""]]]",header,,
+test/data/committed/stupidedi/004010__X358__basic-po-ack-accepted.edi,0,3,CTT,"[[[""0""]]]",summary,,
+test/data/committed/stupidedi/004010__X358__basic-po-ack-accepted.edi,0,4,SE,"[[[""5""]],[[""0001""]]]",summary,,
+test/data/committed/stupidedi/004010__X358__basic-po-ack-rejected.edi,0,0,ST,"[[[""855""]],[[""0001""]]]",header,,
+test/data/committed/stupidedi/004010__X358__basic-po-ack-rejected.edi,0,1,BAK,"[[[""11""]],[[""RJ""]],[[""XX-1234""]],[[""20170406""]],[[""""]],[[""""]],[[""AE123""]]]",header,,
+test/data/committed/stupidedi/004010__X358__basic-po-ack-rejected.edi,0,2,PER,"[[[""SU""]],[[""XYZ AIRCRAFT PARTS""]],[[""TE""]],[[""1-800-555-1212""]]]",header,,
+test/data/committed/stupidedi/004010__X358__basic-po-ack-rejected.edi,0,3,CTT,"[[[""0""]]]",summary,,
+test/data/committed/stupidedi/004010__X358__basic-po-ack-rejected.edi,0,4,SE,"[[[""5""]],[[""0001""]]]",summary,,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,0,ST,"[[[""855""]],[[""0001""]]]",header,,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,1,BAK,"[[[""11""]],[[""AC""]],[[""XX-1234""]],[[""20170406""]],[[""""]],[[""""]],[[""AE123""]]]",header,,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,2,PER,"[[[""SU""]],[[""XYZ AIRCRAFT PARTS""]],[[""TE""]],[[""1-800-555-1212""]]]",header,,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,3,PO1,"[[[""1""]],[[""25""]],[[""EA""]],[[""9.5""]],[[""CT""]],[[""MG""]],[[""XX-1234""]]]",detail,1,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,4,CTP,"[[[""""]],[[""CAT""]],[[""9""]],[[""1""]],[[""EA""]]]",detail,1,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,5,ACK,"[[[""IP""]]]",detail,1,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,6,ACK,"[[[""DR""]],[[""""]],[[""""]],[[""106""]],[[""20170520""]]]",detail,1,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,7,ACK,"[[[""IQ""]],[[""20""]]]",detail,1,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,8,ACK,"[[[""IS""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""""]],[[""MG""]],[[""XX-1234-A""]]]",detail,1,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,9,PO1,"[[[""2""]],[[""75""]],[[""EA""]],[[""6.95""]],[[""CT""]],[[""MG""]],[[""LL-5678""]]]",detail,2,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,10,ACK,"[[[""IA""]]]",detail,2,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,11,PO1,"[[[""3""]],[[""48""]],[[""EA""]],[[""3""]],[[""CT""]],[[""MG""]],[[""RR-1357""]],[[""BP""]],[[""AB123-2""]]]",detail,3,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,12,ACK,"[[[""IR""]]]",detail,3,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,13,CTT,"[[[""3""]]]",summary,,
+test/data/committed/stupidedi/004010__X358__po-ack-minor-changes.edi,0,14,SE,"[[[""15""]],[[""0001""]]]",summary,,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,0,ST,"[[[""855""]],[[""0001""]]]",header,,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,1,BAK,"[[[""11""]],[[""AD""]],[[""XX-1234""]],[[""20170406""]],[[""""]],[[""""]],[[""AE123""]]]",header,,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,2,PER,"[[[""SU""]],[[""XYZ AIRCRAFT PARTS""]],[[""TE""]],[[""1-800-555-1212""]]]",header,,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,3,PO1,"[[[""1""]],[[""25""]],[[""EA""]],[[""9.5""]],[[""CT""]],[[""MG""]],[[""XX-1234""]]]",detail,1,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,4,SCH,"[[[""12""]],[[""EA""]],[[""""]],[[""""]],[[""068""]],[[""20170501""]]]",detail,1,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,5,SCH,"[[[""13""]],[[""EA""]],[[""""]],[[""""]],[[""068""]],[[""20170515""]]]",detail,1,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,6,PO1,"[[[""2""]],[[""75""]],[[""EA""]],[[""6.95""]],[[""CT""]],[[""MG""]],[[""LL-5678""]]]",detail,2,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,7,SCH,"[[[""25""]],[[""EA""]],[[""""]],[[""""]],[[""068""]],[[""20170515""]]]",detail,2,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,8,SCH,"[[[""25""]],[[""EA""]],[[""""]],[[""""]],[[""068""]],[[""20170615""]]]",detail,2,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,9,SCH,"[[[""25""]],[[""EA""]],[[""""]],[[""""]],[[""068""]],[[""20170715""]]]",detail,2,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,10,PO1,"[[[""3""]],[[""48""]],[[""EA""]],[[""3""]],[[""CT""]],[[""MG""]],[[""RR-1357""]],[[""BP""]],[[""AB123-2""]]]",detail,3,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,11,PO4,"[[[""12""]],[[""""]],[[""""]],[[""BOX""]]]",detail,3,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,12,SCH,"[[[""36""]],[[""EA""]],[[""""]],[[""""]],[[""068""]],[[""20170515""]]]",detail,3,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,13,SCH,"[[[""12""]],[[""EA""]],[[""""]],[[""""]],[[""068""]],[[""20170530""]]]",detail,3,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,14,CTT,"[[[""3""]]]",summary,,
+test/data/committed/stupidedi/004010__X358__po-ack-ship-details.edi,0,15,SE,"[[[""16""]],[[""0001""]]]",summary,,

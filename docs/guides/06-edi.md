@@ -127,6 +127,256 @@ WHERE tag = 'ALI';
 
 `raw` holds the same, per message, as `{"envelope": [...], "segments": [{"tag": ..., "elements": ...}]}`.
 
+## The segments of a message next to the invoice
+
+`include_segments := true` on any reader adds the column `segments` to each row: every segment of that message with
+`segment_index`, `tag` and `elements` as `edi_segments()` gives them, and where it stands:
+
+- `section`: `header`, `detail` or `summary`;
+- `line`: the `LIN`, `IT1` or `PO1` loop it is in, counted 1, 2, 3 in file order (lines numbered 10 and 20 in the file
+  are 1 and 2); NULL outside. It is the index into `lines` (`items` for an 830). A `DESADV` whose `LIN` stands before
+  the first `CPS` can differ. An 856 has no `line`: use `within := 'HL+<id>'`;
+- `within`: the other groups around it, such as `NAD+SU` or `NAD+SU/CTA+IC`; NULL if none, `?` for a segment that the
+  group tables do not know.
+
+The position matters. In this file the first `RFF+VA` of the message is the VAT id of the buyer, and the seller's is
+the second one; `within` tells them apart:
+
+```sql
+SELECT number, s.segment_index, s.within, s.elements[1][1][2] AS vat_id
+FROM (SELECT number, unnest(segments) AS s
+      FROM read_invoice('test/data/committed/smooks/invoic.txt', include_segments := true))
+WHERE s.tag = 'RFF' AND s.elements[1][1][1] = 'VA'
+ORDER BY s.segment_index;
+```
+
+The column is there only when asked for, is NULL for XML and PDF rows, and `check_invoice` and `COPY` ignore it.
+To read one value from it, use `edi_value` ([partner rules](#partner-rules)).
+[Reference](../reference.md#the-segments-column).
+
+## Partner rules
+
+EDIFACT and X12 are frameworks: two partners can use the same segment for different things, and the reader reads it the
+same way for everyone. In the real file `edinet/x12.810a.edi`, `BIG` says the invoice date is 2003-03-10. This sender
+means `DTM*003` (invoice date), which says 2003-09-10. The column has the first one. The reader notes that `DTM+003`
+was not used (`map.not_carried`), but nothing says that `issue_date` is wrong:
+
+```sql
+SELECT number, issue_date, edi_date(segments, 'DTM', '003') AS dtm_003
+FROM read_invoice('test/data/committed/edinet/x12.810a.edi', include_segments := true);
+```
+
+What a partner means is your knowledge. You write it down as a **rule**: a `SELECT` over the messages, where `WHERE`
+says who and `* REPLACE` says what they mean. There is no rule language. The rules below are invented for illustration.
+
+### 1. Read the messages into a table
+
+```sql
+CREATE TABLE msg AS
+FROM read_invoice(['test/data/committed/staedi/invoic_d93a_una.edi',
+                   'test/data/committed/staedi/invoic_d97b.edi',
+                   'test/data/committed/staedi/simple810.edi',
+                   'test/data/committed/smooks/invoic.txt',
+                   'test/data/committed/edinet/x12.810a.edi',
+                   'test/data/committed/kosit/standard/01.01a-INVOICE_ubl.xml',
+                   'test/data/edi_edge/broken_middle.edi',
+                   'test/data/hostile/pdf/plain.pdf'], include_segments := true, ignore_errors := true);
+```
+
+Use a table, not a view. A view reads the files again for every rule, and with `llm := 'fallback'` each read is billed.
+
+### 2. The rules
+
+```sql
+CREATE VIEW partner_rules AS
+SELECT * REPLACE (coalesce(edi_value(segments, 'RFF', 'ON'), contract_reference) AS contract_reference,
+                  NULL AS purchase_order_reference),
+       'pedal: RFF+ON is the contract' AS rule
+FROM msg WHERE envelope.sender.id = 'FHPEDAL'
+UNION ALL BY NAME
+SELECT * REPLACE (number || '/' || strftime(issue_date, '%Y%m%d') AS number), 'foodseller: number repeats' AS rule
+FROM msg WHERE envelope.sender.id = 'SENDERISA'
+UNION ALL BY NAME
+SELECT * REPLACE (coalesce(edi_value(segments, 'RFF', 'ADE', within := 'NAD+SU'), buyer_reference) AS buyer_reference),
+       'ibm: RFF+ADE is our account' AS rule
+FROM msg WHERE envelope.sender.id = '5790000274017'
+UNION ALL BY NAME
+SELECT * REPLACE (coalesce(edi_date(segments, 'DTM', '003'), issue_date) AS issue_date),
+       'abc: DTM*003 is the invoice date' AS rule
+FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+```
+
+Keep the `coalesce`: when the partner leaves the segment out once, the rule must not write NULL over a good value.
+
+### 3. Rules and untouched messages together
+
+```sql
+CREATE VIEW invoices AS
+FROM partner_rules
+UNION ALL BY NAME
+SELECT m.*, NULL::VARCHAR AS rule FROM msg m ANTI JOIN partner_rules r
+  ON r.filename = m.filename AND r.document_index IS NOT DISTINCT FROM m.document_index;
+
+SELECT filename, document_index, status, number, issue_date, purchase_order_reference, contract_reference,
+       buyer_reference, rule
+FROM invoices ORDER BY filename, document_index;
+```
+
+Every message of the inbox is there once, the XML invoice, the PDF and the broken message included. Write the `ON`
+condition as above, not `USING (filename, document_index)`: a file that could not be read at all has no
+`document_index`, `USING` never matches NULL, and a rule that matches such a file (by its name, say) would leave it in
+the result twice.
+
+### Find a rule: what does a sender use, and where
+
+First list what the reader did not use, per sender. `ABCMUSICSUPPLY` shows `DTM+003`:
+
+```sql
+SELECT envelope.sender.id AS sender, w.message, count(*) AS n
+FROM msg, unnest(warnings) AS u(w)
+WHERE w.rule = 'map.not_carried'
+GROUP BY ALL ORDER BY ALL;
+```
+
+A value that is used but means something else, such as the `RFF+ON` of the pedal sender, gets no warning. So also list
+the qualifiers each sender writes, with the group they stand in:
+
+```sql
+SELECT envelope.sender.id AS sender, s.tag || '+' || s.elements[1][1][1] AS pair, s.within,
+       s.line IS NOT NULL AS on_lines, count(DISTINCT (filename, document_index)) AS messages, count(*) AS n,
+       list(coalesce(s.elements[1][1][2], s.elements[2][1][1])
+            ORDER BY filename, document_index, s.segment_index)[:3] AS examples
+FROM msg, unnest(segments) AS u(s)
+WHERE s.tag IN ('RFF', 'REF', 'DTM')
+GROUP BY ALL ORDER BY ALL;
+```
+
+`IBM UK` (sender `5790000274017`) writes two `RFF+VA`: the one `within` `NAD+BY` is the buyer's VAT id, the one within
+`NAD+SU` the seller's. Ask for the group you mean.
+
+### Check the rules
+
+Do two rules match one message? Then it is in the result twice. This must be 0:
+
+```sql
+SELECT count(*) AS messages_with_two_rules
+FROM (SELECT filename, document_index FROM partner_rules GROUP BY ALL HAVING count(*) > 1);
+```
+
+To see which, group by `filename, document_index` and select `list(rule)`.
+
+Is there a rule that matched nothing, for example because of a mistyped sender? Compare with your list of rules; here
+the last one looks for a sender `ACNE` that does not exist:
+
+```sql
+SELECT name FROM (VALUES ('pedal: RFF+ON is the contract'), ('foodseller: number repeats'),
+                         ('ibm: RFF+ADE is our account'), ('abc: DTM*003 is the invoice date'),
+                         ('acme: sender ACNE')) r(name)
+WHERE name NOT IN (SELECT rule FROM partner_rules);
+```
+
+Did a rule turn a value into NULL? This must be 0:
+
+```sql
+SELECT count(*) AS lost_values
+FROM partner_rules r JOIN msg m
+  ON m.filename = r.filename AND m.document_index IS NOT DISTINCT FROM r.document_index
+WHERE (r.number IS NULL AND m.number IS NOT NULL)
+   OR (r.issue_date IS NULL AND m.issue_date IS NOT NULL)
+   OR (r.buyer_reference IS NULL AND m.buyer_reference IS NOT NULL)
+   OR (r.contract_reference IS NULL AND m.contract_reference IS NOT NULL);
+```
+
+Did a rule change the type of a column? `UNION ALL BY NAME` does not complain: a rule that puts text into `issue_date`
+turns the column into text for every partner. This must be 0:
+
+```sql
+SELECT count(*) AS changed_columns
+FROM (SELECT column_name, column_type FROM (DESCRIBE msg)
+      EXCEPT
+      SELECT column_name, column_type FROM (DESCRIBE invoices));
+```
+
+### Lines and lookup tables
+
+`line := i` reads from line `i`, which is `lines[i]`. This sender writes the order line number in `REF*FJ`:
+
+```sql
+SELECT number, [l.purchase_order_line_reference FOR l IN list_transform(lines, lambda l, i:
+           struct_update(l, purchase_order_line_reference :=
+               coalesce(edi_value(segments, 'REF', 'FJ', line := i), l.purchase_order_line_reference)))] AS po_lines
+FROM msg WHERE envelope.sender.id = 'ABCMUSICSUPPLY';
+```
+
+A rule can also join a table. These senders write `PCE` for a piece, which is `H87` in the UN/ECE list:
+
+```sql
+CREATE TABLE unit_codes(sender VARCHAR, theirs VARCHAR, ours VARCHAR);
+INSERT INTO unit_codes VALUES ('FHPEDAL', 'PCE', 'H87'), ('5790000274017', 'PCE', 'H87');
+
+SELECT m.number,
+       [l.unit FOR l IN list_transform(m.lines, lambda l: struct_update(l, unit := coalesce(u.codes[l.unit], l.unit)))] AS units
+FROM msg m
+JOIN (SELECT sender, map(list(theirs), list(ours)) AS codes FROM unit_codes GROUP BY sender) u
+  ON u.sender = m.envelope.sender.id;
+```
+
+### Who sent it
+
+`envelope.sender.id` is who sent the interchange. That can be a service provider that sends for many suppliers. A GLN
+names the party itself, so match by it too (`seller.ids` or `buyer.ids`, scheme `0088`):
+
+```sql
+SELECT number, envelope.sender.id AS sender FROM msg
+WHERE list_contains([i.id FOR i IN buyer.ids IF i.scheme = '0088'], '5708601000836');
+```
+
+### `edi_value`, `edi_values`, `edi_date`
+
+`edi_value(segments, tag, qualifier)` gives the first value, `edi_values` all of them as a list, `edi_date` the first as
+a `DATE`. The qualifier is the first component of the segment's first element (`RFF+ON`, `REF*VN`, `DTM+137`).
+
+| Segment | Call | Gives |
+|---|---|---|
+| EDIFACT `RFF+ON:O0010001` | `edi_value(segments, 'RFF', 'ON')` | the second component of element 1 |
+| X12 `REF*VN*DO091003` | `edi_value(segments, 'REF', 'VN')` | element 2 (element 1 is the qualifier alone) |
+| `FTX+PUR+1++free text` | `edi_value(segments, 'FTX', 'PUR', element := 4)` | element 4; `component :=` picks within an element |
+| `REF*FJ*1` on a line | `edi_value(segments, 'REF', 'FJ', line := 1)` | from line 1 |
+| `RFF+VA` under `NAD+SU` | `edi_value(segments, 'RFF', 'VA', within := 'NAD+SU')` | from that group |
+| `DTM+4:19999715:102` after `RFF+ON` | `edi_value(segments, 'DTM', '4', within := 'RFF+ON')` | the date of that reference, as text |
+
+- Without `line` and `within` only segments in no line and no group are searched: the header, the summary, and the `HL`
+  and `CPS` segments themselves. A value in a group is not returned; you get NULL.
+- `within` is a label, not one group: two `NAD+DP` or two `RFF+ON` groups are searched together, in file order.
+- A segment that repeats: `edi_value` gives the first one that is not empty, `edi_values` all of them in file order, `[]`
+  if there is none.
+- `edi_date` reads the EDIFACT formats 101, 102, 203, 204, 303 and 304 (the date part) and X12 dates of 8 or 6 digits
+  (years 00 to 69 are 20xx). A range, another code, text or an impossible date is NULL.
+- NULL also comes out when `segments` is NULL (XML, PDF) and when any argument is NULL, for example a `line` from a
+  column or a parameter. Leave an argument out to not give it; `within := ''` is the same as leaving it out.
+- The tag is compared without regard to case; the qualifier and `within` exactly.
+
+### Limits of rules
+
+- `warnings` and the totals checks describe the values **as read**, not as replaced. `check_invoice(row, 'edifact')`
+  (or `'x12'`) on the corrected rows reports `write.total` when replaced amounts no longer add up. It lists everything
+  that stops writing the row, so filter for that rule.
+- `edi_value` gives text. Turn a number into one yourself; the amounts of the model are `DECIMAL(19,4)`. With a
+  decimal comma: `replace(x, ',', '.')::DECIMAL(19,4)`. Some X12 amounts have two implied decimals: in `SAC*C*G830***600`
+  the 600 means 6.00, so write
+  `(edi_value(segments, 'SAC', 'C', element := 5)::DECIMAL(18,2) * 0.01)::DECIMAL(19,4)` (`/ 100` gives a `DOUBLE`).
+- `edi_value` needs the first value of the segment. In segments without a qualifier (`TDS`, `BIG`, `CTT`, `IT1`, `N3` …)
+  that is data you do not know beforehand. Filter the list instead:
+  `[s.elements[1][1][1] FOR s IN segments IF s.tag = 'TDS'][1]`. An empty first element is the qualifier `''`.
+- Positions are known only for the message types the readers map. In ORDRSP, DELFOR, X12 860 and others the functions
+  give NULL.
+- A segment the group tables do not know has the `within` `?` (`within := '?'` finds it). The segments after it are
+  placed as if it were not there.
+- A segment belongs to the group before it that may hold it. In an X12 830 every `FST` after an `SDP` is therefore
+  `within` `SDP+…`. In an 850 a `REF` directly after an `SLN` counts as the line's own, because the 004010 `SLN` loop has
+  no `REF`.
+- `check_invoice` and `COPY` ignore `segments`, but not your column `rule`: pass `SELECT * EXCLUDE (rule)`.
+
 ## When a partner's file is not quite right
 
 The reader takes what partners send in practice and says what it did:

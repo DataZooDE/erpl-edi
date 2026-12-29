@@ -750,6 +750,9 @@ TEST_CASE("x12: whitespace of 60 MB between segments is cheap", "[x12][hostile]"
 
 // ---- fuzz: only EdiError or a result, accessors stay inside the buffers -------------------------------------------
 
+// test_edi_scope.cpp
+void CheckScopeInvariants(const edi::EdiMessage &message, edi::EdiSyntax syntax);
+
 namespace {
 
 void WalkResult(const std::vector<EdiInterchange> &ics, size_t input_size) {
@@ -772,6 +775,7 @@ void WalkResult(const std::vector<EdiInterchange> &ics, size_t input_size) {
 		walk(ic.envelope_segments);
 		for (auto &m : ic.messages) {
 			walk(m);
+			CheckScopeInvariants(m, EdiSyntax::X12);
 			REQUIRE((m.failed ? m.error.rule : std::string("x")).size() > 0);
 		}
 	}

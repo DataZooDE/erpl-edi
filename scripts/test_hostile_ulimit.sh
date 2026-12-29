@@ -84,6 +84,34 @@ SQL
 done
 kill $replay 2>/dev/null
 
+# The segments column of a large EDI file (ADR 0012): one message of just under 16 MiB, the default
+# maximum_object_size, with 409,197 segments (with much shorter ones the file is over limit.nodes and nothing is read).
+# The column repeats every segment as SQL values, outside the parser's budgets: a result or an error of DuckDB, never a
+# crash.
+python3 -I - "$tmp/big.edi" <<'PY'
+import sys
+head = "UNB+UNOC:3+S+R+260101:1200+1'UNH+1+INVOIC:D:96A:UN'BGM+380+BIG-1+9'"
+segment = "FTX+AAI+++" + "x" * 30 + "'"
+count = (16 * 1024 * 1024 - len(head) - 64) // len(segment)
+open(sys.argv[1], "w").write(head + segment * count + "UNT+%d+1'UNZ+1+1'" % (count + 3))
+PY
+out=$( (ulimit -v $((CAP_MB * 1024)); "$DUCKDB" -unsigned -csv -noheader :memory: <<SQL
+LOAD '$EXT'; LOAD json;
+SET threads = 4;
+SELECT count(*), count(error), coalesce(sum(len(segments)), 0)
+FROM read_document('$tmp/big.edi', include_segments := true, ignore_errors := true);
+SQL
+) 2>&1) && status=0 || status=$?
+if [ "$status" = 0 ]; then
+	# 409197 FTX segments, UNH, BGM and UNT
+	[ "$out" = "1,0,409200" ] || { echo "FAIL: segments of a 16 MiB file: $out"; exit 1; }
+elif [ "$status" != 1 ] || ! grep -qE 'Out of Memory|limit\.' <<<"$out"; then
+	echo "FAIL: segments of a 16 MiB file died under ulimit -v ${CAP_MB} MiB (status $status):"
+	echo "$out" | tail -5
+	exit 1
+fi
+echo "ok   segments of a 16 MiB EDI file under ulimit -v ${CAP_MB} MiB: $(tail -1 <<<"$out")"
+
 # Many hostile files in parallel: memory grows with threads x per-file budget, so the per-file decode
 # budget must stay small for small files. 32 threads read 32 copies of the flate bomb (1 MiB that
 # inflates past any budget); peak RSS must stay under RSS_CAP_MB (it was 7.1 GiB with a flat 256 MiB
