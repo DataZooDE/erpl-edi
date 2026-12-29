@@ -24,8 +24,8 @@ the version you have.
 - **`read_despatch_advice` keeps the values of a DESADV and an 856 where they belong.** A DESADV line's quantity is no
   longer that of its dangerous goods or of one package: it is the line's own, else the sum over its packages. A package
   keeps its SSCC when a `HAN` segment precedes it and a container's weight is no longer the shipment's gross weight.
-  `instances` lists every lot and serial of the line and its packages, paired only where the message makes it clear; a
-  date that cannot be told apart is not listed. An 856 repeats a limited number of entries over the lines of packs. In an 856 the date of the vessel (`V1`) no longer
+  `instances` lists every lot and serial of a DESADV line and its packages, and every lot of an 856 item (serial numbers
+  of an 856 are not read), paired only where the message makes it clear; a date that cannot be told apart is not listed. An 856 repeats a limited number of entries over the lines of packs. In an 856 the date of the vessel (`V1`) no longer
   replaces the despatch or delivery date. If you store despatch advices of such files, read them again.
 - **`read_invoice` and `read_delivery_schedule` keep the values of an 810 and 830 where they belong.** An 810 line with a
   `FOB`, `NTE`, `INC` or `V1` segment keeps its name, tax and allowances; before, these were lost or became the invoice's.

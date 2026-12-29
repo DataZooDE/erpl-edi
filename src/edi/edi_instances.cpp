@@ -17,41 +17,64 @@ constexpr int kDates = 2; // expiry, best before
 
 struct Unit {
 	std::string lot, serial, date[kDates];
-	size_t token = 0; // the token of its place that started it
+	size_t token = 0;   // the token of its place that started it
+	size_t segment = 0; // and that token's segment
 };
 
 bool IsDate(const InstanceToken &t) {
 	return t.kind == InstanceToken::EXPIRY || t.kind == InstanceToken::BEST_BEFORE;
 }
 
-//! Two or more different lots directly followed by two or more different serials, or the other way round: nobody can say
-//! which belongs to which. Dates between them do not count.
-bool Unclear(const InstancePlace &place) {
-	const InstanceToken *first = nullptr; // the first of the run of one kind at hand
-	bool several = false, before = false; // the run at hand, the run before it
-	for (auto &t : place) {
-		if (IsDate(t)) {
-			continue;
-		}
-		if (!first || first->kind != t.kind) {
-			before = several;
-			several = false;
-			first = &t;
-		} else if (first->value != t.value) {
-			several = true;
-			if (before) {
-				return true;
+//! The one lot that all the units or tokens name; empty if they name none, or different ones.
+template <class T, class Lot>
+std::string OnlyLot(const std::vector<T> &all, Lot lot_of) {
+	const std::string *only = nullptr;
+	for (auto &one : all) {
+		const std::string *lot = lot_of(one);
+		if (lot && !lot->empty()) {
+			if (only && *only != *lot) {
+				return std::string();
 			}
+			only = lot;
 		}
 	}
-	return false;
+	return only ? *only : std::string();
+}
+
+//! Exactly one lot: it is that of every unit without one.
+void ShareOnlyLot(std::vector<Unit> &units) {
+	auto lot = OnlyLot(units, [](const Unit &u) { return &u.lot; });
+	if (!lot.empty() && lot.size() <= kMaxSharedValue) {
+		for (auto &u : units) {
+			u.lot = lot; // the others have it already
+		}
+	}
+}
+
+//! Two or more different lots directly one after the other, next to a serial: nobody can say whose it is. Dates between
+//! them do not count. (The runs of lots and serials alternate, so any serial stands next to such a run or to one that
+//! does.)
+bool Unclear(const InstancePlace &place) {
+	const std::string *lot = nullptr; // of the run of lots at hand
+	bool several = false, serial = false;
+	for (auto &t : place) {
+		if (t.kind == InstanceToken::SERIAL) {
+			serial = true;
+			lot = nullptr;
+		} else if (t.kind == InstanceToken::LOT) {
+			several = several || (lot && *lot != t.value);
+			lot = &t.value;
+		}
+	}
+	return several && serial;
 }
 
 // Step 1: the units of a place.
 std::vector<Unit> UnitsOf(const InstancePlace &place) {
 	const bool unclear = Unclear(place);
 	std::vector<Unit> units;
-	std::string lot; // of a lot-first place: the lot that its serials belong to
+	std::string lot;  // of a lot-first place: the lot that its serials belong to
+	size_t since = 0; // of a serial-first place: the first unit started after the lot before
 	bool lot_first = false, any = false;
 	for (size_t i = 0; i < place.size(); i++) {
 		auto &t = place[i];
@@ -65,10 +88,12 @@ std::vector<Unit> UnitsOf(const InstancePlace &place) {
 		}
 		Unit *at_hand = units.empty() ? nullptr : &units.back();
 		if (at_hand && (is_lot ? at_hand->lot : at_hand->serial) == t.value) {
+			since = is_lot ? units.size() : since;
 			continue; // a repeat
 		}
 		Unit next;
 		next.token = i;
+		next.segment = t.segment;
 		(is_lot ? next.lot : next.serial) = t.value;
 		if (!unclear && lot_first) {
 			if (is_lot) {
@@ -82,12 +107,26 @@ std::vector<Unit> UnitsOf(const InstancePlace &place) {
 			} else if (lot.size() <= kMaxSharedValue) {
 				next.lot = lot;
 			}
-		} else if (!unclear && is_lot && at_hand && at_hand->lot.empty()) {
-			at_hand->lot = t.value;
-			continue;
+		} else if (!unclear && is_lot) {
+			// serials first: the lot is that of all the serials since the lot before
+			bool taken = false;
+			if (t.value.size() > kMaxSharedValue) {
+				since = std::max(since, units.empty() ? 0 : units.size() - 1);
+			}
+			for (; since < units.size(); since++) {
+				if (units[since].lot.empty()) {
+					units[since].lot = t.value;
+					taken = true;
+				}
+			}
+			if (taken) {
+				continue;
+			}
 		}
 		units.push_back(std::move(next));
+		since = is_lot ? units.size() : since;
 	}
+	ShareOnlyLot(units);
 	return units;
 }
 
@@ -96,27 +135,40 @@ void AssignDates(const InstancePlace &place, InstanceToken::Kind kind, std::vect
 	if (units.empty()) {
 		return;
 	}
-	std::vector<size_t> dates; // token indices
+	const size_t first_id = units[0].token; // the first identifier starts the first unit
+	size_t last_id = first_id, started = 0;
+	std::vector<size_t> dates; // token indices; the same date twice with no unit started between is one
 	bool differ = false;
 	for (size_t i = 0; i < place.size(); i++) {
-		if (place[i].kind == kind) {
-			dates.push_back(i);
-			differ = differ || place[i].value != place[dates[0]].value;
+		if (!IsDate(place[i])) {
+			last_id = i;
+		} else if (place[i].kind == kind) {
+			bool new_units = false;
+			for (; started < units.size() && units[started].token < i; started++) {
+				new_units = new_units || (!dates.empty() && units[started].token > dates.back());
+			}
+			differ = differ || (!dates.empty() && place[i].value != place[dates[0]].value);
+			if (dates.empty() || new_units || place[i].value != place[dates.back()].value) {
+				dates.push_back(i);
+			}
 		}
 	}
-	const int slot = kind == InstanceToken::EXPIRY ? 0 : 1;
 	if (dates.empty()) {
 		return;
 	}
-	if (!differ) {
+	const int slot = kind == InstanceToken::EXPIRY ? 0 : 1;
+	// one value is the date of every unit when it does not stand between identifiers, or when there is only one lot
+	const bool outside = std::all_of(dates.begin(), dates.end(), [&](size_t d) { return d < first_id || d > last_id; });
+	auto lot_of = [](const InstanceToken &t) { return t.kind == InstanceToken::LOT ? &t.value : nullptr; };
+	if (!differ && (outside || !OnlyLot(place, lot_of).empty())) {
 		for (auto &u : units) {
 			u.date[slot] = place[dates[0]].value;
 		}
 		return;
 	}
-	// The first identifier starts the first unit. A date that stands after it belongs to the units started since the
-	// date before; one that stands before, to the units started until the next date.
-	const bool after = dates[0] > units[0].token;
+	// A date that stands after the first identifier belongs to the units started since the date before; one that stands
+	// before, to the units started until the next date.
+	const bool after = dates[0] > first_id;
 	std::vector<const std::string *> given(units.size(), nullptr);
 	size_t u = 0;
 	for (size_t d = 0; d < dates.size(); d++) {
@@ -126,11 +178,7 @@ void AssignDates(const InstancePlace &place, InstanceToken::Kind kind, std::vect
 			given[u] = &place[dates[d]].value;
 		}
 		if (u == from) {
-			// no unit of its own: only fine for the same date said twice in a row
-			const size_t twin = after ? (d ? d - 1 : d) : (d + 1 < dates.size() ? d + 1 : d);
-			if (twin == d || place[dates[twin]].value != place[dates[d]].value) {
-				return; // whose date is whose is not said: none is assigned
-			}
+			return; // a date without a unit: whose date is whose is not said, none is assigned
 		}
 	}
 	for (size_t k = 0; k < units.size(); k++) {
@@ -150,20 +198,7 @@ void FillDates(Unit &to, const Unit &from) {
 
 // Step 3: the units of all places as one line.
 std::vector<Unit> OneLine(std::vector<Unit> units) {
-	// exactly one lot in all places: it is that of every unit without one
-	std::string lot;
-	bool several = false;
-	for (auto &u : units) {
-		if (!u.lot.empty()) {
-			several = several || (!lot.empty() && lot != u.lot);
-			lot = u.lot;
-		}
-	}
-	if (!several && lot.size() <= kMaxSharedValue) {
-		for (auto &u : units) {
-			u.lot = lot;
-		}
-	}
+	ShareOnlyLot(units); // exactly one lot in all places
 	// equal units are one, and the later date stands
 	std::vector<Unit> rows;
 	std::unordered_map<std::string, size_t> known;
@@ -215,12 +250,16 @@ std::vector<Unit> OneLine(std::vector<Unit> units) {
 	return out;
 }
 
-//! The dates a place names, per kind: the last one, and whether it names different ones.
+//! The dates some places name, per kind: the last one, and whether they name different ones.
 struct PlaceDates {
 	std::string last[kDates];
 	bool differ[kDates] = {false, false};
 
+	PlaceDates() = default;
 	explicit PlaceDates(const InstancePlace &place) {
+		Add(place);
+	}
+	void Add(const InstancePlace &place) {
 		for (auto &t : place) {
 			if (!IsDate(t)) {
 				continue;
@@ -269,11 +308,18 @@ void DatesWithoutUnits(const InstancePlace &line, const std::vector<InstancePlac
 			own.FillOne(u);
 		}
 	}
-	if (rows.size() == 1) {
+	// the labels with only dates, taken together: for the only row, or for rows of one lot
+	const bool one_lot =
+	    std::all_of(rows.begin(), rows.end(), [&](const Unit &u) { return u.lot == rows[0].lot && !u.lot.empty(); });
+	if (rows.size() == 1 || one_lot) {
+		PlaceDates dated;
 		for (auto &label : labels) {
 			if (!HasIdentifiers(label)) {
-				PlaceDates(label).FillOne(rows[0]);
+				dated.Add(label);
 			}
+		}
+		for (auto &u : rows) {
+			dated.FillOne(u);
 		}
 	}
 }
@@ -291,7 +337,7 @@ void UsedSegments(const InstancePlace &place, const std::unordered_set<std::stri
 
 std::vector<ItemInstance> LineInstances(const InstancePlace &line, const std::vector<InstancePlace> &labels,
                                         std::vector<size_t> &used) {
-	std::vector<Unit> units; // in the order of their first segment: the line, then its labels
+	std::vector<Unit> units;
 	auto add = [&](const InstancePlace &place) {
 		auto own = UnitsOf(place);
 		AssignDates(place, InstanceToken::EXPIRY, own);
@@ -302,6 +348,8 @@ std::vector<ItemInstance> LineInstances(const InstancePlace &line, const std::ve
 	for (auto &label : labels) {
 		add(label);
 	}
+	// in the order of their first segment: the line's own segments may stand after a label
+	std::stable_sort(units.begin(), units.end(), [](const Unit &a, const Unit &b) { return a.segment < b.segment; });
 	auto rows = OneLine(std::move(units));
 	DatesWithoutUnits(line, labels, rows);
 

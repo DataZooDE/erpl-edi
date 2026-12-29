@@ -252,7 +252,12 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 		read_reference(r->trigger(), r->Segments(m, "DTM"), true);
 	}
 	for (auto i : InLoops(tree, m, {"SCC", "RCS"}, "RFF")) {
-		read_reference(i, {}, false);
+		// its date is the DTM that follows it, which by the directory is not the schedule's (SCC) own
+		std::vector<size_t> dates;
+		for (size_t t = i + 1; t < m.segments.size() && m.Seg(t).tag() == "DTM"; t++) {
+			dates.push_back(t);
+		}
+		read_reference(i, dates, false);
 	}
 	auto read_currency = [&](size_t i) {
 		Take(o.currency, std::string(ctx.Use(i).Get(0, 1)), ctx, i, "the currency");

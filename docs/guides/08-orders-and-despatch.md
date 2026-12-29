@@ -148,13 +148,14 @@ A DESADV line's quantity is its own `QTY+12`; without one it is added up from it
 they are in one unit. The quantity of its dangerous goods (`DGS`) is not the line's. The weight of a container (`EQD`)
 is not the shipment's `gross_weight`.
 
-`instances` has the lots, serials and their expiry and best before dates of a line, from the line itself (`GIN`; `LIN`
-and `REF*LT`) and from its labels (`PCI`, `CLD`). No lot or serial is left out. They are paired only where the message
-makes it clear: one lot goes with every serial, and lots and serials named in turn belong together; two lots followed by
-two serials are four entries. A date goes to a lot the same way, and where it is not clear whose it is, it is not listed
-and is in `map.not_carried`. Of a serial range (`from:to`) only the start is read, with a warning. An 856 repeats a
-limited number of entries over the lines of packs in one message (100,000, fewer when they are long); past that those
-lines have no `instances`, with a warning. [ADR 0012](../adr/0012-partner-rules.md) has the rule in full.
+`instances` has the lots, serials and their expiry and best before dates of a line, from the line itself (`GIN`; in an
+856 `LIN` and `REF*LT`) and from its labels (`PCI`, `CLD`). From a DESADV every lot and serial is listed; from an 856
+only lots are read, no serial numbers. They are paired only where the message makes it clear: one lot goes with every
+serial, and lots and serials named in turn belong together; two lots named together next to a serial give one entry per
+number. A date goes to a lot the same way, and where it is not clear whose it is, it is not listed and is in
+`map.not_carried`. Of a serial range (`from:to`) only the start is read, with a warning. An 856 repeats a limited number
+of entries over the lines of packs in one message (100,000, fewer when they are long); past that those lines have no
+`instances`, with a warning. [ADR 0012](../adr/0012-partner-rules.md) has the rule in full.
 
 The ASN inbox, one row per line with its SSCCs:
 

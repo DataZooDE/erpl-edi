@@ -266,6 +266,59 @@ void ReadInstances(EdiCtx &ctx, const InstancePlace &line, const std::vector<Ins
 
 namespace {
 
+//! The item itself (LT in its LIN, its REF*LT, its DTM 036, else that of its vessel, V1) is the line of the instance
+//! rule; each of its load details (CLD) is a label: its REF*LT and the DTM 036 up to the next CLD.
+void ReadX12Instances(EdiCtx &ctx, const EdiGroup &item, const std::vector<size_t> &lins,
+                      std::vector<ItemInstance> &out) {
+	auto &m = ctx.msg;
+	InstancePlace line;
+	for (size_t e = 1; !lins.empty() && e < m.Seg(lins[0]).ElementCount(); e += 2) {
+		if (m.Seg(lins[0]).Get(e) == "LT") {
+			AddToken(line, InstanceToken::LOT, std::string(m.Seg(lins[0]).Get(e + 1)), lins[0]);
+		}
+	}
+	auto lot = [&](InstancePlace &place, size_t t) {
+		if (m.Seg(t).Get(0) == "LT") {
+			AddToken(place, InstanceToken::LOT, std::string(m.Seg(t).Get(1)), t);
+		}
+	};
+	for (auto t : item.Segments(m, "REF")) {
+		lot(line, t);
+	}
+	auto loads = item.Children("CLD");
+	std::vector<InstancePlace> labels(loads.size());
+	for (size_t i = 0; i < loads.size(); i++) {
+		for (auto t : loads[i]->Segments(m, "REF")) {
+			lot(labels[i], t);
+		}
+	}
+	bool dated = false;
+	auto expiry = [&](InstancePlace &place, size_t t) {
+		if (m.Seg(t).Get(0) == "036") {
+			auto date = X12Date(m.Seg(t).Get(1));
+			dated = dated || !date.empty();
+			AddToken(place, InstanceToken::EXPIRY, std::move(date), t);
+		}
+	};
+	// by the directory the DTM is the item's (HL), but one after a CLD is written for that load
+	size_t load = 0; // the CLDs before the DTM at hand
+	for (auto t : item.Segments(m, "DTM")) {
+		while (load < loads.size() && loads[load]->trigger() < t) {
+			load++;
+		}
+		expiry(load ? labels[load - 1] : line, t);
+	}
+	if (!dated) {
+		for (auto *v : item.Children("V1")) {
+			for (auto t : v->Segments(m, "DTM")) {
+				expiry(line, t);
+			}
+		}
+	}
+	SortBySegment(line);
+	ReadInstances(ctx, line, labels, out);
+}
+
 bool IsPack(std::string_view level) {
 	return level == "T" || level == "P";
 }
@@ -498,39 +551,7 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 			}
 		}
 		base.order_reference = !order_ref[i].empty() ? order_ref[i] : lin_order;
-		// the item's lots are in LIN, its REF*LT and those of its load details (CLD), its expiry in DTM 036 (else that of
-		// its vessel, V1): one place for the instance rule
-		InstancePlace place;
-		for (size_t e = 1; !lins.empty() && e < ctx.msg.Seg(lins[0]).ElementCount(); e += 2) {
-			if (ctx.msg.Seg(lins[0]).Get(e) == "LT") {
-				AddToken(place, InstanceToken::LOT, std::string(ctx.msg.Seg(lins[0]).Get(e + 1)), lins[0]);
-			}
-		}
-		for (auto t : WithLoops(g, m, "REF", {"CLD"})) {
-			auto s = ctx.msg.Seg(t);
-			if (s.Get(0) == "LT") {
-				AddToken(place, InstanceToken::LOT, std::string(s.Get(1)), t);
-			}
-		}
-		bool dated = false;
-		auto expiry = [&](const std::vector<size_t> &dates) {
-			for (auto t : dates) {
-				auto s = ctx.msg.Seg(t);
-				if (s.Get(0) == "036") {
-					auto date = X12Date(s.Get(1));
-					dated = dated || !date.empty();
-					AddToken(place, InstanceToken::EXPIRY, std::move(date), t);
-				}
-			}
-		};
-		expiry(WithLoops(g, m, "DTM", {"CLD"}));
-		if (!dated) {
-			for (auto *v : g.Children("V1")) {
-				expiry(v->Segments(m, "DTM"));
-			}
-		}
-		SortBySegment(place);
-		ReadInstances(ctx, place, {}, base.instances);
+		ReadX12Instances(ctx, g, lins, base.instances);
 		auto sn1 = g.Segments(m, "SN1");
 		auto read_sn1 = [&](size_t t, DespatchLine &l) {
 			auto s = ctx.Use(t);
@@ -723,7 +744,7 @@ InstancePlace ReadDesadvPlace(EdiCtx &ctx, const std::vector<size_t> &gins, cons
 		bool range = false;
 		for (size_t e = 1; e < s.ElementCount() && e <= 5; e++) {
 			AddToken(out, q == "BX" ? InstanceToken::LOT : InstanceToken::SERIAL, std::string(s.Get(e, 0)), i);
-			range = range || !s.Get(e, 1).empty();
+			range = range || (!s.Get(e, 1).empty() && s.Get(e, 1) != s.Get(e, 0));
 		}
 		if (range) {
 			ctx.Warn(i, "GIN+" + std::string(q) + " gives a range of numbers: only the start of the range is read",

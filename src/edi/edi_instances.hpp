@@ -18,7 +18,7 @@ struct InstanceToken {
 	size_t segment;
 };
 
-//! What one place says, in file order. A place is the line itself or one of its packages (PCI); an 856 item is one place.
+//! What one place says, in file order. A place is the line (or 856 item) itself or one of its labels (PCI, CLD).
 using InstancePlace = std::vector<InstanceToken>;
 
 //! The instances of a line, from what the line itself and its labels say. `used` gets the segments with a value in them.
