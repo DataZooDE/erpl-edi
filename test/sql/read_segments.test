@@ -495,13 +495,16 @@ FROM read_document('test/data/committed/staedi/*.edi', include_segments := true)
 ----
 true	0	0
 
-# more rows than one chunk holds: 1100 names of one file with two messages, 1100 x (32 + 22) segments
+# more rows than one chunk holds: 1100 names of one file with two messages, 1100 x (32 + 22) segments. The names differ
+# in the number of slashes and stay short: macOS takes no path of more than 1024 bytes.
 
-query III
-SELECT count(*), sum(len(segments)), count(DISTINCT segments)
-FROM read_document([repeat('./', i::INT) || 'test/data/committed/staedi/simple810.edi' FOR i IN range(1100)], include_segments := true);
+query IIII
+SELECT count(*), sum(len(segments)), count(DISTINCT segments), count(DISTINCT filename)
+FROM read_document(['test' || repeat('/', 1 + i::INT % 11) || 'data' || repeat('/', 1 + i::INT // 11 % 10) || 'committed' ||
+                    repeat('/', 1 + i::INT // 110) || 'staedi/simple810.edi' FOR i IN range(1100)],
+                   include_segments := true);
 ----
-2200	59400	2
+2200	59400	2	1100
 
 # rows without segments between rows with them keep their own lists
 
