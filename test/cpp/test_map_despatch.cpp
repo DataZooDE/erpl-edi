@@ -1294,7 +1294,7 @@ TEST_CASE("Instance rule, step 4: dates without units", "[despatch][instances]")
 	    false);
 }
 
-TEST_CASE("Instance rule: an 856 item is the line, each CLD loop a place of its own", "[despatch][instances]") {
+TEST_CASE("Instance rule: an 856 item with its CLD loops is one place", "[despatch][instances]") {
 	CheckCases(
 	    {
 	        {"C L1 D1 C L2 D2", "(L1,D1)(L2,D2)", ""},
@@ -1303,7 +1303,10 @@ TEST_CASE("Instance rule: an 856 item is the line, each CLD loop a place of its 
 	        {"LIN:L3 L3", "(L3)", ""},
 	        {"LIN:L5 L6", "(L5)(L6)", ""},
 	        {"L1 C L1 D1", "(L1,D1)", ""},
-	        {"C L1 C L2 D1", "(L1)(L2,D1)", ""},
+	        {"C L1 C L2 D1", "(L1,D1)(L2,D1)", ""}, // by the directory a DTM after the loads is the item's
+	        {"C D1 L1 C D2 L2", "(L1,D1)(L2,D2)", ""},
+	        {"C D1 L1", "(L1,D1)", ""},
+	        {"D2 C D1 L1", "(L1)", "DTM+036 (2×)"},
 	        {"D1 C L1 C L2", "(L1,D1)(L2,D1)", ""},
 	        {"C L1 D1 C L2", "(L1,D1)(L2)", ""},
 	        {"L1 D1 C L2", "(L1,D1)(L2)", ""},

@@ -596,3 +596,23 @@ TEST_CASE("ORDERS: a reference of a header SCC or RCS loop has the date that fol
 	CHECK(refs[2].date == "2025-12-02");
 	CHECK(Find(r.warnings[0], "map.not_carried", "DTM+171") == nullptr);
 }
+
+TEST_CASE("ORDERS: a DTM in a SCC loop is the schedule's, the header's and the line's own date wins",
+          "[order][edifact]") {
+	auto order = [](const std::string &header, const std::string &line, int segments) {
+		auto r = MapType<Order>("UNB+UNOC:3+S:14+B:14+260101:0000+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO-1+9'"
+		                        "DTM+137:20260118:102'" + header + "LIN+1++A:EN'" + line + "UNS+S'UNT+" +
+		                            std::to_string(segments) + "+1'UNZ+1+1'",
+		                        false, "ORDERS", MapEdifactOrders);
+		REQUIRE(r.docs.size() == 1);
+		return r.docs[0];
+	};
+	const std::string own = "DTM+2:20260201:102'", late = "DTM+2:20260301:102'";
+	CHECK(order(own + "SCC+1'" + late, "", 8).requested_delivery.start_date == "2026-02-01");
+	auto with_reference = order(own + "SCC+1'RFF+AAN:S7'" + late, "", 9);
+	CHECK(with_reference.requested_delivery.start_date == "2026-02-01");
+	REQUIRE(with_reference.document_references.size() == 1);
+	CHECK(with_reference.document_references[0].date == "2026-03-01");
+	CHECK(order("SCC+1'" + late, "", 7).requested_delivery.start_date == "2026-03-01"); // the header has none
+	CHECK(order("", own + "SCC+1'" + late, 8).lines[0].requested_delivery.start_date == "2026-02-01");
+}

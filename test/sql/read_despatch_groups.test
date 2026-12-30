@@ -231,7 +231,7 @@ FROM sh_lines WHERE number = 'SHP-2601' ORDER BY l.id::INTEGER;
 4	5.000000	EA	PO-4711	3	[340123450000000017]
 5	2.000000	EA	PO-4711	3	[340123450000000017]
 
-# item 1: CLD / REF*LT*LOT-A, CLD / REF*LT*LOT-B, DTM*036*20270101: the date stands in the second CLD loop, so it is LOT-B's
+# item 1: CLD / REF*LT*LOT-A, CLD / REF*LT*LOT-B, DTM*036*20270101: by the directory a DTM after the CLD loops is the item's
 # item 2: its own REF*LT*LOT-OWN before CLD / REF*LT*CASE-1: two lots of the item
 # item 3: LIN**VP*A-300*LT*LIN-LOT, CLD / REF*LT*CASE-2: two lots of the item
 # item 4: one CLD / REF*LT*LOT-C
@@ -240,7 +240,7 @@ query II
 SELECT l.id, [(x.lot, x.serial, x.expiry_date, x.best_before_date) FOR x IN l.instances]
 FROM sh_lines WHERE number = 'SHP-2601' ORDER BY l.id::INTEGER;
 ----
-1	[(LOT-A, NULL, NULL, NULL), (LOT-B, NULL, 2027-01-01, NULL)]
+1	[(LOT-A, NULL, 2027-01-01, NULL), (LOT-B, NULL, 2027-01-01, NULL)]
 2	[(LOT-OWN, NULL, NULL, NULL), (CASE-1, NULL, NULL, NULL)]
 3	[(LIN-LOT, NULL, NULL, NULL), (CASE-2, NULL, NULL, NULL)]
 4	[(LOT-C, NULL, NULL, NULL)]
