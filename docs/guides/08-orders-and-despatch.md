@@ -83,6 +83,11 @@ GROUP BY ALL ORDER BY ALL;
 `read_order` on an order change gives `not_an_order`, and `read_order_change` on an order
 `not_an_order_change`.
 
+In EDI the header's own segment wins: a date, contract or currency that stands in a loop (transport, schedule, reference,
+amount) counts only where the header has none, and a line's values are never the order's (only its currency, where the
+header names none). An ORDERS line without its own `DTM+2` is requested from the first to the last date of its schedules
+(`SCC`).
+
 ## Order confirmations
 
 `response_code` is UNCL1225 and `response` its word: `accepted` (AP), `rejected` (RE),
@@ -90,10 +95,16 @@ GROUP BY ALL ORDER BY ALL;
 normalised: AD, AK and AT give AP, AC gives CA, RD and RJ give RE; any other code gives NULL with
 `map.value`. `response_code_source` keeps the code as written.
 
+An ORDERS line's `quantity` is its own `QTY+21`, else its own `QTY+1`, else the sum over its schedules (`SCC`) when they
+are in one unit; a stage's (`STG`) quantity is not the line's. An 850 without `CTT` whose only `AMT*TT` stands in the last
+line has it as the order's total.
+
 Lines: `status_code` (UNCL1229) and `line_status` its word. An X12 855 line may have several ACK segments;
 all their codes are in `status_detail`, and the line's code is 7 (`rejected`) if any ACK rejects, else 2
 (`deleted`), else 3 (`changed`), else 5 (`accepted`). An unknown ACK01 gives NULL with `map.value`. A line
-without ACK has `line_status` NULL with the info `map.missing`: silence is not acceptance. An 855 without
+without ACK has `line_status` NULL with the info `map.missing`: silence is not acceptance. Only the ACK of the line
+itself counts, not the one of a sub-line (`SLN`). Where neither ACK nor SCH promises a date, the line's `DTM` 067 or 068
+does. An 855 without
 `BAK09` takes the date of `GS04` (info `map.assumed`).
 
 Which lines did the supplier not simply accept?
@@ -133,6 +144,19 @@ names them. In an X12 856 whose item has its own SN1 above packs with theirs, th
 must add up to the item's: otherwise the item's quantity is kept once, the split is unknown and `map.totals`
 names both numbers. An item without SN1 takes the sum of its packs' SN1.
 
+A DESADV line's quantity is its own `QTY+12`; without one it is added up from its packages (`SGP`, else `PCI`), when
+they are in one unit. The quantity of its dangerous goods (`DGS`) is not the line's. The weight of a container (`EQD`)
+is not the shipment's `gross_weight`.
+
+`instances` has the lots, serials and their expiry and best before dates of a line, from the line itself (`GIN`; in an
+856 `LIN` and `REF*LT`) and from its labels (`PCI`, `CLD`). From a DESADV every lot and serial is listed; from an 856
+only lots are read, no serial numbers. They are paired only where the message makes it clear: one lot goes with every
+serial, and lots and serials named in turn belong together; two lots named together next to a serial give one entry per
+number. A date goes to a lot the same way, and where it is not clear whose it is, it is not listed and is in
+`map.not_carried`. Of a number range (`from:to`) only the start is read, with a warning when the two differ. An 856 repeats a limited number
+of entries over the lines of packs in one message (100,000, fewer when they are long); past that those lines have no
+`instances`, with a warning. [ADR 0012](../adr/0012-partner-rules.md) has the rule in full.
+
 The ASN inbox, one row per line with its SSCCs:
 
 ```sql
@@ -163,6 +187,9 @@ the schedule as written:
   `quantity_basis` `discrete` or `cumulative` (BFR05), `date_kind` `delivery`, `ship` or `other` (BFR04 DL, SH,
   or BB, KB, PD, with the code in `date_kind_code`), `commitment` `firm`, `planning`, `immediate` or
   `other` (FST02 C, D, A, Z, with the code in `commitment_code`).
+
+An item keeps its own name and forecasts: the `PID` of a sub-item (`SLN`) is not its name, and an `NTE` in the item
+does not end it.
 
 Monthly or flexible quantities are never spread over weeks, and cumulative quantities are never
 differenced. Weeks are a recipe: the ISO week of the period's middle, for discrete periods of at most seven

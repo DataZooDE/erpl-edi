@@ -588,6 +588,14 @@ Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector
 	for (auto i : tree.Segments(m, "CUR")) {
 		Take(v.currency, std::string(ctx.Use(i).Get(1)), ctx, i, "the currency");
 	}
+	// a CUR on a line says the currency only where the header has none
+	if (v.currency.empty()) {
+		for (auto *it : tree.Children("IT1")) {
+			for (auto i : it->Segments(m, "CUR")) {
+				Take(v.currency, std::string(ctx.Use(i).Get(1)), ctx, i, "the currency");
+			}
+		}
+	}
 	if (v.currency.empty()) {
 		v.currency = "USD";
 		ctx.Warn(0, "no CUR segment: the amounts are taken as USD, the X12 default", "map.assumed", Severity::Info);
@@ -660,11 +668,20 @@ Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector
 		}
 		v.payment.terms = Join({v.payment.terms, s.Get(11)}); // ITD12 description
 	}
-	for (auto i : tree.Segments(m, "DTM")) {
-		auto s = m.Seg(i);
-		if (s.Get(0) == "011") { // shipped
-			ctx.Use(i);
-			Take(v.delivery.date, X12Date(s.Get(1)), ctx, i, "the delivery date");
+	auto shipped = [&](const EdiGroup &group) {
+		for (auto i : group.Segments(m, "DTM")) {
+			auto s = m.Seg(i);
+			if (s.Get(0) == "011") {
+				ctx.Use(i);
+				Take(v.delivery.date, X12Date(s.Get(1)), ctx, i, "the delivery date");
+			}
+		}
+	};
+	shipped(tree);
+	// the header's own date wins; only without one is it that of a vessel (V1)
+	if (v.delivery.date.empty()) {
+		for (auto *vessel : tree.Children("V1")) {
+			shipped(*vessel);
 		}
 	}
 	for (auto i : tree.Segments(m, "NTE")) {
@@ -716,6 +733,10 @@ Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector
 		for (auto i : it->Segments(m, "TXI")) {
 			line_taxes.Read(i, ctx, nullptr, &l.vat.rate);
 		}
+		for (auto i : it->Segments(m, "NTE")) {
+			auto n = ctx.Use(i);
+			l.notes.push_back({std::string(n.Get(0)), std::string(n.Get(1))});
+		}
 		// an 810 line has no amount of its own: quantity × unit price (per IT105) ± line SAC, to the cent
 		Decimal q, p, factor, amount;
 		bool known = Decimal::Parse(l.quantity, q) && Decimal::Parse(l.price.net, p);
@@ -751,16 +772,21 @@ Invoice MapX12Invoice(const EdiInterchange &ic, const EdiMessage &m, std::vector
 		Take(v.totals.payable, N2(ctx, i, s.Get(0)), ctx, i, "the invoice total"); // TDS01
 		v.totals.tax_inclusive = v.totals.payable;
 	}
-	for (auto i : tree.Segments(m, "SAC")) {
-		if (IsAllowanceOrCharge(m, i)) {
-			v.allowances_charges.push_back(ReadSac(i, ctx));
+	// the invoice's own SAC loops; a TXI that follows one stands in its loop and is still the invoice's tax
+	auto txi = tree.Segments(m, "TXI");
+	for (auto *sac : tree.Children("SAC")) {
+		if (IsAllowanceOrCharge(m, sac->trigger())) {
+			v.allowances_charges.push_back(ReadSac(sac->trigger(), ctx));
 		}
+		auto own = sac->Segments(m, "TXI");
+		txi.insert(txi.end(), own.begin(), own.end());
 	}
+	std::sort(txi.begin(), txi.end()); // vat_breakdown keeps the order of the message
 	X12Taxes taxes;
-	for (auto i : tree.Segments(m, "TXI")) {
+	for (auto i : txi) {
 		taxes.Read(i, ctx, &v.vat_breakdown, nullptr);
 	}
-	auto &used = taxes.any_vat || !tree.Segments(m, "TXI").empty() ? taxes : line_taxes; // summary wins over lines
+	auto &used = !txi.empty() ? taxes : line_taxes; // summary wins over lines
 	if (used.any_vat && used.vat_complete) {
 		v.totals.tax = used.vat.ToString();
 	}

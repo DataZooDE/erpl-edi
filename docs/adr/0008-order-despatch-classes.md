@@ -465,7 +465,7 @@ Precedence and `map.repeated` as in ADR 0006 decision 8. Anything present but no
 | lines: id, quantity, unit | LineItem/ID, Quantity@unitCode | LIN 1082, QTY 21 (else 1) | PO101, PO102, PO103 (Rec 20 map) |
 | line price | Price/PriceAmount, BaseQuantity | PRI AAA (else AAB) | PO104 + PO105 basis |
 | line item | Item ids, Name | LIN 7140, PIA, IMD | PO106+ pairs, PID F |
-| line requested_delivery | LineItem/Delivery/RequestedDeliveryPeriod | line DTM 2 | line DTM 002, SCH |
+| line requested_delivery | LineItem/Delivery/RequestedDeliveryPeriod | line DTM 2, else first to last of its SCC | line DTM 002 |
 | totals | AnticipatedMonetaryTotal | UNS S + MOA 79/86/128 | AMT TT |
 | order change only | SequenceNumberID, OrderReference, LineStatusCode | — | — |
 
@@ -494,11 +494,11 @@ Precedence and `map.repeated` as in ADR 0006 decision 8. Anything present but no
 | package type_code, count | TransportHandlingUnitTypeCode, PackagingTypeCode | PAC C202 7065, PAC 7224 | PO4 / TD1 01–02 |
 | ssccs, other_marks | THU/ID (decision 7) | PCI 33E + GIN BJ (up to 5 per GIN); other GIN | MAN GM; other MAN |
 | line package_id, package_path, ssccs | the line's THU | the innermost CPS package | the nearest T or P ancestor |
-| line quantity, unit | DeliveredQuantity | QTY 12 | SN102, SN103 (Rec 20 map) |
+| line quantity, unit | DeliveredQuantity | QTY 12, else summed over SGP, else PCI (ADR 0012) | SN102, SN103 (Rec 20 map) |
 | ordered / outstanding | OutstandingQuantity, OutstandingReason | QTY 21; QVR | SN105 |
 | order_reference, order_line_id | OrderLineReference/OrderReference/ID, LineID | RFF ON (1154, 1156) | PRF01 of the O ancestor; LIN01 |
 | item | Item ids, Name | LIN, PIA, IMD | LIN pairs, PID F |
-| instances | ItemInstance/LotIdentification, SerialID, ExpiryDate, BestBeforeDate | GIN BX (lot), BN (serial); DTM 36, 361 | LIN LT, REF LT; DTM 036 |
+| instances | ItemInstance/LotIdentification, SerialID, ExpiryDate, BestBeforeDate | GIN BX (lot), BN (serial), also under PCI; DTM 36, 361; one per lot and serial (ADR 0012) | LIN LT, REF LT, also in CLD; DTM 036 |
 
 **DeliverySchedule (`read_delivery_schedule`, X12 830)**
 

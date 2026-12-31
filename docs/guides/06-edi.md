@@ -82,6 +82,10 @@ invoice, and the `NAD+DP` or `ALC` of a line is not the invoice's. The groups ar
 same as in the [`segments` column](#partner-rules). To read the order of a package, use
 `edi_value(segments, 'RFF', 'ON', within := 'PAC+1/PCI+33E')`.
 
+In an X12 810 too, a line keeps its own values when a segment of the header (such as `FOB`, `INC` or `NTE`) stands in it,
+and the `NTE` of a line is a note of the line. The delivery date is the header's `DTM*011`, else that of the vessel
+(`V1`).
+
 What the model has no column for is reported once per tag and qualifier as `map.not_carried` (for example `ALI` or
 `MOA+64`; X12 segments whose first value is not a code, such as `N3`, by tag only). It is still in `raw` and in
 `edi_segments()`. A value the model holds once (the number, a date, the seller) that occurs again with a different

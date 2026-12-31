@@ -1,0 +1,421 @@
+# name: test/sql/read_despatch_groups.test
+# description: DESADV and 856: a value of a transport, a container, dangerous goods or a loop is not taken for the
+#   despatch advice's or the line's own, and nothing of a line or a package is lost to a group (ADR 0012)
+# group: [sql]
+
+# Expected values are read by hand from test/data/edi_edge/desadv_line_groups.edi and 856_loops.x12; the segments are
+# quoted.
+
+require erpl_edi
+
+statement ok
+CREATE TABLE dn AS FROM read_despatch_advice('test/data/edi_edge/desadv_line_groups.edi');
+
+statement ok
+CREATE TABLE dn_lines AS SELECT number, unnest(lines) AS l FROM dn;
+
+statement ok
+CREATE TABLE dn_warnings AS SELECT number, unnest(warnings) AS w FROM dn;
+
+# --- DESADV in the published order (DN-2601) ----------------------------------------------------------------------------
+
+# DTM+11:20260112, DTM+17:20260114, MEA+AAE+AAB+KGM:430 and RFF+ON:PO-4711 are the header's own. TDT / LOC+9 /
+# DTM+11:20260113 is the transport's date, EQD+CN / MEA+AAE+AAB+KGM:2200 the weight of the container
+query IIIII
+SELECT order_reference, shipment.despatch_date, shipment.estimated_delivery.start_date, shipment.gross_weight,
+       shipment.gross_weight_unit
+FROM dn WHERE number = 'DN-2601';
+----
+PO-4711	2026-01-12	2026-01-14	430.000000	KGM
+
+# the container's weight is not a second gross weight of the shipment, it is a segment without a column
+query I
+SELECT count(*) FROM dn_warnings WHERE number = 'DN-2601' AND w.rule = 'map.repeated';
+----
+0
+
+query I
+SELECT count(*) > 0 FROM dn_warnings WHERE number = 'DN-2601' AND w.rule = 'map.not_carried' AND w.message LIKE 'MEA+AAE%';
+----
+true
+
+# CPS+1: PAC+1++201, MEA+PD+AAB+KGM:430, HAN+EAT, FTX+AAI, PCI+33E, GIN+BJ+340123450000000017 (the pallet).
+# CPS+2+1: PAC+1++CT, PCI+33E, GIN+BJ+340123450000000024 (the carton on it)
+query IIII
+SELECT p.id, p.parent_id, p.ssccs, p.gross_weight
+FROM (SELECT unnest(packages) AS p FROM dn WHERE number = 'DN-2601') ORDER BY p.id;
+----
+1	NULL	[340123450000000017]	430.000000
+2	1	[340123450000000024]	NULL
+
+# line 1: QTY+12:10 and QTY+21:10 are its own; DGS / QTY+12:2:LTR and SGP / QTY+12:4 are not the line's quantity.
+# line 2: no QTY of its own, SGP+340123450000000017 / QTY+12:4 and SGP+340123450000000024 / QTY+12:6: together 10.
+# line 3: no QTY of its own, PCI+33E / QTY+12:7 and PCI+33E / QTY+12:5: together 12
+query IIIIIIII
+SELECT l.id, l.quantity, l.ordered_quantity, l.unit, l.order_reference, l.order_line_id, l.package_id, l.ssccs
+FROM dn_lines WHERE number = 'DN-2601' ORDER BY l.id::INTEGER;
+----
+1	10.000000	10.000000	PCE	PO-4711	1	2	[340123450000000024]
+2	10.000000	NULL	PCE	PO-4711	2	2	[340123450000000024]
+3	12.000000	NULL	PCE	PO-4711	3	2	[340123450000000024]
+
+# line 1: PCI+33E DTM+36:20270101 GIN+BX+LOT-A1, then PCI+33E DTM+36:20270301 GIN+BX+LOT-A2: one instance per lot, each
+# with its own date. Line 3: LOT-B1 and LOT-B2
+query II
+SELECT l.id, [(x.lot, x.serial, x.expiry_date, x.best_before_date) FOR x IN l.instances]
+FROM dn_lines WHERE number = 'DN-2601' ORDER BY l.id::INTEGER;
+----
+1	[(LOT-A1, NULL, 2027-01-01, NULL), (LOT-A2, NULL, 2027-03-01, NULL)]
+2	NULL
+3	[(LOT-B1, NULL, NULL, NULL), (LOT-B2, NULL, NULL, NULL)]
+
+# PIA+1+PU-100:SA, IMD+F++:::Circulation pump, FTX+AAI+++line one note
+query III
+SELECT l.item.seller_item_id, l.item.name, list_contains([n.text FOR n IN l.notes], 'line one note')
+FROM dn_lines WHERE number = 'DN-2601' AND l.id = '1';
+----
+PU-100	Circulation pump	true
+
+# --- loop values without one of their own (DN-2602) ----------------------------------------------------------------------
+
+# the only MEA+AAE+AAB of the header is under EQD+CN: the container's weight, not the shipment's. MEA+PD+AAB+KGM:18
+# under PAC is the package's
+query III
+SELECT shipment.gross_weight, shipment.gross_weight_unit, packages[1].gross_weight
+FROM dn WHERE number = 'DN-2602';
+----
+NULL	NULL	18.000000
+
+query I
+SELECT count(*) > 0 FROM dn_warnings WHERE number = 'DN-2602' AND w.rule = 'map.not_carried' AND w.message LIKE 'MEA+AAE%';
+----
+true
+
+# line 1: QTY+21:12, then DGS / QTY+12:2:LTR only: the 2 litres of dangerous goods are not the despatched quantity
+# line 2: SGP / QTY+12:4:PCE and SGP / QTY+12:6:KGM: two units are not added, the first stays
+# line 3: two SGP, each QTY+12:3 and QTY+21:5
+# line 4: SGP / QTY+12:3, SGP / QTY+12:5, PCI / QTY+12:6: the SGP groups count, not the labels
+# line 5: SGP / QTY+12:5 and SGP / QTY+12:1O (a letter O): no sum, the first stays
+query IIII
+SELECT l.id, l.quantity, l.ordered_quantity, l.unit
+FROM dn_lines WHERE number = 'DN-2602' ORDER BY l.id::INTEGER;
+----
+1	NULL	12.000000	NULL
+2	4.000000	NULL	PCE
+3	6.000000	10.000000	PCE
+4	8.000000	NULL	PCE
+5	5.000000	NULL	PCE
+6	2.000000	NULL	PCE
+7	4.000000	NULL	PCE
+8	9.000000	NULL	PCE
+
+query I
+SELECT count(*) > 0 FROM dn_warnings WHERE number = 'DN-2602' AND w.rule = 'map.not_carried' AND w.message LIKE 'QTY+12%';
+----
+true
+
+# line 4: one PCI with GIN+BX+LOT-C
+# line 6: PCI+17 DTM+361:20261231 GIN+BN+SER-1, then PCI+17 DTM+361:20270131 GIN+BN+SER-2
+# line 7: its own GIN+BX+LOT-OWN and DTM+36:20270601 before PCI / GIN+BX+LOT-BOX: two lots, the date is the own lot's
+# line 8: PCI+33E, HAN+EAT, GIN+BX+LOT-H
+query II
+SELECT l.id, [(x.lot, x.serial, x.expiry_date, x.best_before_date) FOR x IN l.instances]
+FROM dn_lines WHERE number = 'DN-2602' AND l.id IN ('4', '6', '7', '8') ORDER BY l.id::INTEGER;
+----
+4	[(LOT-C, NULL, NULL, NULL)]
+6	[(NULL, SER-1, NULL, 2026-12-31), (NULL, SER-2, NULL, 2027-01-31)]
+7	[(LOT-OWN, NULL, 2027-06-01, NULL), (LOT-BOX, NULL, NULL, NULL)]
+8	[(LOT-H, NULL, NULL, NULL)]
+
+# --- segments out of the published order (DN-2603, DN-2604) ---------------------------------------------------------------
+
+# MEA+AAE+AAB+KGM:150 after TDT is still the header's; MEA+PD+AAB+KGM:150 after PCI is still the package's
+query IIII
+SELECT order_reference, shipment.gross_weight, packages[1].ssccs, packages[1].gross_weight
+FROM dn WHERE number = 'DN-2603';
+----
+PO-4713	150.000000	[340123450000000031]	150.000000
+
+# line 1: DGS / QTY+12:2:LTR, FTX, RFF+ON:PO-9001:3, then the line's QTY+12:10 and QTY+21:12
+# line 2: SGP / QTY+12:4, RFF+ON:PO-4713:2, then the line's QTY+12:10
+# line 3: EQD+CN and its MEA inside the line, then QTY+12:5, GIN+BX+LOT-E, RFF+ON:PO-4713:3
+# line 4: RFF+ON:PO-4713:4 first, then FTX, GIN+BX+LOT-F, QTY+12:8
+query IIIIII
+SELECT l.id, l.quantity, l.ordered_quantity, l.unit, l.order_reference, l.order_line_id
+FROM dn_lines WHERE number = 'DN-2603' ORDER BY l.id::INTEGER;
+----
+1	10.000000	12.000000	PCE	PO-9001	3
+2	10.000000	NULL	PCE	PO-4713	2
+3	5.000000	NULL	PCE	PO-4713	3
+4	8.000000	NULL	PCE	PO-4713	4
+
+query III
+SELECT l.id, [(x.lot, x.serial, x.expiry_date, x.best_before_date) FOR x IN l.instances], [n.text FOR n IN l.notes]
+FROM dn_lines WHERE number = 'DN-2603' AND l.id IN ('3', '4') ORDER BY l.id::INTEGER;
+----
+3	[(LOT-E, NULL, NULL, NULL)]	NULL
+4	[(LOT-F, NULL, NULL, NULL)]	[note four]
+
+# DN-2604 has no CPS. line 1: SGP / QTY+12:4 and SGP / QTY+12:6. line 2: EQD+CN and its MEA, then QTY+12:5 and
+# RFF+ON:PO-4714:2: a segment of the header's groups does not end the line
+query IIIIII
+SELECT l.id, l.quantity, l.unit, l.order_reference, l.order_line_id, l.package_id
+FROM dn_lines WHERE number = 'DN-2604' ORDER BY l.id::INTEGER;
+----
+1	10.000000	PCE	NULL	NULL	NULL
+2	5.000000	PCE	PO-4714	2	NULL
+
+query II
+SELECT order_reference, shipment.gross_weight FROM dn WHERE number = 'DN-2604';
+----
+PO-4714	NULL
+
+# --- 856 -------------------------------------------------------------------------------------------------------------------
+
+statement ok
+CREATE TABLE sh AS FROM read_despatch_advice('test/data/edi_edge/856_loops.x12');
+
+statement ok
+CREATE TABLE sh_lines AS SELECT number, unnest(lines) AS l FROM sh;
+
+statement ok
+CREATE TABLE sh_warnings AS SELECT number, unnest(warnings) AS w FROM sh;
+
+# SHP-2601: HL*1**S has V1**SS MARIA / DTM*011*20260120 (the vessel's date); HL*2*1*O has DTM*011*20260112, the
+# header's own. REF*BM*BOL-9001, N1*ST*Baumarkt Kiel, PRF*PO-4711
+# SHP-2602: the only DTM*011 and DTM*017 are under V1: they are read, as before
+# SHP-2603: DTM*011*20260110 and DTM*017*20260115 of HL*1**S, then V1 / DTM*011*20260120 and DTM*017*20260127
+# SHP-2604: HL*1**S has CLD before REF*BM*BOL-9004 and REF*CN*TRACK-9004
+query IIIIII
+SELECT number, order_reference, shipment.despatch_date, shipment.estimated_delivery.start_date,
+       shipment.bill_of_lading, shipment.tracking_id
+FROM sh ORDER BY number;
+----
+SHP-2601	PO-4711	2026-01-12	NULL	BOL-9001	NULL
+SHP-2602	PO-4712	2026-01-20	2026-01-27	BOL-9002	NULL
+SHP-2603	PO-4713	2026-01-10	2026-01-15	NULL	NULL
+SHP-2604	PO-4714	2026-01-14	NULL	BOL-9004	TRACK-9004
+
+query II
+SELECT customer.name, document_references FROM sh WHERE number = 'SHP-2601';
+----
+Baumarkt Kiel	NULL
+
+# a date of the vessel that the header's own replaces is a segment without a column, not a repeated despatch date
+query I
+SELECT count(*) FROM sh_warnings WHERE w.rule = 'map.repeated';
+----
+0
+
+query II
+SELECT number, count(*) > 0 FROM sh_warnings
+WHERE w.rule = 'map.not_carried' AND w.message LIKE 'DTM+011%' GROUP BY number ORDER BY number;
+----
+SHP-2601	true
+SHP-2603	true
+
+query I
+SELECT count(*) > 0 FROM sh_warnings
+WHERE number = 'SHP-2603' AND w.rule = 'map.not_carried' AND w.message LIKE 'DTM+017%';
+----
+true
+
+# the items of SHP-2601 stand under the pack HL*3*2*P with MAN*GM*340123450000000017
+query IIIIII
+SELECT l.id, l.quantity, l.unit_source, l.order_reference, l.package_id, l.ssccs
+FROM sh_lines WHERE number = 'SHP-2601' ORDER BY l.id::INTEGER;
+----
+1	10.000000	EA	PO-4711	3	[340123450000000017]
+2	6.000000	EA	PO-4711	3	[340123450000000017]
+3	4.000000	EA	PO-4711	3	[340123450000000017]
+4	5.000000	EA	PO-4711	3	[340123450000000017]
+5	2.000000	EA	PO-4711	3	[340123450000000017]
+
+# item 1: CLD / REF*LT*LOT-A, CLD / REF*LT*LOT-B, DTM*036*20270101: by the directory a DTM after the CLD loops is the item's
+# item 2: its own REF*LT*LOT-OWN before CLD / REF*LT*CASE-1: two lots of the item
+# item 3: LIN**VP*A-300*LT*LIN-LOT, CLD / REF*LT*CASE-2: two lots of the item
+# item 4: one CLD / REF*LT*LOT-C
+# item 5: a CLD without REF*LT, DTM*036*20270301
+query II
+SELECT l.id, [(x.lot, x.serial, x.expiry_date, x.best_before_date) FOR x IN l.instances]
+FROM sh_lines WHERE number = 'SHP-2601' ORDER BY l.id::INTEGER;
+----
+1	[(LOT-A, NULL, 2027-01-01, NULL), (LOT-B, NULL, 2027-01-01, NULL)]
+2	[(LOT-OWN, NULL, NULL, NULL), (CASE-1, NULL, NULL, NULL)]
+3	[(LIN-LOT, NULL, NULL, NULL), (CASE-2, NULL, NULL, NULL)]
+4	[(LOT-C, NULL, NULL, NULL)]
+5	[(NULL, NULL, 2027-03-01, NULL)]
+
+# SHP-2604 sends the item's CLD / REF*LT*LOT-Z before LIN, SN1**4*EA, PID and DTM*036*20270228
+query IIIII
+SELECT l.quantity, l.item.seller_item_id, l.item.name, l.order_reference,
+       [(x.lot, x.serial, x.expiry_date, x.best_before_date) FOR x IN l.instances]
+FROM sh_lines WHERE number = 'SHP-2604';
+----
+4.000000	A-100	Seal kit	PO-4714	[(LOT-Z, NULL, 2027-02-28, NULL)]
+
+# --- one instance per lot and serial (desadv_instances.edi) -------------------------------------------------------------------
+
+statement ok
+CREATE TABLE ins AS FROM read_despatch_advice('test/data/edi_edge/desadv_instances.edi');
+
+statement ok
+CREATE TABLE ins_lines AS SELECT number, unnest(lines) AS l FROM ins;
+
+query I
+SELECT count(*) FROM ins, unnest(warnings) AS u(w) WHERE w.rule LIKE 'edi.%';
+----
+0
+
+# line 1: GIN+BN+SER-1 on the line, GIN+BX+LOT-1 under PCI
+# line 2: GIN+BX+LOT-2 on the line, PCI / GIN+BN+SER-21, PCI / GIN+BN+SER-22: both serials are of that lot
+# line 3: GIN+BX+LOT-31, GIN+BX+LOT-32 on the line. Line 4: the same two under one PCI. Line 5: GIN+BX+LOT-51+LOT-52
+# line 6: GIN+BN+SER-61+SER-62, GIN+BX+LOT-6: one lot, so both serials have it
+# line 7: GIN+BX+LOT-71, GIN+BN+SER-71, GIN+BX+LOT-72, GIN+BN+SER-72: read in file order
+query II
+SELECT l.id, [(x.lot, x.serial) FOR x IN l.instances] FROM ins_lines WHERE number = 'DN-2701' ORDER BY l.id::INTEGER;
+----
+1	[(LOT-1, SER-1)]
+2	[(LOT-2, SER-21), (LOT-2, SER-22)]
+3	[(LOT-31, NULL), (LOT-32, NULL)]
+4	[(LOT-41, NULL), (LOT-42, NULL)]
+5	[(LOT-51, NULL), (LOT-52, NULL)]
+6	[(LOT-6, SER-61), (LOT-6, SER-62)]
+7	[(LOT-71, SER-71), (LOT-72, SER-72)]
+
+query I
+SELECT count(*) FROM ins, unnest(warnings) AS u(w)
+WHERE number = 'DN-2701' AND w.rule = 'map.not_carried' AND w.message LIKE 'GIN%';
+----
+0
+
+# line 1: PCI / GIN+BX+LOT-1, then a PCI with only DTM+36:20270101: the date of the only lot
+# line 2: GIN+BX+LOT-A2 on the line; PCI / DTM+36:20270201 / GIN+BX+LOT-A2: the same lot with its date
+# line 3: the line's GIN+BX+LOT-A3 and DTM+36:20270301; a PCI with DTM+36:20280301: the line's date stands
+# line 4: the line's DTM+36:20270401; PCI / DTM+36:20280401 / GIN+BX+LOT-A4: the label's own date stands
+# line 5: two labels with a lot each, a third with only DTM+36:20270501: no telling which lot it is of
+query II
+SELECT l.id, [(x.lot, x.serial, x.expiry_date) FOR x IN l.instances]
+FROM ins_lines WHERE number = 'DN-2702' ORDER BY l.id::INTEGER;
+----
+1	[(LOT-1, NULL, 2027-01-01)]
+2	[(LOT-A2, NULL, 2027-02-01)]
+3	[(LOT-A3, NULL, 2027-03-01)]
+4	[(LOT-A4, NULL, 2028-04-01)]
+5	[(LOT-51, NULL, NULL), (LOT-52, NULL, NULL)]
+
+# the three dates that are not in a row: 20280301 of line 3, 20270401 of line 4, 20270501 of line 5
+query I
+SELECT [split_part(w.message, ' has', 1) FOR w IN warnings IF w.message LIKE 'DTM+36%']
+FROM ins WHERE number = 'DN-2702';
+----
+['DTM+36 (3×)']
+
+# SHP-2701 item 1: REF*LT*L1, REF*LT*L2. Item 2: LIN**VP*A-200*LT*L3 and REF*LT*L3, one lot.
+# Item 3: REF*LT*L4, CLD / REF*LT*L4, DTM*036*20270101. Item 4: LIN..LT*L5 and REF*LT*L6
+query II
+SELECT l.id, [(x.lot, x.expiry_date) FOR x IN l.instances]
+FROM (SELECT unnest(lines) AS l FROM read_despatch_advice('test/data/edi_edge/856_instances.x12') WHERE number = 'SHP-2701')
+ORDER BY l.id::INTEGER;
+----
+1	[(L1, NULL), (L2, NULL)]
+2	[(L3, NULL)]
+3	[(L4, 2027-01-01)]
+4	[(L5, NULL), (L6, NULL)]
+
+query I
+SELECT count(*) FROM read_despatch_advice('test/data/edi_edge/856_instances.x12'), unnest(warnings) AS u(w)
+WHERE w.rule LIKE 'edi.%' OR w.message LIKE 'REF%';
+----
+0
+
+# --- lots, serials and dates that have to be told apart (DN-2703, SHP-2702) -----------------------------------------------------
+
+# line 1: GIN+BX+CH-11, DTM+36:20270111, GIN+BX+CH-12, DTM+36:20280112: each lot has its date
+# line 2: GIN+BN+SN-21, GIN+BX+CH-21, GIN+BN+SN-22, GIN+BX+CH-22: serial before lot, two pairs
+# line 3: GIN+BX+CH-31+CH-32, GIN+BN+SN-31+SN-32: no telling which serial is of which lot
+# line 4: GIN+BX+CH-41; PCI / DTM+36:20270104 / GIN+BX+CH-42: two lots, the date is the second's
+# line 5: PCI / GIN+BX+CH-51 twice; PCI / DTM+36:20270505: one lot, so the date is its
+# line 6: GIN+BN+SN-61+SN-62; PCI / GIN+BX+CH-61 twice: both serials are of that lot
+# line 7: DTM+36:20270707 on the line; PCI / GIN+BX+CH-71; PCI / DTM+36:20280707: the line's date stands
+# line 8: GIN+BN+SN-81:SN-85 is a range, only its start is read
+query II
+SELECT l.id, [(x.lot, x.serial, x.expiry_date) FOR x IN l.instances]
+FROM ins_lines WHERE number = 'DN-2703' ORDER BY l.id::INTEGER;
+----
+1	[(CH-11, NULL, 2027-01-11), (CH-12, NULL, 2028-01-12)]
+2	[(CH-21, SN-21, NULL), (CH-22, SN-22, NULL)]
+3	[(CH-31, NULL, NULL), (CH-32, NULL, NULL), (NULL, SN-31, NULL), (NULL, SN-32, NULL)]
+4	[(CH-41, NULL, NULL), (CH-42, NULL, 2027-01-04)]
+5	[(CH-51, NULL, 2027-05-05)]
+6	[(CH-61, SN-61, NULL), (CH-61, SN-62, NULL)]
+7	[(CH-71, NULL, 2027-07-07)]
+8	[(NULL, SN-81, NULL)]
+
+# only the date of line 7's last label is not in a row; every GIN is
+query I
+SELECT [split_part(w.message, ' has', 1) FOR w IN warnings IF w.rule = 'map.not_carried' AND (w.message LIKE 'DTM+36%' OR w.message LIKE 'GIN%')]
+FROM ins WHERE number = 'DN-2703';
+----
+[DTM+36]
+
+query I
+SELECT count(*) FROM ins, unnest(warnings) AS u(w)
+WHERE number = 'DN-2703' AND w.rule = 'map.value' AND w.message LIKE '%start of the range%';
+----
+1
+
+# item 1: two CLD loops, each REF*LT with its DTM*036
+# item 2: REF*LT*L21, then CLD / REF*LT*L22. Item 3: two lots, then two dates: whose is whose is not said
+query II
+SELECT l.id, [(x.lot, x.expiry_date) FOR x IN l.instances]
+FROM (SELECT unnest(lines) AS l FROM read_despatch_advice('test/data/edi_edge/856_instances.x12') WHERE number = 'SHP-2702')
+ORDER BY l.id::INTEGER;
+----
+1	[(L11, 2027-01-11), (L12, 2028-01-12)]
+2	[(L21, NULL), (L22, NULL)]
+3	[(L31, NULL), (L32, NULL)]
+
+query I
+SELECT [split_part(w.message, ' has', 1) FOR w IN warnings IF w.rule = 'map.not_carried' AND (w.message LIKE 'DTM%' OR w.message LIKE 'REF%')]
+FROM read_despatch_advice('test/data/edi_edge/856_instances.x12') WHERE number = 'SHP-2702';
+----
+['DTM+036 (2×)']
+
+# --- labels, dates between lots and ranges (desadv_instance_labels.edi) -------------------------------------------------------
+
+statement ok
+CREATE TABLE lab AS FROM read_despatch_advice('test/data/edi_edge/desadv_instance_labels.edi');
+
+query I
+SELECT count(*) FROM lab, unnest(warnings) AS u(w) WHERE w.rule LIKE 'edi.%' OR w.rule = 'map.value';
+----
+0
+
+# line 1: PCI / GIN+BN+SN-11+SN-12 / GIN+BX+CH-11, PCI / GIN+BN+SN-13+SN-14 / GIN+BX+CH-12: each label's serials are its lot's
+# line 2: GIN+BX+CH-21, DTM+36:20270121, GIN+BX+CH-22: the date is the first lot's
+# line 3: GIN+BX+CH-31+CH-32, GIN+BN+SN-31: two lots next to a serial, no pairs
+# line 4: GIN+BX+CH-41, GIN+BN+SN-41+SN-42; PCI / DTM+36:20270401: one lot, so the label's date is both rows'
+# line 5: GIN+BX+CH-51; two labels with only DTM+36:20270501 and 20280501: neither is assigned
+# line 6: PCI / DTM+36:20270601 / GIN+BX+CH-61, then IMD and the line's own GIN+BX+CH-61 and DTM+36:20280601, which is later
+# line 7: PCI / GIN+BX+CH-71, IMD, GIN+BX+CH-72: file order
+# line 8: GIN+BN+SN-81:SN-81, a range of one number
+query II
+SELECT l.id, [(x.lot, x.serial, x.expiry_date) FOR x IN l.instances]
+FROM (SELECT unnest(lines) AS l FROM lab) ORDER BY l.id::INTEGER;
+----
+1	[(CH-11, SN-11, NULL), (CH-11, SN-12, NULL), (CH-12, SN-13, NULL), (CH-12, SN-14, NULL)]
+2	[(CH-21, NULL, 2027-01-21), (CH-22, NULL, NULL)]
+3	[(CH-31, NULL, NULL), (CH-32, NULL, NULL), (NULL, SN-31, NULL)]
+4	[(CH-41, SN-41, 2027-04-01), (CH-41, SN-42, 2027-04-01)]
+5	[(CH-51, NULL, NULL)]
+6	[(CH-61, NULL, 2028-06-01)]
+7	[(CH-71, NULL, NULL), (CH-72, NULL, NULL)]
+8	[(NULL, SN-81, NULL)]
+
+# not in a row: the two dates of line 5 and the earlier date of line 6
+query I
+SELECT [split_part(w.message, ' has', 1) FOR w IN warnings IF w.message LIKE 'DTM+36%' OR w.message LIKE 'GIN%']
+FROM lab;
+----
+['DTM+36 (3×)']

@@ -2,6 +2,9 @@
 // is read by hand from the file; the segment or element it comes from is quoted next to it.
 #include "catch.hpp"
 #include "edi_map_order.hpp"
+#include "test_timing.hpp"
+
+#include <chrono>
 
 #include <fstream>
 #include <sstream>
@@ -561,4 +564,55 @@ TEST_CASE("UBL OrderResponse: an unknown LineStatusCode warns, as in OrderChange
 	CHECK(r.lines[0].status_code == "9");
 	CHECK(r.lines[0].line_status.empty());
 	CHECK(Find(w, "map.value", "LineStatusCode '9'") != nullptr);
+}
+
+TEST_CASE("ORDERS hostile: many CUX out of place and many UNS stay linear", "[order][edifact][hostile]") {
+	const int n = 40000;
+	std::string s = "UNB+UNOC:3+S:14+B:14+260101:0000+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO-1+9'LIN+1++A:EN'";
+	for (int i = 0; i < n; i++) {
+		s += "CUX+2:EUR'";
+	}
+	for (int i = 0; i < n; i++) {
+		s += "UNS+S'";
+	}
+	s += "UNT+1+1'UNZ+1+1'";
+	auto t0 = std::chrono::steady_clock::now();
+	auto r = MapType<Order>(s, false, "ORDERS", MapEdifactOrders);
+	CHECK(edi_test::Seconds(t0) < edi_test::Budget(3.0));
+	REQUIRE(r.docs.size() == 1);
+	CHECK(r.docs[0].currency == "EUR");
+}
+
+TEST_CASE("ORDERS: a reference of a header SCC or RCS loop has the date that follows it", "[order][edifact]") {
+	const std::string s = "UNB+UNOC:3+S:14+B:14+260101:0000+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO-1+9'DTM+137:20260101:102'"
+	                      "SCC+1'RFF+AAN:S-7'DTM+171:20251203:102'RCS+15'RFF+ACE:REG-1'DTM+171:20251201:102'"
+	                      "RFF+AIV:A-9'DTM+171:20251202:102'LIN+1++A:EN'UNS+S'UNT+14+1'UNZ+1+1'";
+	auto r = MapType<Order>(s, false, "ORDERS", MapEdifactOrders);
+	REQUIRE(r.docs.size() == 1);
+	auto &refs = r.docs[0].document_references;
+	REQUIRE(refs.size() == 3);
+	CHECK(refs[0].date == "2025-12-03");
+	CHECK(refs[1].date == "2025-12-01");
+	CHECK(refs[2].date == "2025-12-02");
+	CHECK(Find(r.warnings[0], "map.not_carried", "DTM+171") == nullptr);
+}
+
+TEST_CASE("ORDERS: a DTM in a SCC loop is the schedule's, the header's and the line's own date wins",
+          "[order][edifact]") {
+	auto order = [](const std::string &header, const std::string &line, int segments) {
+		auto r = MapType<Order>("UNB+UNOC:3+S:14+B:14+260101:0000+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO-1+9'"
+		                        "DTM+137:20260118:102'" + header + "LIN+1++A:EN'" + line + "UNS+S'UNT+" +
+		                            std::to_string(segments) + "+1'UNZ+1+1'",
+		                        false, "ORDERS", MapEdifactOrders);
+		REQUIRE(r.docs.size() == 1);
+		return r.docs[0];
+	};
+	const std::string own = "DTM+2:20260201:102'", late = "DTM+2:20260301:102'";
+	CHECK(order(own + "SCC+1'" + late, "", 8).requested_delivery.start_date == "2026-02-01");
+	auto with_reference = order(own + "SCC+1'RFF+AAN:S7'" + late, "", 9);
+	CHECK(with_reference.requested_delivery.start_date == "2026-02-01");
+	REQUIRE(with_reference.document_references.size() == 1);
+	CHECK(with_reference.document_references[0].date == "2026-03-01");
+	CHECK(order("SCC+1'" + late, "", 7).requested_delivery.start_date == "2026-03-01"); // the header has none
+	CHECK(order("", own + "SCC+1'" + late, 8).lines[0].requested_delivery.start_date == "2026-02-01");
 }

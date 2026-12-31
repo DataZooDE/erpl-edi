@@ -1,0 +1,85 @@
+# name: test/sql/read_delivery_schedule_groups.test
+# description: X12 830: what stands in a sub-line (SLN) or after a schedule pattern (SDP) keeps its item (ADR 0012)
+# group: [sql]
+
+# Expected values are read by hand from test/data/edi_edge/830_sublines.x12; the segments are quoted.
+
+require erpl_edi
+
+statement ok
+CREATE TABLE sched AS FROM read_delivery_schedule('test/data/edi_edge/830_sublines.x12');
+
+statement ok
+CREATE TABLE items AS SELECT number, u.i AS n, items[u.i] AS it FROM sched, range(1, len(items) + 1) AS u(i);
+
+# BFR*00*FC-2026-10 has three LIN loops, BFR*00*FC-2026-11 two (CTT*3, CTT*2)
+query II
+SELECT number, len(items) FROM sched ORDER BY number;
+----
+FC-2026-10	3
+FC-2026-11	2
+
+# item 1: PID Pump housing, then SLN with PID Sub bushing. Item 2 has no PID of its own, only the PID of its SLN (Sub
+# sealing ring): the article has no name. Item 3: PID Cover plate
+query III
+SELECT n, it.item.buyer_item_id, it.item.name FROM items WHERE number = 'FC-2026-10' ORDER BY n;
+----
+1	HB-100	Pump housing
+2	HB-200	NULL
+3	HB-300	Cover plate
+
+# item 1: FST*100*C and FST*120*D after the SLN, SHP*02*500*051*20260227
+query IIII
+SELECT [(s.quantity::INTEGER, s.commitment_code, s.period.start_date) FOR s IN it.schedule], it.item.description,
+       it.cumulative_quantity::INTEGER, it.cumulative_since
+FROM items WHERE number = 'FC-2026-10' AND n = 1;
+----
+[(100, C, 2026-03-02), (120, D, 2026-03-09)]	NULL	500	2026-02-27
+
+# item 2: N1*ST*Werk Kiel after the SLN, FST*50, SHP*01*40*050*20260225 with REF*SI*DN-9
+query IIII
+SELECT it.ship_to.name, [s.quantity::INTEGER FOR s IN it.schedule],
+       [(r.quantity::INTEGER, r.date, r.reference) FOR r IN it.last_receipts], it.cumulative_quantity
+FROM items WHERE number = 'FC-2026-10' AND n = 2;
+----
+Werk Kiel	[50]	[(40, 2026-02-25, DN-9)]	NULL
+
+# item 3: SDP*Y*Y stands before the FSTs, and in the directory the SDP loop holds FST: the schedule is the item's all the
+# same, and FST*30 is still split by its SDQ*EA*92*S001*10*S002*20
+query IIII
+SELECT s.source, s.location.id.id, s.quantity::INTEGER, s.period_total::INTEGER
+FROM (SELECT unnest(it.schedule) AS s FROM items WHERE number = 'FC-2026-10' AND n = 3);
+----
+sdq	S001	10	30
+sdq	S002	20	30
+fst	NULL	40	NULL
+
+# what is not used is reported: the SLN loops, the two PID of the sub-items, SDP
+query I
+SELECT string_agg(split_part(w.message, ' has no place', 1), ', ' ORDER BY w.message)
+FROM sched, unnest(warnings) AS u(w) WHERE number = 'FC-2026-10' AND w.rule = 'map.not_carried';
+----
+PID+F (2×), SDP, SLN (2×)
+
+# out of order, item 1 of FC-2026-11: SLN / PID Sub pin, then UIT and the article's own PID Lever arm; NTE before the
+# FSTs, which the directory has only in the header. The item keeps its name and both FST
+query IIII
+SELECT it.item.buyer_item_id, it.item.name, [(s.quantity::INTEGER, s.commitment_code, s.period.start_date) FOR s IN it.schedule],
+       it.unit
+FROM items WHERE number = 'FC-2026-11' AND n = 1;
+----
+HB-400	Lever arm	[(60, C, 2026-03-02), (70, D, 2026-03-09)]	C62
+
+# item 2: PID Wall bracket after the FST, then SHP*02*90*051*20260227
+query IIII
+SELECT it.item.name, [s.quantity::INTEGER FOR s IN it.schedule], it.cumulative_quantity::INTEGER, it.cumulative_since
+FROM items WHERE number = 'FC-2026-11' AND n = 2;
+----
+Wall bracket	[5]	90	2026-02-27
+
+# NTE, SLN and the sub-item's PID have no column; no FST is lost
+query I
+SELECT string_agg(split_part(w.message, ' has no place', 1), ', ' ORDER BY w.message)
+FROM sched, unnest(warnings) AS u(w) WHERE number = 'FC-2026-11' AND w.rule = 'map.not_carried';
+----
+NTE, PID+F, SLN

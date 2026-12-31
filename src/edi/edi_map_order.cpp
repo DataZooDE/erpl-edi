@@ -6,6 +6,7 @@
 #include "edi_map_common.hpp"
 
 #include <algorithm>
+#include <set>
 
 namespace edi {
 
@@ -50,26 +51,108 @@ bool DateRange(std::string_view value, Period &out) {
 	return true;
 }
 
+//! The segments `tag` of `group` and of its groups, but not of a party loop (N1), added to `out`.
+void InGroup(const EdiGroup &group, const EdiMessage &m, const char *tag, std::vector<size_t> &out) {
+	auto own = group.Segments(m, tag);
+	out.insert(out.end(), own.begin(), own.end());
+	for (auto &c : group.children) {
+		if (c.spec->trigger != "N1") {
+			InGroup(c, m, tag, out);
+		}
+	}
+}
+
+//! The segments `tag` of the groups that `group` opens with one of `loops`, in file order.
+std::vector<size_t> InLoops(const EdiGroup &group, const EdiMessage &m, std::initializer_list<const char *> loops,
+                            const char *tag) {
+	std::vector<size_t> out;
+	for (auto loop : loops) {
+		for (auto *g : group.Children(loop)) {
+			InGroup(*g, m, tag, out);
+		}
+	}
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
+std::vector<size_t> Merged(std::vector<size_t> a, const std::vector<size_t> &b) {
+	a.insert(a.end(), b.begin(), b.end());
+	std::sort(a.begin(), a.end());
+	return a;
+}
+
 // ---- EDIFACT ORDERS -------------------------------------------------------------------------------------------------
+
+//! A DTM as a period: a range (format 718), else one day.
+Period DtmPeriod(const EdiSegmentRef &d) {
+	Period p;
+	if (d.Get(0, 2) != "718" || !DateRange(d.Get(0, 1), p)) {
+		p = OneDay(EdiDate(d.Get(0, 1), d.Get(0, 2)));
+	}
+	return p;
+}
+
+//! The line's own DTM+2; else from the first to the last of its schedule (SCC, QTY); else that of its transport or of a
+//! requirement.
+void ReadOrdersLineDates(const EdiGroup &lin, EdiCtx &ctx, OrderLine &l) {
+	auto wanted = [&](size_t i) { return ctx.msg.Seg(i).Get(0, 0) == "2"; };
+	bool found = false;
+	auto last = [&](const std::vector<size_t> &dates) {
+		for (auto i : dates) {
+			if (wanted(i)) {
+				l.requested_delivery = DtmPeriod(ctx.Use(i));
+				found = true;
+			}
+		}
+	};
+	last(lin.Segments(ctx.msg, "DTM"));
+	if (found) {
+		return;
+	}
+	for (auto i : InLoops(lin, ctx.msg, {"SCC"}, "DTM")) {
+		if (!wanted(i)) {
+			continue;
+		}
+		auto p = DtmPeriod(ctx.Use(i));
+		if (!found || p.start_date < l.requested_delivery.start_date) {
+			l.requested_delivery.start_date = p.start_date;
+		}
+		if (!found || p.end_date > l.requested_delivery.end_date) {
+			l.requested_delivery.end_date = p.end_date;
+		}
+		found = true;
+	}
+	if (!found) {
+		last(InLoops(lin, ctx.msg, {"TDT", "RCS"}, "DTM"));
+	}
+}
 
 void ReadOrdersLine(const EdiGroup &lin, EdiCtx &ctx, OrderLine &l) {
 	ReadEdifactItem(lin, ctx, l.item);
 	l.id = std::string(ctx.msg.Seg(lin.trigger()).Get(0));
-	const size_t none = static_cast<size_t>(-1);
-	size_t q21 = none, q1 = none;
-	for (auto i : lin.Segments(ctx.msg, "QTY")) {
-		auto q = ctx.msg.Seg(i).Get(0, 0);
-		if (q == "21" && q21 == none) {
-			q21 = i;
-		} else if (q == "1" && q1 == none) {
-			q1 = i;
+	// the line's own QTY 21, else its own QTY 1; else that of its schedule (SCC). A stage (STG) has no say.
+	auto coded = [&](const std::vector<size_t> &quantities) {
+		std::vector<size_t> found;
+		for (auto code : {"21", "1"}) {
+			for (auto i : quantities) {
+				if (ctx.msg.Seg(i).Get(0, 0) == code) {
+					found.push_back(i);
+				}
+			}
+			if (!found.empty()) {
+				break;
+			}
 		}
+		return found;
+	};
+	auto parts = coded(lin.Segments(ctx.msg, "QTY"));
+	if (!parts.empty()) {
+		parts.resize(1);
+	} else {
+		parts = coded(InLoops(lin, ctx.msg, {"SCC"}, "QTY"));
 	}
-	size_t qty = q21 != none ? q21 : q1;
-	if (qty != none) {
-		auto q = ctx.Use(qty);
-		l.quantity = ctx.Number(qty, q.Get(0, 1));
-		l.unit = std::string(q.Get(0, 2));
+	if (!parts.empty()) {
+		ReadQuantityParts(ctx, parts, l.quantity, &l.unit);
 		l.unit_source = l.unit;
 	}
 	const EdiGroup *aaa = nullptr, *aab = nullptr;
@@ -87,23 +170,16 @@ void ReadOrdersLine(const EdiGroup &lin, EdiCtx &ctx, OrderLine &l) {
 		l.price.base_quantity = ctx.Number(pri->trigger(), ps.Get(0, 4));
 		l.price.base_unit = std::string(ps.Get(0, 5));
 	}
-	for (auto *moa : lin.Children("MOA")) {
-		auto s = ctx.msg.Seg(moa->trigger());
+	for (auto i : lin.Segments(ctx.msg, "MOA")) {
+		auto s = ctx.msg.Seg(i);
 		if (s.Get(0, 0) == "203" && l.net_amount.empty()) {
-			ctx.Use(moa->trigger());
-			l.net_amount = ctx.Number(moa->trigger(), s.Get(0, 1));
-		}
-	}
-	for (auto i : lin.Segments(ctx.msg, "DTM")) {
-		auto d = ctx.msg.Seg(i);
-		if (d.Get(0, 0) == "2") {
 			ctx.Use(i);
-			if (d.Get(0, 2) != "718" || !DateRange(d.Get(0, 1), l.requested_delivery)) {
-				l.requested_delivery = OneDay(EdiDate(d.Get(0, 1), d.Get(0, 2)));
-			}
+			l.net_amount = ctx.Number(i, s.Get(0, 1));
 		}
 	}
-	for (auto i : lin.Segments(ctx.msg, "FTX")) {
+	ReadOrdersLineDates(lin, ctx, l);
+	// a text of the line's schedule, equipment or requirements is about the line
+	for (auto i : Merged(lin.Segments(ctx.msg, "FTX"), InLoops(lin, ctx.msg, {"SCC", "EQD", "RCS"}, "FTX"))) {
 		l.notes.push_back(EdiNote(ctx.Use(i)));
 	}
 }
@@ -115,14 +191,15 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 	Order o;
 	FillEnvelope(ic, o.envelope);
 	o.specification_id = EdiSpecificationId(m);
-	auto tree = BuildGroups(m, OrdersGroups());
+	std::vector<size_t> unplaced;
+	auto tree = BuildGroups(m, OrdersGroups(), &unplaced);
 	for (auto i : tree.Segments(m, "BGM")) {
 		auto s = ctx.Use(i);
 		Take(o.type_code, std::string(s.Get(0, 0)), ctx, i, "the document type");
 		Take(o.number, std::string(s.Get(1, 0)), ctx, i, "the order number");
 	}
 	Period d2, d64, d63;
-	for (auto i : tree.Segments(m, "DTM")) {
+	auto read_date = [&](size_t i) {
 		auto s = ctx.msg.Seg(i);
 		auto q = s.Get(0, 0), value = s.Get(0, 1), format = s.Get(0, 2);
 		if (q == "137") {
@@ -131,38 +208,74 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 			Take(o.issue_time, EdiTime(value, format), ctx, i, "the order time");
 		} else if (q == "2" || q == "64" || q == "63") {
 			// DTM 2, else 64 (earliest), else 63 (latest); format 718 is a range CCYYMMDD-CCYYMMDD
-			ctx.Use(i);
-			Period p;
-			if (format != "718" || !DateRange(value, p)) {
-				p = OneDay(EdiDate(value, format));
-			}
-			(q == "2" ? d2 : q == "64" ? d64 : d63) = p;
+			(q == "2" ? d2 : q == "64" ? d64 : d63) = DtmPeriod(ctx.Use(i));
+		}
+	};
+	for (auto i : tree.Segments(m, "DTM")) {
+		read_date(i);
+	}
+	// Where the header itself has none: the dates of its transport, schedule or requirements. A date of a package, of
+	// equipment or of dangerous goods is never the order's.
+	bool no_date = o.issue_date.empty();
+	bool no_delivery = d2.start_date.empty() && d64.start_date.empty() && d63.start_date.empty();
+	for (auto i : InLoops(tree, m, {"TDT", "SCC", "RCS"}, "DTM")) {
+		if (m.Seg(i).Get(0, 0) == "137" ? no_date : no_delivery) {
+			read_date(i);
 		}
 	}
 	o.requested_delivery = !d2.start_date.empty() ? d2 : !d64.start_date.empty() ? d64 : d63;
-	for (auto i : tree.Segments(m, "FTX")) {
+	for (auto i : Merged(tree.Segments(m, "FTX"), InLoops(tree, m, {"SCC", "RCS"}, "FTX"))) {
 		o.notes.push_back(EdiNote(ctx.Use(i)));
 	}
-	for (auto *r : tree.Children("RFF")) {
-		auto s = ctx.Use(r->trigger());
+	// a contract or sales order number of a loop counts only where the header has none
+	auto read_reference = [&](size_t at, const std::vector<size_t> &dates, bool own) {
+		auto s = m.Seg(at);
 		auto q = s.Get(0, 0);
 		std::string v(s.Get(0, 1));
-		if (q == "CT") {
-			Take(o.contract_reference, v, ctx, r->trigger(), "the contract reference");
-		} else if (q == "VN") {
-			Take(o.sales_order_reference, v, ctx, r->trigger(), "the sales order reference");
-		} else {
-			Reference ref {std::string(q), v, std::string()};
-			for (auto t : r->Segments(m, "DTM")) {
-				auto ds = ctx.Use(t);
-				ref.date = EdiDate(ds.Get(0, 1), ds.Get(0, 2));
+		if (q == "CT" || q == "VN") {
+			auto &field = q == "CT" ? o.contract_reference : o.sales_order_reference;
+			if (own || field.empty()) {
+				ctx.Use(at);
+				Take(field, v, ctx, at, q == "CT" ? "the contract reference" : "the sales order reference");
 			}
-			o.document_references.push_back(std::move(ref));
+			return;
 		}
+		ctx.Use(at);
+		Reference ref {std::string(q), v, std::string()};
+		for (auto t : dates) {
+			auto ds = ctx.Use(t);
+			ref.date = EdiDate(ds.Get(0, 1), ds.Get(0, 2));
+		}
+		o.document_references.push_back(std::move(ref));
+	};
+	for (auto *r : tree.Children("RFF")) {
+		read_reference(r->trigger(), r->Segments(m, "DTM"), true);
 	}
+	for (auto i : InLoops(tree, m, {"SCC", "RCS"}, "RFF")) {
+		// its date is the DTM that follows it: neither loop has a group for its RFF
+		std::vector<size_t> dates;
+		for (size_t t = i + 1; t < m.segments.size() && m.Seg(t).tag() == "DTM"; t++) {
+			dates.push_back(t);
+		}
+		read_reference(i, dates, false);
+	}
+	auto read_currency = [&](size_t i) {
+		Take(o.currency, std::string(ctx.Use(i).Get(0, 1)), ctx, i, "the currency");
+	};
 	for (auto *c : tree.Children("CUX")) {
-		auto s = ctx.Use(c->trigger());
-		Take(o.currency, std::string(s.Get(0, 1)), ctx, c->trigger(), "the currency");
+		read_currency(c->trigger());
+	}
+	// a CUX that stands in a line or in the summary still names the order's currency; one after a MOA is the amount's
+	auto misplaced = unplaced;
+	for (auto *uns : tree.Children("UNS")) {
+		auto there = uns->Segments(m, "CUX");
+		misplaced.insert(misplaced.end(), there.begin(), there.end());
+	}
+	std::sort(misplaced.begin(), misplaced.end()); // once: sorting at every UNS would cost quadratic time
+	for (auto i : misplaced) {
+		if (m.Seg(i).tag() == "CUX" && i > 0 && m.Seg(i - 1).tag() != "MOA") {
+			read_currency(i);
+		}
 	}
 	for (auto *t : tree.Children("TOD")) {
 		auto s = ctx.Use(t->trigger());
@@ -180,17 +293,27 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 	parties.Take({"IV"}, o.invoicee);
 	parties.Take({"DP", "ST"}, o.delivery_party);
 	parties.Rest(o.other_parties);
-	for (auto *a : tree.Children("ALC")) {
+	auto allowances = tree.Children("ALC");
+	for (auto *uns : tree.Children("UNS")) {
+		for (auto *a : uns->Children("ALC")) {
+			allowances.push_back(a);
+		}
+	}
+	for (auto *a : allowances) {
 		auto s = ctx.Use(a->trigger());
 		AllowanceCharge ac;
 		ac.is_charge = s.Get(0) == "C";
 		ac.reason_code = std::string(s.Get(4, 0));
 		ac.reason = Join({s.Get(4, 3), s.Get(4, 4)});
+		auto amounts = a->Segments(m, "MOA"); // in the summary a member of the ALC, in the header its own group
 		for (auto *moa : a->Children("MOA")) {
-			auto ms = ctx.msg.Seg(moa->trigger());
+			amounts.push_back(moa->trigger());
+		}
+		for (auto i : amounts) {
+			auto ms = ctx.msg.Seg(i);
 			if (ms.Get(0, 0) == "204" && ac.amount.empty()) {
-				ctx.Use(moa->trigger());
-				ac.amount = ctx.Number(moa->trigger(), ms.Get(0, 1));
+				ctx.Use(i);
+				ac.amount = ctx.Number(i, ms.Get(0, 1));
 			}
 		}
 		o.allowances_charges.push_back(std::move(ac));
@@ -202,13 +325,15 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 	}
 	for (auto *uns : tree.Children("UNS")) {
 		ctx.Use(uns->trigger());
+		// a total that follows a summary allowance belongs to its ALC group in the table
+		auto amounts = Merged(uns->Segments(m, "MOA"), InLoops(*uns, m, {"ALC"}, "MOA"));
 		auto first = [&](std::initializer_list<const char *> codes) {
 			for (auto code : codes) {
-				for (auto *moa : uns->Children("MOA")) {
-					auto s = ctx.msg.Seg(moa->trigger());
+				for (auto i : amounts) {
+					auto s = ctx.msg.Seg(i);
 					if (s.Get(0, 0) == code) {
-						ctx.Use(moa->trigger());
-						return ctx.Number(moa->trigger(), s.Get(0, 1));
+						ctx.Use(i);
+						return ctx.Number(i, s.Get(0, 1));
 					}
 				}
 			}
@@ -231,31 +356,56 @@ namespace {
 //! The header segments both 850 and 855 share: CUR, REF, FOB, DTM; N1 loops into `parties`.
 //! DTM 002 (delivery requested) goes to `requested`, DTM 067/068 (promised) to `promised`; a null target keeps the
 //! date in document_references (an 855 echoes the buyer's requested date, which is not the seller's promise).
+//! The header's own segment wins; a CUR, REF or DTM of one of its `loops` counts where the header has none.
 void ReadX12OrderHeader(const EdiGroup &tree, EdiCtx &ctx, Header &h, std::string &contract, std::string &delivery_terms,
-                        Period *requested, Period *promised, RoleParties &parties) {
+                        Period *requested, Period *promised, RoleParties &parties,
+                        std::initializer_list<const char *> loops) {
 	const EdiMessage &m = ctx.msg;
-	for (auto i : tree.Segments(m, "CUR")) {
-		Take(h.currency, std::string(ctx.Use(i).Get(1)), ctx, i, "the currency");
-	}
-	for (auto i : tree.Segments(m, "REF")) {
-		auto s = ctx.Use(i);
-		if (s.Get(0) == "CT") {
-			Take(contract, std::string(s.Get(1)), ctx, i, "the contract reference");
-		} else {
+	auto currency = [&](const std::vector<size_t> &at) {
+		if (h.currency.empty()) {
+			for (auto i : at) {
+				Take(h.currency, std::string(ctx.Use(i).Get(1)), ctx, i, "the currency");
+			}
+		}
+	};
+	currency(tree.Segments(m, "CUR"));
+	currency(InLoops(tree, m, loops, "CUR"));
+	currency(InLoops(tree, m, {"PO1"}, "CUR")); // no column holds a line's currency: its price is the order's only one
+	auto refs = tree.Segments(m, "REF");
+	std::set<size_t> own(refs.begin(), refs.end());
+	bool own_contract = std::any_of(refs.begin(), refs.end(), [&](size_t i) { return m.Seg(i).Get(0) == "CT"; });
+	for (auto i : Merged(refs, InLoops(tree, m, loops, "REF"))) {
+		auto s = m.Seg(i);
+		if (s.Get(0) != "CT") {
+			ctx.Use(i);
 			h.document_references.push_back({std::string(s.Get(0)), std::string(s.Get(1)), std::string()});
+		} else if (own.count(i) || !own_contract) {
+			ctx.Use(i);
+			Take(contract, std::string(s.Get(1)), ctx, i, "the contract reference");
 		}
 	}
 	for (auto i : tree.Segments(m, "FOB")) {
 		auto s = ctx.Use(i);
 		Take(delivery_terms, std::string(s.Has(2) ? s.Get(2) : s.Get(0)), ctx, i, "the delivery terms");
 	}
-	for (auto i : tree.Segments(m, "DTM")) {
-		auto s = ctx.msg.Seg(i);
+	auto promise = [](std::string_view q) { return q == "067" || q == "068"; };
+	auto dates = tree.Segments(m, "DTM");
+	bool own_requested = false, own_promise = false;
+	for (auto i : dates) {
+		own_requested = own_requested || m.Seg(i).Get(0) == "002";
+		own_promise = own_promise || promise(m.Seg(i).Get(0));
+	}
+	own = std::set<size_t>(dates.begin(), dates.end());
+	for (auto i : Merged(dates, InLoops(tree, m, loops, "DTM"))) {
+		auto s = m.Seg(i);
 		auto q = s.Get(0);
+		bool loop = !own.count(i);
 		if (q == "002" && requested) {
-			ctx.Use(i);
-			*requested = OneDay(X12Date(s.Get(1)));
-		} else if ((q == "067" || q == "068") && promised && promised->start_date.empty()) {
+			if (!loop || !own_requested) {
+				ctx.Use(i);
+				*requested = OneDay(X12Date(s.Get(1)));
+			}
+		} else if (promise(q) && promised && promised->start_date.empty() && !(loop && own_promise)) {
 			ctx.Use(i);
 			*promised = OneDay(X12Date(s.Get(1)));
 		} else {
@@ -271,6 +421,14 @@ void ReadX12OrderHeader(const EdiGroup &tree, EdiCtx &ctx, Header &h, std::strin
 		Party p;
 		ReadX12Party(*n1, ctx, p);
 		parties.Add(std::string(m.Seg(n1->trigger()).Get(0)), std::move(p));
+	}
+}
+
+//! The NTE segments of a PO1 loop.
+void ReadX12LineNotes(const EdiGroup &po1, EdiCtx &ctx, std::vector<Note> &notes) {
+	for (auto i : po1.Segments(ctx.msg, "NTE")) {
+		auto s = ctx.Use(i);
+		notes.push_back({std::string(s.Get(0)), std::string(s.Get(1))});
 	}
 }
 
@@ -292,16 +450,37 @@ Order MapX12Order850(const EdiInterchange &ic, const EdiMessage &m, std::vector<
 		}
 	}
 	RoleParties parties;
-	ReadX12OrderHeader(tree, ctx, o, o.contract_reference, o.delivery_terms, &o.requested_delivery, nullptr, parties);
-	for (auto i : tree.Segments(m, "AMT")) {
+	ReadX12OrderHeader(tree, ctx, o, o.contract_reference, o.delivery_terms, &o.requested_delivery, nullptr, parties,
+	                   {"AMT", "N9", "SAC", "SPI", "ADV"});
+	for (auto *amt : tree.Children("AMT")) { // a PO1's AMT is the line's
+		auto i = amt->trigger();
 		auto s = ctx.msg.Seg(i);
 		if (s.Get(0) == "TT") {
 			ctx.Use(i);
 			Take(o.totals.payable, ctx.Number(i, s.Get(1)), ctx, i, "the transaction total");
 		}
 	}
+	// CTT is optional. Without it an order's total after the last line stands in that line's AMT loop: it is the order's
+	// when it is the only AMT*TT of all the lines
+	auto lines = tree.Children("PO1");
+	std::vector<size_t> line_totals;
+	for (auto *po1 : lines) {
+		for (auto *amt : po1->Children("AMT")) {
+			if (m.Seg(amt->trigger()).Get(0) == "TT") {
+				line_totals.push_back(amt->trigger());
+			}
+		}
+	}
+	bool ctt = false;
+	for (size_t i = 0; i < m.SegmentCount() && !ctt; i++) {
+		ctt = m.Seg(i).tag() == "CTT";
+	}
+	if (!ctt && o.totals.payable.empty() && line_totals.size() == 1 && line_totals[0] > lines.back()->trigger()) {
+		auto i = line_totals[0];
+		Take(o.totals.payable, ctx.Number(i, ctx.Use(i).Get(1)), ctx, i, "the transaction total");
+	}
 	std::unordered_set<std::string> warned; // one map.value per unknown unit and message
-	for (auto *po1 : tree.Children("PO1")) {
+	for (auto *po1 : lines) {
 		auto at = po1->trigger();
 		auto s = ctx.Use(at);
 		OrderLine l;
@@ -310,8 +489,9 @@ Order MapX12Order850(const EdiInterchange &ic, const EdiMessage &m, std::vector<
 		X12MappedUnit(ctx, at, std::string(s.Get(2)), l.unit, l.unit_source, warned);
 		l.price.net = ctx.Number(at, s.Get(3));
 		ReadX12ItemPairs(s, 5, l.item);
-		for (auto t : po1->Segments(m, "PID")) {
-			auto ps = ctx.Use(t);
+		ReadX12LineNotes(*po1, ctx, l.notes);
+		for (auto *pid : po1->Children("PID")) {
+			auto ps = ctx.Use(pid->trigger());
 			if (ps.Get(0) == "F") {
 				if (l.item.name.empty()) {
 					l.item.name = std::string(ps.Get(4));
@@ -320,11 +500,23 @@ Order MapX12Order850(const EdiInterchange &ic, const EdiMessage &m, std::vector<
 				}
 			}
 		}
-		for (auto t : po1->Segments(m, "DTM")) {
-			auto ds = ctx.msg.Seg(t);
-			if (ds.Get(0) == "002") {
-				ctx.Use(t);
-				l.requested_delivery = OneDay(X12Date(ds.Get(1)));
+		auto requested = [&](const std::vector<size_t> &dates) {
+			for (auto t : dates) {
+				auto ds = ctx.msg.Seg(t);
+				if (ds.Get(0) == "002") {
+					ctx.Use(t);
+					l.requested_delivery = OneDay(X12Date(ds.Get(1)));
+				}
+			}
+		};
+		// the line's own date; where it has none, one behind its N9 or N1 loop
+		requested(po1->Segments(m, "DTM"));
+		if (l.requested_delivery.start_date.empty()) {
+			requested(InLoops(*po1, m, {"N9"}, "DTM"));
+		}
+		if (l.requested_delivery.start_date.empty()) {
+			for (auto *n1 : po1->Children("N1")) {
+				requested(n1->Segments(m, "DTM"));
 			}
 		}
 		o.lines.push_back(std::move(l));
@@ -404,7 +596,8 @@ OrderResponse MapX12OrderResponse855(const EdiInterchange &ic, const EdiMessage 
 	}
 	std::string unused_contract, unused_terms;
 	RoleParties parties;
-	ReadX12OrderHeader(tree, ctx, o, unused_contract, unused_terms, nullptr, &o.promised_delivery, parties);
+	ReadX12OrderHeader(tree, ctx, o, unused_contract, unused_terms, nullptr, &o.promised_delivery, parties,
+	                   {"N9", "SAC", "ADV"});
 	std::unordered_set<std::string> warned; // one map.value per unknown unit and message
 	for (auto *po1 : tree.Children("PO1")) {
 		auto at = po1->trigger();
@@ -416,15 +609,17 @@ OrderResponse MapX12OrderResponse855(const EdiInterchange &ic, const EdiMessage 
 		l.price.net = ctx.Number(at, s.Get(3));
 		ReadX12ItemPairs(s, 5, l.item);
 		X12MappedUnit(ctx, at, std::string(s.Get(2)), po_unit, po_unit_source, warned);
-		for (auto t : po1->Segments(m, "PID")) {
-			auto ps = ctx.Use(t);
+		ReadX12LineNotes(*po1, ctx, l.notes);
+		for (auto *pid : po1->Children("PID")) {
+			auto ps = ctx.Use(pid->trigger());
 			if (ps.Get(0) == "F" && l.item.name.empty()) {
 				l.item.name = std::string(ps.Get(4));
 			}
 		}
 		bool any = false, unknown = false, r7 = false, r2 = false, r3 = false;
 		std::string first_unknown;
-		for (auto t : po1->Segments(m, "ACK")) {
+		for (auto *ack : po1->Children("ACK")) { // the PO1's own: an SLN's ACK answers the sub-line
+			auto t = ack->trigger();
 			auto a = ctx.Use(t);
 			std::string code(a.Get(0));
 			l.status_detail.push_back(code);
@@ -457,19 +652,43 @@ OrderResponse MapX12OrderResponse855(const EdiInterchange &ic, const EdiMessage 
 			}
 		}
 		// SCH with 067/068 (SCH05, the date in SCH06): the promised delivery runs from the first to the last date
-		for (auto t : po1->Segments(m, "SCH")) {
-			auto sch = ctx.msg.Seg(t);
-			auto q = sch.Get(4);
-			if (q != "067" && q != "068") {
-				continue;
-			}
-			ctx.Use(t);
-			auto date = X12Date(sch.Get(5));
+		auto promise = [&](size_t at_date, std::string_view value) {
+			ctx.Use(at_date);
+			auto date = X12Date(value);
 			if (l.promised_delivery.start_date.empty() || date < l.promised_delivery.start_date) {
 				l.promised_delivery.start_date = date;
 			}
 			if (l.promised_delivery.end_date.empty() || date > l.promised_delivery.end_date) {
 				l.promised_delivery.end_date = date;
+			}
+		};
+		std::vector<size_t> schedules; // of the line and of its N1 loops
+		for (auto *g : po1->Children("SCH")) {
+			schedules.push_back(g->trigger());
+		}
+		for (auto *n1 : po1->Children("N1")) {
+			auto there = n1->Segments(m, "SCH");
+			schedules.insert(schedules.end(), there.begin(), there.end());
+		}
+		for (auto t : schedules) {
+			auto sch = ctx.msg.Seg(t);
+			auto q = sch.Get(4);
+			if (q == "067" || q == "068") {
+				promise(t, sch.Get(5));
+			}
+		}
+		// where neither ACK nor SCH promises a date: the DTM 067/068 of the line or of its ACK
+		if (l.promised_delivery.start_date.empty()) {
+			auto dates = po1->Segments(m, "DTM");
+			for (auto *ack : po1->Children("ACK")) {
+				auto there = ack->Segments(m, "DTM");
+				dates.insert(dates.end(), there.begin(), there.end());
+			}
+			for (auto t : dates) {
+				auto d = ctx.msg.Seg(t);
+				if (d.Get(0) == "067" || d.Get(0) == "068") {
+					promise(t, d.Get(1));
+				}
 			}
 		}
 		if (!any) {

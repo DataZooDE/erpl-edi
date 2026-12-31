@@ -44,6 +44,8 @@ Fixed caps that do not raise an error:
   candidate decodes (`pdf.attachment_skipped` warning). Its partial output is given back to the
   decoded budget, but only until one budget has been given back per document; after that, and
   once the budget is used up, further attachments fail without decoding.
+- An X12 856 repeats at most 100,000 lot instances over the lines of packs in one message; past that those lines have no
+  `instances`, with one `map.value` warning.
 
 Every other rule, with what it means for a user and what to do, is in
 [docs/guides/03-errors.md](../guides/03-errors.md). `make check_docs` fails when a rule id written in
@@ -80,8 +82,8 @@ the fetched XSDs (`make xsd_diff` checks it and compares every corpus file with 
   (`ParsedDocument::segments`). The DuckDB layer writes the `segments` column from it straight into the vectors, only
   when the query selects the column, and counts it in the chunk's byte budget. `edi_value`, `edi_values` and `edi_date`
   (`src/register_edi_values.cpp`) read that column; any NULL argument gives NULL, so the default of an omitted argument
-  is never NULL. The column has complete group tables (`src/edi/edi_scope_tables.cpp`). The INVOIC
-  mapper reads the same one; the other mappers have smaller tables of their own (`edi_groups.cpp`).
+  is never NULL. The column has complete group tables (`src/edi/edi_scope_tables.cpp`), and every EDI
+  mapper reads the same ones.
 - `apply_partner_rules` (`src/register_partner_rules.cpp`, ADR 0012) is a table macro plus two internal scalars:
   `__erpl_edi_rule_columns` compares the columns of messages and rules when it is bound, `__erpl_edi_rule_result` gives
   the new `status` and `warnings` of a row whose amounts changed. That one and `check_totals` run `edi::CheckTotals`, the

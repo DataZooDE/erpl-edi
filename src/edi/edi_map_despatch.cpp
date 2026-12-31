@@ -5,6 +5,7 @@
 #include "edi_decimal.hpp"
 
 #include "edi_groups.hpp"
+#include "edi_instances.hpp"
 #include "edi_map_common.hpp"
 
 #include <algorithm>
@@ -212,11 +213,100 @@ void AddMark(Package &p, const std::string &scheme, const std::string &value, bo
 }
 
 
+//! The segments `tag` of `group` and of its groups, added to `out`.
+void InGroup(const EdiGroup &group, const EdiMessage &m, const char *tag, std::vector<size_t> &out) {
+	auto own = group.Segments(m, tag);
+	out.insert(out.end(), own.begin(), own.end());
+	for (auto &c : group.children) {
+		InGroup(c, m, tag, out);
+	}
+}
+
+//! The segments `tag` of `group` itself and of the groups it opens with one of `loops`, in file order.
+std::vector<size_t> WithLoops(const EdiGroup &group, const EdiMessage &m, const char *tag,
+                              std::initializer_list<const char *> loops) {
+	auto out = group.Segments(m, tag);
+	for (auto loop : loops) {
+		for (auto *g : group.Children(loop)) {
+			InGroup(*g, m, tag, out);
+		}
+	}
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
+
+// ---- lots, serials and their dates ----------------------------------------------------------------------------------
+
+//! A value for the instance rule (edi_instances.hpp). A date of more than 100 characters is none: the rule would copy it
+//! to many instances.
+void AddToken(InstancePlace &place, InstanceToken::Kind kind, std::string value, size_t segment) {
+	bool date = kind == InstanceToken::EXPIRY || kind == InstanceToken::BEST_BEFORE;
+	if (!value.empty() && !(date && value.size() > 100)) {
+		place.push_back({kind, std::move(value), segment});
+	}
+}
+
+void SortBySegment(InstancePlace &place) {
+	std::stable_sort(place.begin(), place.end(),
+	                 [](const InstanceToken &a, const InstanceToken &b) { return a.segment < b.segment; });
+}
+
+void ReadInstances(EdiCtx &ctx, const InstancePlace &line, const std::vector<InstancePlace> &labels,
+                   std::vector<ItemInstance> &out) {
+	std::vector<size_t> used;
+	out = LineInstances(line, labels, used);
+	for (auto s : used) {
+		ctx.Use(s);
+	}
+}
 } // namespace
 
 // ---- X12 856 ------------------------------------------------------------------------------------------------------
 
 namespace {
+
+//! The whole item is one place of the instance rule, in file order: the LT of its LIN, its REF*LT and those of its load
+//! details (CLD), its DTM 036, else that of its vessel (V1). By the directory the DTM stands after the CLD loops.
+void ReadX12Instances(EdiCtx &ctx, const EdiGroup &item, const std::vector<size_t> &lins,
+                      std::vector<ItemInstance> &out) {
+	auto &m = ctx.msg;
+	InstancePlace place;
+	for (size_t e = 1; !lins.empty() && e < m.Seg(lins[0]).ElementCount(); e += 2) {
+		if (m.Seg(lins[0]).Get(e) == "LT") {
+			AddToken(place, InstanceToken::LOT, std::string(m.Seg(lins[0]).Get(e + 1)), lins[0]);
+		}
+	}
+	auto lots = [&](const EdiGroup &g) {
+		for (auto t : g.Segments(m, "REF")) {
+			if (m.Seg(t).Get(0) == "LT") {
+				AddToken(place, InstanceToken::LOT, std::string(m.Seg(t).Get(1)), t);
+			}
+		}
+	};
+	lots(item);
+	for (auto *load : item.Children("CLD")) {
+		lots(*load);
+	}
+	bool dated = false;
+	auto expiry = [&](const EdiGroup &g) {
+		for (auto t : g.Segments(m, "DTM")) {
+			if (m.Seg(t).Get(0) == "036") {
+				auto date = X12Date(m.Seg(t).Get(1));
+				dated = dated || !date.empty();
+				AddToken(place, InstanceToken::EXPIRY, std::move(date), t);
+			}
+		}
+	};
+	expiry(item);
+	if (!dated) {
+		for (auto *vessel : item.Children("V1")) {
+			expiry(*vessel);
+		}
+	}
+	SortBySegment(place);
+	ReadInstances(ctx, place, {}, out);
+}
 
 bool IsPack(std::string_view level) {
 	return level == "T" || level == "P";
@@ -240,27 +330,51 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 		d.shipment.id = d.number;
 	}
 
-	// the shipment and order levels carry the header; the segments before the first HL are read the same way
+	// the shipment and order levels carry the header; the segments before the first HL are read the same way. A level's
+	// own DTM and REF are read before those of its vessel (V1) and load detail (CLD) loops, which only fill what is left
 	RoleParties roles;
-	auto read_header = [&](const EdiGroup &g) {
-		for (auto i : g.Segments(m, "DTM")) {
-			auto s = ctx.Use(i);
-			auto q = s.Get(0);
-			if (q == "011") {
-				Take(d.shipment.despatch_date, X12Date(s.Get(1)), ctx, i, "the despatch date");
-			} else if (q == "017") {
-				auto date = X12Date(s.Get(1));
-				Take(d.shipment.estimated_delivery.start_date, date, ctx, i, "the estimated delivery date");
-				d.shipment.estimated_delivery.end_date = d.shipment.estimated_delivery.start_date;
-			} else if (q == "036") {
-				// an expiry date belongs to the item level
-				ctx.Use(i);
-			} else {
-				d.document_references.push_back({std::string(q), std::string(), X12Date(s.Get(1))});
-			}
+	std::vector<size_t> own_dates, vessel_dates, own_refs, load_refs;
+	auto gather = [&](const EdiGroup &g) {
+		auto add = [](std::vector<size_t> &to, const std::vector<size_t> &from) {
+			to.insert(to.end(), from.begin(), from.end());
+		};
+		add(own_dates, g.Segments(m, "DTM"));
+		add(own_refs, g.Segments(m, "REF"));
+		for (auto *v : g.Children("V1")) {
+			add(vessel_dates, v->Segments(m, "DTM"));
+		}
+		for (auto *c : g.Children("CLD")) {
+			add(load_refs, c->Segments(m, "REF"));
 		}
 	};
-	read_header(tree);
+	auto read_date = [&](size_t i) {
+		auto s = ctx.Use(i);
+		auto q = s.Get(0);
+		if (q == "011") {
+			Take(d.shipment.despatch_date, X12Date(s.Get(1)), ctx, i, "the despatch date");
+		} else if (q == "017") {
+			auto date = X12Date(s.Get(1));
+			Take(d.shipment.estimated_delivery.start_date, date, ctx, i, "the estimated delivery date");
+			d.shipment.estimated_delivery.end_date = d.shipment.estimated_delivery.start_date;
+		} else if (q != "036") { // an expiry date belongs to the item level
+			d.document_references.push_back({std::string(q), std::string(), X12Date(s.Get(1))});
+		}
+	};
+	auto read_reference = [&](size_t i, bool own) {
+		auto s = ctx.msg.Seg(i);
+		auto q = s.Get(0);
+		if (q != "BM" && q != "CN") {
+			return;
+		}
+		auto &field = q == "BM" ? d.shipment.bill_of_lading : d.shipment.tracking_id;
+		if (own || field.empty()) {
+			ctx.Use(i);
+			Take(field, std::string(s.Get(1)), ctx, i, q == "BM" ? "the bill of lading" : "the carrier's reference");
+		}
+	};
+	gather(tree);
+	own_refs.clear(); // the heading has no REF: one before the first HL is not read
+	load_refs.clear();
 
 	std::vector<const EdiGroup *> hls = tree.Children("HL");
 	auto id_of = [&](const EdiGroup &g) { return std::string(m.Seg(g.trigger()).Get(0)); };
@@ -296,7 +410,7 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 			}
 		}
 		if (level[i] == "S" || level[i] == "O") {
-			read_header(g);
+			gather(g);
 			for (auto t : g.Segments(m, "TD1")) {
 				auto s = ctx.Use(t);
 				Take(d.shipment.handling_unit_count, std::string(s.Get(1)), ctx, t, "the lading quantity");
@@ -320,16 +434,6 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 					ctx.Use(t);
 					Take(d.shipment.gross_weight, ctx.Number(t, s.Get(2)), ctx, t, "the gross weight");
 					Take(d.shipment.gross_weight_unit, std::string(s.Get(3)), ctx, t, "the weight unit");
-				}
-			}
-			for (auto t : g.Segments(m, "REF")) {
-				auto s = ctx.msg.Seg(t);
-				if (s.Get(0) == "BM") {
-					ctx.Use(t);
-					Take(d.shipment.bill_of_lading, std::string(s.Get(1)), ctx, t, "the bill of lading");
-				} else if (s.Get(0) == "CN") {
-					ctx.Use(t);
-					Take(d.shipment.tracking_id, std::string(s.Get(1)), ctx, t, "the carrier's reference");
 				}
 			}
 			for (auto *n1 : g.Children("N1")) {
@@ -373,6 +477,24 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 		}
 	}
 
+	for (auto i : own_dates) {
+		read_date(i);
+	}
+	const bool own_despatch = !d.shipment.despatch_date.empty();
+	const bool own_delivery = !d.shipment.estimated_delivery.start_date.empty();
+	for (auto i : vessel_dates) {
+		auto q = m.Seg(i).Get(0);
+		if (!((q == "011" && own_despatch) || (q == "017" && own_delivery))) {
+			read_date(i);
+		}
+	}
+	for (auto i : own_refs) {
+		read_reference(i, true);
+	}
+	for (auto i : load_refs) {
+		read_reference(i, false);
+	}
+
 	// parties: the first of each role; the supplier is the ship-from party when no N1 SU is sent
 	roles.Take({"SU", "SE", "MF"}, d.supplier);
 	if (d.supplier.empty()) { // no N1 SU: the ship-from party supplies (lailarallc sends only N1 SF)
@@ -389,6 +511,8 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 	}
 
 	// pass 2: the item HLs
+	size_t repeatable = 100000; // what may be repeated over packs, for the whole message (see below)
+	bool said_too_many = false;
 	for (size_t i = 0; i < n; i++) {
 		if (level[i] != "I") {
 			continue;
@@ -416,30 +540,7 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 			}
 		}
 		base.order_reference = !order_ref[i].empty() ? order_ref[i] : lin_order;
-		ItemInstance inst;
-		for (auto t : g.Segments(m, "REF")) {
-			auto s = ctx.msg.Seg(t);
-			if (s.Get(0) == "LT") {
-				ctx.Use(t);
-				inst.lot = std::string(s.Get(1));
-			}
-		}
-		for (auto t : g.Segments(m, "DTM")) {
-			auto s = ctx.msg.Seg(t);
-			if (s.Get(0) == "036") {
-				ctx.Use(t);
-				inst.expiry_date = X12Date(s.Get(1));
-			}
-		}
-		for (size_t e = 1; lins.size() > 0 && e + 1 < ctx.msg.Seg(lins[0]).ElementCount() + 1; e += 2) {
-			if (ctx.msg.Seg(lins[0]).Get(e) == "LT") {
-				inst.lot = std::string(ctx.msg.Seg(lins[0]).Get(e + 1));
-			}
-		}
-		if (!inst.lot.empty() || !inst.expiry_date.empty()) {
-			base.instances.push_back(inst);
-		}
-
+		ReadX12Instances(ctx, g, lins, base.instances);
 		auto sn1 = g.Segments(m, "SN1");
 		auto read_sn1 = [&](size_t t, DespatchLine &l) {
 			auto s = ctx.Use(t);
@@ -512,6 +613,26 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 			}
 		}
 		if (split_known) {
+			// every pack's line repeats the item's instances: items x lots x packs would grow far beyond the file, so each
+			// copy is charged with its size
+			if (below.size() > 1 && !base.instances.empty()) {
+				size_t cost = 0;
+				for (auto &x : base.instances) {
+					cost += 1 + (x.lot.size() + x.serial.size() + x.expiry_date.size() + x.best_before_date.size()) / 100;
+				}
+				if (cost <= repeatable / below.size()) {
+					repeatable -= cost * below.size();
+				} else {
+					if (!said_too_many) {
+						ctx.Warn(qty_at,
+						         "the message has too many lots (or too long ones) to repeat them on the line of every "
+						         "pack: instances is empty here and may be on later items",
+						         "map.value");
+						said_too_many = true;
+					}
+					base.instances.clear();
+				}
+			}
 			for (auto k : below) {
 				DespatchLine l = base;
 				l.id.clear();
@@ -564,6 +685,86 @@ DespatchAdvice MapX12Ship856(const EdiInterchange &ic, const EdiMessage &m, std:
 
 // ---- EDIFACT DESADV -----------------------------------------------------------------------------------------------
 
+namespace {
+
+//! The line's QTY `qualifier`. Its own; else that of its packages (SGP), else of its labels (PCI), the first of each
+//! (ReadQuantityParts). Never that of its dangerous goods (DGS).
+void ReadDesadvQuantity(const EdiGroup &lin, EdiCtx &ctx, const char *qualifier, std::string &value, std::string *unit) {
+	auto wanted = [&](size_t i) { return ctx.msg.Seg(i).Get(0, 0) == qualifier; };
+	for (auto i : lin.Segments(ctx.msg, "QTY")) {
+		if (wanted(i) && value.empty()) {
+			auto q = ctx.Use(i);
+			value = ctx.Number(i, q.Get(0, 1));
+			if (unit) {
+				*unit = std::string(q.Get(0, 2));
+			}
+		}
+	}
+	if (!value.empty()) {
+		return;
+	}
+	std::vector<size_t> parts;
+	for (auto loop : {"SGP", "PCI"}) {
+		for (auto *g : lin.Children(loop)) {
+			auto quantities = g->Segments(ctx.msg, "QTY");
+			auto found = std::find_if(quantities.begin(), quantities.end(), wanted);
+			if (found != quantities.end()) {
+				parts.push_back(*found);
+			}
+		}
+		if (!parts.empty()) {
+			break;
+		}
+	}
+	if (!parts.empty()) {
+		ReadQuantityParts(ctx, parts, value, unit);
+	}
+}
+
+//! The identifiers (GIN+BN serials, GIN+BX lots) and dates one group of segments names.
+InstancePlace ReadDesadvPlace(EdiCtx &ctx, const std::vector<size_t> &gins, const std::vector<size_t> &dates) {
+	InstancePlace out;
+	for (auto i : gins) {
+		auto s = ctx.msg.Seg(i);
+		auto q = s.Get(0);
+		if (q != "BX" && q != "BN") {
+			continue;
+		}
+		bool range = false;
+		for (size_t e = 1; e < s.ElementCount() && e <= 5; e++) {
+			AddToken(out, q == "BX" ? InstanceToken::LOT : InstanceToken::SERIAL, std::string(s.Get(e, 0)), i);
+			range = range || (!s.Get(e, 1).empty() && s.Get(e, 1) != s.Get(e, 0));
+		}
+		if (range) {
+			ctx.Warn(i, "GIN+" + std::string(q) + " gives a range of numbers: only the start of the range is read",
+			         "map.value");
+		}
+	}
+	for (auto i : dates) {
+		auto s = ctx.msg.Seg(i);
+		if (s.Get(0, 0) == "36" || s.Get(0, 0) == "361") {
+			AddToken(out, s.Get(0, 0) == "36" ? InstanceToken::EXPIRY : InstanceToken::BEST_BEFORE,
+			         EdiDate(s.Get(0, 1), s.Get(0, 2)), i);
+		}
+	}
+	SortBySegment(out);
+	return out;
+}
+
+//! The line's own GIN and DTM and those of each of its labels (PCI).
+void ReadDesadvInstances(const EdiGroup &lin, EdiCtx &ctx, std::vector<ItemInstance> &out) {
+	auto own = ReadDesadvPlace(ctx, lin.Segments(ctx.msg, "GIN"), WithLoops(lin, ctx.msg, "DTM", {"QVR"}));
+	std::vector<InstancePlace> labels;
+	for (auto *pci : lin.Children("PCI")) {
+		std::vector<size_t> gins;
+		InGroup(*pci, ctx.msg, "GIN", gins);
+		labels.push_back(ReadDesadvPlace(ctx, gins, pci->Segments(ctx.msg, "DTM")));
+	}
+	ReadInstances(ctx, own, labels, out);
+}
+
+} // namespace
+
 DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, std::vector<Diagnostic> &warnings) {
 	EdiCtx ctx(m, ic.separators.decimal_mark, false, warnings);
 	DespatchAdvice d;
@@ -599,7 +800,8 @@ DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, s
 	} else if (d.shipment.estimated_delivery.start_date.empty()) {
 		d.shipment.estimated_delivery.start_date = d.shipment.estimated_delivery.end_date;
 	}
-	for (auto i : tree.Segments(m, "FTX")) {
+	// a text of the terms of delivery (TOD) is a note of the despatch advice; one of equipment (EQD) is not
+	for (auto i : WithLoops(tree, m, "FTX", {"TOD"})) {
 		d.notes.push_back(EdiNote(ctx.Use(i)));
 	}
 	for (auto i : tree.Segments(m, "MEA")) {
@@ -678,22 +880,12 @@ DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, s
 		DespatchLine l;
 		ReadEdifactItem(lin, ctx, l.item);
 		l.id = std::string(ctx.msg.Seg(lin.trigger()).Get(0));
-		ItemInstance inst;
-		for (auto i : lin.Segments(m, "QTY")) {
-			auto q = ctx.msg.Seg(i);
-			if (q.Get(0, 0) == "12" && l.quantity.empty()) {
-				ctx.Use(i);
-				l.quantity = ctx.Number(i, q.Get(0, 1));
-				l.unit = std::string(q.Get(0, 2));
-				l.unit_source = l.unit;
-			} else if (q.Get(0, 0) == "21" && l.ordered_quantity.empty()) {
-				ctx.Use(i);
-				l.ordered_quantity = ctx.Number(i, q.Get(0, 1));
-			}
-		}
-		for (auto i : lin.Segments(m, "QVR")) {
-			auto q = ctx.Use(i);
-			l.outstanding_quantity = ctx.Number(i, q.Get(0, 0));
+		ReadDesadvQuantity(lin, ctx, "12", l.quantity, &l.unit);
+		l.unit_source = l.unit;
+		ReadDesadvQuantity(lin, ctx, "21", l.ordered_quantity, nullptr);
+		for (auto *qvr : lin.Children("QVR")) {
+			auto q = ctx.Use(qvr->trigger());
+			l.outstanding_quantity = ctx.Number(qvr->trigger(), q.Get(0, 0));
 			l.outstanding_reason = std::string(q.Get(1, 0));
 		}
 		for (auto *r : lin.Children("RFF")) {
@@ -704,25 +896,9 @@ DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, s
 				l.order_line_id = std::string(rs.Get(0, 2));
 			}
 		}
-		for (auto i : lin.Segments(m, "GIN")) {
-			auto gs = ctx.msg.Seg(i);
-			auto q = gs.Get(0);
-			if (q == "BX" || q == "BN") {
-				ctx.Use(i);
-				(q == "BX" ? inst.lot : inst.serial) = std::string(gs.Get(1, 0));
-			}
-		}
-		for (auto i : lin.Segments(m, "DTM")) {
-			auto ds = ctx.msg.Seg(i);
-			if (ds.Get(0, 0) == "36" || ds.Get(0, 0) == "361") {
-				ctx.Use(i);
-				(ds.Get(0, 0) == "36" ? inst.expiry_date : inst.best_before_date) = EdiDate(ds.Get(0, 1), ds.Get(0, 2));
-			}
-		}
-		if (!inst.lot.empty() || !inst.serial.empty() || !inst.expiry_date.empty() || !inst.best_before_date.empty()) {
-			l.instances.push_back(inst);
-		}
-		for (auto i : lin.Segments(m, "FTX")) {
+		ReadDesadvInstances(lin, ctx, l.instances);
+		// the texts of its dangerous goods and of its labels are about the line
+		for (auto i : WithLoops(lin, m, "FTX", {"DGS", "PCI"})) {
 			l.notes.push_back(EdiNote(ctx.Use(i)));
 		}
 		if (l.id.empty()) {
@@ -768,10 +944,10 @@ DespatchAdvice MapEdifactDesadv(const EdiInterchange &ic, const EdiMessage &m, s
 					pk.gross_weight_unit = std::string(s.Get(2, 0));
 				}
 			}
-			for (auto t : pac->Segments(m, "PCI")) {
-				ctx.Use(t);
+			for (auto *pci : pac->Children("PCI")) {
+				ctx.Use(pci->trigger());
 			}
-			for (auto t : pac->Segments(m, "GIN")) {
+			for (auto t : WithLoops(*pac, m, "GIN", {"PCI"})) {
 				auto s = ctx.Use(t);
 				std::string q(s.Get(0));
 				for (size_t e = 1; e < s.ElementCount() && e <= 5; e++) {

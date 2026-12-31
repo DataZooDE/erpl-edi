@@ -114,3 +114,99 @@ FROM read_invoice(['test/data/committed/**/*.edi', 'test/data/committed/smooks/*
 WHERE segments[1].elements[2][1][1] = 'INVOIC';
 ----
 true	0
+
+# --- X12 810: a line keeps what follows a segment of the header (ADR 0012) ------------------------------------------------
+
+# Four messages, written by hand (test/data/edi_edge/README.md). The 810 has no total of the lines; TDS01 is N2.
+statement ok
+CREATE TABLE x12 AS FROM read_invoice('test/data/edi_edge/810_line_loops.x12');
+
+# the published order (message 1): BIG*20260310*INV-6001*20260302*PO-4711, REF*CT*RV-2026-7, DTM*011*20260305; TXI 22.80
+# on line 1 and 3.80 on line 2; 125.00 - 5.00 + 20.00 = 140.00, + 26.60 = TDS*16660
+query IIIIIIII
+SELECT purchase_order_reference, contract_reference, delivery.date, totals.tax, totals.tax_inclusive, totals.payable,
+       allowances_charges, notes
+FROM x12 WHERE number = 'INV-6001';
+----
+PO-4711	RV-2026-7	2026-03-05	26.6000	166.6000	166.6000	NULL	NULL
+
+# IT1*1*10*EA*12.50, TXI*VA*22.80*19, PID Ball valve DN25, SAC*A*C310***500; IT1*2*4*EA*5.00, TXI*VA*3.80*19, PID Gasket set
+query IIIIII
+SELECT l.id, l.item.name, l.net_amount, l.vat.rate, [(a.is_charge, a.amount) FOR a IN l.allowances_charges], l.notes
+FROM x12, unnest(lines) AS u(l) WHERE number = 'INV-6001' ORDER BY l.id;
+----
+1	Ball valve DN25	120.0000	19.0000	[(false, 5.0000)]	NULL
+2	Gasket set	20.0000	19.0000	NULL	NULL
+
+# message 2: line 1 is IT1, FOB, NTE*LIN*Packed in two cartons, TXI, PID, SAC*A*C310***500, REF*CT*LINE-CT-9,
+# DTM*011*20260308; line 2 is IT1, INC, TXI*VA*4.28*19, PID, SAC*C*D240***250. FOB, NTE and INC are segments of the header
+# in the directory: they do not end the line
+query IIIII
+SELECT l.id, l.item.name, l.net_amount, l.vat.rate, [(a.is_charge, a.amount) FOR a IN l.allowances_charges]
+FROM x12, unnest(lines) AS u(l) WHERE number = 'INV-6002' ORDER BY l.id;
+----
+1	Ball valve DN25	120.0000	19.0000	[(false, 5.0000)]
+2	Gasket set	22.5000	19.0000	[(true, 2.5000)]
+
+# the NTE of line 1 is a note of the line; the NTE*GEN before the lines stays the invoice's
+query III
+SELECT l.id, [n.text FOR n IN l.notes], [n.text FOR n IN x12.notes]
+FROM x12, unnest(lines) AS u(l) WHERE number = 'INV-6002' ORDER BY l.id;
+----
+1	[Packed in two cartons]	[Payable within 30 days]
+2	NULL	[Payable within 30 days]
+
+# nothing of a line is the invoice's: no SAC*A/C, no REF*CT and no DTM*011 in the header or after TDS. TXI 22.80 + 4.28,
+# TDS*16958
+query IIIII
+SELECT allowances_charges, contract_reference, delivery.date, totals.tax, totals.payable FROM x12 WHERE number = 'INV-6002';
+----
+NULL	NULL	NULL	27.0800	169.5800
+
+# FOB, INC, and the line's REF and DTM have no column: still reported
+query IIII
+SELECT count(*) FILTER (WHERE w.message LIKE 'FOB%'), count(*) FILTER (WHERE w.message LIKE 'INC%'),
+       count(*) FILTER (WHERE w.message LIKE 'REF+CT%'), count(*) FILTER (WHERE w.message LIKE 'DTM+011%')
+FROM x12, unnest(warnings) AS u(w) WHERE number = 'INV-6002' AND w.rule = 'map.not_carried';
+----
+1	1	1	1
+
+# message 3: SDQ, LM / LQ before the PID of line 1, an N1*ST loop before the PID of line 2
+query IIII
+SELECT l.id, l.item.name, l.net_amount, [(a.is_charge, a.amount) FOR a IN l.allowances_charges]
+FROM x12, unnest(lines) AS u(l) WHERE number = 'INV-6003' ORDER BY l.id;
+----
+1	Pipe clamp	45.0000	[(false, 5.0000)]
+2	Flange	20.0000	NULL
+
+# after TDS: SAC*C*D240***1000 and TXI*VA*14.25*19, both the invoice's (the TXI stands below the SAC). The only
+# DTM*011*20260309 is in the V1 loop of the header: it is still the delivery date. The line's N1*ST is not the invoice's
+query IIIII
+SELECT [(a.is_charge, a.reason_code, a.amount) FOR a IN allowances_charges], totals.tax, totals.payable, delivery.date,
+       delivery.party.name
+FROM x12 WHERE number = 'INV-6003';
+----
+[(true, D240, 10.0000)]	14.2500	89.2500	2026-03-09	NULL
+
+# message 4, out of order: V1 / DTM*011*20260301 (the vessel) stands before the header's own DTM*011*20260314. The
+# header's own date wins
+query I
+SELECT delivery.date FROM x12 WHERE number = 'INV-6004';
+----
+2026-03-14
+
+# SAC*A*C310***200 before IT1 is the invoice's; SAC*A*C310***100, PER, PID after IT1 are the line's: 20.00 - 1.00 = 19.00,
+# 19.00 - 2.00 = TDS*1700
+query IIIII
+SELECT [a.amount FOR a IN allowances_charges], lines[1].item.name, lines[1].net_amount,
+       [a.amount FOR a IN lines[1].allowances_charges], totals.payable
+FROM x12 WHERE number = 'INV-6004';
+----
+[2.0000]	Screw set	19.0000	[1.0000]	17.0000
+
+# all four add up
+query II
+SELECT count(DISTINCT number), count(*) FILTER (WHERE w.rule LIKE 'map.totals%')
+FROM x12 LEFT JOIN LATERAL unnest(x12.warnings) AS u(w) ON true;
+----
+4	0

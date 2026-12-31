@@ -188,7 +188,7 @@ SG11: TOD LOC
 SG12: PAC MEA
   SG13: PCI RFF DTM GIN
 SG14: EQD HAN MEA FTX
-SG15: SCC FTX RFF
+SG15: SCC FTX RFF DTM
   SG16: QTY DTM
 SG17: APR DTM RNG
 SG18: ALC ALI DTM
@@ -222,7 +222,7 @@ SG25: LIN PIA IMD MEA QTY PCD ALI DTM MOA GIN GIR QVR DOC PAI FTX
     SG46: LOC DTM
   SG47: TOD LOC
   SG48: EQD HAN MEA FTX
-  SG49: SCC FTX RFF
+  SG49: SCC FTX RFF DTM
     SG50: QTY DTM
   SG51: RCS RFF DTM FTX
   SG52: STG
@@ -469,6 +469,7 @@ def additions(tables):
     add(orders, "", "CNT")
     add(orders, "LIN/NAD", "FII")
     add(orders, "LIN", "DGS")
+    add(orders, "UNS", "CUX DTM")  # after a summary MOA
     for alc in list(every(orders, "ALC")):
         alc[0].add("FTX")
         if "MOA" in alc[1]:
@@ -483,7 +484,7 @@ def additions(tables):
     at(desadv, "CPS/LIN")[1]["NAD"] = g("LOC FII", RFF=g("DTM"), DOC=g("DTM"), CTA=g("COM"))
     desadv[1]["LIN"] = copy.deepcopy(at(desadv, "CPS/LIN"))  # a line without a CPS
 
-    add(tables[("x12", "810")], "IT1", "IT8")
+    add(tables[("x12", "810")], "IT1", "IT8 NTE")
     add(tables[("x12", "850")], "", "NTE")
     add(tables[("x12", "850")], "PO1", "NTE")
     add(tables[("x12", "855")], "", "NTE AMT TC2")
@@ -511,9 +512,13 @@ TABLES = {
 additions(TABLES)
 for _table in TABLES.values():
     only_loops(_table)
-# Tags that an INVOIC has before its lines only. In a line or after UNS that does not know them they are out of place: no
+# Tags that a message has before its lines only. In a line, a CPS or after UNS that does not know them they are out of place: no
 # group ends, and they are not placed.
-BEFORE_LINES = {id(TABLES[("edifact", "INVOIC")]): {"AJT", "INP", "EQD", "GIR"}}
+BEFORE_LINES = {id(TABLES[("edifact", "INVOIC")]): {"AJT", "INP", "EQD", "GIR"},
+                id(TABLES[("edifact", "ORDERS")]): {"CUX", "APR", "RFF"},
+                id(TABLES[("edifact", "DESADV")]): {"EQD", "MOA"},
+                id(TABLES[("x12", "810")]): {"FOB", "BAL", "INC", "N9"},
+                id(TABLES[("x12", "830")]): {"XPO", "CSH", "NTE"}}
 LINE_TRIGGERS = {"LIN", "IT1", "PO1"}
 DETAIL_TRIGGERS = {"HL", "CPS"}
 SUMMARY_TAGS = {"UNS", "TDS", "CTT", "CNT"}
@@ -542,7 +547,7 @@ def positions(segments, root, opened=None):
         # from the innermost open group outwards; at each group its members come before its loops
         for depth in range(len(stack) - 1, -1, -1):
             members, loops = stack[depth][0]
-            if depth == 0 and tag in BEFORE_LINES.get(id(root), ()) and len(stack) > 1 and stack[1][4][0] in ("LIN", "UNS"):
+            if depth == 0 and tag in BEFORE_LINES.get(id(root), ()) and len(stack) > 1 and stack[1][4][0] in LINE_TRIGGERS | {"CPS", "UNS"}:
                 break
             if tag in members:
                 del stack[depth + 1:]

@@ -1,0 +1,316 @@
+# name: test/sql/read_order_groups.test
+# description: ORDERS and X12 850: a value of a line, a package, a transport, a schedule or a loop is never taken for
+#   another's (ADR 0012)
+# group: [erpl_edi]
+
+# Expected values are read by hand from the files; the segments are quoted.
+
+require erpl_edi
+
+statement ok
+CREATE TABLE po AS FROM read_order('test/data/edi_edge/orders_line_groups.edi');
+
+statement ok
+CREATE TABLE x12po AS FROM read_order('test/data/edi_edge/850_line_loops.x12');
+
+query II
+SELECT (SELECT count(*) FROM po), (SELECT count(*) FROM x12po);
+----
+5	6
+
+# the files are well formed: UNT and SE counts, UNZ and GE counts
+query I
+SELECT count(*) FROM (SELECT warnings FROM po UNION ALL SELECT warnings FROM x12po), unnest(warnings) AS u(w)
+WHERE w.rule LIKE 'edi.%';
+----
+0
+
+# --- ORDERS: the header -----------------------------------------------------------------------------------------------------
+
+# PO-7101 has its own DTM+2:20260201. TDT / LOC+9 / DTM+2:20260125 and the header's SCC / QTY / DTM+2:20260126 follow it.
+query III
+SELECT number, requested_delivery.start_date, requested_delivery.end_date FROM po WHERE number = 'PO-7101';
+----
+PO-7101	2026-02-01	2026-02-01
+
+# PO-7105: the same with the transport's date alone
+query II
+SELECT requested_delivery.start_date, requested_delivery.end_date FROM po WHERE number = 'PO-7105';
+----
+2026-02-01	2026-02-01
+
+# PO-7102 and PO-7103 have no DTM+2 of their own: the one of TDT / LOC (20260125) and of the header's SCC (20260128) stands
+query III
+SELECT number, requested_delivery.start_date, requested_delivery.end_date FROM po
+WHERE number IN ('PO-7102', 'PO-7103') ORDER BY number;
+----
+PO-7102	2026-01-25	2026-01-25
+PO-7103	2026-01-28	2026-01-28
+
+# PO-7102: PAC+2 / PCI+33E / RFF+CT:PALLET-CT is the pallets' contract; the order names none
+query I
+SELECT contract_reference FROM po WHERE number = 'PO-7102';
+----
+NULL
+
+query I
+SELECT list_contains([split_part(w.message, ' ', 1) FOR w IN warnings IF w.rule = 'map.not_carried'], 'RFF+CT')
+FROM po WHERE number = 'PO-7102';
+----
+true
+
+# PO-7101: FTX+AAI+++Deliver to gate 3 is the order's note; the FTX under EQD+CN is the container's
+query I
+SELECT [n.text FOR n IN notes] FROM po WHERE number = 'PO-7101';
+----
+[Deliver to gate 3]
+
+query I
+SELECT list_contains([split_part(w.message, ' ', 1) FOR w IN warnings IF w.rule = 'map.not_carried'], 'EQD+CN')
+FROM po WHERE number = 'PO-7101';
+----
+true
+
+# the published header is still read: RFF+CT:CT-2026-11, CUX+2:EUR, NAD+DP, and the summary MOA+79 / MOA+124 / MOA+128
+# 500.00 + 240.00 + 68.00 = 808.00, 19 % of it 153.52, together 961.52
+query IIIIII
+SELECT contract_reference, currency, [i.id FOR i IN delivery_party.ids], totals.line_net, totals.tax,
+       totals.tax_inclusive
+FROM po WHERE number = 'PO-7101';
+----
+CT-2026-11	EUR	[4012345000030]	808.0000	153.5200	961.5200
+
+# --- ORDERS: the lines ------------------------------------------------------------------------------------------------------
+
+# line 1: SCC / QTY+21:60 / DTM+2:20260203, SCC / QTY+21:40 / DTM+2:20260210: first to last
+# line 2: DTM+2:20260205 of its own; its SCC / DTM+2:20260220 does not replace it
+# line 3: CCI, CAV, MEA before PRI+AAA:7.00; the DTM+2:20260301 stands under PAC / PCI / RFF+ON and is the carton's
+query IIIIIIII
+SELECT l.id, l.quantity, l.price.net, l.net_amount, l.requested_delivery.start_date, l.requested_delivery.end_date,
+       l.item.name, l.unit
+FROM po, unnest(lines) AS u(l) WHERE number = 'PO-7101' ORDER BY l.id;
+----
+1	100.000000	5.0000000000	500.0000	2026-02-03	2026-02-10	Pump housing	PCE
+2	20.000000	12.0000000000	240.0000	2026-02-05	2026-02-05	Impeller	PCE
+3	10.000000	7.0000000000	68.0000	NULL	NULL	Shaft seal	PCE
+
+# line 3's RFF+CT, RFF+ON, NAD+DP and ALC+A / MOA+204 are not the order's, and are reported
+query IIII
+SELECT contract_reference, document_references, other_parties, allowances_charges FROM po WHERE number = 'PO-7101';
+----
+CT-2026-11	NULL	NULL	NULL
+
+query IIIII
+SELECT list_contains(c, 'RFF+CT'), list_contains(c, 'RFF+ON'), list_contains(c, 'NAD+DP'), list_contains(c, 'ALC+A'),
+       list_contains(c, 'MOA+204')
+FROM (SELECT [split_part(w.message, ' ', 1) FOR w IN warnings IF w.rule = 'map.not_carried'] AS c
+      FROM po WHERE number = 'PO-7101');
+----
+true	true	true	true	true
+
+# PO-7102: NAD+DP and ALC+A / MOA+204:1.00 on line 1 are the line's; the header names no place and no allowance
+query III
+SELECT delivery_party, other_parties, allowances_charges FROM po WHERE number = 'PO-7102';
+----
+NULL	NULL	NULL
+
+query IIII
+SELECT l.id, l.quantity, l.price.net, l.requested_delivery.start_date
+FROM po, unnest(lines) AS u(l) WHERE number = 'PO-7102';
+----
+1	5.000000	5.0000000000	NULL
+
+# --- ORDERS: segments out of the published order ----------------------------------------------------------------------------
+
+# PO-7104: CUX+2:CHF stands on line 1, before the line's DTM+2 and PRI; line 2 has MOA before DTM+2, and an RFF+CT
+# after that. Both lines keep what is theirs; the currency is still read; the header's DTM+2:20260201 stays.
+query IIII
+SELECT currency, requested_delivery.start_date, requested_delivery.end_date, contract_reference FROM po
+WHERE number = 'PO-7104';
+----
+CHF	2026-02-01	2026-02-01	NULL
+
+query IIIIII
+SELECT l.id, l.quantity, l.price.net, l.net_amount, l.requested_delivery.start_date, l.requested_delivery.end_date
+FROM po, unnest(lines) AS u(l) WHERE number = 'PO-7104' ORDER BY l.id;
+----
+1	25.000000	4.0000000000	NULL	2026-02-15	2026-02-15
+2	8.000000	4.0000000000	32.0000	2026-02-16	2026-02-16
+
+# --- 850: the header --------------------------------------------------------------------------------------------------------
+
+# PO-8501: DTM*002*20260201 and REF*CT*HEAD-CT of the header; the AMT loop (DTM 20260228, REF*CT*AMT-CT) and the N9
+# loop (DTM 20260301) do not replace them
+query IIII
+SELECT number, requested_delivery.start_date, requested_delivery.end_date, contract_reference FROM x12po
+WHERE number = 'PO-8501';
+----
+PO-8501	2026-02-01	2026-02-01	HEAD-CT
+
+# PO-8506: the same with no line between: DTM*002*20260201, AMT*TT*20.00 / DTM 20260228 / REF*CT*AMT-CT, N9 / DTM
+# 20260301. The header has no REF CT of its own, so the AMT loop's is the contract
+query IIII
+SELECT requested_delivery.start_date, requested_delivery.end_date, contract_reference, totals.payable FROM x12po
+WHERE number = 'PO-8506';
+----
+2026-02-01	2026-02-01	AMT-CT	20.0000
+
+# PO-8502 and PO-8503 have no header DTM of their own: the loop's is still read (AMT*TT 75.00 = 15 * 5.00)
+query IIII
+SELECT number, requested_delivery.start_date, contract_reference, totals.payable FROM x12po
+WHERE number IN ('PO-8502', 'PO-8503') ORDER BY number;
+----
+PO-8502	2026-02-28	AMT-CT	75.0000
+PO-8503	2026-03-01	NULL	NULL
+
+# PO-8501: AMT*TT*50.00 stands in the AMT loop of line 2: it is not the order's total; REF*DP*D12 is the only
+# reference; the N1 parties are read
+query IIII
+SELECT totals.payable, [r.type_code || ' ' || r.id FOR r IN document_references], buyer.name, delivery_party.name
+FROM x12po WHERE number = 'PO-8501';
+----
+NULL	[DP D12]	Kessler Pumps	Kessler Dock
+
+# --- 850: the lines ---------------------------------------------------------------------------------------------------------
+
+# line 1: CUR, PID*F (twice), REF*CT*LINE-CT, PER, DTM*002*20260215
+# line 2: PID Valve, CSH, ITD, FOB, DTM*002*20260216, TD3, SCH, N9, then SLN / PID Sub part / DTM 20260320, AMT*TT
+# line 3: PER, then SLN*1 / PID Sub only / DTM*002*20260321: no name and no date of its own
+query IIIIIIII
+SELECT l.id, l.quantity, l.price.net, l.item.name, l.item.description, l.requested_delivery.start_date,
+       l.requested_delivery.end_date, l.unit
+FROM x12po, unnest(lines) AS u(l) WHERE number = 'PO-8501' ORDER BY l.id;
+----
+1	10.000000	5.0000000000	Pump part	stainless	2026-02-15	2026-02-15	C62
+2	4.000000	12.5000000000	Valve	NULL	2026-02-16	2026-02-16	C62
+3	1.000000	30.0000000000	NULL	NULL	NULL	NULL	C62
+
+query III
+SELECT list_contains(c, 'REF+CT'), list_contains(c, 'PER+OC'), list_contains(c, 'AMT+TT')
+FROM (SELECT [split_part(w.message, ' ', 1) FOR w IN warnings IF w.rule = 'map.not_carried'] AS c
+      FROM x12po WHERE number = 'PO-8501');
+----
+true	true	true
+
+# PO-8505: every line has one segment before its DTM*002 and PID: PER, CUR, ITD, FOB, CSH, TD3, LDT, AMT, TAX, MAN, MSG,
+# QTY, SDQ. Line i is wanted on 2026-02-i and is Part i; line 1 also has REF*CT*LINE-CT
+query IIIII
+SELECT l.id::INTEGER, l.item.name, l.requested_delivery.start_date, l.requested_delivery.end_date, l.quantity
+FROM x12po, unnest(lines) AS u(l) WHERE number = 'PO-8505' ORDER BY 1;
+----
+1	Part 1	2026-02-01	2026-02-01	1.000000
+2	Part 2	2026-02-02	2026-02-02	1.000000
+3	Part 3	2026-02-03	2026-02-03	1.000000
+4	Part 4	2026-02-04	2026-02-04	1.000000
+5	Part 5	2026-02-05	2026-02-05	1.000000
+6	Part 6	2026-02-06	2026-02-06	1.000000
+7	Part 7	2026-02-07	2026-02-07	1.000000
+8	Part 8	2026-02-08	2026-02-08	1.000000
+9	Part 9	2026-02-09	2026-02-09	1.000000
+10	Part 10	2026-02-10	2026-02-10	1.000000
+11	Part 11	2026-02-11	2026-02-11	1.000000
+12	Part 12	2026-02-12	2026-02-12	1.000000
+13	Part 13	2026-02-13	2026-02-13	1.000000
+
+# the header of PO-8505 is its own: DTM*002*20260201, no contract, no total, no reference
+query IIIII
+SELECT requested_delivery.start_date, requested_delivery.end_date, contract_reference, totals.payable,
+       document_references
+FROM x12po WHERE number = 'PO-8505';
+----
+2026-02-01	2026-02-01	NULL	NULL	NULL
+
+query IIII
+SELECT list_contains(c, 'REF+CT'), list_contains(c, 'PER+OC'), list_contains(c, 'AMT+1'), list_contains(c, 'TD3')
+FROM (SELECT [split_part(w.message, ' ', 1) FOR w IN warnings IF w.rule = 'map.not_carried'] AS c
+      FROM x12po WHERE number = 'PO-8505');
+----
+true	true	true	true
+
+# --- 850: segments out of the published order -------------------------------------------------------------------------------
+
+# PO-8504: the header's DTM*002 stands after N1; the line has its AMT*TT loop first, then PID, DTM*002 and REF*CT
+query IIII
+SELECT requested_delivery.start_date, requested_delivery.end_date, contract_reference, totals.payable FROM x12po
+WHERE number = 'PO-8504';
+----
+2026-02-01	2026-02-01	HEAD-CT	NULL
+
+query IIII
+SELECT l.id, l.quantity, l.item.name, l.requested_delivery.start_date
+FROM x12po, unnest(lines) AS u(l) WHERE number = 'PO-8504';
+----
+1	10.000000	Gasket	2026-02-15
+
+# --- 850: a line's note stays on the line (groups/850.x12, NTE*GEN*line note in PO1 1) ----------------------------------------
+
+query II
+SELECT [n.text FOR n IN notes], [n.text FOR n IN lines[1].notes] FROM read_order('test/data/edi_edge/groups/850.x12');
+----
+[header note]	[line note]
+
+# --- ORDERS: the quantity of a line (orders_line_quantities.edi) --------------------------------------------------------------
+
+statement ok
+CREATE TABLE q AS FROM read_order('test/data/edi_edge/orders_line_quantities.edi');
+
+# line 1: its own QTY+1:100 stands before SCC / QTY+21:60 and SCC / QTY+21:40
+# line 2: no QTY of its own: the schedules' 60 + 40. Line 3: 6 PCE and 4 KGM are not added, the first stays
+# line 4: only STG / QTY+21:9, a stage's quantity. Line 5: its own QTY+21:8 over its own QTY+1:999
+# line 6: its own QTY+1:3, then STG / QTY+21:9
+query III
+SELECT l.id, l.quantity, l.unit FROM q, unnest(lines) AS u(l) ORDER BY l.id::INTEGER;
+----
+1	100.000000	PCE
+2	100.000000	PCE
+3	6.000000	PCE
+4	NULL	NULL
+5	8.000000	PCE
+6	3.000000	PCE
+
+query II
+SELECT l.requested_delivery.start_date, l.requested_delivery.end_date FROM q, unnest(lines) AS u(l) WHERE l.id = '1';
+----
+2026-02-03	2026-02-10
+
+# --- 850: ADV inside a line, and an order without CTT (850_adv_total.x12) -----------------------------------------------------
+
+statement ok
+CREATE TABLE adv AS FROM read_order('test/data/edi_edge/850_adv_total.x12');
+
+query I
+SELECT count(*) FROM adv, unnest(warnings) AS u(w) WHERE w.rule LIKE 'edi.%';
+----
+0
+
+# PO-8601: PO1, ADV*ZZ*1, DTM*002*20260215, PID*F****Pump part, REF*CT*LINE-CT, CTT*1: all of the line
+query IIII
+SELECT requested_delivery.start_date, contract_reference, lines[1].item.name, lines[1].requested_delivery.start_date
+FROM adv WHERE number = 'PO-8601';
+----
+NULL	NULL	Pump part	2026-02-15
+
+# PO-8602: no CTT, the only AMT*TT is in the last PO1: the order's total (10 x 5.00 + 10 x 5.00). PO-8603: one in each
+# line. PO-8604: only in the first of two
+query II
+SELECT number, totals.payable FROM adv WHERE number > 'PO-8601' ORDER BY number;
+----
+PO-8602	100.0000
+PO-8603	NULL
+PO-8604	NULL
+
+# --- references of a schedule and a requirement (orders_rcs_reference.edi) ----------------------------------------------------
+
+# SCC+1 / RFF+AAN:SCHED-7 / DTM+171:20251203. RCS+15 / RFF+ACE:REG-1 / DTM+171:20251201 / RFF+CT:C-77 / RFF+AIV:AUTH-9 /
+# DTM+171:20251202: each reference has the date that follows it
+query II
+SELECT contract_reference, [(r.type_code, r.id, r.date) FOR r IN document_references]
+FROM read_order('test/data/edi_edge/orders_rcs_reference.edi');
+----
+C-77	[(AAN, SCHED-7, 2025-12-03), (ACE, REG-1, 2025-12-01), (AIV, AUTH-9, 2025-12-02)]
+
+query I
+SELECT count(*) FROM read_order('test/data/edi_edge/orders_rcs_reference.edi'), unnest(warnings) AS u(w)
+WHERE w.rule LIKE 'edi.%' OR w.message LIKE 'DTM%' OR w.message LIKE 'RFF%';
+----
+0

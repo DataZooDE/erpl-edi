@@ -28,13 +28,14 @@ wrong value again.
    `edi_segments()`, plus `section`, `line` and `within`. Envelope segments (UNB, ISA, GS …) are not in it; what they
    say is in `envelope`.
 3. **The column has its own, complete group tables** (`src/edi/edi_scope_tables.cpp`), placed by `BuildGroups`
-   (ADR 0006 decision 7). The mappers' tables (`edi_groups.cpp`) hold only the groups a mapper reads; with them a segment
+   (ADR 0006 decision 7). The mappers once had small tables of their own (`edi_groups.cpp`), with only the groups a mapper
+   reads; with them a segment
    of any other group looked like the header's or the line's own, and `edi_value` returned it: a silent wrong value. The
    new tables are written from the published directories, one per message type for all versions: EDIFACT D.96A INVOIC,
    ORDERS and DESADV and D.01B INVOIC (<https://www.stylusstudio.com/edifact/>, <https://www.edifactory.de/edifact/>),
    X12 004010 810, 850, 855, 856 and 830 (<https://www.stedi.com/edi/x12-004010>), plus a few segments that real files of
-   other versions have. The INVOIC mapper reads the same table (corrected afterwards, see below); the other mappers keep
-   their own.
+   other versions have. The mappers of INVOIC, ORDERS, DESADV, 810, 850, 855, 856 and 830 read the same tables
+   (corrected afterwards, see below); no mapper keeps its own.
    - `section`: `header`, `detail` or `summary`.
    - `line`: 1 for the first LIN / IT1 / PO1 group, and so on in file order; NULL outside. It is the index into `lines`
      (`items` for an 830); a DESADV with a LIN before the first CPS can differ. An X12 856 has no lines but HL loops: its
@@ -46,7 +47,8 @@ wrong value again.
      lines, so the label would change with every order, and `AMT*TT` there is the total of the order.
    - A segment that no open group knows has `within` `?`: it is in no path. The segments after it are placed as if it
      were not there. The same holds in an INVOIC for a segment that only the header has (`AJT`, `INP`, `EQD`, `GIR`) and
-     that stands in a line or after `UNS`.
+     that stands in a line or after `UNS`, in an ORDERS for `CUX`, `APR` and `RFF`, and in a DESADV for `EQD` in a line
+     or a `CPS` and `MOA` in a `CPS`.
 4. **Message types without a group table** (ORDRSP, DELFOR, X12 860 …) have their segments with `section`, `line` and
    `within` NULL, and the functions below return NULL for them. A guess would be worse.
 5. **`segments` is NULL** for XML, PDF and IDoc rows and for a message that could not be read, like `raw`.
@@ -96,7 +98,74 @@ read about 117,000 variants of the seven INVOIC samples, each with one to three 
 segment never loses a value now. What an inserted one still changes follows the directory: a reference after `TDT` is the
 transport's, and a header segment such as `EQD` between a `NAD` and its `RFF` ends the party.
 
-The mappers of ORDERS, DESADV and X12 still have tables of their own with the same kind of gap.
+The mappers of ORDERS, DESADV, 810, 850, 855, 856 and 830 followed (see the next sections). No mapper has a table of
+its own any more.
+
+### ORDERS, 850 and 855 (2026-12-29)
+Their mappers read the tables of the column too. In the small tables, a segment such as `PER`, `CUR`, `FOB` or `AMT` on a
+`PO1` line closed the line: an 855 lost the answer of the line, and a line's date or total became the order's. Rules for
+what the complete tables place in a loop:
+- **The header's own segment wins.** Only where the header has none does the value of a loop count: a date, contract or
+  currency of a transport, schedule, requirement, reference or amount loop (a `DTM` directly in an `SCC` is the schedule's); never of a package, of equipment or of
+  dangerous goods. A `CUX` or `CUR` on a line says the currency only where the header has none.
+- **A line keeps its own.** An ORDERS line without a `DTM+2` runs from the first to the last date of its `SCC` loops. Only
+  the `ACK` of the `PO1` itself answers an 855 line, not the one of an `SLN`; where neither `ACK` nor `SCH` promises a
+  date, the `DTM` 067 or 068 of the line does. The `NTE` of a `PO1` is a note of the line. An `ADV` of the header inside
+  a `PO1` does not end it.
+- **An ORDERS line's quantity** is its own `QTY` 21, else its own `QTY` 1. Without one it is the sum of the `QTY` 21
+  (else 1) of its `SCC` loops when all are numbers in one unit, else the first. Never a `QTY` of a stage (`STG`).
+- **An 850 without `CTT`** (it is optional): when the only `AMT*TT` of all `PO1` loops is in the last one, it is the
+  order's total, not the line's. With a `CTT`, what stands before it is the line's.
+
+### DESADV and 856 (2026-12-29)
+Their mappers read the tables of the column too. In the small tables, the `QTY` of a `DGS` or `SGP` group counted as the
+line's, a container's `MEA` as the shipment's weight, a `HAN` closed its package before the `SSCC`, and of several lots
+only the last was kept. The rules:
+- **The header's own segment wins**, also in an 856 over the `DTM` of a vessel (`V1`) and the `REF` of a load detail
+  (`CLD`). Equipment (`EQD`) gives nothing, not even a note.
+- **A DESADV line's quantity** is its own `QTY`. Without one it is that of its `SGP` groups, else of its `PCI` groups,
+  the first of each: added up when all are numbers in one unit, else the first. Never that of `DGS`. A sender who puts
+  the line's total after the last `SGP` group without anything between them does not get that total: by the directory
+  that `QTY` is the last group's, so only the first of each group is added up and the total is reported as not carried.
+- **Lots, serials and their dates** follow one rule: no lot and no serial that is read is dropped,
+  a pair is made only where the message makes it clear, and a date that is not in a row is in `map.not_carried`. No lot
+  wins over another because of where it stands.
+  - **Places.** In a DESADV the line itself and each `PCI` group. In an 856 the item itself (the `LT` of its `LIN`, its
+    `REF*LT`, its `DTM*036`, without one that of its `V1`) and its `CLD` loops are one place, in file order: by the
+    directory the item's `DTM` stands after the `CLD` loops, so one date after them is that of all lots.
+    From an 856 only lots are read, no serials (`LIN` `SN`, `REF*SE`). A `GIN` names up to five numbers; of a range
+    (`from:to`) only the start is read, with a `map.value` warning when the two differ.
+  - **Units of a place.** The same value again in the unit at hand is a repeat. If a lot comes first, each new lot starts
+    a unit, and a serial joins the unit at hand if that has none, else it starts one with the same lot. If a serial comes
+    first, each new serial starts a unit, and a lot goes to all units since the lot before it that have none. Two or
+    more lots directly one after the other next to a serial give no pairs: each number is a unit. A place that names
+    one lot gives it to all its units.
+  - **Dates of a place with units,** expiry and best before apart. One value is the date of every unit if it does not
+    stand between two numbers, or if the place names one lot. Otherwise, and with several values, each date belongs to
+    the units started since the date before it, or, if the first date stands before the first number, to the units
+    started until the next date. If then a date has no unit, none of them is assigned.
+  - **One line.** If all places name exactly one lot, every unit has it (not one of more than 100 characters: copying it
+    would multiply). A unit whose numbers are all in another one (`L1` next to `L1`+`S1`, or equal ones) is no row of
+    its own, and its date goes to those that lack it. Of two equal units with different dates the later one in the file
+    stands.
+  - **Dates without units.** The line's own, when the line itself has no numbers, fill every unit that lacks one, if
+    they are one value. Then the labels with only dates, taken together: if they name one value and there is one row or
+    all rows have the same lot. A line without any number has one instance with its dates.
+  - A segment with a value in the row is carried. Rows are in the order of their first segment.
+- **An 856 message repeats a limited number of instances** over the lines of packs, for all items together: 100,000,
+  where each copy counts 1 plus one for every 100 characters of it, because items, lots and packs multiply. Past that the
+  line of a pack has no `instances`, and one warning says so.
+
+### 810 and 830 (2026-12-29)
+Their mappers read the tables of the column too. In the small tables, a `FOB`, `NTE`, `INC`, `LM` or `V1` segment on an
+810 line closed the line: it lost its name, tax and allowances, and they could become the invoice's. An 830 item could
+take the name of its sub-item (`SLN`), and lost its forecasts after an `NTE`. The rules:
+- **The header's own `DTM*011` wins** over that of a vessel (`V1`). A `CUR` on a line says the currency only where the
+  header has none.
+- **A line keeps what follows a segment of the header** (`FOB`, `BAL`, `INC`, `N9`; in an 830 `XPO`, `CSH`, `NTE`). The
+  `NTE` of an 810 line is a note of the line. A `TXI` under a `SAC` of the summary is still the invoice's tax.
+- **An `FST` after an `SDP`** stands in the `SDP` loop by the directory. It is still a forecast of the item, with the
+  `SDQ` that follow it.
 
 ### Not done
 - **Partner profiles in the parser, a rules DSL, a rules table that erpl_edi interprets.** Each is a second language for

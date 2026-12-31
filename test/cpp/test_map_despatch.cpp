@@ -1007,3 +1007,387 @@ TEST_CASE("Every EDI and UBL ASN keeps the sum of its quantities", "[despatch]")
 	CHECK(sum(c.advices[0]) == 150);
 	CHECK(sum(e.advices[0]) == 150);
 }
+
+TEST_CASE("856 hostile: many lots over many packs are not repeated on every line", "[despatch][x12][hostile]") {
+	// one item with 400 lots (CLD / REF*LT) above 300 packs of one piece: 120 000 instances if repeated
+	std::string s = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00501*000000001*0*P*>~"
+	                "GS*SH*S*R*20260101*0000*1*X*005010~ST*856*0001~BSN*00*N1*20260101*0000~HL*1**S~HL*2*1*I~SN1**300*EA~";
+	for (int i = 0; i < 400; i++) {
+		s += "CLD*1*1~REF*LT*LOT" + std::to_string(i) + "~";
+	}
+	for (int i = 0; i < 300; i++) {
+		s += "HL*" + std::to_string(i + 3) + "*2*P~SN1**1*EA~";
+	}
+	s += "SE*1406*0001~GE*1*1~IEA*1*000000001~";
+	auto r = MapBytes(s, true);
+	REQUIRE(r.advices.size() == 1);
+	REQUIRE(r.advices[0].lines.size() == 300);
+	for (auto &line : r.advices[0].lines) {
+		CHECK(line.instances.empty());
+	}
+	CHECK(Find(r.warnings[0], "map.value", "too many lots") != nullptr);
+}
+
+TEST_CASE("856 hostile: many items with many lots over many packs share one budget", "[despatch][x12][hostile]") {
+	// 20 items, each with 316 lots (CLD / REF*LT) above 316 packs: 99 856 instances each, two million in all
+	std::string s = "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00501*000000001*0*P*>~"
+	                "GS*SH*S*R*20260101*0000*1*X*005010~ST*856*0001~BSN*00*N1*20260101*0000~HL*1**S~";
+	int hl = 1;
+	for (int item = 0; item < 20; item++) {
+		const int at = ++hl;
+		s += "HL*" + std::to_string(at) + "*1*I~LIN**VP*A~";
+		for (int i = 0; i < 316; i++) {
+			s += "CLD*1*1~REF*LT*LOT" + std::to_string(i) + "~";
+		}
+		for (int i = 0; i < 316; i++) {
+			s += "HL*" + std::to_string(++hl) + "*" + std::to_string(at) + "*P~SN1**1*EA~";
+		}
+	}
+	s += "SE*1*0001~GE*1*1~IEA*1*000000001~";
+	auto r = MapBytes(s, true);
+	REQUIRE(r.advices.size() == 1);
+	REQUIRE(r.advices[0].lines.size() == 20 * 316);
+	size_t instances = 0;
+	for (auto &line : r.advices[0].lines) {
+		instances += line.instances.size();
+	}
+	CHECK(instances <= 100000);
+	CHECK(instances >= 99856); // the first item's still are on its lines
+	size_t said = 0;
+	for (auto &w : r.warnings[0]) {
+		said += w.message.find("too many lots") != std::string::npos;
+	}
+	CHECK(said == 1);
+}
+
+TEST_CASE("DESADV hostile: many dates of a line and many labels stay linear", "[despatch][edifact][hostile]") {
+	const int n = 20000;
+	std::vector<std::string> segments {"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN"};
+	segments.insert(segments.end(), n, "DTM+36:20270101:102");
+	for (int i = 0; i < n; i++) {
+		segments.push_back("PCI+33E");
+		segments.push_back("GIN+BX+L" + std::to_string(i));
+	}
+	auto bytes = Desadv(segments);
+	auto t0 = std::chrono::steady_clock::now();
+	auto r = MapBytes(bytes, false);
+	CHECK(edi_test::Seconds(t0) < edi_test::Budget(3.0));
+	REQUIRE(r.advices.size() == 1);
+	REQUIRE(r.advices[0].lines.size() == 1);
+	auto &instances = r.advices[0].lines[0].instances;
+	REQUIRE(instances.size() == static_cast<size_t>(n));
+	CHECK(instances.back().lot == "L19999");
+	CHECK(instances.back().expiry_date == "2027-01-01");
+}
+
+TEST_CASE("DESADV hostile: a very long lot is not copied to every serial", "[despatch][edifact][hostile]") {
+	std::vector<std::string> segments {"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN", "GIN+BX+" + std::string(10000, 'L')};
+	for (int i = 0; i < 2000; i++) {
+		segments.push_back("GIN+BN+S" + std::to_string(i));
+	}
+	auto r = MapBytes(Desadv(segments), false);
+	REQUIRE(r.advices.size() == 1);
+	auto &instances = r.advices[0].lines[0].instances;
+	REQUIRE(instances.size() == 2000);
+	CHECK(instances.front().lot.size() == 10000); // the serial that joined it
+	CHECK(instances.back().lot.empty());
+}
+
+// ---- the instance rule (ADR 0012): lots, serials and their dates -----------------------------------------------------
+
+namespace {
+
+//! A case of the rule in short form. L1 is a lot, S1 a serial (L1+L2 both in one GIN), D1 and D2 expiry dates (2027,
+//! 2028), B1 a best before date (2029), `|` starts a PCI. In an 856 `C` starts a CLD loop and LIN:L1 puts the lot in LIN.
+//! `rows` are the instances expected, `lost` the GIN, REF and DTM that are not carried.
+struct InstanceCase {
+	const char *message, *rows, *lost;
+};
+
+std::vector<std::string> Words(const std::string &text) {
+	std::istringstream in(text);
+	std::vector<std::string> out;
+	for (std::string w; in >> w;) {
+		out.push_back(w);
+	}
+	return out;
+}
+
+std::string DateOf(const std::string &name) {
+	return name == "D1" ? "20270101" : name == "D2" ? "20280101" : "20290101";
+}
+
+std::string Short(const std::string &iso) {
+	return iso == "2027-01-01" ? "D1" : iso == "2028-01-01" ? "D2" : iso == "2029-01-01" ? "B1" : iso;
+}
+
+std::string Rows(const std::vector<ItemInstance> &instances) {
+	std::string out;
+	for (auto &x : instances) {
+		std::string row;
+		for (auto &v : {x.lot, x.serial, Short(x.expiry_date), Short(x.best_before_date)}) {
+			if (!v.empty()) {
+				row += (row.empty() ? "" : ",") + v;
+			}
+		}
+		out += "(" + row + ")";
+	}
+	return out;
+}
+
+//! The not-carried findings for identifiers and dates, "DTM+36 (2×)" and the like, in the order of the warnings.
+std::string Lost(const std::vector<Diagnostic> &warnings) {
+	std::string out;
+	for (auto &w : warnings) {
+		auto key = w.message.substr(0, w.message.find(" has no place"));
+		if (w.rule == "map.not_carried" &&
+		    (key.rfind("GIN", 0) == 0 || key.rfind("REF", 0) == 0 || key.rfind("DTM", 0) == 0)) {
+			out += (out.empty() ? "" : "; ") + key;
+		}
+	}
+	return out;
+}
+
+std::string DesadvLine(const std::string &message) {
+	std::vector<std::string> segments {"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN"};
+	for (auto &w : Words(message)) {
+		if (w == "|") {
+			segments.push_back("PCI+33E");
+		} else if (w[0] == 'D' || w[0] == 'B') {
+			segments.push_back(std::string("DTM+") + (w[0] == 'D' ? "36" : "361") + ":" + DateOf(w) + ":102");
+		} else {
+			std::string gin = std::string("GIN+") + (w[0] == 'L' ? "BX" : "BN") + "+" + w;
+			segments.push_back(gin);
+		}
+	}
+	return Desadv(segments);
+}
+
+std::string Ship856(const std::string &body) {
+	return "ISA*00*          *00*          *ZZ*S              *ZZ*R              *260101*0000*U*00401*000000001*0*P*>~"
+	       "GS*SH*S*R*20260101*0000*1*X*004010~ST*856*0001~BSN*00*N1*20260101*0000~HL*1**S~" +
+	       body + "SE*1*0001~GE*1*1~IEA*1*000000001~";
+}
+
+std::string Item856(const std::string &message) {
+	std::string lin = "LIN*1*VP*A", rest;
+	for (auto &w : Words(message)) {
+		if (w.rfind("LIN:", 0) == 0) {
+			lin += "*LT*" + w.substr(4);
+		} else if (w == "C") {
+			rest += "CLD*1*5*CTN~";
+		} else if (w[0] == 'D') {
+			rest += "DTM*036*" + DateOf(w) + "~";
+		} else {
+			rest += "REF*LT*" + w + "~";
+		}
+	}
+	return Ship856("HL*2*1*I~" + lin + "~SN1**10*EA~" + rest);
+}
+
+void CheckCases(const std::vector<InstanceCase> &cases, bool x12) {
+	for (auto &c : cases) {
+		INFO(c.message);
+		auto r = MapBytes(x12 ? Item856(c.message) : DesadvLine(c.message), x12);
+		REQUIRE(r.advices.size() == 1);
+		REQUIRE(r.advices[0].lines.size() == 1);
+		CHECK(Rows(r.advices[0].lines[0].instances) == c.rows);
+		CHECK(Lost(r.warnings[0]) == c.lost);
+	}
+}
+
+} // namespace
+
+TEST_CASE("Instance rule, step 1: the units of a place", "[despatch][instances]") {
+	CheckCases(
+	    {
+	        {"L1 S1 S2", "(L1,S1)(L1,S2)", ""},
+	        {"S1 L1 S2 L2", "(L1,S1)(L2,S2)", ""},
+	        {"L1 S1 L2 S2", "(L1,S1)(L2,S2)", ""},
+	        {"| S1 L1 S2 L2", "(L1,S1)(L2,S2)", ""},
+	        {"L1 L2 S1 S2", "(L1)(L2)(S1)(S2)", ""},
+	        {"S1 S2 L1 L2", "(S1)(S2)(L1)(L2)", ""},
+	        {"L1+L2 S1+S2", "(L1)(L2)(S1)(S2)", ""},
+	        {"L1 D1 L2 S1 S2", "(L1,D1)(L2)(S1)(S2)", ""},
+	        {"S1+S2 L1", "(L1,S1)(L1,S2)", ""},
+	        {"L1 L1 S1 L1", "(L1,S1)", ""},
+	        {"L1 S1 S1 S2", "(L1,S1)(L1,S2)", ""},
+	        {"L1 L2 S1", "(L1)(L2)(S1)", ""},
+	        {"S1 L1 L2", "(S1)(L1)(L2)", ""},
+	        {"L1+L2 S1", "(L1)(L2)(S1)", ""},
+	        {"S1 L1+L2", "(S1)(L1)(L2)", ""},
+	        {"S1 S2 L1 S3 S4 L2", "(L1,S1)(L1,S2)(L2,S3)(L2,S4)", ""},
+	        {"| S1 S2 L1 | S3 S4 L2", "(L1,S1)(L1,S2)(L2,S3)(L2,S4)", ""},
+	        {"| S1+S2 L1 | S3+S4 L2", "(L1,S1)(L1,S2)(L2,S3)(L2,S4)", ""},
+	        {"| S1 S2 L1 S3 S4 L2", "(L1,S1)(L1,S2)(L2,S3)(L2,S4)", ""},
+	        {"S1 L1 S2", "(L1,S1)(L1,S2)", ""},
+	    },
+	    false);
+}
+
+TEST_CASE("Instance rule, step 2: the dates of a place with units", "[despatch][instances]") {
+	CheckCases(
+	    {
+	        {"L1 D1 L2 D2", "(L1,D1)(L2,D2)", ""},
+	        {"D1 L1 D2 L2", "(L1,D1)(L2,D2)", ""},
+	        {"| D1 L1 D2 L2", "(L1,D1)(L2,D2)", ""},
+	        {"L1 L2 D1", "(L1,D1)(L2,D1)", ""},
+	        {"L1 L2 D1 D2", "(L1)(L2)", "DTM+36 (2×)"},
+	        {"D1 D2 L1", "(L1)", "DTM+36 (2×)"},
+	        {"L1 D1 D2", "(L1)", "DTM+36 (2×)"},
+	        {"L1 D1 D1 L2 D2", "(L1,D1)(L2,D2)", ""},
+	        {"L1 D1 L2 D1 L3 D2", "(L1,D1)(L2,D1)(L3,D2)", ""},
+	        {"L1 B1 L2 D1", "(L1,D1,B1)(L2,D1)", ""},
+	        {"L1 D1 L2", "(L1,D1)(L2)", ""},
+	        {"D1 L1 L2", "(L1,D1)(L2,D1)", ""},
+	        {"D1 L1 L2 D1", "(L1,D1)(L2,D1)", ""},
+	        {"L1 D1 S1 S2", "(L1,S1,D1)(L1,S2,D1)", ""},
+	        {"L1 S1 D1 L2 S2", "(L1,S1,D1)(L2,S2)", ""},
+	        {"L1 D1 B1", "(L1,D1,B1)", ""},
+	    },
+	    false);
+}
+
+TEST_CASE("Instance rule, step 3: one line from its places", "[despatch][instances]") {
+	CheckCases(
+	    {
+	        {"L1 | S1 | S2", "(L1,S1)(L1,S2)", ""},
+	        {"S1 | L1", "(L1,S1)", ""},
+	        {"L1 | L2 D1", "(L1)(L2,D1)", ""},
+	        {"L1 | D1 L2", "(L1)(L2,D1)", ""},
+	        {"L1 | D1 L1", "(L1,D1)", ""},
+	        {"S1 S2 | L1 | L1", "(L1,S1)(L1,S2)", ""},
+	        {"L1 S1 L2 | L2 S2", "(L1,S1)(L2,S2)", ""},
+	        {"L1 | L1 S1 L1 S2", "(L1,S1)(L1,S2)", ""},
+	        {"L1 D1 | L1 S1", "(L1,S1,D1)", ""},
+	        {"S1 D1 | L1 S1", "(L1,S1,D1)", ""},
+	        {"L1 | L2 | S1", "(L1)(L2)(S1)", ""},
+	        {"D1 L1 | D2 L1", "(L1,D2)", "DTM+36"},
+	    },
+	    false);
+}
+
+TEST_CASE("Instance rule, step 4: dates without units", "[despatch][instances]") {
+	CheckCases(
+	    {
+	        {"| L1 | L1 | D1", "(L1,D1)", ""},
+	        {"L1 | L1 | D1", "(L1,D1)", ""},
+	        {"D1 | L1 | D2", "(L1,D1)", "DTM+36"},
+	        {"D1 | L1 | L2", "(L1,D1)(L2,D1)", ""},
+	        {"D1 D2 | L1", "(L1)", "DTM+36 (2×)"},
+	        {"| D1 L1 | D2", "(L1,D1)", "DTM+36"},
+	        {"| L1 | L2 | D1", "(L1)(L2)", "DTM+36"},
+	        {"| L1 | D1 D2", "(L1)", "DTM+36 (2×)"},
+	        {"| L1 | B1 | D1", "(L1,D1,B1)", ""},
+	        {"D1", "(D1)", ""},
+	        {"D1 D2", "(D2)", "DTM+36"},
+	        {"| D1", "(D1)", ""},
+	        {"L1 S1 S2 | D1", "(L1,S1,D1)(L1,S2,D1)", ""},
+	        {"L1 S1+S2 | D1 | D1", "(L1,S1,D1)(L1,S2,D1)", ""},
+	        {"L1 S1 | L2 | D1", "(L1,S1)(L2)", "DTM+36"},
+	        {"S1 S2 | D1", "(S1)(S2)", "DTM+36"},
+	        {"L1 | D1 | D2", "(L1)", "DTM+36 (2×)"},
+	        {"| D1 | L1 | D2 | L2", "(L1)(L2)", "DTM+36 (2×)"},
+	        {"D1 | D2", "(D1)", "DTM+36"},
+	        {"| D1 | D2 B1", "(D2,B1)", "DTM+36"},
+	    },
+	    false);
+}
+
+TEST_CASE("Instance rule: an 856 item with its CLD loops is one place", "[despatch][instances]") {
+	CheckCases(
+	    {
+	        {"C L1 D1 C L2 D2", "(L1,D1)(L2,D2)", ""},
+	        {"L1 D1 L2 D2", "(L1,D1)(L2,D2)", ""},
+	        {"L1 C L2", "(L1)(L2)", ""},
+	        {"LIN:L3 L3", "(L3)", ""},
+	        {"LIN:L5 L6", "(L5)(L6)", ""},
+	        {"L1 C L1 D1", "(L1,D1)", ""},
+	        {"C L1 C L2 D1", "(L1,D1)(L2,D1)", ""}, // by the directory a DTM after the loads is the item's
+	        {"C D1 L1 C D2 L2", "(L1,D1)(L2,D2)", ""},
+	        {"C D1 L1", "(L1,D1)", ""},
+	        {"D2 C D1 L1", "(L1)", "DTM+036 (2×)"},
+	        {"D1 C L1 C L2", "(L1,D1)(L2,D1)", ""},
+	        {"C L1 D1 C L2", "(L1,D1)(L2)", ""},
+	        {"L1 D1 C L2", "(L1,D1)(L2)", ""},
+	        {"D1", "(D1)", ""},
+	    },
+	    true);
+}
+
+TEST_CASE("Instance rule: only the start of a GIN range is read, and a warning says it", "[despatch][instances]") {
+	auto r = MapBytes(Desadv({"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN", "GIN+BN+S1:S5+S9"}), false);
+	CHECK(Rows(r.advices[0].lines[0].instances) == "(S1)(S9)");
+	CHECK(Find(r.warnings[0], "map.value", "start of the range") != nullptr);
+}
+
+TEST_CASE("Instance rule: a GIN range of one number loses nothing", "[despatch][instances]") {
+	auto r = MapBytes(Desadv({"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN", "GIN+BN+S1:S1"}), false);
+	CHECK(Rows(r.advices[0].lines[0].instances) == "(S1)");
+	CHECK(Find(r.warnings[0], "map.value", "start of the range") == nullptr);
+}
+
+TEST_CASE("Instance rule: the line's own segments after a label count in file order", "[despatch][instances]") {
+	// IMD closes the PCI, so the GIN and DTM after it are the line's own, and later in the file than the label's
+	auto later = MapBytes(Desadv({"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN", "PCI+33E", "DTM+36:20270101:102",
+	                              "GIN+BX+L1", "IMD+F++:::Product", "GIN+BX+L1", "DTM+36:20280101:102"}),
+	                      false);
+	CHECK(Rows(later.advices[0].lines[0].instances) == "(L1,D2)");
+	CHECK(Lost(later.warnings[0]) == "DTM+36");
+	auto order = MapBytes(Desadv({"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN", "PCI+33E", "GIN+BX+L1",
+	                              "IMD+F++:::Product", "GIN+BX+L2"}),
+	                      false);
+	CHECK(Rows(order.advices[0].lines[0].instances) == "(L1)(L2)");
+}
+
+TEST_CASE("Instance rule: a lot longer than 100 characters is kept and not copied", "[despatch][instances]") {
+	const std::string lot(101, 'X');
+	auto r = MapBytes(Desadv({"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN", "GIN+BX+" + lot, "PCI+33E", "GIN+BN+S1"}),
+	                  false);
+	CHECK(Rows(r.advices[0].lines[0].instances) == "(" + lot + ")(S1)");
+	CHECK(Lost(r.warnings[0]).empty());
+}
+
+TEST_CASE("856 hostile: the budget of repeated instances counts their size", "[despatch][x12][hostile]") {
+	// 90 lots of 10 000 characters above 1000 packs (900 KB); and one lot of 100 000 characters above 200 packs
+	for (auto &shape : {std::make_pair(90, 10000), std::make_pair(1, 100000)}) {
+		std::string body = "HL*2*1*I~LIN**VP*A~";
+		for (int i = 0; i < shape.first; i++) {
+			body += "CLD*1*1~REF*LT*" + std::string(shape.second, 'L') + std::to_string(i) + "~";
+		}
+		for (int i = 0; i < (shape.first > 1 ? 1000 : 200); i++) {
+			body += "HL*" + std::to_string(i + 3) + "*2*P~SN1**1*EA~";
+		}
+		auto r = MapBytes(Ship856(body), true);
+		REQUIRE(r.advices.size() == 1);
+		size_t characters = 0;
+		for (auto &line : r.advices[0].lines) {
+			for (auto &x : line.instances) {
+				characters += x.lot.size();
+			}
+		}
+		CHECK(characters <= 100 * 100000);
+		CHECK(Find(r.warnings[0], "map.value", "too many lots") != nullptr);
+	}
+}
+
+TEST_CASE("DESADV hostile: many lots, serials, labels and dates stay linear", "[despatch][edifact][hostile]") {
+	const int n = 10000;
+	std::vector<std::string> segments {"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN"};
+	for (int i = 0; i < n; i++) { // a lot with its date each, and a serial without one
+		segments.push_back("GIN+BX+L" + std::to_string(i));
+		segments.push_back("DTM+36:" + std::to_string(20270101 + i % 28) + ":102");
+		segments.push_back("GIN+BN+S" + std::to_string(i));
+	}
+	for (int i = 0; i < n; i++) { // the same lot in every label, and labels with only a date
+		segments.push_back("PCI+33E");
+		segments.push_back("GIN+BX+L0");
+		segments.push_back("PCI+33E");
+		segments.push_back("DTM+361:20290101:102");
+	}
+	auto bytes = Desadv(segments);
+	auto t0 = std::chrono::steady_clock::now();
+	auto r = MapBytes(bytes, false);
+	CHECK(edi_test::Seconds(t0) < edi_test::Budget(3.0));
+	CHECK(r.advices[0].lines[0].instances.size() == static_cast<size_t>(n));
+}
