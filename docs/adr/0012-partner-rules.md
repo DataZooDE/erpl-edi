@@ -140,16 +140,15 @@ only the last was kept. The rules:
   - **Units of a place.** The same value again in the unit at hand is a repeat. If a lot comes first, each new lot starts
     a unit, and a serial joins the unit at hand if that has none, else it starts one with the same lot. If a serial comes
     first, each new serial starts a unit, and a lot goes to all units since the lot before it that have none. Two or
-    more lots directly one after the other next to a serial give no pairs: each number is a unit. A place that names
+    more lots directly one after the other next to a serial give no pairs: each number is a unit, also a lot named again after a date. A place that names
     one lot gives it to all its units.
   - **Dates of a place with units,** expiry and best before apart. One value is the date of every unit if it does not
     stand between two numbers, or if the place names one lot, or if all places with numbers together name one lot and
     one date. Otherwise, and with several values, each date belongs to
     the units started since the date before it, or, if the first date stands before the first number, to the units
     started until the next date. If then a date has no unit, none of them is assigned, unless all are the same
-    date. Next to two or more lots that give no pairs, a date that a serial would share with a lot is the lot's only:
-    the serial has no date, the line's own date does not fill it, and a `map.value` warning says so. If all the lots
-    have the same date, the serial has it too.
+    date. In a place with two or more lots that give no pairs, a date that a serial would share with a lot is the
+    lot's only; a date that belongs to serials alone is theirs.
   - **One line.** If all places name exactly one lot, every unit has it (not one of more than 100 characters: copying it
     would multiply). A unit whose numbers are all in another one (`L1` next to `L1`+`S1`, or equal ones) is no row of
     its own, and its date goes to those that lack it. Of two equal units with different dates the later one in the file
@@ -157,6 +156,9 @@ only the last was kept. The rules:
   - **Dates without units.** The line's own, when the line itself has no numbers, fill every unit that lacks one, if
     they are one value. Then the labels with only dates, taken together: if they name one value and there is one row or
     all rows have the same lot. A line without any number has one instance with its dates.
+  - **A serial without a pair, next to several lots,** may be of any lot of its place. If it has no date of its own, the
+    final dates of those lots decide, also when the line or another label gives them: it has the date that all of them
+    have, else none. A `map.value` warning says so when one of them has a date. The line's own date does not fill it.
   - A segment with a value in the row is carried. Rows are in the order of their first segment.
 - **An 856 message repeats a limited number of instances** over the lines of packs, for all items together: 100,000,
   where each copy counts 1 plus one for every 100 characters of it, because items, lots and packs multiply. Past that the

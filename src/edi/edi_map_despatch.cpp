@@ -261,7 +261,7 @@ void ReadInstances(EdiCtx &ctx, const InstancePlace &line, const std::vector<Ins
 	}
 	if (!undated.empty()) {
 		ctx.Warn(undated[0],
-		         "a serial number stands next to several lots with dates: neither its lot nor its date is clear",
+		         "a serial number stands next to several lots, and it is not clear which lot and which date are its own",
 		         "map.value");
 	}
 }
