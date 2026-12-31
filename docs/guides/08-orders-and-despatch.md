@@ -153,7 +153,7 @@ is not the shipment's `gross_weight`.
 only lots are read, no serial numbers. They are paired only where the message makes it clear: one lot goes with every
 serial, and lots and serials named in turn belong together; two lots named together next to a serial give one entry per
 number. A date goes to a lot the same way, and where it is not clear whose it is, it is not listed and is in
-`map.not_carried`. Of a number range (`from:to`) only the start is read, with a warning when the two differ. An 856 repeats a limited number
+`map.not_carried`. A serial next to several lots, without a date of its own, has one only when all of those lots have the same; else it has none, and a warning says so if one of them has a date. Of a number range (`from:to`) only the start is read, with a warning when the two differ. An 856 repeats a limited number
 of entries over the lines of packs in one message (100,000, fewer when they are long); past that those lines have no
 `instances`, with a warning. [ADR 0012](../adr/0012-partner-rules.md) has the rule in full.
 

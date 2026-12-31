@@ -612,7 +612,47 @@ TEST_CASE("ORDERS: a DTM in a SCC loop is the schedule's, the header's and the l
 	auto with_reference = order(own + "SCC+1'RFF+AAN:S7'" + late, "", 9);
 	CHECK(with_reference.requested_delivery.start_date == "2026-02-01");
 	REQUIRE(with_reference.document_references.size() == 1);
-	CHECK(with_reference.document_references[0].date == "2026-03-01");
+	CHECK(with_reference.document_references[0].date.empty()); // a delivery date is never the date of a reference
+	const std::string of_reference = "DTM+171:20251203:102'";
+	for (auto &dates : {of_reference + late, late + of_reference}) {
+		INFO(dates);
+		auto both = order(own + "SCC+1'RFF+AAN:S7'" + dates, "", 10);
+		CHECK(both.requested_delivery.start_date == "2026-02-01");
+		REQUIRE(both.document_references.size() == 1);
+		CHECK(both.document_references[0].date == "2025-12-03");
+		auto header_has_none = order("RCS+15'RFF+AAN:S7'" + dates, "", 9);
+		CHECK(header_has_none.requested_delivery.start_date == "2026-03-01");
+		REQUIRE(header_has_none.document_references.size() == 1);
+		CHECK(header_has_none.document_references[0].date == "2025-12-03");
+	}
+	// only a DTM+171 is the date of a reference there; any other one stays visible as not carried
+	for (std::string loop : {"SCC+1'", "RCS+15'"}) {
+		for (std::string q : {"10", "69", "4", "2", "63", "64", "137"}) {
+			INFO(loop << q);
+			const std::string other = "DTM+" + q + ":20260210:102'";
+			auto message = [&](const std::string &dates, int segments) {
+				return MapType<Order>("UNB+UNOC:3+S:14+B:14+260101:0000+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO-1+9'"
+				                      "DTM+137:20260118:102'" + own + loop + "RFF+AAN:S7'" + dates +
+				                          "LIN+1++A:EN'UNS+S'UNT+" + std::to_string(segments) + "+1'UNZ+1+1'",
+				                      false, "ORDERS", MapEdifactOrders);
+			};
+			auto both = message(other + of_reference, 11), alone = message(other, 10);
+			REQUIRE(both.docs[0].document_references.size() == 1);
+			CHECK(both.docs[0].document_references[0].date == "2025-12-03");
+			CHECK(Find(both.warnings[0], "map.not_carried", "DTM+" + q) != nullptr);
+			CHECK(Find(both.warnings[0], "map.not_carried", "DTM+171") == nullptr);
+			REQUIRE(alone.docs[0].document_references.size() == 1);
+			CHECK(alone.docs[0].document_references[0].date.empty());
+			CHECK(Find(alone.warnings[0], "map.not_carried", "DTM+" + q) != nullptr);
+		}
+	}
+	auto twice = MapType<Order>("UNB+UNOC:3+S:14+B:14+260101:0000+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO-1+9'"
+	                            "DTM+137:20260118:102'SCC+1'RFF+AAN:S7'DTM+171:20251203:102'DTM+171:20251204:102'"
+	                            "LIN+1++A:EN'UNS+S'UNT+10+1'UNZ+1+1'",
+	                            false, "ORDERS", MapEdifactOrders);
+	REQUIRE(twice.docs[0].document_references.size() == 1);
+	CHECK(twice.docs[0].document_references[0].date == "2025-12-03"); // the one next to it, the other is reported
+	CHECK(Find(twice.warnings[0], "map.not_carried", "DTM+171") != nullptr);
 	CHECK(order("SCC+1'" + late, "", 7).requested_delivery.start_date == "2026-03-01"); // the header has none
 	CHECK(order("", own + "SCC+1'" + late, 8).lines[0].requested_delivery.start_date == "2026-02-01");
 }

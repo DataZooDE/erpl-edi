@@ -314,3 +314,20 @@ SELECT count(*) FROM read_order('test/data/edi_edge/orders_rcs_reference.edi'), 
 WHERE w.rule LIKE 'edi.%' OR w.message LIKE 'DTM%' OR w.message LIKE 'RFF%';
 ----
 0
+
+# --- the date of a reference next to a delivery date (orders_schedule_reference.edi) ------------------------------------------
+
+# DTM+2:20260201 in the header. SCC+1 / RFF+AAN:SCHED-8 / DTM+171:20251203 / DTM+2:20260301: 171 is the date of the reference,
+# 2 is a delivery date of the schedule, which gives way to the header's and is reported
+query III
+SELECT requested_delivery.start_date, [(r.type_code, r.id, r.date) FOR r IN document_references],
+       [split_part(w.message, ' has', 1) FOR w IN warnings IF w.message LIKE 'DTM%']
+FROM read_order('test/data/edi_edge/orders_schedule_reference.edi');
+----
+2026-02-01	[(AAN, SCHED-8, 2025-12-03)]	[DTM+2]
+
+query I
+SELECT count(*) FROM read_order('test/data/edi_edge/orders_schedule_reference.edi'), unnest(warnings) AS u(w)
+WHERE w.rule LIKE 'edi.%';
+----
+0

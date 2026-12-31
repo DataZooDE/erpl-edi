@@ -254,10 +254,15 @@ void SortBySegment(InstancePlace &place) {
 
 void ReadInstances(EdiCtx &ctx, const InstancePlace &line, const std::vector<InstancePlace> &labels,
                    std::vector<ItemInstance> &out) {
-	std::vector<size_t> used;
-	out = LineInstances(line, labels, used);
+	std::vector<size_t> used, undated;
+	out = LineInstances(line, labels, used, undated);
 	for (auto s : used) {
 		ctx.Use(s);
+	}
+	if (!undated.empty()) {
+		ctx.Warn(undated[0],
+		         "a serial number stands next to several lots, and it is not clear which lot and which date are its own",
+		         "map.value");
 	}
 }
 } // namespace

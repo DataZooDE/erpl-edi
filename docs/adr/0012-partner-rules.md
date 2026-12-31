@@ -108,6 +108,8 @@ what the complete tables place in a loop:
 - **The header's own segment wins.** Only where the header has none does the value of a loop count: a date, contract or
   currency of a transport, schedule, requirement, reference or amount loop (a `DTM` directly in an `SCC` is the schedule's); never of a package, of equipment or of
   dangerous goods. A `CUX` or `CUR` on a line says the currency only where the header has none.
+- **A reference in an `SCC` or `RCS` loop** has the date of the `DTM+171` that follows it. Neither loop has a group for its
+  `RFF`, so any other `DTM` there may be the loop's own: it is never the reference's date.
 - **A line keeps its own.** An ORDERS line without a `DTM+2` runs from the first to the last date of its `SCC` loops. Only
   the `ACK` of the `PO1` itself answers an 855 line, not the one of an `SLN`; where neither `ACK` nor `SCH` promises a
   date, the `DTM` 067 or 068 of the line does. The `NTE` of a `PO1` is a note of the line. An `ADV` of the header inside
@@ -138,12 +140,15 @@ only the last was kept. The rules:
   - **Units of a place.** The same value again in the unit at hand is a repeat. If a lot comes first, each new lot starts
     a unit, and a serial joins the unit at hand if that has none, else it starts one with the same lot. If a serial comes
     first, each new serial starts a unit, and a lot goes to all units since the lot before it that have none. Two or
-    more lots directly one after the other next to a serial give no pairs: each number is a unit. A place that names
+    more lots directly one after the other next to a serial give no pairs: each number is a unit, also a lot named again after a date. A place that names
     one lot gives it to all its units.
   - **Dates of a place with units,** expiry and best before apart. One value is the date of every unit if it does not
-    stand between two numbers, or if the place names one lot. Otherwise, and with several values, each date belongs to
+    stand between two numbers, or if the place names one lot, or if all places with numbers together name one lot and
+    one date. Otherwise, and with several values, each date belongs to
     the units started since the date before it, or, if the first date stands before the first number, to the units
-    started until the next date. If then a date has no unit, none of them is assigned.
+    started until the next date. If then a date has no unit, none of them is assigned, unless all are the same
+    date. In a place with two or more lots that give no pairs, a date that a serial would share with a lot is the
+    lot's only; a date that belongs to serials alone is theirs.
   - **One line.** If all places name exactly one lot, every unit has it (not one of more than 100 characters: copying it
     would multiply). A unit whose numbers are all in another one (`L1` next to `L1`+`S1`, or equal ones) is no row of
     its own, and its date goes to those that lack it. Of two equal units with different dates the later one in the file
@@ -151,6 +156,10 @@ only the last was kept. The rules:
   - **Dates without units.** The line's own, when the line itself has no numbers, fill every unit that lacks one, if
     they are one value. Then the labels with only dates, taken together: if they name one value and there is one row or
     all rows have the same lot. A line without any number has one instance with its dates.
+  - **A serial without a pair, next to several lots,** may be of any lot of its place. If it has no date of its own, the
+    final dates of those lots decide, also when the line or another label gives them, and a date of a lot itself
+    counts next to those of its pairs: it has the date that all of them
+    have, else none. A `map.value` warning says so when one of them has a date. The line's own date does not fill it.
   - A segment with a value in the row is carried. Rows are in the order of their first segment.
 - **An 856 message repeats a limited number of instances** over the lines of packs, for all items together: 100,000,
   where each copy counts 1 plus one for every 100 characters of it, because items, lots and packs multiply. Past that the

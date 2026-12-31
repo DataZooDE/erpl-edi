@@ -419,3 +419,36 @@ SELECT [split_part(w.message, ' has', 1) FOR w IN warnings IF w.message LIKE 'DT
 FROM lab;
 ----
 ['DTM+36 (3×)']
+
+# --- one date for several numbers (desadv_instance_dates.edi) -----------------------------------------------------------------
+
+statement ok
+CREATE TABLE dat AS FROM read_despatch_advice('test/data/edi_edge/desadv_instance_dates.edi');
+
+query I
+SELECT count(*) FROM dat, unnest(warnings) AS u(w) WHERE w.rule LIKE 'edi.%';
+----
+0
+
+# line 1: GIN+BX+CH-11; PCI / GIN+BN+SN-11 / DTM+36:20270111 / GIN+BN+SN-12: one lot and one date, so both serials have it
+# line 2: DTM+36:20270121 before, between and after GIN+BX+CH-21 and GIN+BX+CH-22: one date, so both lots have it
+# line 3: GIN+BN+SN-31, GIN+BX+CH-31, DTM+36:20270131, GIN+BX+CH-32, DTM+36:20280131: the serial may be of either lot
+query II
+SELECT l.id, [(x.lot, x.serial, x.expiry_date) FOR x IN l.instances]
+FROM (SELECT unnest(lines) AS l FROM dat) ORDER BY l.id::INTEGER;
+----
+1	[(CH-11, SN-11, 2027-01-11), (CH-11, SN-12, 2027-01-11)]
+2	[(CH-21, NULL, 2027-01-21), (CH-22, NULL, 2027-01-21)]
+3	[(NULL, SN-31, NULL), (CH-31, NULL, 2027-01-31), (CH-32, NULL, 2028-01-31)]
+
+# no date is lost, and one warning says that line 3's serial has none
+query I
+SELECT count(*) FROM dat, unnest(warnings) AS u(w) WHERE w.message LIKE 'DTM%' OR w.message LIKE 'GIN%has no place%';
+----
+0
+
+query I
+SELECT count(*) FROM dat, unnest(warnings) AS u(w)
+WHERE w.rule = 'map.value' AND w.message LIKE '%next to several lots%';
+----
+1

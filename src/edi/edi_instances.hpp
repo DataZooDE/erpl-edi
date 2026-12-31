@@ -21,8 +21,9 @@ struct InstanceToken {
 //! What one place says, in file order. A place is the line (or 856 item) itself or one of its labels (PCI, CLD).
 using InstancePlace = std::vector<InstanceToken>;
 
-//! The instances of a line, from what the line itself and its labels say. `used` gets the segments with a value in them.
+//! The instances of a line, from what the line itself and its labels say. `used` gets the segments with a value in them,
+//! `undated` those of the serials without a date because they stand next to several lots and those do not all have the same one.
 std::vector<ItemInstance> LineInstances(const InstancePlace &line, const std::vector<InstancePlace> &labels,
-                                        std::vector<size_t> &used);
+                                        std::vector<size_t> &used, std::vector<size_t> &undated);
 
 } // namespace edi
