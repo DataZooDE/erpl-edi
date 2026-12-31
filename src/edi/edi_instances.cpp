@@ -186,12 +186,19 @@ void AssignDates(const InstancePlace &place, InstanceToken::Kind kind, bool one,
 			return; // a date without a unit: whose date is whose is not said, none is assigned
 		}
 	}
-	if (!differ && std::all_of(given.begin(), given.end(), [](const std::string *g) { return g != nullptr; })) {
+	// A serial next to several lots may be of any of them. If all of them have the same date, it is the serial's too; else
+	// a date that it shares with a lot is the lot's.
+	const bool unclear = Unclear(place);
+	bool dated_lot = false, undated_lot = false;
+	for (size_t k = 0; k < units.size(); k++) {
+		if (!units[k].lot.empty()) {
+			(given[k] ? dated_lot : undated_lot) = true;
+		}
+	}
+	if (unclear && !differ && !undated_lot) {
 		all_the_same();
 		return;
 	}
-	// A serial next to several lots may be of any of them: a date that it shares with a lot is the lot's.
-	const bool unclear = Unclear(place);
 	for (size_t k = 0; k < units.size();) {
 		size_t end = k;
 		bool lot = false;
@@ -199,7 +206,7 @@ void AssignDates(const InstancePlace &place, InstanceToken::Kind kind, bool one,
 			lot = lot || !units[end].lot.empty();
 		}
 		for (; k < end; k++) {
-			if (unclear && units[k].lot.empty() && (lot || !given[k])) {
+			if (unclear && units[k].lot.empty() && (given[k] ? lot : dated_lot)) {
 				units[k].undated[slot] = true;
 			} else if (given[k]) {
 				units[k].date[slot] = *given[k];
@@ -293,7 +300,7 @@ struct PlaceDates {
 	}
 	void FillOne(Unit &u) const {
 		for (int k = 0; k < kDates; k++) {
-			if (u.date[k].empty() && !differ[k]) {
+			if (u.date[k].empty() && !differ[k] && !u.undated[k]) {
 				u.date[k] = last[k];
 			}
 		}

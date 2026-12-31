@@ -252,12 +252,11 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 		read_reference(r->trigger(), r->Segments(m, "DTM"), true);
 	}
 	for (auto i : InLoops(tree, m, {"SCC", "RCS"}, "RFF")) {
-		// Its date is the first DTM that follows it: neither loop has a group for its RFF. An order date or a delivery date
-		// there is the loop's, read above.
+		// Its date is the DTM+171 (reference date) that follows it: neither loop has a group for its RFF, so any other DTM
+		// there may be the loop's own.
 		std::vector<size_t> dates;
 		for (size_t t = i + 1; dates.empty() && t < m.segments.size() && m.Seg(t).tag() == "DTM"; t++) {
-			auto q = m.Seg(t).Get(0, 0);
-			if (q != "137" && q != "2" && q != "64" && q != "63") {
+			if (m.Seg(t).Get(0, 0) == "171") {
 				dates.push_back(t);
 			}
 		}
