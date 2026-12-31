@@ -106,7 +106,7 @@ Their mappers read the tables of the column too. In the small tables, a segment 
 `PO1` line closed the line: an 855 lost the answer of the line, and a line's date or total became the order's. Rules for
 what the complete tables place in a loop:
 - **The header's own segment wins.** Only where the header has none does the value of a loop count: a date, contract or
-  currency of a transport, schedule, requirement, reference or amount loop; never of a package, of equipment or of
+  currency of a transport, schedule, requirement, reference or amount loop (a `DTM` directly in an `SCC` is the schedule's); never of a package, of equipment or of
   dangerous goods. A `CUX` or `CUR` on a line says the currency only where the header has none.
 - **A line keeps its own.** An ORDERS line without a `DTM+2` runs from the first to the last date of its `SCC` loops. Only
   the `ACK` of the `PO1` itself answers an 855 line, not the one of an `SLN`; where neither `ACK` nor `SCH` promises a
@@ -131,8 +131,8 @@ only the last was kept. The rules:
   a pair is made only where the message makes it clear, and a date that is not in a row is in `map.not_carried`. No lot
   wins over another because of where it stands.
   - **Places.** In a DESADV the line itself and each `PCI` group. In an 856 the item itself (the `LT` of its `LIN`, its
-    `REF*LT`, its `DTM*036`, without one that of its `V1`) is the line, and each `CLD` loop is a place treated like a
-    `PCI` group: its `REF*LT` and the `DTM*036` up to the next `CLD`, although by the directory the `DTM` is the item's.
+    `REF*LT`, its `DTM*036`, without one that of its `V1`) and its `CLD` loops are one place, in file order: by the
+    directory the item's `DTM` stands after the `CLD` loops, so one date after them is that of all lots.
     From an 856 only lots are read, no serials (`LIN` `SN`, `REF*SE`). A `GIN` names up to five numbers; of a range
     (`from:to`) only the start is read, with a `map.value` warning when the two differ.
   - **Units of a place.** The same value again in the unit at hand is a repeat. If a lot comes first, each new lot starts

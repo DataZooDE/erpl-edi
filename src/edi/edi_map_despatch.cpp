@@ -266,57 +266,46 @@ void ReadInstances(EdiCtx &ctx, const InstancePlace &line, const std::vector<Ins
 
 namespace {
 
-//! The item itself (LT in its LIN, its REF*LT, its DTM 036, else that of its vessel, V1) is the line of the instance
-//! rule; each of its load details (CLD) is a label: its REF*LT and the DTM 036 up to the next CLD.
+//! The whole item is one place of the instance rule, in file order: the LT of its LIN, its REF*LT and those of its load
+//! details (CLD), its DTM 036, else that of its vessel (V1). By the directory the DTM stands after the CLD loops.
 void ReadX12Instances(EdiCtx &ctx, const EdiGroup &item, const std::vector<size_t> &lins,
                       std::vector<ItemInstance> &out) {
 	auto &m = ctx.msg;
-	InstancePlace line;
+	InstancePlace place;
 	for (size_t e = 1; !lins.empty() && e < m.Seg(lins[0]).ElementCount(); e += 2) {
 		if (m.Seg(lins[0]).Get(e) == "LT") {
-			AddToken(line, InstanceToken::LOT, std::string(m.Seg(lins[0]).Get(e + 1)), lins[0]);
+			AddToken(place, InstanceToken::LOT, std::string(m.Seg(lins[0]).Get(e + 1)), lins[0]);
 		}
 	}
-	auto lot = [&](InstancePlace &place, size_t t) {
-		if (m.Seg(t).Get(0) == "LT") {
-			AddToken(place, InstanceToken::LOT, std::string(m.Seg(t).Get(1)), t);
-		}
-	};
-	for (auto t : item.Segments(m, "REF")) {
-		lot(line, t);
-	}
-	auto loads = item.Children("CLD");
-	std::vector<InstancePlace> labels(loads.size());
-	for (size_t i = 0; i < loads.size(); i++) {
-		for (auto t : loads[i]->Segments(m, "REF")) {
-			lot(labels[i], t);
-		}
-	}
-	bool dated = false;
-	auto expiry = [&](InstancePlace &place, size_t t) {
-		if (m.Seg(t).Get(0) == "036") {
-			auto date = X12Date(m.Seg(t).Get(1));
-			dated = dated || !date.empty();
-			AddToken(place, InstanceToken::EXPIRY, std::move(date), t);
-		}
-	};
-	// by the directory the DTM is the item's (HL), but one after a CLD is written for that load
-	size_t load = 0; // the CLDs before the DTM at hand
-	for (auto t : item.Segments(m, "DTM")) {
-		while (load < loads.size() && loads[load]->trigger() < t) {
-			load++;
-		}
-		expiry(load ? labels[load - 1] : line, t);
-	}
-	if (!dated) {
-		for (auto *v : item.Children("V1")) {
-			for (auto t : v->Segments(m, "DTM")) {
-				expiry(line, t);
+	auto lots = [&](const EdiGroup &g) {
+		for (auto t : g.Segments(m, "REF")) {
+			if (m.Seg(t).Get(0) == "LT") {
+				AddToken(place, InstanceToken::LOT, std::string(m.Seg(t).Get(1)), t);
 			}
 		}
+	};
+	lots(item);
+	for (auto *load : item.Children("CLD")) {
+		lots(*load);
 	}
-	SortBySegment(line);
-	ReadInstances(ctx, line, labels, out);
+	bool dated = false;
+	auto expiry = [&](const EdiGroup &g) {
+		for (auto t : g.Segments(m, "DTM")) {
+			if (m.Seg(t).Get(0) == "036") {
+				auto date = X12Date(m.Seg(t).Get(1));
+				dated = dated || !date.empty();
+				AddToken(place, InstanceToken::EXPIRY, std::move(date), t);
+			}
+		}
+	};
+	expiry(item);
+	if (!dated) {
+		for (auto *vessel : item.Children("V1")) {
+			expiry(*vessel);
+		}
+	}
+	SortBySegment(place);
+	ReadInstances(ctx, place, {}, out);
 }
 
 bool IsPack(std::string_view level) {

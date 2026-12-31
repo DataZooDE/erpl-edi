@@ -252,7 +252,7 @@ Order MapEdifactOrders(const EdiInterchange &ic, const EdiMessage &m, std::vecto
 		read_reference(r->trigger(), r->Segments(m, "DTM"), true);
 	}
 	for (auto i : InLoops(tree, m, {"SCC", "RCS"}, "RFF")) {
-		// its date is the DTM that follows it, which by the directory is not the schedule's (SCC) own
+		// its date is the DTM that follows it: neither loop has a group for its RFF
 		std::vector<size_t> dates;
 		for (size_t t = i + 1; t < m.segments.size() && m.Seg(t).tag() == "DTM"; t++) {
 			dates.push_back(t);

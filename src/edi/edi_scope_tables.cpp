@@ -102,7 +102,7 @@ const EdiGroupSpec &Orders() {
 		auto cta = G("CTA", "COM");
 		auto tax = G("TAX", "MOA LOC");
 		auto equipment = G("EQD", "HAN MEA FTX");
-		auto schedule = G("SCC", "FTX RFF", {G("QTY", "DTM")});
+		auto schedule = G("SCC", "FTX RFF DTM", {G("QTY", "DTM")}); // added: DTM of the SCC itself
 		auto rcs = G("RCS", "RFF DTM FTX");
 		auto tod = G("TOD", "LOC");
 		auto tdt = G("TDT", "", {G("LOC", "DTM")});

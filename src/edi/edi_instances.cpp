@@ -1,4 +1,4 @@
-// The steps are those of the rule in ADR 0012. Everything is linear in the tokens: a hostile file has many of each.
+// The steps are those of the rule in ADR 0012. No nested scans: a hostile file has many tokens of each kind.
 #include "edi_instances.hpp"
 
 #include <algorithm>
