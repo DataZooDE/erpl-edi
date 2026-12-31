@@ -1256,6 +1256,12 @@ TEST_CASE("Instance rule, step 2: the dates of a place with units", "[despatch][
 	        {"L1 D1 L2 D1 S1", "(L1,D1)(L2,D1)(S1,D1)", ""},
 	        {"S1 D1 L1 L2 S2", "(S1,D1)(L1)(L2)(S2)", ""},
 	        {"S1 L1 D1 B1 L2 D2 B1", "(S1,B1)(L1,D1,B1)(L2,D2,B1)", ""},
+	        // a serial's own date says nothing about another serial, nor about the lots
+	        {"S1 D2 L1 D1 L2 D1 S2", "(S1,D2)(L1,D1)(L2,D1)(S2,D1)", ""},
+	        {"S1 D2 S2 L1 D1 L2 D1", "(S1,D2)(S2,D1)(L1,D1)(L2,D1)", ""},
+	        {"S1 L1 D1 L2 D1 S2 D2", "(S1,D1)(L1,D1)(L2,D1)(S2,D2)", ""},
+	        {"S1 L1 L2 D1 L1", "(S1,D1)(L1,D1)(L2,D1)", ""},
+	        {"L1 L2 D1 S1 L1", "(L1,D1)(L2,D1)(S1,D1)", ""},
 	    },
 	    false);
 }
@@ -1285,6 +1291,19 @@ TEST_CASE("Instance rule, step 3: one line from its places", "[despatch][instanc
 	        // the line's date does not fill a serial that is of one of two lots with dates of their own
 	        {"D2 | S1 L1 D2 L2 D1", "(S1)(L1,D2)(L2,D1)", ""},
 	        {"B1 | S1 L1 D2 L2 D1", "(S1,B1)(L1,D2,B1)(L2,D1,B1)", ""},
+	        // the final dates of the lots next to it decide, also when another place or the line gives them
+	        {"S1 L1 L2 D1 | L2 D2", "(S1)(L1,D1)(L2,D2)", ""},
+	        {"S1 L1 L2 D1 | L1 D2", "(S1)(L1,D2)(L2,D1)", ""},
+	        {"S1 L1 L2 B1 | L2 D2", "(S1,B1)(L1,B1)(L2,D2,B1)", ""},
+	        {"D1 | S1 L1 L2 | L1 D2", "(S1)(L1,D2)(L2,D1)", ""},
+	        {"S1 L1 L2 | L1 D1 | L2 D2", "(S1)(L1,D1)(L2,D2)", ""},
+	        {"S1 L1 L2 | L1 D1 | L2 D1", "(S1,D1)(L1,D1)(L2,D1)", ""},
+	        {"D1 | S1 L1 D1 L2", "(S1,D1)(L1,D1)(L2,D1)", ""},
+	        {"S1 L1 D1 L2 | L2 D1", "(S1,D1)(L1,D1)(L2,D1)", ""},
+	        {"D1 | S1 | S1 L1 D2 L2 D1", "(S1)(L1,D2)(L2,D1)", ""},
+	        {"S1 L1 L2 D1 | S1 L3 L4 D2", "(S1)(L1,D1)(L2,D1)(L3,D2)(L4,D2)", ""},
+	        {"S1 L1 L2 D1 | S1 L3 L4 D1", "(S1,D1)(L1,D1)(L2,D1)(L3,D1)(L4,D1)", ""},
+	        {"S1 L1 L2 D1 | L3 D2", "(S1,D1)(L1,D1)(L2,D1)(L3,D2)", ""}, // L3 stands elsewhere
 	    },
 	    false);
 }
@@ -1310,6 +1329,11 @@ TEST_CASE("Instance rule: a serial next to several dated lots has no date, and o
 	CHECK(warned("S1 D1 L1 L2 S2") == 0); // no lot has a date
 	CHECK(warned("S1 D1 S2 L1 L2") == 0);
 	CHECK(warned("L1 D1 L2 D1 S1") == 0);
+	CHECK(warned("S1 L1 L2 D1 | L2 D2") == 1);
+	CHECK(warned("D1 | S1 L1 L2 | L1 D2") == 1);
+	CHECK(warned("S1 L1 L2 | L1 D1 | L2 D2") == 1);
+	CHECK(warned("D1 | S1 L1 D1 L2") == 0);
+	CHECK(warned("S1 D2 L1 D1 L2 D1 S2") == 0);
 	CHECK(warned("S1 L1 D1 L2 D2 | S1 D2") == 0); // the label says it
 }
 
