@@ -1307,8 +1307,33 @@ TEST_CASE("Instance rule, step 3: one line from its places", "[despatch][instanc
 	        {"S1 L1 L2 D1 | S1 L3 L4 D2", "(S1)(L1,D1)(L2,D1)(L3,D2)(L4,D2)", ""},
 	        {"S1 L1 L2 D1 | S1 L3 L4 D1", "(S1,D1)(L1,D1)(L2,D1)(L3,D1)(L4,D1)", ""},
 	        {"S1 L1 L2 D1 | L3 D2", "(S1,D1)(L1,D1)(L2,D1)(L3,D2)", ""}, // L3 stands elsewhere
+	        // the pairs of a lot have other dates than the lot itself: no telling which one is the unclear serial's
+	        {"S1 L1 L2 D1 | L1 S2 D2 | L2 S3 D2", "(S1)(L1,S2,D2)(L2,S3,D2)", "DTM+36"},
+	        {"S1 L1 L2 D1 | L1 S2 | L2 S3", "(S1,D1)(L1,S2,D1)(L2,S3,D1)", ""},
+	        {"S1 L1 L2 | L1 S2 D2 | L2 S3 D2", "(S1,D2)(L1,S2,D2)(L2,S3,D2)", ""},
+	        {"S1 L1 D1 L2 D2 | L1 S1", "(L2,D2)(L1,S1,D1)", ""},
+	        {"S1 D1 L1 D1 L2 D1 | L2 D2", "(S1,D1)(L1,D1)(L2,D2)", ""},
 	    },
 	    false);
+}
+
+TEST_CASE("DESADV hostile: many serials next to many lots under many labels stay linear",
+          "[despatch][edifact][hostile][instances]") {
+	std::vector<std::string> segments {"BGM+351+DN-1+9", "CPS+1", "LIN+1++A:EN"};
+	const int n = 20000;
+	for (int i = 0; i < n; i++) {
+		auto k = std::to_string(i);
+		// every label: one serial that all share, one of its own, two lots, the first of all labels
+		segments.push_back("PCI+33E");
+		segments.push_back("GIN+BN+S+S" + k);
+		segments.push_back("GIN+BX+L+L" + k);
+		segments.push_back("DTM+36:20270101:102");
+	}
+	auto r = MapBytes(Desadv(segments), false); // quadratic time would not end here
+	REQUIRE(r.advices.size() == 1);
+	auto &rows = r.advices[0].lines[0].instances;
+	REQUIRE(rows.size() == size_t(2 * n + 2));
+	CHECK(std::all_of(rows.begin(), rows.end(), [](const ItemInstance &x) { return x.expiry_date == "2027-01-01"; }));
 }
 
 TEST_CASE("Instance rule: a serial next to several dated lots has no date, and one warning says so",
@@ -1335,6 +1360,8 @@ TEST_CASE("Instance rule: a serial next to several dated lots has no date, and o
 	CHECK(warned("S1 L1 L2 D1 | L2 D2") == 1);
 	CHECK(warned("D1 | S1 L1 L2 | L1 D2") == 1);
 	CHECK(warned("S1 L1 L2 | L1 D1 | L2 D2") == 1);
+	CHECK(warned("S1 L1 L2 D1 | L1 S2 D2 | L2 S3 D2") == 1);
+	CHECK(warned("S1 L1 D1 L2 D2 | L1 S1") == 0);
 	CHECK(warned("D1 | S1 L1 D1 L2") == 0);
 	CHECK(warned("S1 D2 L1 D1 L2 D1 S2") == 0);
 	CHECK(warned("S1 L1 D1 L2 D2 | S1 D2") == 0); // the label says it

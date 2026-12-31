@@ -646,6 +646,13 @@ TEST_CASE("ORDERS: a DTM in a SCC loop is the schedule's, the header's and the l
 			CHECK(Find(alone.warnings[0], "map.not_carried", "DTM+" + q) != nullptr);
 		}
 	}
+	auto twice = MapType<Order>("UNB+UNOC:3+S:14+B:14+260101:0000+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO-1+9'"
+	                            "DTM+137:20260118:102'SCC+1'RFF+AAN:S7'DTM+171:20251203:102'DTM+171:20251204:102'"
+	                            "LIN+1++A:EN'UNS+S'UNT+10+1'UNZ+1+1'",
+	                            false, "ORDERS", MapEdifactOrders);
+	REQUIRE(twice.docs[0].document_references.size() == 1);
+	CHECK(twice.docs[0].document_references[0].date == "2025-12-03"); // the one next to it, the other is reported
+	CHECK(Find(twice.warnings[0], "map.not_carried", "DTM+171") != nullptr);
 	CHECK(order("SCC+1'" + late, "", 7).requested_delivery.start_date == "2026-03-01"); // the header has none
 	CHECK(order("", own + "SCC+1'" + late, 8).lines[0].requested_delivery.start_date == "2026-02-01");
 }
