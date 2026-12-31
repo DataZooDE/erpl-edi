@@ -20,12 +20,13 @@ the version you have.
   sub-line (`SLN`) no longer answers the line, and a value of a package or of equipment is no longer the order's. An ORDERS
   line with several schedules is requested from the first to the last date; its quantity is its own `QTY`, else the sum
   over its schedules, never a stage's. A date of the header itself now wins over one of
-  a transport or a schedule. If you store orders or order responses of such files, read them again.
+  a transport or a schedule. A reference in a schedule (`SCC`) or requirement (`RCS`) keeps its own date, never a delivery date. If you store orders or order responses of such files, read them again.
 - **`read_despatch_advice` keeps the values of a DESADV and an 856 where they belong.** A DESADV line's quantity is no
   longer that of its dangerous goods or of one package: it is the line's own, else the sum over its packages. A package
   keeps its SSCC when a `HAN` segment precedes it and a container's weight is no longer the shipment's gross weight.
   `instances` lists every lot and serial of a DESADV line and its packages, and every lot of an 856 item (serial numbers
-  of an 856 are not read), paired only where the message makes it clear; a date that cannot be told apart is not listed. An 856 repeats a limited number of entries over the lines of packs. In an 856 the date of the vessel (`V1`) no longer
+  of an 856 are not read), paired only where the message makes it clear; a date that cannot be told apart is not listed. A serial number
+  next to several lots with different dates has none, with a warning. An 856 repeats a limited number of entries over the lines of packs. In an 856 the date of the vessel (`V1`) no longer
   replaces the despatch or delivery date. If you store despatch advices of such files, read them again.
 - **`read_invoice` and `read_delivery_schedule` keep the values of an 810 and 830 where they belong.** An 810 line with a
   `FOB`, `NTE`, `INC` or `V1` segment keeps its name, tax and allowances; before, these were lost or became the invoice's.

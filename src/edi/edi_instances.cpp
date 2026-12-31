@@ -19,6 +19,7 @@ struct Unit {
 	std::string lot, serial, date[kDates];
 	size_t token = 0;   // the token of its place that started it
 	size_t segment = 0; // and that token's segment
+	bool undated[kDates] = {false, false}; // a serial next to several lots: which of their dates is its is not said
 };
 
 bool IsDate(const InstanceToken &t) {
@@ -130,8 +131,9 @@ std::vector<Unit> UnitsOf(const InstancePlace &place) {
 	return units;
 }
 
-// Step 2: the dates of one kind of a place that has units.
-void AssignDates(const InstancePlace &place, InstanceToken::Kind kind, std::vector<Unit> &units) {
+// Step 2: the dates of one kind of a place that has units. `one` says that the line names one lot and one date of the
+// kind in all its places with numbers.
+void AssignDates(const InstancePlace &place, InstanceToken::Kind kind, bool one, std::vector<Unit> &units) {
 	if (units.empty()) {
 		return;
 	}
@@ -157,13 +159,16 @@ void AssignDates(const InstancePlace &place, InstanceToken::Kind kind, std::vect
 		return;
 	}
 	const int slot = kind == InstanceToken::EXPIRY ? 0 : 1;
-	// one value is the date of every unit when it does not stand between identifiers, or when there is only one lot
-	const bool outside = std::all_of(dates.begin(), dates.end(), [&](size_t d) { return d < first_id || d > last_id; });
-	auto lot_of = [](const InstanceToken &t) { return t.kind == InstanceToken::LOT ? &t.value : nullptr; };
-	if (!differ && (outside || !OnlyLot(place, lot_of).empty())) {
+	auto all_the_same = [&]() {
 		for (auto &u : units) {
 			u.date[slot] = place[dates[0]].value;
 		}
+	};
+	// one value is the date of every unit when it does not stand between identifiers, or when there is only one lot
+	const bool outside = std::all_of(dates.begin(), dates.end(), [&](size_t d) { return d < first_id || d > last_id; });
+	auto lot_of = [](const InstanceToken &t) { return t.kind == InstanceToken::LOT ? &t.value : nullptr; };
+	if (!differ && (outside || one || !OnlyLot(place, lot_of).empty())) {
+		all_the_same();
 		return;
 	}
 	// A date that stands after the first identifier belongs to the units started since the date before; one that stands
@@ -177,13 +182,28 @@ void AssignDates(const InstancePlace &place, InstanceToken::Kind kind, std::vect
 		for (; u < units.size() && units[u].token < end; u++) {
 			given[u] = &place[dates[d]].value;
 		}
-		if (u == from) {
+		if (u == from && differ) {
 			return; // a date without a unit: whose date is whose is not said, none is assigned
 		}
 	}
-	for (size_t k = 0; k < units.size(); k++) {
-		if (given[k]) {
-			units[k].date[slot] = *given[k];
+	if (!differ && std::all_of(given.begin(), given.end(), [](const std::string *g) { return g != nullptr; })) {
+		all_the_same();
+		return;
+	}
+	// A serial next to several lots may be of any of them: a date that it shares with a lot is the lot's.
+	const bool unclear = Unclear(place);
+	for (size_t k = 0; k < units.size();) {
+		size_t end = k;
+		bool lot = false;
+		for (; end < units.size() && given[end] == given[k]; end++) {
+			lot = lot || !units[end].lot.empty();
+		}
+		for (; k < end; k++) {
+			if (unclear && units[k].lot.empty() && (lot || !given[k])) {
+				units[k].undated[slot] = true;
+			} else if (given[k]) {
+				units[k].date[slot] = *given[k];
+			}
 		}
 	}
 }
@@ -208,10 +228,12 @@ std::vector<Unit> OneLine(std::vector<Unit> units) {
 			rows.push_back(std::move(u));
 			continue;
 		}
+		auto &row = rows[found.first->second];
 		for (int k = 0; k < kDates; k++) {
 			if (!u.date[k].empty()) {
-				rows[found.first->second].date[k] = std::move(u.date[k]);
+				row.date[k] = std::move(u.date[k]);
 			}
+			row.undated[k] = row.undated[k] || u.undated[k];
 		}
 	}
 	// a unit whose identifiers are all in another one is no row of its own; its dates go to those that have none
@@ -278,6 +300,20 @@ struct PlaceDates {
 	}
 };
 
+//! Whether one value was named, and no other.
+struct OneValue {
+	const std::string *value = nullptr;
+	bool differ = false;
+
+	void Add(const std::string &v) {
+		differ = differ || (value && *value != v);
+		value = &v;
+	}
+	bool One() const {
+		return value && !differ;
+	}
+};
+
 bool HasIdentifiers(const InstancePlace &place) {
 	return std::any_of(place.begin(), place.end(), [](const InstanceToken &t) { return !IsDate(t); });
 }
@@ -336,12 +372,27 @@ void UsedSegments(const InstancePlace &place, const std::unordered_set<std::stri
 } // namespace
 
 std::vector<ItemInstance> LineInstances(const InstancePlace &line, const std::vector<InstancePlace> &labels,
-                                        std::vector<size_t> &used) {
+                                        std::vector<size_t> &used, std::vector<size_t> &undated) {
+	OneValue lot, date[kDates];
+	auto look = [&](const InstancePlace &place) {
+		const bool numbers = HasIdentifiers(place);
+		for (auto &t : place) {
+			if (t.kind == InstanceToken::LOT) {
+				lot.Add(t.value);
+			} else if (IsDate(t) && numbers) {
+				date[t.kind == InstanceToken::EXPIRY ? 0 : 1].Add(t.value);
+			}
+		}
+	};
+	look(line);
+	for (auto &label : labels) {
+		look(label);
+	}
 	std::vector<Unit> units;
 	auto add = [&](const InstancePlace &place) {
 		auto own = UnitsOf(place);
-		AssignDates(place, InstanceToken::EXPIRY, own);
-		AssignDates(place, InstanceToken::BEST_BEFORE, own);
+		AssignDates(place, InstanceToken::EXPIRY, lot.One() && date[0].One(), own);
+		AssignDates(place, InstanceToken::BEST_BEFORE, lot.One() && date[1].One(), own);
 		std::move(own.begin(), own.end(), std::back_inserter(units));
 	};
 	add(line);
@@ -356,8 +407,13 @@ std::vector<ItemInstance> LineInstances(const InstancePlace &line, const std::ve
 	std::vector<ItemInstance> out;
 	std::unordered_set<std::string> dates[kDates];
 	for (auto &u : rows) {
+		bool no_date = false;
 		for (int k = 0; k < kDates; k++) {
+			no_date = no_date || (u.undated[k] && u.date[k].empty());
 			dates[k].insert(u.date[k]);
+		}
+		if (no_date) {
+			undated.push_back(u.segment);
 		}
 		ItemInstance item;
 		item.lot = std::move(u.lot);

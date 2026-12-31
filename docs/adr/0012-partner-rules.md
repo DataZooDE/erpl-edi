@@ -106,7 +106,8 @@ Their mappers read the tables of the column too. In the small tables, a segment 
 `PO1` line closed the line: an 855 lost the answer of the line, and a line's date or total became the order's. Rules for
 what the complete tables place in a loop:
 - **The header's own segment wins.** Only where the header has none does the value of a loop count: a date, contract or
-  currency of a transport, schedule, requirement, reference or amount loop (a `DTM` directly in an `SCC` is the schedule's); never of a package, of equipment or of
+  currency of a transport, schedule, requirement, reference or amount loop (a `DTM` directly in an `SCC` is the schedule's; a reference there has the
+  first `DTM` after it that is no order or delivery date: not 137, 2, 63 or 64); never of a package, of equipment or of
   dangerous goods. A `CUX` or `CUR` on a line says the currency only where the header has none.
 - **A line keeps its own.** An ORDERS line without a `DTM+2` runs from the first to the last date of its `SCC` loops. Only
   the `ACK` of the `PO1` itself answers an 855 line, not the one of an `SLN`; where neither `ACK` nor `SCH` promises a
@@ -141,9 +142,12 @@ only the last was kept. The rules:
     more lots directly one after the other next to a serial give no pairs: each number is a unit. A place that names
     one lot gives it to all its units.
   - **Dates of a place with units,** expiry and best before apart. One value is the date of every unit if it does not
-    stand between two numbers, or if the place names one lot. Otherwise, and with several values, each date belongs to
+    stand between two numbers, or if the place names one lot, or if all places with numbers together name one lot and
+    one date. Otherwise, and with several values, each date belongs to
     the units started since the date before it, or, if the first date stands before the first number, to the units
-    started until the next date. If then a date has no unit, none of them is assigned.
+    started until the next date. If then a date has no unit, none of them is assigned, unless all are the same
+    date. Next to two or more lots that give no pairs, a date that a serial would share with a lot is the lot's only:
+    the serial has no date, and a `map.value` warning says so. If every unit has the same date, the serial has it too.
   - **One line.** If all places name exactly one lot, every unit has it (not one of more than 100 characters: copying it
     would multiply). A unit whose numbers are all in another one (`L1` next to `L1`+`S1`, or equal ones) is no row of
     its own, and its date goes to those that lack it. Of two equal units with different dates the later one in the file
