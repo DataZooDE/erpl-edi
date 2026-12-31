@@ -1244,6 +1244,15 @@ TEST_CASE("Instance rule, step 2: the dates of a place with units", "[despatch][
 	        {"L1 D1 S1 S2", "(L1,S1,D1)(L1,S2,D1)", ""},
 	        {"L1 S1 D1 L2 S2", "(L1,S1,D1)(L2,S2)", ""},
 	        {"L1 D1 B1", "(L1,D1,B1)", ""},
+	        // one date, repeated: a copy without a number of its own says nothing against the others
+	        {"D1 L1 D1 L2 D1", "(L1,D1)(L2,D1)", ""},
+	        {"D1 L1 D2 L2 D1", "(L1)(L2)", "DTM+36 (3×)"},
+	        // two lots next to a serial: a date between them is not the serial's
+	        {"S1 L1 D1 L2 D2", "(S1)(L1,D1)(L2,D2)", ""},
+	        {"S1 L1 D1 L2", "(S1)(L1,D1)(L2)", ""},
+	        {"S1 D1 L1 L2 D2", "(S1,D1)(L1,D2)(L2,D2)", ""},
+	        {"S1 L1 D1 L2 D1", "(S1,D1)(L1,D1)(L2,D1)", ""},
+	        {"S1 L1 L2 D1", "(S1,D1)(L1,D1)(L2,D1)", ""},
 	    },
 	    false);
 }
@@ -1263,8 +1272,33 @@ TEST_CASE("Instance rule, step 3: one line from its places", "[despatch][instanc
 	        {"S1 D1 | L1 S1", "(L1,S1,D1)", ""},
 	        {"L1 | L2 | S1", "(L1)(L2)(S1)", ""},
 	        {"D1 L1 | D2 L1", "(L1,D2)", "DTM+36"},
+	        // the line's only lot may stand in another place than its serials and their one date
+	        {"L1 | S1 D1 S2", "(L1,S1,D1)(L1,S2,D1)", ""},
+	        {"S1 D1 S2 | L1", "(L1,S1,D1)(L1,S2,D1)", ""},
+	        {"L1 | S1 D1 S2 | D2", "(L1,S1,D1)(L1,S2,D1)", "DTM+36"},
+	        {"L1 | S1 D1 S2 | S3 D2", "(L1,S1,D1)(L1,S2)(L1,S3,D2)", ""},
+	        {"L1 | L2 | S1 D1 S2", "(L1)(L2)(S1,D1)(S2)", ""},
 	    },
 	    false);
+}
+
+TEST_CASE("Instance rule: a serial next to several dated lots has no date, and one warning says so",
+          "[despatch][instances]") {
+	auto warned = [](const std::string &message) {
+		auto r = MapBytes(DesadvLine(message), false);
+		int n = 0;
+		for (auto &w : r.warnings[0]) {
+			n += w.rule == "map.value" && w.message.find("next to several lots") != std::string::npos;
+		}
+		return n;
+	};
+	CHECK(warned("S1 L1 D1 L2 D2") == 1);
+	CHECK(warned("S1 S2 L1 D1 L2 D2") == 1);
+	CHECK(warned("L1 D1 L2 S1") == 1);
+	CHECK(warned("S1 L1 L2 D1") == 0);
+	CHECK(warned("S1 L1 L2") == 0);
+	CHECK(warned("S1 L1 D1 S2 L2 D2") == 0);
+	CHECK(warned("S1 L1 D1 L2 D2 | S1 D2") == 0); // the label says it
 }
 
 TEST_CASE("Instance rule, step 4: dates without units", "[despatch][instances]") {
@@ -1310,6 +1344,7 @@ TEST_CASE("Instance rule: an 856 item with its CLD loops is one place", "[despat
 	        {"D1 C L1 C L2", "(L1,D1)(L2,D1)", ""},
 	        {"C L1 D1 C L2", "(L1,D1)(L2)", ""},
 	        {"L1 D1 C L2", "(L1,D1)(L2)", ""},
+	        {"D1 C L1 D1 C L2 D1", "(L1,D1)(L2,D1)", ""},
 	        {"D1", "(D1)", ""},
 	    },
 	    true);

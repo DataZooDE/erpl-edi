@@ -612,7 +612,19 @@ TEST_CASE("ORDERS: a DTM in a SCC loop is the schedule's, the header's and the l
 	auto with_reference = order(own + "SCC+1'RFF+AAN:S7'" + late, "", 9);
 	CHECK(with_reference.requested_delivery.start_date == "2026-02-01");
 	REQUIRE(with_reference.document_references.size() == 1);
-	CHECK(with_reference.document_references[0].date == "2026-03-01");
+	CHECK(with_reference.document_references[0].date.empty()); // a delivery date is never the date of a reference
+	const std::string of_reference = "DTM+171:20251203:102'";
+	for (auto &dates : {of_reference + late, late + of_reference}) {
+		INFO(dates);
+		auto both = order(own + "SCC+1'RFF+AAN:S7'" + dates, "", 10);
+		CHECK(both.requested_delivery.start_date == "2026-02-01");
+		REQUIRE(both.document_references.size() == 1);
+		CHECK(both.document_references[0].date == "2025-12-03");
+		auto header_has_none = order("RCS+15'RFF+AAN:S7'" + dates, "", 9);
+		CHECK(header_has_none.requested_delivery.start_date == "2026-03-01");
+		REQUIRE(header_has_none.document_references.size() == 1);
+		CHECK(header_has_none.document_references[0].date == "2025-12-03");
+	}
 	CHECK(order("SCC+1'" + late, "", 7).requested_delivery.start_date == "2026-03-01"); // the header has none
 	CHECK(order("", own + "SCC+1'" + late, 8).lines[0].requested_delivery.start_date == "2026-02-01");
 }
