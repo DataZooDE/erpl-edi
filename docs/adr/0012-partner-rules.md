@@ -157,7 +157,8 @@ only the last was kept. The rules:
     they are one value. Then the labels with only dates, taken together: if they name one value and there is one row or
     all rows have the same lot. A line without any number has one instance with its dates.
   - **A serial without a pair, next to several lots,** may be of any lot of its place. If it has no date of its own, the
-    final dates of those lots decide, also when the line or another label gives them: it has the date that all of them
+    final dates of those lots decide, also when the line or another label gives them, and a date of a lot itself
+    counts next to those of its pairs: it has the date that all of them
     have, else none. A `map.value` warning says so when one of them has a date. The line's own date does not fill it.
   - A segment with a value in the row is carried. Rows are in the order of their first segment.
 - **An 856 message repeats a limited number of instances** over the lines of packs, for all items together: 100,000,

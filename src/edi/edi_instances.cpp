@@ -211,8 +211,8 @@ void FillDates(Unit &to, const Unit &from) {
 	}
 }
 
-// Step 3: the units of all places as one line.
-std::vector<Unit> OneLine(std::vector<Unit> units) {
+// Step 3: the units of all places as one line. `only_lots` gets those of a lot alone whose lot also has pairs.
+std::vector<Unit> OneLine(std::vector<Unit> units, std::vector<Unit> &only_lots) {
 	ShareOnlyLot(units); // exactly one lot in all places
 	// equal units are one, and the later date stands
 	std::vector<Unit> rows;
@@ -262,6 +262,8 @@ std::vector<Unit> OneLine(std::vector<Unit> units) {
 	for (size_t i = 0; i < rows.size(); i++) {
 		if (!absorbed[i]) {
 			out.push_back(std::move(rows[i]));
+		} else if (!rows[i].lot.empty()) {
+			only_lots.push_back(std::move(rows[i]));
 		}
 	}
 	return out;
@@ -360,8 +362,8 @@ void DatesWithoutUnits(const InstancePlace &line, const std::vector<InstancePlac
 
 // Step 5: a serial next to several lots has the date that all of them have in the end. Otherwise it has none, and its
 // segment goes to `undated` if one of them has a date. One look at each place, whatever the number of its serials.
-void DatesOfUnclearSerials(const InstancePlace &line, const std::vector<InstancePlace> &labels, std::vector<Unit> &rows,
-                           std::vector<size_t> &undated) {
+void DatesOfUnclearSerials(const InstancePlace &line, const std::vector<InstancePlace> &labels,
+                           const std::vector<Unit> &only_lots, std::vector<Unit> &rows, std::vector<size_t> &undated) {
 	if (std::all_of(rows.begin(), rows.end(), [](const Unit &u) { return u.beside.empty(); })) {
 		return;
 	}
@@ -388,6 +390,13 @@ void DatesOfUnclearSerials(const InstancePlace &line, const std::vector<Instance
 			auto &dates = of_lot[u.lot];
 			for (int k = 0; k < kDates; k++) {
 				dates.Add(k, u.date[k]);
+			}
+		}
+	}
+	for (auto &u : only_lots) { // a date of the lot itself counts next to those of its pairs
+		for (int k = 0; k < kDates; k++) {
+			if (!u.date[k].empty()) {
+				of_lot[u.lot].Add(k, u.date[k]);
 			}
 		}
 	}
@@ -478,9 +487,10 @@ std::vector<ItemInstance> LineInstances(const InstancePlace &line, const std::ve
 	}
 	// in the order of their first segment: the line's own segments may stand after a label
 	std::stable_sort(units.begin(), units.end(), [](const Unit &a, const Unit &b) { return a.segment < b.segment; });
-	auto rows = OneLine(std::move(units));
+	std::vector<Unit> only_lots;
+	auto rows = OneLine(std::move(units), only_lots);
 	DatesWithoutUnits(line, labels, rows);
-	DatesOfUnclearSerials(line, labels, rows, undated);
+	DatesOfUnclearSerials(line, labels, only_lots, rows, undated);
 
 	std::vector<ItemInstance> out;
 	std::unordered_set<std::string> dates[kDates];
