@@ -4,63 +4,66 @@ What changed in each release of `erpl_edi`, newest first. Where a change needs s
 or a scheduled query, the entry says what. The release text on GitHub repeats each section. `SELECT erpl_edi_version()` shows
 the version you have.
 
-## Unreleased
+## v2026.12.31
 
-- **The segments of an EDIFACT or X12 message next to the invoice:** `include_segments := true` on `read_document`,
-  `read_invoice` and the other class readers adds the column `segments`, one entry per segment with its `section`, `line`
-  and the groups it stands `within`. Without the option the columns are as before.
-- **Partner rules in plain SQL:** `edi_value`, `edi_values` and `edi_date` read one value or date of a message from
-  `segments`, so a `SELECT … * REPLACE` can say what a partner means ([guide 06](docs/guides/06-edi.md#partner-rules),
-  example 16). `apply_partner_rules('msg', 'partner_rules')` returns every message once, corrected where a rule matches. It
-  stops when two rules match one message or a rule changes the type of a column, and checks the totals again where a rule
-  changed amounts.
-- **`read_order` and `read_order_response` keep the values of an ORDERS, 850 and 855 where they belong.** An 855 line with
-  a `PER`, `CUR`, `FOB` or similar segment before its `ACK` keeps its status, quantity, date and name, and an 850 line its
-  name and requested date; before, these were empty and the line's date or total could become the order's. The `ACK` of a
-  sub-line (`SLN`) no longer answers the line, and a value of a package or of equipment is no longer the order's. An ORDERS
-  line with several schedules is requested from the first to the last date; its quantity is its own `QTY`, else the sum
-  over its schedules, never a stage's. A date of the header itself now wins over one of
-  a transport or a schedule. A reference in a schedule (`SCC`) or requirement (`RCS`) has the date of its
-  `DTM+171`, never another one of the loop. If you store orders or order responses of such files, read them again.
-- **`read_despatch_advice` keeps the values of a DESADV and an 856 where they belong.** A DESADV line's quantity is no
-  longer that of its dangerous goods or of one package: it is the line's own, else the sum over its packages. A package
-  keeps its SSCC when a `HAN` segment precedes it and a container's weight is no longer the shipment's gross weight.
-  `instances` lists every lot and serial of a DESADV line and its packages, and every lot of an 856 item (serial numbers
-  of an 856 are not read), paired only where the message makes it clear; a date that cannot be told apart is not listed. A serial number
-  next to several lots, without a date of its own, has one only when all of those lots have the same; else it has none,
-  and a warning says so if one of them has a date. An 856 repeats a limited number of entries over the lines of packs. In an 856 the date of the vessel (`V1`) no longer
-  replaces the despatch or delivery date. If you store despatch advices of such files, read them again.
-- **`read_invoice` and `read_delivery_schedule` keep the values of an 810 and 830 where they belong.** An 810 line with a
-  `FOB`, `NTE`, `INC` or `V1` segment keeps its name, tax and allowances; before, these were lost or became the invoice's.
-  An `NTE` of a line is now a note of the line, and the header's `DTM*011` wins over the vessel's. An 830 item no longer
-  takes the name of its sub-item and keeps its forecasts after an `NTE`. If you store invoices or schedules of such files,
-  read them again.
-- **`check_totals(invoice)`** says whether the totals of an invoice row add up, also of one you built in SQL.
-- **`read_invoice` puts the values of an EDIFACT INVOIC where they belong.** The order number of a package (`PAC`, `PCI`) is
-  no longer read as `purchase_order_reference`. A line keeps what is its own: its order after `MOA` without a `PRI`, and its
-  amount, tax, allowances and delivery address when it has a `DGS`, `GIS` or `PGI`; before, these were lost or became the
-  invoice's, with a false `map.totals`. A reference after a transport (`TDT`) is the transport's. Everything else reads as
-  before. If you store invoices, read the files with `PAC`, `TDT`, `DGS`, `GIS` or `PGI` again.
+New since v2026.12.19:
 
 **Breaking:** `SET enable_external_access = false` now also forbids LLM extraction: a query with `llm := 'fallback'` fails.
 Before, the PDF was sent all the same.
 
-- A program that ends right after a broken request no longer crashes in rare cases (OpenSSL cleaned up at process exit
-  while a request still used it).
-- **Telemetry obeys `enable_external_access = false`**, and a telemetry server that hangs up no longer ends DuckDB.
-- **A broken connection to the LLM provider no longer ends DuckDB:** on Linux and macOS the whole process ended without
-  a message (SIGPIPE) when the provider dropped the TLS connection, and also when `llm_timeout` passed or on Ctrl-C
-  while a request was running. Now these are the error `llm.http`, `llm.timeout` or DuckDB's interrupt.
-- **No LLM request is paid for twice without your doing:** when the connection was lost after the PDF had been sent, it was
-  sent up to four times. Now it is sent once, and the error row says that the provider may bill it. The same holds for
-  HTTP 500, 502 and 504 from OpenAI. To try such files again, read them again.
-- **A rate limit counts for the whole process:** after an HTTP 429 or 503 every file with the same key and model waits, not
-  only the one that got it, and `Retry-After` may be a date.
+**Read again:** if you store orders, order responses, despatch advices, delivery schedules or invoices that came from
+EDIFACT or X12 files, read the files again. Some values stood on the wrong line, package or party, or were lost (see
+"Values where they belong").
+
+### Partner rules
+
+- **Partner rules in plain SQL:** `edi_value`, `edi_values` and `edi_date` read one value or date of a message, so a
+  `SELECT … * REPLACE` can say what a partner means by it ([guide 06](docs/guides/06-edi.md#partner-rules), example 16).
+- **`apply_partner_rules('msg', 'partner_rules')`** returns every message once, corrected where a rule matches. It stops
+  when two rules match one message or a rule changes the type of a column, and checks the totals again where a rule changed
+  amounts.
+- **`include_segments := true`** on `read_document`, `read_invoice` and the other class readers adds the column `segments`:
+  every segment of an EDIFACT or X12 message with its `section`, `line` and the groups it stands `within`. Without the
+  option the columns are as before.
+- **`check_totals(invoice)`** says whether the totals of an invoice row add up, also of one you built in SQL.
+
+### Values where they belong
+
+- **Invoices (INVOIC):** the order number of a package (`PAC`, `PCI`) is no longer read as `purchase_order_reference`, and
+  a reference after a transport (`TDT`) is the transport's. A line keeps its order after `MOA` without a `PRI`, and its
+  amount, tax, allowances and delivery address when it has a `DGS`, `GIS` or `PGI`.
+- **Invoices (810):** a line with a `FOB`, `NTE`, `INC` or `V1` keeps its name, tax and allowances. An `NTE` of a line is a
+  note of the line, and the header's `DTM*011` wins over the vessel's.
+- **Orders (ORDERS, 850):** an 850 line keeps its name and requested date. An ORDERS line with several schedules is requested
+  from the first to the last date; its quantity is its own `QTY`, else the sum over its schedules. A date of the header wins
+  over one of a transport or a schedule. A reference in a schedule (`SCC`) or requirement (`RCS`) has the date of its own
+  `DTM+171`.
+- **Order responses (855):** a line with a `PER`, `CUR` or `FOB` before its `ACK` keeps its status, quantity, date and name.
+  The `ACK` of a sub-line (`SLN`) no longer answers the line.
+- **Despatch advices (DESADV, 856):** a DESADV line's quantity is its own, else the sum over its packages, never that of its
+  dangerous goods or of one package. A package keeps its SSCC when a `HAN` precedes it, a container's weight is no longer
+  the shipment's, and the vessel's date (`V1`) no longer replaces the despatch or delivery date.
+- **Lots and serial numbers:** `instances` lists every lot and serial of a DESADV line and its packages, and every lot of an
+  856 item (serial numbers of an 856 are not read). They are paired and dated only where the message makes it clear; a
+  serial number next to lots with different dates has none, with a warning.
+- **Delivery schedules (830):** an item no longer takes the name of its sub-item and keeps its forecasts after an `NTE`.
+
+### LLM extraction and network
+
+- **A broken connection to the provider no longer ends DuckDB.** On Linux and macOS the whole process could end without a
+  message, also when `llm_timeout` passed or on Ctrl-C. Now these are `llm.http`, `llm.timeout` or DuckDB's interrupt.
+- **No request is paid for twice without your doing:** a request whose connection was lost after the PDF had been sent, or
+  that OpenAI answered with HTTP 500, 502 or 504, is no longer repeated. The error row says that the provider may bill it;
+  to try again, read the file again.
+- **A rate limit counts for the whole process:** after an HTTP 429 or 503 every file with the same key and model waits, and
+  `Retry-After` may be a date.
 - **Ctrl-C and `max_execution_time`** end a request at once, also while the connection is made.
 - **DuckDB's HTTP log** has one entry per LLM request, without the key.
-- **One second less per PDF** with a server that does not answer `Expect: 100-continue`, which is no longer sent.
-- **Error rows:** a proxy that refuses is `llm.http`, no longer `llm.auth`, and the scan goes on. An `SSL_CERT_FILE` without a
-  certificate is `llm.config` before anything is sent. On macOS the keychain is trusted.
+- **Clearer errors:** a proxy that refuses is `llm.http`, no longer `llm.auth`, and the scan goes on. An `SSL_CERT_FILE`
+  without a certificate is `llm.config` before anything is sent. On macOS the keychain is trusted.
+- **One second less per PDF** with a server that does not answer `Expect: 100-continue`.
+- **Telemetry obeys `enable_external_access = false`**, and a telemetry server that hangs up no longer ends DuckDB.
+- A program that ends right after a broken request no longer crashes in rare cases.
 
 ## v2026.12.19
 
